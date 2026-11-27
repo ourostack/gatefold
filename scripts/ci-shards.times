@@ -181,3 +181,4 @@ iPad Pro 13-inch|SignInPromptUITests/testTheAskNeverStandsOnALine	90	# estimate 
 iPad Pro 13-inch|PostureLeafUITests/testHalfOpenToFlatPlaysNoLeaf	150	# estimate until CI has run it (2026-11-27)
 iPad Pro 13-inch|PostureLeafUITests/testScrollModeChangesPostureWithNoLeaf	150	# estimate until CI has run it (2026-11-27)
 iPad Pro 13-inch|PostureLeafUITests/testOpeningAndShuttingTheBookPlaysItsLeaves	90	# estimate until CI has run it (2026-11-27)
+iPad Pro 13-inch|PostureLeafUITests/testTurningTheDevicePlaysNoLeaf	130	# estimate until CI has run it (2026-11-27)
