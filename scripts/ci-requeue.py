@@ -138,7 +138,16 @@ def gh(*args, token=None):
 
 
 def api(path, *args):
-    return json.loads(gh("api", f"repos/{{owner}}/{{repo}}/{path}", *args))
+    """A REST read. GitHub's API sometimes fails one call (run 46175782869 died on one), so a read gets three tries;
+    writes don't, because a repeated comment or enqueue isn't harmless."""
+    for attempt in range(3):
+        try:
+            return json.loads(gh("api", f"repos/{{owner}}/{{repo}}/{path}", *args))
+        except subprocess.CalledProcessError as e:
+            print(f"::warning::gh api {path}: {(e.stderr or '').strip() or e}", file=sys.stderr)
+            if attempt == 2:
+                raise
+            time.sleep(10 * (attempt + 1))
 
 
 TIMELINE = """query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){
@@ -322,6 +331,26 @@ def selftest():
     def said(t, verdict, oid="0" * 40):
         return {"__typename": "IssueComment", "createdAt": t, "body": MARKER.format(sha=oid, verdict=verdict) + "\nx"}
 
+    def flaky_read():
+        global gh
+        real_gh, real_sleep, calls = gh, time.sleep, []
+
+        def once_down(*args, token=None):
+            calls.append(args)
+            if len(calls) == 1:
+                raise subprocess.CalledProcessError(1, ["gh", *args], stderr="HTTP 502")
+            return '{"ok": 1}'
+        gh, time.sleep = once_down, lambda s: None
+        try:
+            with open(os.devnull, "w") as quiet:
+                err, sys.stderr = sys.stderr, quiet
+                try:
+                    return api("actions/runs/1")
+                finally:
+                    sys.stderr = err
+        finally:
+            gh, time.sleep = real_gh, real_sleep
+
     person = [added("2026-11-18T04:26:58Z"), removed("2026-11-18T05:47:24Z", "arimendelow", "manual")]
     queue = [added("2026-11-18T04:26:58Z"), removed("2026-11-18T05:47:24Z", QUEUE_BOT, "failed_checks")]
     retried = [said("2026-11-18T04:26:50Z", "requeue")] + queue
@@ -339,6 +368,7 @@ def selftest():
         (told([said("2026-11-18T05:50:00Z", "test")], sha), False),
         (bool(PR_OF_BRANCH.match("gh-readonly-queue/main/pr-475-49fdd977a12bce40e54d5257af563e779a35cf06")), True),
         (bool(PR_OF_BRANCH.match("main")), False),
+        (flaky_read(), {"ok": 1}),                       # run 46175782869: one failed read no longer ends the run
     ]
     for i, (got, want) in enumerate(checks):
         if got != want:
