@@ -2904,7 +2904,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         var page: UIImage?
         var pictured = false
         let picturing = Task { @MainActor in page = await fresh(); pictured = true }
-        while i < 3 || (page == nil && i < 40) {
+        // Stopped once the veil lets go (his tap, or its limit): the leaves never curl on over a page that is his again.
+        while veil === cover, i < 3 || (page == nil && i < 40) {
             await leaf(top: old, beneath: old, index: i, size: size, forward: forward, duration: 0.12)
             i += 1
         }

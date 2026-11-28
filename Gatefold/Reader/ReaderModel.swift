@@ -3574,7 +3574,9 @@ final class ReaderModel {
         let limit = veilLimit()
         while target == nil, !absent, wanted(), budget.take(loading: loading()) {
             read += 1
-            if !letGo, budget.waited > 0 || limit.byTap, limit.reached(beats: read - 1) {
+            // Looked at every read, so its look before (`VeilLimit.letGo`) is the read before.
+            let reached = limit.reached(beats: read - 1)
+            if !letGo, budget.waited > 0 || limit.byTap, reached {
                 letGo = true
                 readerLog.notice("contents: the jump to \(fragment, privacy: .public) still on its way after \(read - 1, privacy: .public) reads (\(limit.heldSeconds, privacy: .public) s\(limit.byTap ? ", his tap" : "", privacy: .public)); the veil lets go, the jump goes on")
                 host?.abandonVeil(jump: jump, after: limit.letGo)
@@ -3950,11 +3952,13 @@ final class ReaderModel {
         veilTaps += 1
         readerLog.notice("veil: tapped; it lets go, the jump goes on")
     }
-    /// A veil's limit from now: `JumpLanding.veilLimit` on `veilClock` (a UI test's own, if it set one), or his tap.
+    /// A veil's limit from now: `JumpLanding.veilLimit` on `veilClock`, or his tap. A UI test's own limit
+    /// (`-GatefoldVeilLimitSeconds`) is on the clock only, never reached by a count of beats however slow the runner.
     private func veilLimit() -> JumpLanding.VeilLimit {
         let taps = veilTaps
         let seconds = LaunchOptions.isUITest ? LaunchOptions.veilLimitSeconds : nil
         return JumpLanding.VeilLimit(now: veilClock, limit: seconds.map { .seconds($0) } ?? JumpLanding.veilLimit,
+                                     reads: seconds == nil ? JumpLanding.reads : .max,
                                      tapped: { [weak self] in (self?.veilTaps ?? taps) > taps })
     }
     /// Tests: a wait inside a place write, before it maps its position (a busy runner's slow mapper), so

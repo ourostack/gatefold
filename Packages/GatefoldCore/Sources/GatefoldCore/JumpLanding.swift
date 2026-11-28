@@ -36,12 +36,16 @@ public enum JumpLanding {
         private let now: () -> ContinuousClock.Instant
         private let limit: Duration
         private let tapped: () -> Bool
+        private let reads: Int
         private var lastLook: Duration?
         private var lookBefore: Duration?
+        /// `reads`: the beats after which it is reached however little time they took (a UI test that sets its own
+        /// limit takes them away, so only the clock or a tap lets go).
         public init(now: @escaping () -> ContinuousClock.Instant = { .now }, limit: Duration = JumpLanding.veilLimit,
-                    tapped: @escaping () -> Bool = { false }) {
+                    reads: Int = JumpLanding.reads, tapped: @escaping () -> Bool = { false }) {
             self.now = now
             self.limit = limit
+            self.reads = reads
             self.tapped = tapped
             start = now()
         }
@@ -51,7 +55,7 @@ public enum JumpLanding {
             let at = held
             lookBefore = lastLook
             lastLook = at
-            return beats >= JumpLanding.reads || at >= limit || tapped()
+            return beats >= reads || at >= limit || tapped()
         }
         /// He tapped the veil since its watch began.
         public var byTap: Bool { tapped() }
@@ -63,11 +67,15 @@ public enum JumpLanding {
         }
         /// `held` in seconds, for a log line or a test's marker.
         public var heldSeconds: String { Self.seconds(held) }
-        /// The time held at the look before the last one, in seconds; nil before two looks.
-        public var beforeSeconds: String? { lookBefore.map(Self.seconds) }
-        private static func seconds(_ d: Duration) -> String {
+        /// The time held at the look before the last one, in seconds, rounded down (4.96 s is "4.9", under a 5 s
+        /// limit); nil before two looks.
+        public var beforeSeconds: String? {
+            lookBefore.map { String(format: "%.1f", (Self.value($0) * 10 + 1e-9).rounded(.down) / 10) }
+        }
+        private static func seconds(_ d: Duration) -> String { String(format: "%.1f", value(d)) }
+        private static func value(_ d: Duration) -> Double {
             let c = d.components
-            return String(format: "%.1f", Double(c.seconds) + Double(c.attoseconds) / 1e18)
+            return Double(c.seconds) + Double(c.attoseconds) / 1e18
         }
     }
 
