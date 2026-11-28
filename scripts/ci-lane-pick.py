@@ -26,6 +26,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.join(HERE, "..", ".github", "workflows", "app.yml")
@@ -36,6 +37,9 @@ TITLE = "Lanes picked"
 CHANGES = "What this change touches"
 SHARD_JOB = re.compile(r"^(?:.+ shard|Retry) \((?P<shard>[^)]+)\) / Tests$")
 WAITING = ("queued", "in_progress", "waiting", "pending", "requested")
+# Seconds to read the other runs before picking from what it has: well inside the step's 3-minute timeout, so the
+# picks are always written and recorded.
+READ_FOR = 90
 
 
 def _shards():
@@ -75,16 +79,19 @@ def remaining(job, now):
     return max(minutes, 1.0)
 
 
-def pick(shards, inflight, now, full, fired, pool=POOL):
+def pick(shards, inflight, now, full, fired, pool=POOL, turn=0):
     """{shard: lane} and {lane: minutes} after picking. inflight: the other runs' unfinished laned jobs, {shard, lane,
-    status, started_at, timeout}. A shard that won't run keeps its matrix lane: it never enters one."""
+    status, started_at, timeout}. A shard that won't run keeps its matrix lane: it never enters one. Ties go to the
+    lane `turn` (this run's id) points at first, so two runs that start together, neither seeing the other, don't
+    stack the same shards in the same lanes."""
     load = {n: 0.0 for n in range(1, pool + 1)}
+    order = lambda k: (load[k], (k - 1 - turn) % pool)
     for job in inflight:
         if job["lane"] in load:
             load[job["lane"]] += remaining(job, now)
     lanes = {e["shard"]: e["lane"] for e in shards}
     for e in sorted((e for e in shards if runs_here(e, full, fired)), key=lambda e: (-e["timeout"], e["shard"])):
-        n = min(load, key=lambda k: (load[k], k))
+        n = min(load, key=order)
         lanes[e["shard"]] = n
         load[n] += expected(e["timeout"])
     return lanes, load
@@ -103,45 +110,58 @@ def picks_of(annotations):
     return None
 
 
-def inflight(api, run_id, timeouts):
-    """The other pull requests' App runs' unfinished laned shard jobs, with the lanes those runs picked."""
+def inflight(api, run_id, timeouts, warn=print, deadline=None):
+    """The other pull requests' App runs' unfinished laned shard jobs, with the lanes those runs picked. A run it can't
+    read counts as nothing, and so do the runs left when `deadline` (a time.monotonic()) passes."""
     out, seen = [], set()
     for status in WAITING:
         for run in api(f"actions/workflows/app.yml/runs?event=pull_request&status={status}&per_page=100", "workflow_runs"):
             if run["id"] in seen or str(run["id"]) == str(run_id):
                 continue
             seen.add(run["id"])
-            jobs = api(f"actions/runs/{run['id']}/jobs?filter=latest&per_page=100", "jobs")
-            changes = next((j for j in jobs if j["name"] == CHANGES), None)
-            picks = picks_of(api(f"check-runs/{changes['id']}/annotations?per_page=100", None)) if changes else None
-            if not picks:
-                continue
-            for j in jobs:
-                m = SHARD_JOB.match(j["name"])
-                if not m or j["status"] == "completed" or m.group("shard") not in picks:
-                    continue
-                out.append({"shard": m.group("shard"), "lane": picks[m.group("shard")], "status": j["status"],
-                            "started_at": j.get("started_at"), "timeout": timeouts.get(m.group("shard"), 60)})
+            if deadline is not None and time.monotonic() > deadline:
+                warn(f"::warning::Out of time reading the other runs' lanes; run {run['id']} and any after it count as nothing.")
+                return out
+            try:
+                out += run_jobs(api, run["id"], timeouts)
+            except Exception as err:  # noqa: BLE001 - one unreadable run counts as nothing, not every run
+                warn(f"::warning::Could not read run {run['id']}'s lanes ({type(err).__name__}); it counts as nothing.")
     return out
+
+
+def run_jobs(api, run, timeouts):
+    jobs = api(f"actions/runs/{run}/jobs?filter=latest&per_page=100", "jobs")
+    changes = next((j for j in jobs if j["name"] == CHANGES), None)
+    picks = picks_of(api(f"check-runs/{changes['id']}/annotations?per_page=100", None)) if changes else None
+    if not picks:
+        return []
+    shard_jobs = [(SHARD_JOB.match(j["name"]), j) for j in jobs]
+    shard_jobs = [(m.group("shard"), j) for m, j in shard_jobs if m]
+    if not shard_jobs:
+        # Picked, but its shard jobs don't exist yet (they appear a few seconds after `changes` ends): all waiting.
+        shard_jobs = [(s, {"status": "pending"}) for s in picks]
+    return [{"shard": s, "lane": picks[s], "status": j["status"], "started_at": j.get("started_at"),
+             "timeout": timeouts.get(s, 60)} for s, j in shard_jobs if j["status"] != "completed" and s in picks]
 
 
 def gh_api(path, key):
     """Every item of a paginated GitHub API list (key: the list's field, None for a bare list)."""
     jq = f".{key}[]|tojson" if key else ".[]|tojson"
     out = subprocess.run(["gh", "api", "--paginate", f"repos/{os.environ['GH_REPO']}/{path}", "--jq", jq],
-                         check=True, capture_output=True, text=True, timeout=60).stdout
+                         check=True, capture_output=True, text=True, timeout=30).stdout
     return [json.loads(line) for line in out.splitlines() if line.strip()]
 
 
 def run_pick(text, api, env, now, out):
     shards = entries(text)
     full, fired = env.get("FULL", ""), env.get("FIRED", "")
+    run_id = env.get("RUN_ID", "")
     try:
-        others = inflight(api, env.get("RUN_ID", ""), {e["shard"]: e["timeout"] for e in shards})
-    except Exception as err:  # noqa: BLE001 - any trouble reading GitHub: pick from empty lanes, still within POOL
+        others = inflight(api, run_id, {e["shard"]: e["timeout"] for e in shards}, out, time.monotonic() + READ_FOR)
+    except Exception as err:  # noqa: BLE001 - the run list unreadable: pick from empty lanes, still within POOL
         out(f"::warning::Could not read the other pull requests' lanes ({type(err).__name__}); picking as if they were empty.")
         others = []
-    lanes, load = pick(shards, others, now, full, fired)
+    lanes, load = pick(shards, others, now, full, fired, turn=int(run_id) if run_id.isdigit() else 0)
     running = sorted(e["shard"] for e in shards if runs_here(e, full, fired))
     out(f"{len(others)} shard(s) of other pull requests wait or run in the lanes; this run's {len(running)} shard(s):")
     for s in running:
@@ -186,6 +206,10 @@ def selftest():
     lanes, _ = pick([s("a", 60)], almost, now, "true", "")
     check(lanes["a"] == 1, f"a lane whose shard is nearly done beats one whose shard hasn't started: {lanes}")
 
+    one, _ = pick(six, [], now, "true", "", turn=1)
+    other, _ = pick(six, [], now, "true", "", turn=2)
+    check(all(one[k] != other[k] for k in one), f"two runs that start together don't pick the same lanes: {one} {other}")
+
     lanes, load = pick([s("long", 120), s("short", 20), s("mid", 60)], [], now, "true", "", pool=2)
     check(lanes["long"] == 1 and lanes["mid"] == 2 and lanes["short"] == 2, f"longest first, each to the lightest lane: {lanes}")
     check(load == {1: 60.0, 2: 40.0}, f"the lanes' minutes add up: {load}")
@@ -220,11 +244,26 @@ def selftest():
         2: [{"id": 21, "name": CHANGES, "status": "completed"},
             {"id": 22, "name": "Duo shard (a) / Tests", "status": "pending"}],
         3: [{"id": 31, "name": "iPad taps shard (a) / Tests", "status": "pending"}],
+        4: [{"id": 41, "name": CHANGES, "status": "completed"}],
     }
     notes = {11: [{"title": TITLE, "message": '{"a":4,"b":5,"c":6}'}], 21: []}
     got = inflight(fake([{"id": 1}, {"id": 2}, {"id": 3}, {"id": 9}], {**jobs, 9: []}, notes), 9, {"a": 80, "b": 40})
     check([(j["shard"], j["lane"], j["timeout"]) for j in got] == [("a", 4, 80), ("b", 5, 40)],
           f"only unfinished shard jobs of runs that recorded picks count, this run left out: {got}")
+    got = inflight(fake([{"id": 4}], jobs, {41: [{"title": TITLE, "message": '{"a":7,"b":8}'}]}), 9, {})
+    check(sorted((j["shard"], j["lane"], j["status"]) for j in got) == [("a", 7, "pending"), ("b", 8, "pending")],
+          f"a run that picked before its shard jobs exist counts all its picks as waiting: {got}")
+
+    def flaky(path, key):
+        if path.startswith("check-runs/21/"):
+            raise subprocess.CalledProcessError(1, "gh")
+        return fake([{"id": 2}, {"id": 1}], jobs, {**notes, 21: None})(path, key)
+    warned = []
+    got = inflight(flaky, 9, {}, warned.append)
+    check([j["shard"] for j in got] == ["a", "b"] and len(warned) == 1, f"one unreadable run counts as nothing, the rest still count: {got} {warned}")
+    warned = []
+    got = inflight(fake([{"id": 1}, {"id": 2}], jobs, notes), 9, {}, warned.append, deadline=time.monotonic() - 1)
+    check(got == [] and "Out of time" in warned[0], f"past its deadline it stops reading and picks from what it has: {warned}")
 
     text = open(APP, encoding="utf-8").read()
     shards = entries(text)

@@ -288,10 +288,19 @@ def check_shards(app, ui):
         errors.append("ui-tests.yml: the `lane` input must be required, so a caller can't drop it")
     if any("uses: ./.github/workflows/ui-tests.yml" in b for _, b in jobs(app)):
         changes = dict(jobs(app)).get("changes", "")
-        if not re.search(r"^      lanes: \$\{\{ steps\.lanes\.outputs\.lanes \}\}\s*$", changes, re.M) or \
-                "python3 -I scripts/ci-lane-pick.py pick" not in changes:
+        step = re.search(r"^      - id: lanes\n((?:        .*\n)+)", changes + "\n", re.M)
+        if not re.search(r"^      lanes: \$\{\{ steps\.lanes\.outputs\.lanes \}\}\s*$", changes, re.M) or not step \
+                or "run: python3 -I scripts/ci-lane-pick.py pick" not in step.group(1):
             errors.append("app.yml: changes must pick the shards' lanes (`python3 -I scripts/ci-lane-pick.py pick` in "
                           "step `lanes`) and output them as `lanes: ${{ steps.lanes.outputs.lanes }}`")
+        elif "github.event_name == 'pull_request'" not in (re.search(r"^        if: (.*)$", step.group(1), re.M) or [""])[0]:
+            errors.append("app.yml: changes' step `lanes` must run on pull requests (`if: github.event_name == 'pull_request' ...`)")
+        # The picker finds each run's picks on its job of this name, as annotations it reads with `checks: read`.
+        if not re.search(r"^    name: What this change touches\s*$", changes, re.M):
+            errors.append("app.yml: changes must keep its name, 'What this change touches': scripts/ci-lane-pick.py "
+                          "reads the other runs' picks from the job of that name")
+        if not re.search(r"^      checks: read\s*$", changes, re.M):
+            errors.append("app.yml: changes needs `checks: read`, or it can't read the other runs' picks (annotations)")
     for job, block in jobs(app):
         if "uses: ./.github/workflows/ui-tests.yml" not in block:
             continue
@@ -428,11 +437,15 @@ GOOD_PLACES = "jobs:\n  unfold:\n    strategy:\n      matrix:\n        include:\
     "    uses: ./.github/workflows/real-unfold-place.yml\n    with:\n      lane: ${{ matrix.lane }}\n")
 GOOD_CALLER = """
   changes:
+    name: What this change touches
     runs-on: ubuntu-latest
     outputs:
       lanes: ${{ steps.lanes.outputs.lanes }}
+    permissions:
+      checks: read
     steps:
       - id: lanes
+        if: github.event_name == 'pull_request'
         run: python3 -I scripts/ci-lane-pick.py pick
   duo:
     needs: changes
@@ -478,6 +491,14 @@ def selftest():
                                         "must need `changes`"),
         "nothing picks": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("python3 -I scripts/ci-lane-pick.py pick", "true")},
                           "changes must pick"),
+        "pick in another step": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("      - id: lanes\n", "      - id: other\n")},
+                                 "changes must pick"),
+        "pick never on pull requests": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("if: github.event_name == 'pull_request'", "if: false")},
+                                        "must run on pull requests"),
+        "picks unreadable": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("      checks: read\n", "      contents: read\n")},
+                             "checks: read"),
+        "changes renamed": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("name: What this change touches", "name: Changes")},
+                            "keep its name"),
         "shard has no lane": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("            lane: 3\n", "")}, "needs `lane:`"),
         "balanced lanes": ({**good, "app.yml": app + GOOD_JOB + spread()}, None),
         "a lane carries double": ({**good, "app.yml": app + GOOD_JOB + spread().replace("lane: 2\n", "lane: 1\n")}, "shard lane 1's timeouts"),
@@ -545,9 +566,12 @@ def main(argv):
         return selftest()
     if argv[1:] == ["check"]:
         errors = check(read())
-        pool = re.search(r"^POOL = (\d+)$", open(PICKER, encoding="utf-8").read(), re.M)
+        picker = open(PICKER, encoding="utf-8").read()
+        pool = re.search(r"^POOL = (\d+)$", picker, re.M)
         if not pool or int(pool.group(1)) != SHARD_POOL:
             errors.append(f"scripts/ci-lane-pick.py's POOL must be SHARD_POOL, {SHARD_POOL}, the lanes ui-tests.yml's group can name")
+        if '\nCHANGES = "What this change touches"\n' not in picker:
+            errors.append("scripts/ci-lane-pick.py's CHANGES must be app.yml's changes job name, 'What this change touches'")
         for e in errors:
             print(f"::error::{e}")
         if not errors:
