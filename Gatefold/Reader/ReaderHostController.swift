@@ -2652,7 +2652,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return true
         }
         if LaunchOptions.isUITest, let sends = LaunchOptions.holdBackSends, sends > 0, weakModel?.isGoingBack == true {
-            if !heldSendsArmed { heldSendsArmed = true; heldSends = sends; holdLoadForTest(looks: 0) }
+            if !heldSendsArmed {
+                heldSendsArmed = true; heldSends = sends; holdLoadForTest(looks: 0)
+                // Kept after the hold ends: a test busy elsewhere while it was up (a starved runner's wait for
+                // the app to idle, main run 46165507672) still knows it armed.
+                let marker = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+                marker.isAccessibilityElement = true
+                marker.isUserInteractionEnabled = false
+                marker.accessibilityIdentifier = "reader.backSendsHeldOnce"
+                view.addSubview(marker)
+            }
             // The hold has proved its point once the trip has waited on the load for more reads than a trip may
             // make without one: it lets the rest of its sends go. A real load slow enough to spend the trip's
             // waiting reads first (100 s on CI's starved iPad, run 44152627391) left the held sends nothing to
@@ -2830,17 +2839,38 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// page and his taps back, and the next jump puts up a veil of its own. The hung jump, if it ever
     /// returns, takes down only its own cover.
     /// Only `jump`'s own veil: a jump that ran unveiled under another's leaves that one alone.
-    func abandonVeil(jump: Int) {
+    /// `after`: the seconds the veil was held, when it let go at its limit (`JumpLanding.VeilLimit`).
+    func abandonVeil(jump: Int, after held: String? = nil) {
         guard veilJump == jump else { return }
         veilJump = nil
         guard let cover = veil else {
             readerLog.notice("veil: a jump that never came back puts up no cover")
+            if let held { markVeilLetGo("no cover after \(held) s") }
             return
         }
         readerLog.notice("veil: a jump that never came back lets go of the page")
+        if let held { markVeilLetGo(held) }
         veil = nil
         withAnimation(.easeInOut(duration: 0.2)) { weakModel?.heldRunningHead = nil }
         UIView.animate(withDuration: 0.2, animations: { cover.alpha = 0 }, completion: { _ in cover.removeFromSuperview() })
+    }
+
+    /// UI tests: up once a veil has let go at its limit, kept after, its value the seconds it was held
+    /// (`reader.veilLetGo`). A test busy elsewhere while the veil was up (a starved runner's 60 s wait for
+    /// the app to idle, main run 46165507672) still knows it went up and when it let go; the screen
+    /// itself says what was left.
+    private var veilLetGoMarker: UIView?
+    private func markVeilLetGo(_ value: String) {
+        guard LaunchOptions.isUITest else { return }
+        if veilLetGoMarker == nil {
+            let marker = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+            marker.isAccessibilityElement = true
+            marker.isUserInteractionEnabled = false
+            marker.accessibilityIdentifier = "reader.veilLetGo"
+            view.addSubview(marker)
+            veilLetGoMarker = marker
+        }
+        veilLetGoMarker?.accessibilityValue = value
     }
 
     /// Fast leaves curl away, like a thumb riffling to a place: at least three, more while the far
