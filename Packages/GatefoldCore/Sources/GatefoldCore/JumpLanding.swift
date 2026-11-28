@@ -28,12 +28,16 @@ public enum JumpLanding {
     /// One veil's limit, from the moment its watch began: reached once `limit` (`veilLimit`) has passed on
     /// the clock, once he has tapped the veil, or after `reads` beats where beats take no time (tests'
     /// yields), whichever comes first. A beat is never shorter than 200 ms on a device, so there the clock
-    /// or his tap always comes first.
-    @MainActor public struct VeilLimit {
+    /// or his tap always comes first. A main thread held between two looks makes the let-go late by as much
+    /// (CI's iPad: held up to 10 s in the undo shards), so the look before the one that reached the limit is
+    /// kept too: under the limit, the veil let go at its first look past it.
+    @MainActor public final class VeilLimit {
         private let start: ContinuousClock.Instant
         private let now: () -> ContinuousClock.Instant
         private let limit: Duration
         private let tapped: () -> Bool
+        private var lastLook: Duration?
+        private var lookBefore: Duration?
         public init(now: @escaping () -> ContinuousClock.Instant = { .now }, limit: Duration = JumpLanding.veilLimit,
                     tapped: @escaping () -> Bool = { false }) {
             self.now = now
@@ -43,14 +47,26 @@ public enum JumpLanding {
         }
         /// How long the veil has been up.
         public var held: Duration { now() - start }
-        public func reached(beats: Int) -> Bool { beats >= JumpLanding.reads || held >= limit || tapped() }
+        public func reached(beats: Int) -> Bool {
+            let at = held
+            lookBefore = lastLook
+            lastLook = at
+            return beats >= JumpLanding.reads || at >= limit || tapped()
+        }
         /// He tapped the veil since its watch began.
         public var byTap: Bool { tapped() }
-        /// For a log line or a test's marker: the seconds held, and "tap" first when his tap let it go.
-        public var letGo: String { byTap ? "tap after \(heldSeconds)" : heldSeconds }
+        /// For a log line or a test's marker: the seconds held and, after them, where the look before was
+        /// ("tap" first when his tap let it go).
+        public var letGo: String {
+            if byTap { return "tap after \(heldSeconds)" }
+            return beforeSeconds.map { "\(heldSeconds) after \($0)" } ?? heldSeconds
+        }
         /// `held` in seconds, for a log line or a test's marker.
-        public var heldSeconds: String {
-            let c = held.components
+        public var heldSeconds: String { Self.seconds(held) }
+        /// The time held at the look before the last one, in seconds; nil before two looks.
+        public var beforeSeconds: String? { lookBefore.map(Self.seconds) }
+        private static func seconds(_ d: Duration) -> String {
+            let c = d.components
             return String(format: "%.1f", Double(c.seconds) + Double(c.attoseconds) / 1e18)
         }
     }

@@ -2864,8 +2864,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         UIView.animate(withDuration: 0.2, animations: { cover.alpha = 0 }, completion: { _ in cover.removeFromSuperview() })
     }
 
-    /// UI tests: up once a veil has let go at its limit, kept after, its value the seconds it was held
-    /// (`reader.veilLetGo`). A test busy elsewhere while the veil was up (a starved runner's 60 s wait for
+    /// UI tests: up once a veil has let go at its limit, kept after, its value the seconds it was held and
+    /// the seconds at its look before (`JumpLanding.VeilLimit.letGo`, `reader.veilLetGo`). A test busy elsewhere while the veil was up (a starved runner's 60 s wait for
     /// the app to idle, main run 46165507672) still knows it went up and when it let go; the screen
     /// itself says what was left.
     private var veilLetGoMarker: UIView?
