@@ -2,8 +2,7 @@
 
     python3 -I scripts/ci-shards.py check [--list] [--expect]
     python3 -I scripts/ci-shards.py write
-    python3 -I scripts/ci-shards.py timeouts
-    python3 -I scripts/ci-shards.py smoke DEVICE [CLASS ...]
+    python3 -I scripts/ci-shards.py timeouts [--edited DEVICE "CLASS ..."]...
     python3 -I scripts/ci-shards.py --selftest
 
 Each shard job in app.yml (one that calls ui-tests.yml) lists `tests`, `skip` and `pr_tests` per matrix entry, under
@@ -32,8 +31,8 @@ says where the seconds come from.
 <slowest> the minutes its tests' slowest passes add up to in scripts/ci-shards/, for whichever of its two lists (main
 or PR) runs longer, and 5 the test step's minutes no test gets (LAUNCH below; gatefold#260). It is derived, not kept in
 app.yml, so two pull requests that change a shard's tests each add a file and never conflict on a number.
-`smoke` prints the job limit for DEVICE's smoke shard when a pull request also runs the UI test classes it edits there:
-the same formula over the smoke PR list and those classes (the changes job passes it on; gatefold#260).
+With `--edited`, DEVICE's smoke shard is sized for what it runs on a pull request that edits those UI test classes:
+the same formula over its PR list and every test of each class (gatefold#260).
 Reads only; no dependencies beyond python3. It runs in the job `CI scripts, offline`, which `GatefoldCore tests` (a
 required check) stands for (gatefold#241).
 """
@@ -362,17 +361,39 @@ def seconds_of(device, test, times):
     return max((v for k, v in times.items() if k.split("|", 1)[1] == test), default=UNKNOWN_SECONDS)
 
 
-def limits_of(lists, boot, times):
+def limits_of(lists, boot, times, tests=None, edited=None):
     """{shard: (job limit, its formula, tier, seconds)}: `boot + 2 x <slowest> + LAUNCH + 12`, with <slowest> the sum of
     its tests' slowest passes in the store for the tier that runs longer, main on a tie (gatefold#198, gatefold#260).
-    No more than that: a hang should fail as soon as a green run can't still be running."""
+    No more than that: a hang should fail as soon as a green run can't still be running. `edited` ({device: [class]},
+    a pull request that runs the PR lists and edits those UI test classes) sizes that device's smoke shard for its PR
+    list plus every test of each class, which it runs too."""
     out = {}
     for _job, device, s, tiers in lists:
         sums = {tier: sum(seconds_of(device, t, times) for t in chosen) for tier, chosen in tiers.items()}
         tier = max(sums, key=lambda k: (sums[k], k == "main"))
         need, want = minutes_for(sums[tier], boot)
         out[s.get("shard", "?")] = (need, want, tier, sums[tier])
+    for device, classes in (edited or {}).items():
+        if not classes:
+            continue
+        chosen = smoke_tests(lists, tests, device, classes)
+        seconds = sum(seconds_of(device, t, times) for t in chosen)
+        need, want = minutes_for(seconds, boot)
+        for _job, d, s, _tiers in lists:
+            if d == device and s.get("pr_when") == "smoke":
+                out[s.get("shard", "?")] = (need, f"{want}, with {' '.join(classes)}", "pr", seconds)
     return out
+
+
+def smoke_tests(lists, tests, device, classes):
+    """What `device`'s smoke shard runs on a pull request that edits `classes`: its PR list and each class's tests."""
+    chosen = set()
+    for _, d, s, tiers in lists:
+        if d == device and s.get("pr_when") == "smoke":
+            chosen |= tiers["pr"]
+    for c in classes:
+        chosen |= {f"{c}/{t}" for t in tests.get(c, [])}
+    return chosen
 
 
 def limit_problems(lists, boot, times):
@@ -400,8 +421,10 @@ def limit_problems(lists, boot, times):
 
 
 # What `changes` runs on every event, and what each shard job of app.yml passes ui-tests.yml as `timeout`: the limit it
-# derived for that shard. A smoke shard puts its own first when the pull request edits UI test classes (`smoke`).
+# derived for that shard, a smoke shard's counting the UI test classes the pull request edits (`--edited`).
 TIMEOUTS = "python3 -I scripts/ci-shards.py timeouts"
+# The annotation `changes` records them in, which the stuck-run watchdog reads for each run (scripts/ci-stuck.py).
+LIMITS_TITLE = "Shard limits"
 DERIVED = "fromJSON(needs.changes.outputs.timeouts)[matrix.shard]"
 
 
@@ -417,34 +440,44 @@ def caller_problems(text):
         out.append(f"changes must derive the shards' limits in a step `timeouts` that runs `{TIMEOUTS}`")
     elif re.search(r"^        if:", step.group(1), re.M):
         out.append("changes' step `timeouts` must run on every event (no `if:`): every shard job needs its limit")
+    elif f"::notice title={LIMITS_TITLE}::" not in step.group(1):
+        out.append(f"changes' step `timeouts` must record the limits as the annotation `{LIMITS_TITLE}`: the stuck-run "
+                   "watchdog reads each run's limits there (scripts/ci-stuck.py)")
     for job, lines in found.items():
         body = "\n".join(lines)
         if "uses: ./.github/workflows/ui-tests.yml" not in body:
             continue
         given = re.search(r"^      timeout: (.*?)\s*$", body, re.M)
         given = given.group(1) if given else ""
-        if given != "${{ " + DERIVED + " }}" and not (given.startswith("${{ ") and given.endswith(f"|| {DERIVED} }}}}")):
-            out.append(f"{job} must pass `timeout: ${{{{ {DERIVED} }}}}` to ui-tests.yml (a smoke shard may put its "
-                       f"own first, `... || {DERIVED}`): it reads `{given or '(none)'}`")
+        if given != "${{ " + DERIVED + " }}":
+            out.append(f"{job} must pass `timeout: ${{{{ {DERIVED} }}}}` to ui-tests.yml, the limit `changes` derived "
+                       f"and recorded for its shard: it reads `{given or '(none)'}`")
     return out
 
 
-def timeouts(workflow=WORKFLOW, shard=SHARD, sources=SOURCES, store=STORE):
-    """{shard: (job limit, formula, tier, seconds)} for every shard of app.yml, from the store."""
+def timeouts(workflow=WORKFLOW, shard=SHARD, sources=SOURCES, store=STORE, edited=None):
+    """{shard: (job limit, formula, tier, seconds)} for every shard of app.yml, from the store; `edited` as limits_of."""
     with open(workflow, encoding="utf-8") as f:
         text = f.read()
     with open(shard, encoding="utf-8") as f:
         boot = boot_of(f.read())
     if boot is None:
         raise SystemExit("ui-tests.yml gives the time-left action no `boot`, so no shard's limit can be derived")
-    lists = []
-    plan(text, read_tests(sources), lists)
-    return limits_of(lists, boot, read_store(store)[0])
+    lists, tests = [], read_tests(sources)
+    plan(text, tests, lists)
+    return limits_of(lists, boot, read_store(store)[0], tests, edited)
 
 
-def print_timeouts():
-    """`timeouts`: print {shard: minutes} as one line of JSON, and each shard's formula on stderr."""
-    got = timeouts()
+def print_timeouts(args):
+    """`timeouts [--edited DEVICE "CLASS ..."]...`: print {shard: minutes} as one line of JSON, and each shard's
+    formula on stderr. `--edited` names the UI test classes a pull request edits that run in DEVICE's smoke shard."""
+    edited = {}
+    while args:
+        if args[0] != "--edited" or len(args) < 3:
+            raise SystemExit(f"timeouts: expected --edited DEVICE CLASSES, got {args}")
+        edited[args[1]] = args[2].split()
+        args = args[3:]
+    got = timeouts(edited=edited)
     for name, (need, want, tier, seconds) in sorted(got.items()):
         print(f"{name}: {need} # {want} ({tier} list, {seconds} s)", file=sys.stderr)
     print(json.dumps({name: v[0] for name, v in sorted(got.items())}, separators=(",", ":")))
@@ -455,26 +488,7 @@ def smoke_limit(text, tests, times, boot, device, classes):
     """The job limit for `device`'s smoke shard when it also runs `classes` (a pull request that edits them)."""
     lists = []
     plan(text, tests, lists)
-    chosen = set()
-    for _, d, s, tiers in lists:
-        if d == device and s.get("pr_when") == "smoke":
-            chosen |= tiers["pr"]
-    for c in classes:
-        chosen |= {f"{c}/{t}" for t in tests.get(c, [])}
-
-    return minutes_for(sum(seconds_of(device, t, times) for t in chosen), boot)
-
-
-def smoke(args):
-    """`smoke DEVICE [CLASS ...]`: print the smoke shard's job limit in minutes, then its formula."""
-    with open(WORKFLOW, encoding="utf-8") as f:
-        text = f.read()
-    with open(SHARD, encoding="utf-8") as f:
-        boot = boot_of(f.read())
-    need, want = smoke_limit(text, read_tests(SOURCES), read_store()[0], boot, args[0], args[1:])
-    print(need)
-    print(f"{need} # {want}", file=sys.stderr)
-    return 0
+    return minutes_for(sum(seconds_of(device, t, times) for t in smoke_tests(lists, tests, device, classes)), boot)
 
 
 def check(args):
@@ -833,10 +847,15 @@ jobs:
         "  changes:\n    runs-on: ubuntu-latest\n", "  changes:\n    runs-on: ubuntu-latest\n    outputs:\n"
         "      timeouts: ${{ steps.timeouts.outputs.timeouts }}\n    steps:\n      - id: timeouts\n"
         "        run: |\n          t=$(python3 -I scripts/ci-shards.py timeouts)\n"
-        "          echo \"timeouts=$t\" >> \"$GITHUB_OUTPUT\"\n")
+        "          echo \"timeouts=$t\" >> \"$GITHUB_OUTPUT\"\n"
+        "          echo \"::notice title=Shard limits::$t\"\n")
     assert caller_problems(callers) == [], caller_problems(callers)
+    # The smoke shard's limit with the classes a pull request edits is in the derived limits too (`--edited`), so
+    # no caller picks its own: the watchdog reads the one limit each shard had, from the run's annotation.
     smoked = callers.replace("timeout: ${{ fromJSON", "timeout: ${{ x && fromJSON(y) || fromJSON")
-    assert caller_problems(smoked) == [], caller_problems(smoked)
+    assert any("one must pass" in p for p in caller_problems(smoked)), caller_problems(smoked)
+    unrecorded = callers.replace("          echo \"::notice title=Shard limits::$t\"\n", "")
+    assert any(LIMITS_TITLE in p for p in caller_problems(unrecorded)), caller_problems(unrecorded)
     for name, bad, want in (
             ("a literal", callers.replace("${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}", "60"),
              "one must pass"),
@@ -852,6 +871,21 @@ jobs:
     assert any("listed twice" in p for p in read_test_text("A/t", "main|d\nmain|d\n")[2])
     assert any("should read" in p for p in read_test_text("A/t", "nightly|d\nd\tsoon\n")[2])
     store_selftest(wf, tests)
+    # A pull request that edits UI test classes runs them in its device's smoke shard, so that shard's limit counts
+    # their slowest passes too (gatefold#260); every other shard keeps its own.
+    lists = []
+    plan(wf("""          - shard: s1
+            tests: AUITests/testOne
+            pr_tests: BUITests/testThree
+            pr_when: smoke
+          - shard: s2
+            tests: AUITests/testTwo BUITests/testThree"""), tests, lists)
+    plain = limits_of(lists, 30, times)
+    edited = limits_of(lists, 30, times, tests, {"iPad Pro 13-inch": ["AUITests"]})
+    assert plain["s1"][0] == need(5.0) and edited["s1"][0] == need(10.8), (plain, edited)  # 300 + 120 + 228
+    assert edited["s1"][1].endswith("with AUITests") and edited["s2"] == plain["s2"], edited
+    assert limits_of(lists, 30, times, tests, {"iPhone Duo": ["AUITests"]}) == plain, "another device's edits"
+    assert limits_of(lists, 30, times, tests, {"iPad Pro 13-inch": []}) == plain, "no edited class"
     # The smoke shard with edited classes: its PR list plus every test of each class, a time from the other device
     # when this one has none, else UNKNOWN_SECONDS.
     smokewf = wf(f"""          - shard: s1
@@ -963,8 +997,6 @@ if __name__ == "__main__":
     if args[:1] == ["write"]:
         sys.exit(write())
     if args[:1] == ["timeouts"]:
-        sys.exit(print_timeouts())
-    if args[:1] == ["smoke"] and len(args) >= 2:
-        sys.exit(smoke(args[1:]))
+        sys.exit(print_timeouts(args[1:]))
     print(__doc__, file=sys.stderr)
     sys.exit(2)

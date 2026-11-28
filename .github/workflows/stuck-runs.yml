@@ -32,6 +32,7 @@ jobs:
     permissions:
       contents: read
       actions: write
+      checks: read # each App run's recorded shard limits (an annotation on its `changes` job)
       pull-requests: write
       issues: write
     steps:

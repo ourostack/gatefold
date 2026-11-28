@@ -158,8 +158,18 @@ def gh_api(path, key):
     return [json.loads(line) for line in out.splitlines() if line.strip()]
 
 
+def env_limits(env):
+    """The limits `changes` derived for this run (TIMEOUTS, step `timeouts`), or None."""
+    try:
+        got = json.loads(env.get("TIMEOUTS") or "")
+    except ValueError:
+        return None
+    return got if isinstance(got, dict) and all(isinstance(v, int) for v in got.values()) else None
+
+
 def run_pick(text, api, env, now, out, limits=None):
-    shards = entries(text, repo_limits() if limits is None else limits)
+    limits = limits or env_limits(env) or repo_limits()
+    shards = entries(text, limits)
     full, fired = env.get("FULL", ""), env.get("FIRED", "")
     run_id = env.get("RUN_ID", "")
     try:
@@ -275,6 +285,8 @@ def selftest():
     shards = entries(text, repo_limits())
     check(len(shards) > 40 and all(1 <= e["lane"] <= 18 for e in shards), f"app.yml's {len(shards)} shards each have a matrix lane")
     check(all(e["timeout"] >= 30 for e in shards), "each weighs its limit, derived from scripts/ci-shards/")
+    check(env_limits({"TIMEOUTS": '{"a":150}'}) == {"a": 150} and env_limits({}) is None
+          and env_limits({"TIMEOUTS": "[1]"}) is None, "it weighs this run's own limits when changes passes them")
     lines = []
     value = run_pick(text, lambda *_: (_ for _ in ()).throw(subprocess.CalledProcessError(1, "gh")), {"FULL": "true"}, now, lines.append)
     picked = json.loads(value)

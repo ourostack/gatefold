@@ -112,8 +112,6 @@ jobs:
       fired: ${{ steps.diff.outputs.fired }}
       edited-ipad: ${{ steps.diff.outputs.edited-ipad }}
       edited-duo: ${{ steps.diff.outputs.edited-duo }}
-      smoke-ipad: ${{ steps.diff.outputs.smoke-ipad }}
-      smoke-duo: ${{ steps.diff.outputs.smoke-duo }}
       tree: ${{ steps.tree.outputs.tree }}
       proven: ${{ steps.proof.outputs.proven }}
       proof: ${{ steps.proof.outputs.proof }}
@@ -134,16 +132,6 @@ jobs:
       - id: tree
         name: The tree this run tests (the proof job names it)
         run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
-      # Each UI shard's limit, derived from its tests' slowest passes in scripts/ci-shards/ by the shards' formula
-      # (scripts/ci-shards.py; see "Each shard's limit" above ipad-place), on every event: every shard job and its
-      # retry passes its shard's to ui-tests.yml. A hand-kept `timeout:` per shard made two pull requests that each
-      # changed a shard's tests conflict on its line (#660 and #667 after #639); now they each add a store file. If it
-      # fails, this job fails and no shard runs: there is no limit to give them.
-      - id: timeouts
-        name: Each UI shard's limit, from its tests' slowest passes
-        run: |
-          timeouts=$(python3 -I scripts/ci-shards.py timeouts)
-          echo "timeouts=$timeouts" >> "$GITHUB_OUTPUT"
       # Don't test the same tree twice. A main push whose tree a pull request's or the merge queue's run already passed
       # with the full lists (its job "Full suite passed on tree <tree>") runs no shard: every required check reports
       # success by that proof, naming the run. A direct push, another tree, a red run or an unreadable API runs the full
@@ -212,7 +200,7 @@ jobs:
               echo "compile=true" >> "$GITHUB_OUTPUT"
             fi
           fi
-          if [ "$EVENT" != pull_request ]; then printf 'app=true\nfull=true\nfired=\nedited-ipad=\nedited-duo=\nsmoke-ipad=0\nsmoke-duo=0\n' >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "$EVENT" != pull_request ]; then printf 'app=true\nfull=true\nfired=\nedited-ipad=\nedited-duo=\n' >> "$GITHUB_OUTPUT"; exit 0; fi
           git diff --name-only "$BASE...$HEAD" > changed.txt
           cat changed.txt
           # The CI that runs the UI tests: the full lists.
@@ -250,20 +238,37 @@ jobs:
               if [ "$on_duo" != 0 ]; then duo="$duo $c"; fi
             done
           done
-          # The smoke shard that runs them gets their slowest passes too, by the shards' formula (gatefold#260); a class
-          # the times file doesn't know counts its tests at 10 min each.
-          # shellcheck disable=SC2086 # word splitting splits the class lists
-          smoke_ipad=$(python3 -I scripts/ci-shards.py smoke "iPad Pro 13-inch" $ipad) || smoke_ipad=180
-          # shellcheck disable=SC2086
-          smoke_duo=$(python3 -I scripts/ci-shards.py smoke "iPhone Duo" $duo) || smoke_duo=180
-          echo "::notice::Smoke shard limits with the edited classes: iPad $smoke_ipad min, Duo $smoke_duo min"
+          # The smoke shard that runs them gets their slowest passes too (step `timeouts`, below).
           # shellcheck disable=SC2086 # word splitting trims the lists
-          { echo "full=$full"; set -- $ipad; echo "edited-ipad=$*"; set -- $duo; echo "edited-duo=$*"
-            echo "smoke-ipad=$smoke_ipad"; echo "smoke-duo=$smoke_duo"; } >> "$GITHUB_OUTPUT"
+          { echo "full=$full"; set -- $ipad; echo "edited-ipad=$*"; set -- $duo; echo "edited-duo=$*"; } >> "$GITHUB_OUTPUT"
           if grep -qv '\.md$' changed.txt; then echo "app=true" >> "$GITHUB_OUTPUT"; else
             echo "::notice::Only Markdown changed: the app checks report success without running."
             echo "app=false" >> "$GITHUB_OUTPUT"
           fi
+      # Each UI shard's limit, derived from its tests' slowest passes in scripts/ci-shards/ by the shards' formula
+      # (scripts/ci-shards.py; see "Each shard's limit" above ipad-place), on every event: every shard job and its
+      # retry passes its shard's to ui-tests.yml. On a pull request that runs the PR lists, a smoke shard also runs the
+      # UI test classes it edits, so its limit counts their slowest passes too (gatefold#260; a test the store doesn't
+      # know counts 10 min). It records them as the annotation "Shard limits", which the stuck-run watchdog reads, so a
+      # smoke shard past App's longest usual limit isn't taken for a lost runner (scripts/ci-stuck.py). A hand-kept
+      # `timeout:` per shard made two pull requests that each changed a shard's tests conflict on its line (#660 and
+      # #667 after #639); now they each add a store file. If it fails, this job fails and no shard runs: there is no
+      # limit to give them.
+      - id: timeouts
+        name: Each UI shard's limit, from its tests' slowest passes
+        env:
+          FULL: ${{ steps.diff.outputs.full }}
+          EDITED_IPAD: ${{ steps.diff.outputs.edited-ipad }}
+          EDITED_DUO: ${{ steps.diff.outputs.edited-duo }}
+        run: |
+          set --
+          if [ "$FULL" = false ]; then
+            if [ -n "$EDITED_IPAD" ]; then set -- "$@" --edited "iPad Pro 13-inch" "$EDITED_IPAD"; fi
+            if [ -n "$EDITED_DUO" ]; then set -- "$@" --edited "iPhone Duo" "$EDITED_DUO"; fi
+          fi
+          timeouts=$(python3 -I scripts/ci-shards.py timeouts "$@")
+          echo "timeouts=$timeouts" >> "$GITHUB_OUTPUT"
+          echo "::notice title=Shard limits::$timeouts"
       # A pull request's shards share 36 lanes ("macOS lanes" above): pick each one that runs the lane with the fewest
       # minutes ahead of it now, from the other pull requests' shards still waiting or running, and record the picks
       # (annotation "Lanes picked") for the runs after this one. If it can't, the callers fall back to `matrix.lane`.
@@ -278,6 +283,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           FULL: ${{ steps.diff.outputs.full }}
           FIRED: ${{ steps.diff.outputs.fired }}
+          TIMEOUTS: ${{ steps.timeouts.outputs.timeouts }}
         run: python3 -I scripts/ci-lane-pick.py pick
 
   build:
@@ -938,8 +944,8 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       # On a pull request that runs the PR lists, a smoke shard that also runs the classes it edits gets their slowest
-      # passes too (`changes`, scripts/ci-shards.py smoke; gatefold#260).
-      timeout: ${{ needs.changes.outputs.full == 'false' && matrix.pr_when == 'smoke' && needs.changes.outputs.edited-ipad != '' && fromJSON(needs.changes.outputs.smoke-ipad) || fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
+      # passes too (`changes`' step `timeouts`; gatefold#260).
+      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
       lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
 
   duo:
@@ -1133,8 +1139,8 @@ jobs:
       cold: ${{ matrix.cold }}
       hinge: ${{ matrix.hinge || false }}
       # On a pull request that runs the PR lists, a smoke shard that also runs the classes it edits gets their slowest
-      # passes too (`changes`, scripts/ci-shards.py smoke; gatefold#260).
-      timeout: ${{ needs.changes.outputs.full == 'false' && matrix.pr_when == 'smoke' && needs.changes.outputs.edited-duo != '' && fromJSON(needs.changes.outputs.smoke-duo) || fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
+      # passes too (`changes`' step `timeouts`; gatefold#260).
+      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
       lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
 
   # A shard GitHub cancelled from outside (about 1 in 12, during the simulator's first boot; gatefold#404) runs again in
