@@ -2,6 +2,7 @@
 
     python3 -I scripts/ci-shards.py check [--list] [--expect]
     python3 -I scripts/ci-shards.py write
+    python3 -I scripts/ci-shards.py timeouts
     python3 -I scripts/ci-shards.py smoke DEVICE [CLASS ...]
     python3 -I scripts/ci-shards.py --selftest
 
@@ -13,10 +14,8 @@ main and full-list pull requests) this fails when
   - a `tests` entry has every test it names skipped (it runs nothing, and the test step fails "matched no test"),
   - a shard has no `tests` list (an empty list would run the whole suite), or a PR list with no `pr_when`,
   - one test runs in two shards on the same device in the same tier,
-  - a shard's `timeout` is under `<setup> + 2 x <slowest> + 5 + 12` rounded up, or its comment doesn't show that sum:
-    <setup> is the `boot` ui-tests.yml gives the time-left action (gatefold#198), <slowest> the minutes its tests'
-    slowest passes add up to in scripts/ci-shards/, for whichever of its two lists (main or PR) runs longer, and
-    5 the test step's minutes no test gets (LAUNCH below; gatefold#260),
+  - a shard sets its own `timeout`, or a shard job doesn't pass ui-tests.yml the limit `changes` derived for it
+    (DERIVED below), or `changes` doesn't derive them on every event,
   - a test that a shard runs has no slowest pass in scripts/ci-shards/, or a slowest pass there is for a device no
     shard runs it on,
   - a UI test source has an `async` setUp, tearDown or test method (ASYNC_WHY below; gatefold#395).
@@ -28,11 +27,17 @@ never conflict (gatefold#639, #660, #664 and #667 each conflicted on the one-fil
 conflict restarted hours of tests). A file has a line `tier|device` for each tier and device a shard runs the test in
 (`write` writes these), then `device<TAB>seconds` for its slowest pass on that device, then any notes. Its README.md
 says where the seconds come from.
+`timeouts` prints each shard's job limit, {shard: minutes} as one line of JSON, for `changes` to pass on: `<setup> +
+2 x <slowest> + 5 + 12` rounded up, where <setup> is the `boot` ui-tests.yml gives the time-left action (gatefold#198),
+<slowest> the minutes its tests' slowest passes add up to in scripts/ci-shards/, for whichever of its two lists (main
+or PR) runs longer, and 5 the test step's minutes no test gets (LAUNCH below; gatefold#260). It is derived, not kept in
+app.yml, so two pull requests that change a shard's tests each add a file and never conflict on a number.
 `smoke` prints the job limit for DEVICE's smoke shard when a pull request also runs the UI test classes it edits there:
 the same formula over the smoke PR list and those classes (the changes job passes it on; gatefold#260).
 Reads only; no dependencies beyond python3. It runs in the job `CI scripts, offline`, which `GatefoldCore tests` (a
 required check) stands for (gatefold#241).
 """
+import json
 import os
 import re
 import sys
@@ -344,46 +349,106 @@ def minutes_for(seconds, boot):
     return boot + -(-int(round(2 * slowest * 10)) // 10) + LAUNCH + RESERVE, f"{boot} + 2 x {slowest:.1f} + {LAUNCH} + {RESERVE}"
 
 
-def limit_problems(lists, boot, times):
-    """Each shard's `timeout` against `boot + 2 x <slowest> + LAUNCH + 12`, its comment showing the sum, with <slowest> the
-    sum of its tests' slowest passes in the times file for the tier that runs longer (gatefold#198, gatefold#260). A
-    limit may sit a minute over its need, no more: a hang should fail as soon as a green run can't still be running."""
-    if boot is None:
-        return ["ui-tests.yml gives the time-left action no `boot`, so no shard's tests' budget can be checked"]
-    out, missing, used = [], set(), set()
-    for job, device, s, tiers in lists:
-        where = f"{job} shard {s.get('shard', '?')}"
-        sums, unknown = {}, set()
-        for tier, chosen in tiers.items():
-            keys = {f"{device}|{t}" for t in chosen}
-            used |= keys
-            unknown |= keys - set(times)
-            sums[tier] = sum(times.get(k, 0) for k in keys)
-        missing |= unknown
-        if unknown:
-            continue  # its sum isn't known yet; the missing lines below say what to add, then rerun for this shard
+# A test the times file doesn't have on this device (a new class, or one main runs only on the other device): the
+# other device's time, else this.
+UNKNOWN_SECONDS = 600
+
+
+def seconds_of(device, test, times):
+    """A test's slowest pass on `device`; else its slowest on the other device; else UNKNOWN_SECONDS. A test the store
+    doesn't know yet (a new class, or one main runs only on the other device) never shortens its shard's limit."""
+    if f"{device}|{test}" in times:
+        return times[f"{device}|{test}"]
+    return max((v for k, v in times.items() if k.split("|", 1)[1] == test), default=UNKNOWN_SECONDS)
+
+
+def limits_of(lists, boot, times):
+    """{shard: (job limit, its formula, tier, seconds)}: `boot + 2 x <slowest> + LAUNCH + 12`, with <slowest> the sum of
+    its tests' slowest passes in the store for the tier that runs longer, main on a tie (gatefold#198, gatefold#260).
+    No more than that: a hang should fail as soon as a green run can't still be running."""
+    out = {}
+    for _job, device, s, tiers in lists:
+        sums = {tier: sum(seconds_of(device, t, times) for t in chosen) for tier, chosen in tiers.items()}
         tier = max(sums, key=lambda k: (sums[k], k == "main"))
         need, want = minutes_for(sums[tier], boot)
-        note = s.get("#timeout", "")
-        timeout = int(s["timeout"]) if s.get("timeout", "").isdigit() else None
-        if re.sub(r"\s+", " ", note.strip()) != want or timeout is None or not need <= timeout <= need + 1:
-            out.append(f"{where}: its timeout should read `{need} # {want}`: {boot} for setup, twice its {tier} list's "
-                       f"slowest passes ({sums[tier]} s in {STORE_NAME}/), {LAUNCH} for the test run's start and its stop's "
-                       f"grace, {RESERVE} for the logs; it reads {s.get('timeout', '?')} # {note or '(no formula)'}")
-    for k in sorted(missing):
+        out[s.get("shard", "?")] = (need, want, tier, sums[tier])
+    return out
+
+
+def limit_problems(lists, boot, times):
+    """A shard that sets its own `timeout`, and a test the store has no slowest pass for or one no shard runs. Each
+    shard's limit is derived from the store (limits_of; `changes` passes it on), never kept by hand in app.yml: two
+    pull requests that each changed a shard's tests conflicted on its `timeout:` line (gatefold#660 and #667 after #639)."""
+    if boot is None:
+        return ["ui-tests.yml gives the time-left action no `boot`, so no shard's limit can be derived"]
+    out, used = [], set()
+    for job, device, s, tiers in lists:
+        if "timeout" in s:
+            out.append(f"{job} shard {s.get('shard', '?')}: sets `timeout: {s['timeout']}`, but a shard's limit comes "
+                       f"from its tests' slowest passes in {STORE_NAME}/ (`{TIMEOUTS}` in `changes`): drop the line")
+        for chosen in tiers.values():
+            used |= {f"{device}|{t}" for t in chosen}
+    for k in sorted(used - set(times)):
         device, test = k.split("|", 1)
-        out.append(f"{k} has no slowest pass, so its shard's limit can't be checked: add the line `{device}<TAB><seconds>` "
-                   f"to {STORE_NAME}/{test}, its slowest passing time in CI (an estimate until CI has run it), then rerun "
-                   "this check for its shard's timeout line")
+        out.append(f"{k} has no slowest pass, so its shard's limit counts it at {UNKNOWN_SECONDS} s or its other "
+                   f"device's time: add the line `{device}<TAB><seconds>` to {STORE_NAME}/{test}, its slowest passing "
+                   "time in CI (an estimate until CI has run it)")
     for k in sorted(set(times) - used):
         device, test = k.split("|", 1)
         out.append(f"{k} has a slowest pass in {STORE_NAME}/{test}, but no shard runs it on {device}: remove that line")
     return out
 
 
-# A test the times file doesn't have on this device (a new class, or one main runs only on the other device): the
-# other device's time, else this.
-UNKNOWN_SECONDS = 600
+# What `changes` runs on every event, and what each shard job of app.yml passes ui-tests.yml as `timeout`: the limit it
+# derived for that shard. A smoke shard puts its own first when the pull request edits UI test classes (`smoke`).
+TIMEOUTS = "python3 -I scripts/ci-shards.py timeouts"
+DERIVED = "fromJSON(needs.changes.outputs.timeouts)[matrix.shard]"
+
+
+def caller_problems(text):
+    """`changes` derives the limits on every event and outputs them; each shard job passes its shard's."""
+    found = jobs(text)
+    changes = "\n".join(found.get("changes", [])) + "\n"
+    out = []
+    if not re.search(r"^      timeouts: \$\{\{ steps\.timeouts\.outputs\.timeouts \}\}\s*$", changes, re.M):
+        out.append("changes must output the shards' limits: `timeouts: ${{ steps.timeouts.outputs.timeouts }}`")
+    step = re.search(r"^      - id: timeouts\n((?:        .*\n)+)", changes, re.M)
+    if not step or TIMEOUTS not in step.group(1):
+        out.append(f"changes must derive the shards' limits in a step `timeouts` that runs `{TIMEOUTS}`")
+    elif re.search(r"^        if:", step.group(1), re.M):
+        out.append("changes' step `timeouts` must run on every event (no `if:`): every shard job needs its limit")
+    for job, lines in found.items():
+        body = "\n".join(lines)
+        if "uses: ./.github/workflows/ui-tests.yml" not in body:
+            continue
+        given = re.search(r"^      timeout: (.*?)\s*$", body, re.M)
+        given = given.group(1) if given else ""
+        if given != "${{ " + DERIVED + " }}" and not (given.startswith("${{ ") and given.endswith(f"|| {DERIVED} }}}}")):
+            out.append(f"{job} must pass `timeout: ${{{{ {DERIVED} }}}}` to ui-tests.yml (a smoke shard may put its "
+                       f"own first, `... || {DERIVED}`): it reads `{given or '(none)'}`")
+    return out
+
+
+def timeouts(workflow=WORKFLOW, shard=SHARD, sources=SOURCES, store=STORE):
+    """{shard: (job limit, formula, tier, seconds)} for every shard of app.yml, from the store."""
+    with open(workflow, encoding="utf-8") as f:
+        text = f.read()
+    with open(shard, encoding="utf-8") as f:
+        boot = boot_of(f.read())
+    if boot is None:
+        raise SystemExit("ui-tests.yml gives the time-left action no `boot`, so no shard's limit can be derived")
+    lists = []
+    plan(text, read_tests(sources), lists)
+    return limits_of(lists, boot, read_store(store)[0])
+
+
+def print_timeouts():
+    """`timeouts`: print {shard: minutes} as one line of JSON, and each shard's formula on stderr."""
+    got = timeouts()
+    for name, (need, want, tier, seconds) in sorted(got.items()):
+        print(f"{name}: {need} # {want} ({tier} list, {seconds} s)", file=sys.stderr)
+    print(json.dumps({name: v[0] for name, v in sorted(got.items())}, separators=(",", ":")))
+    return 0
 
 
 def smoke_limit(text, tests, times, boot, device, classes):
@@ -397,11 +462,7 @@ def smoke_limit(text, tests, times, boot, device, classes):
     for c in classes:
         chosen |= {f"{c}/{t}" for t in tests.get(c, [])}
 
-    def seconds(t):
-        if f"{device}|{t}" in times:
-            return times[f"{device}|{t}"]
-        return max((v for k, v in times.items() if k.split("|", 1)[1] == t), default=UNKNOWN_SECONDS)
-    return minutes_for(sum(seconds(t) for t in chosen), boot)
+    return minutes_for(sum(seconds_of(device, t, times) for t in chosen), boot)
 
 
 def smoke(args):
@@ -426,6 +487,7 @@ def check(args):
     problems += bad + legacy_problems() + case_problems({t for _, _, t in runs}, f"their {STORE_NAME}/ files would be")
     with open(SHARD, encoding="utf-8") as f:
         problems += limit_problems(lists, boot_of(f.read()), times)
+    problems += caller_problems(text)
     listed = []
     if "--list" in args:
         for (tier, device, t), names in sorted(runs.items()):
@@ -713,50 +775,50 @@ jobs:
     ipad = "iPad Pro 13-inch|"
     times = {ipad + "AUITests/testOne": 120, ipad + "AUITests/testTwo": 228, ipad + "BUITests/testThree": 300}
 
-    def limits(timeout, entry="            tests: AUITests\n", known=times):
+    def derive(entry="            tests: AUITests\n", known=times, timeout=""):
+        """(each shard's derived limit, limit_problems) for s1 with `entry`, beside s2 running BUITests."""
         lists = []
         problems = plan(wf(f"""          - shard: s1
-{entry}            timeout: {timeout}
-            cold: false
+{entry}{timeout}            cold: false
           - shard: s2
             tests: BUITests
-            timeout: {need(5.0)} # 30 + 2 x 5.0 + {LAUNCH} + 12
             cold: false"""), tests, lists)[0]
         assert problems == [], problems
-        return limit_problems(lists, 30, known)
+        return limits_of(lists, 30, known), limit_problems(lists, 30, known)
 
     def need(slowest):
         return 30 + -(-int(round(2 * slowest * 10)) // 10) + LAUNCH + 12
 
-    # 120 + 228 s is 5.8 min, twice that 11.6, rounded up to 12.
-    ok = f"{need(5.8)} # 30 + 2 x 5.8 + {LAUNCH} + 12"
-    assert need(5.8) == 54 + LAUNCH and limits(ok) == [], limits(ok)
-    assert limits(f"{need(5.8) + 1} # 30 + 2 x 5.8 + {LAUNCH} + 12") == []  # a minute over, as some shards kept
-    short = limits(f"{need(5.8) - 1} # 30 + 2 x 5.8 + {LAUNCH} + 12")
-    assert any(f"should read `{need(5.8)} #" in p for p in short), short
-    # A sum that isn't the times file's, an old formula, or none: each names the line to write.
-    for wrong in (f"{need(5.8)} # 30 + 2 x 4.8 + {LAUNCH} + 12", "54 # 30 + 2 x 5.8 + 12", "54"):
-        got = limits(wrong)
-        assert any(f"should read `{need(5.8)} # 30 + 2 x 5.8 + {LAUNCH} + 12`" in p for p in got), (wrong, got)
+    # 120 + 228 s is 5.8 min, twice that 11.6, rounded up to 12; s2's 300 s is 5.0.
+    got, problems = derive()
+    assert need(5.8) == 54 + LAUNCH and problems == [], problems
+    assert got == {"s1": (need(5.8), f"30 + 2 x 5.8 + {LAUNCH} + 12", "main", 348),
+                   "s2": (need(5.0), f"30 + 2 x 5.0 + {LAUNCH} + 12", "main", 300)}, got
+    # A hand-kept `timeout:` is what two pull requests collided on (gatefold#660 and #667 after #639): check names it.
+    _, problems = derive(timeout=f"            timeout: {need(5.8)} # 30 + 2 x 5.8 + {LAUNCH} + 12\n")
+    assert any("s1: sets `timeout:" in p and "drop the line" in p for p in problems), problems
     # A PR list that runs longer than the full list sizes the limit (gatefold#260: ipad-undo-edge's 4.8 min of main
     # tests, but 339 s of PR tests): here testTwo's 228 s, 3.8 min, against testOne's 2.0.
     heavy = ("            tests: AUITests/testOne\n            pr_tests: AUITests/testTwo\n            pr_when: g\n")
-    got = limits(f"{need(2.0)} # 30 + 2 x 2.0 + {LAUNCH} + 12", heavy)
-    assert any("twice its pr list's slowest passes (228 s" in p for p in got), got
-    assert limits(f"{need(3.8)} # 30 + 2 x 3.8 + {LAUNCH} + 12", heavy) == []
-    # A catch-all grows with its class: a test the times file doesn't know, or one it knows that no shard runs, fails.
-    unknown = limits(ok, known={k: v for k, v in times.items() if not k.endswith("testTwo")})
+    assert derive(heavy)[0]["s1"] == (need(3.8), f"30 + 2 x 3.8 + {LAUNCH} + 12", "pr", 228)
+    # A tie between the lists names the main list.
+    tie = "            tests: AUITests/testOne\n            pr_tests: AUITests/testOne\n            pr_when: g\n"
+    assert derive(tie)[0]["s1"][2:] == ("main", 120)
+    # Rounding up to a tenth: 120 + 229 s is 5.817 min, so 5.9.
+    assert derive(known=dict(times, **{ipad + "AUITests/testTwo": 229}))[0]["s1"][0] == need(5.9)
+    # A test the store doesn't know on this device counts its other device's time, else UNKNOWN_SECONDS, so a new
+    # test never shortens its shard's limit; check still names the line to add, and a line no shard uses.
+    lacking = {k: v for k, v in times.items() if not k.endswith("testTwo")}
+    got, unknown = derive(known=lacking)
+    assert got["s1"][3] == 120 + UNKNOWN_SECONDS, got
+    assert derive(known=dict(lacking, **{"iPhone Duo|AUITests/testTwo": 90}))[0]["s1"][3] == 210
     assert any("AUITests/testTwo has no slowest pass" in p for p in unknown), unknown
-    stale = limits(ok, known=dict(times, **{ipad + "AUITests/testGone": 60}))
+    stale = derive(known=dict(times, **{ipad + "AUITests/testGone": 60}))[1]
     assert any("AUITests/testGone has a slowest pass in scripts/ci-shards/AUITests/testGone, but no shard runs it"
                in p for p in stale), stale
     got = read_test_text("A/t", "main|iPad\npr|iPad\niPad\t60\t# note\n# c\n\nbad line\n")
     assert got[:2] == ({"iPad|A/t": 60}, {"main|iPad|A/t", "pr|iPad|A/t"}), got
     assert len(got[2]) == 1 and got[2][0].startswith("scripts/ci-shards/A/t line 6 should read `tier|device`"), got
-    over = limits(f"{need(5.8) + 2} # 30 + 2 x 5.8 + {LAUNCH} + 12")  # more than a minute over: a hang waits longer
-    assert any(f"should read `{need(5.8)} #" in p for p in over), over
-    # Rounding up to a tenth: 120 + 229 s is 5.817 min, so 5.9.
-    assert limits(f"{need(5.9)} # 30 + 2 x 5.9 + {LAUNCH} + 12", known=dict(times, **{ipad + "AUITests/testTwo": 229})) == []
     # A skipped test is out of its shard's sum: the sums are over plan()'s lists, its `tests` less its `skip`.
     lists = []
     plan(wf("""          - shard: s1
@@ -765,12 +827,27 @@ jobs:
           - shard: s2
             tests: AUITests/testTwo BUITests"""), tests, lists)
     assert lists[0][3]["main"] == {"AUITests/testOne"}, lists
-    # A tie between the lists names the main list.
-    tie = "            tests: AUITests/testOne\n            pr_tests: AUITests/testOne\n            pr_when: g\n"
-    got = limits("1 # x", tie)
-    assert any("twice its main list's slowest passes (120 s" in p for p in got), got
-    # A shard with a test the times file lacks isn't sized until it has the line, so the fix takes one round.
-    assert not any("s1: its timeout" in p for p in unknown), unknown
+    # The callers: each shard job passes the limit `changes` derived (a smoke shard may put its own first), and
+    # `changes` derives them on every event.
+    callers = wf("", app="      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}\n").replace(
+        "  changes:\n    runs-on: ubuntu-latest\n", "  changes:\n    runs-on: ubuntu-latest\n    outputs:\n"
+        "      timeouts: ${{ steps.timeouts.outputs.timeouts }}\n    steps:\n      - id: timeouts\n"
+        "        run: |\n          t=$(python3 -I scripts/ci-shards.py timeouts)\n"
+        "          echo \"timeouts=$t\" >> \"$GITHUB_OUTPUT\"\n")
+    assert caller_problems(callers) == [], caller_problems(callers)
+    smoked = callers.replace("timeout: ${{ fromJSON", "timeout: ${{ x && fromJSON(y) || fromJSON")
+    assert caller_problems(smoked) == [], caller_problems(smoked)
+    for name, bad, want in (
+            ("a literal", callers.replace("${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}", "60"),
+             "one must pass"),
+            ("the matrix's", callers.replace("fromJSON(needs.changes.outputs.timeouts)[matrix.shard]", "matrix.timeout"),
+             "one must pass"),
+            ("no output", callers.replace("      timeouts: ${{ steps.timeouts.outputs.timeouts }}\n", ""), "output"),
+            ("no step", callers.replace("- id: timeouts", "- id: other"), "step `timeouts`"),
+            ("only sometimes", callers.replace("      - id: timeouts\n", "      - id: timeouts\n        if: x\n"),
+             "every event")):
+        got = caller_problems(bad)
+        assert any(want in p for p in got), (name, got)
     assert any("listed twice" in p for p in read_test_text("A/t", "d\t1\nd\t2\n")[2])
     assert any("listed twice" in p for p in read_test_text("A/t", "main|d\nmain|d\n")[2])
     assert any("should read" in p for p in read_test_text("A/t", "nightly|d\nd\tsoon\n")[2])
@@ -885,6 +962,8 @@ if __name__ == "__main__":
         sys.exit(check(args[1:]))
     if args[:1] == ["write"]:
         sys.exit(write())
+    if args[:1] == ["timeouts"]:
+        sys.exit(print_timeouts())
     if args[:1] == ["smoke"] and len(args) >= 2:
         sys.exit(smoke(args[1:]))
     print(__doc__, file=sys.stderr)

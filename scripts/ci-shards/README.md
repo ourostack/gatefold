@@ -11,8 +11,9 @@ A test's file has:
 - `device<TAB>seconds` for its slowest pass in CI on that device, then any notes (gatefold#260). A new test needs one
   for each device it runs on: its slowest pass so far, or an estimate until CI has run it.
 
-A shard's limit in `app.yml` is 30 min of setup, twice what its tests' slowest passes add up to, 5 for the test run's
-start and stop, and 12 for the logs; `check` fails when a timeout or its comment doesn't match, and names the line to
-write. "Slowest" is the 95th percentile of the test's passing or skipped times in the App runs of pull requests and
+A shard's limit is 30 min of setup, twice what its tests' slowest passes add up to, 5 for the test run's start and
+stop, and 12 for the logs. `python3 -I scripts/ci-shards.py timeouts` derives it from these files, and App's `changes`
+job passes it to each shard, so `app.yml` keeps no number for it: changing a test's slowest pass here changes its
+shard's limit. "Slowest" is the 95th percentile of the test's passing or skipped times in the App runs of pull requests and
 main from 42938568336 to 43280151381 (2026-11-08 to 11-12, 176 runs, runner load up to 800), so one freak run doesn't
 set it; the slowest single pass is noted after it.

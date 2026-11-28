@@ -71,9 +71,9 @@ concurrency:
 #     picks for the runs after it (scripts/ci-lane-pick.py); ui-tests.yml waits in it. Fixed lanes made shards queue
 #     behind a busy lane while others sat empty: from 2026-11-27 17:30 to 11-28 18:02, 40,082 job-minutes of waiting
 #     came with 10 or more Macs free, and at 17:30 about 35 shards waited in lane 2 while 34 lanes and about 40 Macs
-#     were idle. If the pick fails, a shard waits in its matrix `lane`, 1 to 18, balanced by timeout: no lane's
-#     timeouts may sum past LANE_SHARE of the mean (scripts/ci-lanes.py); when a new shard trips it, move a shard to
-#     the lightest lane.
+#     were idle. If the pick fails, a shard waits in its matrix `lane`, 1 to 18, balanced by limit: no lane's
+#     shard limits (derived from scripts/ci-shards/) may sum past LANE_SHARE of the mean (scripts/ci-lanes.py); when
+#     a new shard trips it, move a shard to the lightest lane.
 #   - Release build and Unit tests: 3 lanes each, by the pull request number's last digit.
 #   - Duo tour, the cloud package, and the screenshots' build and shots: 1 lane each.
 # Real unfold's five places wait in 5 more lanes of their own (real-unfold.yml).
@@ -119,6 +119,7 @@ jobs:
       proof: ${{ steps.proof.outputs.proof }}
       shards: ${{ steps.shards.outputs.shards }}
       lanes: ${{ steps.lanes.outputs.lanes }}
+      timeouts: ${{ steps.timeouts.outputs.timeouts }}
     # Its own token scope: the proof reads which pull request was merged as this commit, and the lane pick reads the
     # other pull requests' runs and the lanes they picked (their annotations, so `checks: read`).
     permissions:
@@ -133,6 +134,16 @@ jobs:
       - id: tree
         name: The tree this run tests (the proof job names it)
         run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+      # Each UI shard's limit, derived from its tests' slowest passes in scripts/ci-shards/ by the shards' formula
+      # (scripts/ci-shards.py; see "Each shard's limit" above ipad-place), on every event: every shard job and its
+      # retry passes its shard's to ui-tests.yml. A hand-kept `timeout:` per shard made two pull requests that each
+      # changed a shard's tests conflict on its line (#660 and #667 after #639); now they each add a store file. If it
+      # fails, this job fails and no shard runs: there is no limit to give them.
+      - id: timeouts
+        name: Each UI shard's limit, from its tests' slowest passes
+        run: |
+          timeouts=$(python3 -I scripts/ci-shards.py timeouts)
+          echo "timeouts=$timeouts" >> "$GITHUB_OUTPUT"
       # Don't test the same tree twice. A main push whose tree a pull request's or the merge queue's run already passed
       # with the full lists (its job "Full suite passed on tree <tree>") runs no shard: every required check reports
       # success by that proof, naming the run. A direct push, another tree, a red run or an unreadable API runs the full
@@ -439,17 +450,18 @@ jobs:
   # pull requests on their own. Measured 2026-11-15 to 11-17: the organization's macOS jobs peaked at 82 at once. On main each shard holds about
   # 5 min of tests by its median pass on main (eight runs, 42605267361 to 42905906538). On a pull request a shard runs
   # its `pr_tests` only when its `pr_when` group is in `changes`' `fired`; every other shard reports from a no-op job.
-  # Each `timeout` is 30 min of setup (the simulator wait step's own limit; gatefold#198), plus twice the sum of its
+  # Each shard's limit is 30 min of setup (the simulator wait step's own limit; gatefold#198), plus twice the sum of its
   # tests' slowest passes (the tests' budget), plus 5 for the test run's start and its stop's grace, plus 12 for the
   # logs after the tests (gatefold#141). The slowest passes are in scripts/ci-shards/, and the sum is over the
-  # shard's main or PR list, whichever runs longer (gatefold#260). The test step gets that whole budget whenever setup
+  # shard's main or PR list, whichever runs longer (gatefold#260). `changes` derives it (step `timeouts`), so no
+  # shard keeps a `timeout:` here. The test step gets that whole budget whenever setup
   # ends within 30 min of the job's start (.github/actions/time-left); the 9 to 14 min boots in gatefold#198 leave
   # room to spare, and a green run takes no longer. Twice, because on these overloaded runners a test that passes can
   # run 2-3x its usual time; a shard that still hits its limit is a red to fix at its cause, not a limit to raise. The
   # rotation shards (`cold`) run on the job's new iPad, before anything warms it.
   # scripts/ci-shards.py (in `CI scripts, offline`, which `GatefoldCore tests` stands for) fails when a listed test does
-  # not exist, runs in two shards, or differs from scripts/ci-shards/, and when a timeout or its comment is not
-  # what scripts/ci-shards/ gives; each error names the test or the line to write, and the fix.
+  # not exist, runs in two shards, or differs from scripts/ci-shards/, when a test it runs has no slowest pass there,
+  # and when a shard sets its own `timeout:`; each error names the test or the line to write, and the fix.
   ipad-place:
     name: iPad place shard (${{ matrix.shard }})
     needs: changes
@@ -470,7 +482,6 @@ jobs:
               RotationRepro/testRotateThenLeaveWhileTheRestoreWaitsOnHisKeptPlaceWithoutItsWords
             pr_tests: none
             cold: true
-            timeout: 97 # 30 + 2 x 24.9 + 5 + 12
             lane: 7
           - shard: ipad-rotate-midturn
             # Rotation: 182 + 160, then on main the rotate-then-leave repro, 545, after the mid-turn tests as #167 runs
@@ -487,7 +498,6 @@ jobs:
             # On a pull request: Place kept through a jump and a rotation (#130), on place changes (359 s).
             pr_when: place-jumps
             cold: true
-            timeout: 112 # 30 + 2 x 32.1 + 5 + 12
             lane: 6
           - shard: ipad-rotate-chapter-start
             # Main only, like ipad-rotate-stalled (gatefold#250), and the two leaves whose span is read late
@@ -499,7 +509,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: true
-            timeout: 98 # 30 + 2 x 25.3 + 5 + 12
             lane: 17
           - shard: ipad-rotate-contents
             # Rotation, on this job's new iPad: 237, and the frames of a turn and back (gatefold#537), 150 estimated
@@ -510,7 +519,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: true
-            timeout: 60 # 30 + 2 x 6.5 + 5 + 12
             lane: 11
           - shard: ipad-place-portrait
             # 299 s median
@@ -519,7 +527,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 64 # 30 + 2 x 8.1 + 5 + 12
             lane: 16
           - shard: ipad-place-numbers
             # 303
@@ -528,7 +535,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 64 # 30 + 2 x 8.1 + 5 + 12
             lane: 15
           - shard: ipad-place-loading
             # 264 + 68
@@ -537,7 +543,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 68 # 30 + 2 x 10.1 + 5 + 12
             lane: 18
           - shard: ipad-place-jumps
             # 180 + 165
@@ -546,7 +551,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 69 # 30 + 2 x 10.9 + 5 + 12
             lane: 14
           - shard: ipad-place-scroll-stalled
             # The switch to Scroll under a stalled reflow (gatefold#342): 265-280 s on CI, its own job so place-rest keeps its budget
@@ -555,7 +559,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 57 # 30 + 2 x 4.7 + 5 + 12
             lane: 1
           - shard: ipad-place-shelf
             # 155 + 155
@@ -564,7 +567,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 70 # 30 + 2 x 11.5 + 5 + 12
             lane: 16
           - shard: ipad-place-counting
             # The catch-all for new placeholder tests: 85 + 40
@@ -574,7 +576,6 @@ jobs:
               CountingPlaceholderUITests/testAFreshOpenOnItsSideNeverLeavesTheNumbersSlotBlank
             pr_tests: none
             cold: false
-            timeout: 55 # 30 + 2 x 3.6 + 5 + 12
             lane: 10
           - shard: ipad-place-rest
             # The catch-all for new place tests: 200 + 200 + 244 + 224. The quick leave (gatefold#301) runs in ipad-place-late.
@@ -584,7 +585,6 @@ jobs:
               NavigationPlaceUITests/testReadInPortraitRotatedThenLeftKeepsHisFirstWords NavigationPlaceUITests/testWithPageNumbersOnReadInPortraitRotatedThenLeftKeepsHisFirstWords NavigationPlaceUITests/testAJumpFromAPageStillLoadingStartsAtOnce NavigationPlaceUITests/testAContentsJumpKeepsThePlace NavigationPlaceUITests/testScrolledAfterTheLaunchReflowThenLeftKeepsWhereHeScrolled NavigationPlaceUITests/testScrolledAfterAStalledSwitchToScrollKeepsWhereHeScrolled NavigationPlaceUITests/testOpenedFromTheShelfThenLeftTwiceWithoutATurnKeepsThePlace NavigationPlaceUITests/testTheOpeningCoverLetsTheControlsThrough NavigationPlaceUITests/testAScrubberJumpLeftWhileItsChapterLoadsKeepsItsTarget NavigationPlaceUITests/testNoWordsAreReadUnderTheOpeningCover NavigationPlaceUITests/testTheCloudsOfferOverTheOpeningCoverTakesHisTap
             pr_tests: none
             cold: false
-            timeout: 76 # 30 + 2 x 14.5 + 5 + 12
             lane: 15
           - shard: ipad-place-late
             # Main only: the other half of what ipad-place-rest ran, 239 + 150 + 175 + 200 + 117
@@ -593,7 +593,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 77 # 30 + 2 x 14.7 + 5 + 12
             lane: 16
           - shard: ipad-rotate-stalled
             # Main only: 470 (#266's probe 43110085155, the slowest of 3 passes)
@@ -609,7 +608,6 @@ jobs:
               RotationRepro/testRotateThenLeaveWhileTheRestoreWaitsWithItsSpanReadLate
             pr_tests: none
             cold: true
-            timeout: 66 # 30 + 2 x 9.4 + 5 + 12
             lane: 9
           - shard: ipad-place-justify
             # Main only: Justify on and off keeps the page he was reading (build 47), two of its four places. Estimates
@@ -619,7 +617,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 65 # 30 + 2 x 9.0 + 5 + 12
             lane: 2
           - shard: ipad-place-justify-more
             # Main only: the other two of Justify's places, and the catch-all for new Justify tests
@@ -629,7 +626,6 @@ jobs:
               JustifyPlaceUITests/testJustifyKeepsHisPageAtAnEighth JustifyPlaceUITests/testJustifyKeepsHisPageAtAThird
             pr_tests: none
             cold: false
-            timeout: 72 # 30 + 2 x 12.4 + 5 + 12
             lane: 9
           - shard: ipad-place-finetune
             # Main only: Fine-Tune's font and text size keep the page he was reading (FineTunePlaceUITests). Estimates
@@ -639,7 +635,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 65 # 30 + 2 x 9.0 + 5 + 12
             lane: 10
           - shard: ipad-place-finetune-more
             # Main only: line spacing and margins, and the catch-all for new Fine-Tune place tests
@@ -649,7 +644,6 @@ jobs:
               FineTunePlaceUITests/testAFontChangeKeepsHisPage FineTunePlaceUITests/testATextSizeChangeKeepsHisPage
             pr_tests: none
             cold: false
-            timeout: 65 # 30 + 2 x 9.0 + 5 + 12
             lane: 11
     permissions:
       contents: read
@@ -668,7 +662,7 @@ jobs:
       extra: ${{ needs.changes.outputs.edited-ipad }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
-      timeout: ${{ matrix.timeout }}
+      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
       lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
 
   ipad-undo:
@@ -686,7 +680,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 64 # 30 + 2 x 8.2 + 5 + 12
             lane: 13
           - shard: ipad-undo-chapter
             # 173 + 127
@@ -695,7 +688,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 64 # 30 + 2 x 8.2 + 5 + 12
             lane: 14
           - shard: ipad-undo-edge
             # 128 + 110
@@ -709,7 +701,6 @@ jobs:
             # On a pull request: Place, no accidental jumps and one-tap undo, on place and launch changes (339 s; the undo test is noisy, #196).
             pr_when: place-undo
             cold: false
-            timeout: 67 # 30 + 2 x 9.9 + 5 + 12
             lane: 3
           - shard: ipad-undo-rest
             # The catch-all for new undo tests: 94, the spread's left edge, and the jumps whose veil lets go (9.8 min: the slowest passes, 190 s, 179 s, 124 s and 95 s)
@@ -719,7 +710,6 @@ jobs:
               PlaceUndoUITests/testATapWhileAJumpIsUnderWayLandsWhereHeChose PlaceUndoUITests/testATapAboveYourPageClosesItAndKeepsThePage PlaceUndoUITests/testAChaptersFirstPageTurnsBackByTapAndBySwipe PlaceUndoUITests/testAJumpIsOneTapToUndoWithTheControlsHidden PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptly PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptlyWithinAChapter
             pr_tests: none
             cold: false
-            timeout: 73 # 30 + 2 x 13.0 + 5 + 12
             lane: 15
     permissions:
       contents: read
@@ -738,7 +728,7 @@ jobs:
       extra: ${{ needs.changes.outputs.edited-ipad }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
-      timeout: ${{ matrix.timeout }}
+      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
       lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
 
   ipad-taps:
@@ -761,7 +751,6 @@ jobs:
             # On a pull request: Page and taps: quick touches (#175), a row name, spread turns, on chrome, curl and settings changes (334 s).
             pr_when: taps
             cold: false
-            timeout: 66 # 30 + 2 x 9.1 + 5 + 12
             lane: 10
           - shard: ipad-taps-rest
             # The catch-all for new Fine-Tune tests: 183, margin taps on a fresh spread (gatefold#304), and taps after
@@ -773,7 +762,6 @@ jobs:
               FineTuneTapUITests/testAQuickTouchChangesEverySwitchOnce FineTuneTapUITests/testATapOnTheRowsNameChangesItsSwitch FineTuneTapUITests/testEveryTapFlipsJustifyPortrait FineTuneTapUITests/testEveryTapFlipsPageNumbersPortrait FineTuneTapUITests/testEveryTapFlipsPositionLabelPortrait FineTuneTapUITests/testEveryTapFlipsPagesLeftPortrait FineTuneTapUITests/testEveryTapFlipsJustifyLandscape FineTuneTapUITests/testEveryTapFlipsPageNumbersLandscape FineTuneTapUITests/testEveryTapFlipsPositionLabelLandscape FineTuneTapUITests/testEveryTapFlipsPagesLeftLandscape
             pr_tests: none
             cold: false
-            timeout: 80 # 30 + 2 x 16.1 + 5 + 12
             lane: 7
           - shard: ipad-taps-edges
             # Main only: a 20-pt brush turns nothing and taps at 3% and 97% of the window turn, both ways up
@@ -783,7 +771,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 69 # 30 + 2 x 11.0 + 5 + 12
             lane: 1
           - shard: ipad-taps-furniture
             # 130 + 129 + 86
@@ -792,7 +779,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 68 # 30 + 2 x 10.1 + 5 + 12
             lane: 18
           - shard: ipad-taps-portrait
             # Main only, every tap, one switch each (#200): 168 + 135
@@ -801,7 +787,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 64 # 30 + 2 x 8.1 + 5 + 12
             lane: 6
           - shard: ipad-taps-portrait-more
             # Main only, every tap (#200): 120 + 129 + 149
@@ -810,7 +795,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 74 # 30 + 2 x 13.3 + 5 + 12
             lane: 12
           - shard: ipad-taps-landscape
             # Main only, every tap (#200): 295
@@ -819,7 +803,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 59 # 30 + 2 x 5.7 + 5 + 12
             lane: 4
           - shard: ipad-taps-landscape-more
             # Main only, every tap (#200): 165 + 146
@@ -828,7 +811,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 68 # 30 + 2 x 10.4 + 5 + 12
             lane: 8
     permissions:
       contents: read
@@ -847,7 +829,7 @@ jobs:
       extra: ${{ needs.changes.outputs.edited-ipad }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
-      timeout: ${{ matrix.timeout }}
+      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
       lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
 
   ipad-reviewer:
@@ -870,7 +852,6 @@ jobs:
             # On a pull request: iPad smoke, on every app change: open, leave and reopen on his page; a tap turns back (285 s).
             pr_when: smoke
             cold: false
-            timeout: 73 # 30 + 2 x 12.9 + 5 + 12
             lane: 17
           - shard: ipad-reviewer-controls
             # Main only: 900, the first two of five reopens (the other three are ipad-reviewer-controls-more)
@@ -880,7 +861,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 77 # 30 + 2 x 15.0 + 5 + 12
             lane: 1
           - shard: ipad-reviewer-controls-more
             # Main only: 1211, the other three reopens
@@ -891,7 +871,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 88 # 30 + 2 x 20.2 + 5 + 12
             lane: 13
           - shard: ipad-reviewer-numbers
             # Main only: 926
@@ -900,7 +879,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 84 # 30 + 2 x 18.5 + 5 + 12
             lane: 5
           - shard: ipad-reviewer-spread
             # Main only: 358 + 99
@@ -909,7 +887,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 68 # 30 + 2 x 10.4 + 5 + 12
             lane: 8
           - shard: ipad-reviewer-rest
             # Main only, the catch-all for new reviewer checks: 842 + 88, about 240 for one column on a portrait page (#303),
@@ -924,7 +901,6 @@ jobs:
               ReviewerChecksUITests/testTheLastPagesNumberIsTheCount ReviewerChecksUITests/testPageNumbersAreOnOrOffInEveryBook ReviewerChecksUITests/testEveryReopenReturnsTheSameWords
             pr_tests: none
             cold: false
-            timeout: 96 # 30 + 2 x 24.4 + 5 + 12
             lane: 2
           - shard: ipad-reviewer-contents
             # Main only: Contents closes on a swipe down from its header or its list's top, and on a pull past the list's
@@ -935,7 +911,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 88 # 30 + 2 x 20.5 + 5 + 12
             lane: 4
           - shard: ipad-reviewer-reopen
             # Main only: 994, out of ipad-reviewer-rest, as duo-reviewer-reopen is on the Duo
@@ -944,7 +919,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 81 # 30 + 2 x 16.6 + 5 + 12
             lane: 3
     permissions:
       contents: read
@@ -965,7 +939,7 @@ jobs:
       cold: ${{ matrix.cold }}
       # On a pull request that runs the PR lists, a smoke shard that also runs the classes it edits gets their slowest
       # passes too (`changes`, scripts/ci-shards.py smoke; gatefold#260).
-      timeout: ${{ needs.changes.outputs.full == 'false' && matrix.pr_when == 'smoke' && needs.changes.outputs.edited-ipad != '' && fromJSON(needs.changes.outputs.smoke-ipad) || matrix.timeout }}
+      timeout: ${{ needs.changes.outputs.full == 'false' && matrix.pr_when == 'smoke' && needs.changes.outputs.edited-ipad != '' && fromJSON(needs.changes.outputs.smoke-ipad) || fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
       lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
 
   duo:
@@ -983,7 +957,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 78 # 30 + 2 x 15.2 + 5 + 12
             lane: 11
           - shard: duo-taps-quick
             # 176 + 64
@@ -992,7 +965,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 58 # 30 + 2 x 5.3 + 5 + 12
             lane: 9
           - shard: duo-taps-rest
             # The catch-all for new Fine-Tune tests: 133, and the landscape every-tap test, which skips on the Duo
@@ -1002,7 +974,6 @@ jobs:
               FineTuneTapUITests/testEveryTapFlipsJustifyPortrait FineTuneTapUITests/testEveryTapFlipsPageNumbersPortrait FineTuneTapUITests/testEveryTapFlipsPositionLabelPortrait FineTuneTapUITests/testEveryTapFlipsPagesLeftPortrait FineTuneTapUITests/testAQuickTouchChangesEverySwitchOnce FineTuneTapUITests/testATapOnTheRowsNameChangesItsSwitch
             pr_tests: none
             cold: false
-            timeout: 72 # 30 + 2 x 12.1 + 5 + 12
             lane: 7
           - shard: duo-position
             # 151 + 137
@@ -1011,7 +982,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 62 # 30 + 2 x 7.5 + 5 + 12
             lane: 13
           - shard: duo-position-rest
             # The catch-all for new position tests: 66, rotation and posture, the quick leave (gatefold#301), and the
@@ -1022,7 +992,6 @@ jobs:
               PositionUITests/testTabletopDeckTurnsAndResizes PositionUITests/testFontChangeKeepsThePlace
             pr_tests: none
             cold: false
-            timeout: 99 # 30 + 2 x 25.9 + 5 + 12
             lane: 10
           - shard: duo-sheets
             # A sheet closed without choosing keeps his place (gatefold#535): Contents pulled away or closed after a
@@ -1032,7 +1001,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 70 # 30 + 2 x 11.5 + 5 + 12
             lane: 9
           - shard: duo-contents
             # Contents closes on a swipe down from its header or its list's top, and on a pull past the list's top, and
@@ -1042,7 +1010,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 97 # 30 + 2 x 25.0 + 5 + 12
             lane: 5
           - shard: duo-scroll
             # Scroll mode keeps the place: a sideways swipe, a status-bar tap, a chapter's end and back (estimates until CI has run them)
@@ -1051,7 +1018,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 64 # 30 + 2 x 8.5 + 5 + 12
             lane: 2
           - shard: duo-pagenumber
             # A page a turn, and a reopen keeps the numbers: 295
@@ -1064,7 +1030,6 @@ jobs:
             # On a pull request: Duo smoke, on every app change: turns, a reopen keeps the numbers, a tap turns back (358 s).
             pr_when: smoke
             cold: false
-            timeout: 63 # 30 + 2 x 7.8 + 5 + 12
             lane: 12
           - shard: duo-turnback
             # The folded Duo's turn checks (#61): within 12 reads and 24 looks, a TURNWAIT line each: 120 + 99
@@ -1073,7 +1038,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 58 # 30 + 2 x 5.2 + 5 + 12
             lane: 5
           - shard: duo-reviewer-reopen
             # Main only: 791
@@ -1082,7 +1046,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 77 # 30 + 2 x 15.0 + 5 + 12
             lane: 4
           - shard: duo-reviewer-rest
             # Main only, the catch-all for new reviewer checks: 964 + 204 (the default spread skips on the Duo), about
@@ -1094,7 +1057,6 @@ jobs:
               ReviewerChecksUITests/testEveryReopenReturnsTheSameWords ReviewerChecksUITests/testPageNumbersAreOnOrOffInEveryBook
             pr_tests: none
             cold: false
-            timeout: 81 # 30 + 2 x 17.0 + 5 + 12
             lane: 3
           - shard: duo-reviewer-numbers
             # Main only: 1075, out of duo-reviewer-rest
@@ -1103,7 +1065,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 83 # 30 + 2 x 18.0 + 5 + 12
             lane: 12
           - shard: duo-justify
             # Main only: Justify on and off keeps the page he was reading on the cover screen, where every new look
@@ -1114,7 +1075,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 81 # 30 + 2 x 16.7 + 5 + 12
             lane: 8
           - shard: duo-feel-closed
             # Main only: Ouro Feel over the reader on the folded Duo, scroll and paged (FeelReaderUITests): an estimate
@@ -1124,7 +1084,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 67 # 30 + 2 x 10.0 + 5 + 12
             lane: 1
           - shard: duo-feel-open
             # Main only, the catch-all for new Feel reader tests: the open Duo in portrait and on its side, its hinge
@@ -1136,7 +1095,6 @@ jobs:
             pr_tests: none
             cold: false
             hinge: true
-            timeout: 95 # 30 + 2 x 24.0 + 5 + 12
             lane: 18
           - shard: duo-place-finetune
             # Main only: Fine-Tune's font and text size keep the page he was reading on the cover screen
@@ -1146,7 +1104,6 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 61 # 30 + 2 x 6.7 + 5 + 12
             lane: 12
           - shard: duo-place-finetune-more
             # Main only: line spacing and margins, and the catch-all for new Fine-Tune place tests
@@ -1156,7 +1113,6 @@ jobs:
               FineTunePlaceUITests/testAFontChangeKeepsHisPage FineTunePlaceUITests/testATextSizeChangeKeepsHisPage
             pr_tests: none
             cold: false
-            timeout: 61 # 30 + 2 x 6.7 + 5 + 12
             lane: 13
     permissions:
       contents: read
@@ -1178,7 +1134,7 @@ jobs:
       hinge: ${{ matrix.hinge || false }}
       # On a pull request that runs the PR lists, a smoke shard that also runs the classes it edits gets their slowest
       # passes too (`changes`, scripts/ci-shards.py smoke; gatefold#260).
-      timeout: ${{ needs.changes.outputs.full == 'false' && matrix.pr_when == 'smoke' && needs.changes.outputs.edited-duo != '' && fromJSON(needs.changes.outputs.smoke-duo) || matrix.timeout }}
+      timeout: ${{ needs.changes.outputs.full == 'false' && matrix.pr_when == 'smoke' && needs.changes.outputs.edited-duo != '' && fromJSON(needs.changes.outputs.smoke-duo) || fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
       lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
 
   # A shard GitHub cancelled from outside (about 1 in 12, during the simulator's first boot; gatefold#404) runs again in
@@ -1229,7 +1185,7 @@ jobs:
       skip: ${{ matrix.skip }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
-      timeout: ${{ matrix.timeout }}
+      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
       lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-retry"
 
@@ -1290,7 +1246,7 @@ jobs:
       skip: ${{ matrix.skip }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
-      timeout: ${{ matrix.timeout }}
+      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
       lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-retry"
 
@@ -1351,7 +1307,7 @@ jobs:
       skip: ${{ matrix.skip }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
-      timeout: ${{ matrix.timeout }}
+      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
       lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-retry"
 
@@ -1412,7 +1368,7 @@ jobs:
       skip: ${{ matrix.skip }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
-      timeout: ${{ matrix.timeout }}
+      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
       lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-retry"
 
@@ -1473,7 +1429,7 @@ jobs:
       skip: ${{ matrix.skip }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
-      timeout: ${{ matrix.timeout }}
+      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
       lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-retry"
 

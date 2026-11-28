@@ -10,7 +10,8 @@ after a wait.
     python3 -I scripts/ci-stuck.py --selftest
 
 A job's limit is its workflow's: the largest `timeout-minutes:` (and matrix `timeout:`, for a reusable workflow's
-callers) in that workflow file, or GitHub's default 360 min when a job there sets none. Never a guess: a job of
+callers) in that workflow file, or GitHub's default 360 min when a job there sets none; App's UI shard jobs count
+the longest limit scripts/ci-shards.py derives from scripts/ci-shards/ for them. Never a guess: a job of
 .github/workflows/real-unfold.yml is over at 75 min, one of app.yml at its slowest shard's 118. A job is stuck when
 it has been in_progress for that limit plus GRACE minutes, counted from its own `started_at` (a job waiting in a
 lane is queued, not in_progress, so its wait never counts). Merge-group runs go first, then pull requests, then the
@@ -18,6 +19,7 @@ rest. A run younger than its workflow's limit plus GRACE can't have a stuck job,
 quiet tick reads one page of runs. HTTP 403 or 429 stops it at once, with a warning, and it acts no further.
 """
 import datetime
+import importlib.util
 import json
 import os
 import re
@@ -30,6 +32,7 @@ from pathlib import Path
 GRACE = 5  # minutes past the limit before a job counts as stuck
 DEFAULT = 360  # GitHub's job timeout when a job sets none
 FORCE_AFTER = 120  # seconds between the cancel and the force-cancel
+DERIVED = "fromJSON(needs.changes.outputs.timeouts)[matrix.shard]"  # what App's shard jobs pass as `timeout`
 ORDER = {"merge_group": 0, "pull_request": 1}
 WORKFLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
 
@@ -50,11 +53,17 @@ def choice(value):
     return max(int(g.group(1)) for g in got) if picks and all(got) else None
 
 
-def limit(text):
+def limit(text, derived=None):
     """A workflow file's longest job timeout in minutes: the largest literal `timeout-minutes:` or matrix `timeout:`
     (or the larger literal of a job's `cond && N || M`), or DEFAULT when a job that runs on a runner sets none (any
-    other expression counts as none: it can't be read here)."""
+    other expression counts as none: it can't be read here). App's UI shard jobs pass the limits `changes` derives from
+    scripts/ci-shards/ (DERIVED), so a file that passes them counts `derived`, the longest of those, or DEFAULT when
+    that can't be read."""
     nums = [int(n) for n in re.findall(r"^\s*(?:-\s+)?timeout(?:-minutes)?:\s*(\d+)\s*(?:#.*)?$", text, re.M)]
+    if DERIVED in text:
+        if derived is None:
+            return DEFAULT
+        nums.append(derived)
     body = text.split("\njobs:\n", 1)[1] if "\njobs:\n" in text else ""
     for block in re.split(r"\n(?=  [A-Za-z0-9_-]+:[ \t]*\n)", "\n" + body):
         if not re.search(r"^    runs-on:", block, re.M):
@@ -137,8 +146,21 @@ class Api:
             page += 1
 
 
+def derived_here():
+    """The longest UI shard limit scripts/ci-shards.py derives from scripts/ci-shards/, or None if it can't."""
+    try:
+        spec = importlib.util.spec_from_file_location("ci_shards", Path(__file__).resolve().parent / "ci-shards.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return max(v[0] for v in module.timeouts().values())
+    except (OSError, ValueError, SystemExit) as err:
+        print(f"::warning::Could not derive the UI shards' limits ({type(err).__name__}: {err}); App counts {DEFAULT} min")
+        return None
+
+
 def limits_here():
-    return {f".github/workflows/{p.name}": limit(p.read_text()) for p in sorted(WORKFLOWS.glob("*.y*ml"))}
+    derived = derived_here()
+    return {f".github/workflows/{p.name}": limit(p.read_text(), derived) for p in sorted(WORKFLOWS.glob("*.y*ml"))}
 
 
 def summary(line):
@@ -234,12 +256,17 @@ def selftest():
     assert limit(wf + pick % "inputs.t") == DEFAULT, "a choice with a branch that isn't a literal"
     assert limit(wf + "  f:\n    runs-on: x\n    timeout-minutes: ${{ (a || b) && 12 || 35 }}\n") == DEFAULT, \
         "an expression it can't split safely"
+    caller = ("  g:\n    uses: ./.github/workflows/ui-tests.yml\n    with:\n"
+              "      timeout: ${{ " + DERIVED + " }}\n")
+    assert limit(wf + caller, 112) == 112, "a shard job's limit is the longest one the store gives"
+    assert limit(wf + caller, 40) == 75, "a longer literal still counts"
+    assert limit(wf + caller) == DEFAULT, "derived limits it can't read: the default, never a shorter guess"
     here = limits_here()
     # Read, not pinned: a pinned 75 failed every watchdog run once #463 set 77, and a floor of 118 for App failed
     # them again when a shard's limit fell to 107. Each must be a literal the parser found (30 or more), below the
     # 360-minute default it falls back to.
     assert 30 <= here[RU] < DEFAULT and 30 <= here[APP] < DEFAULT, f"this repository's limits: {here}"
-    print(f"ci-stuck selftest: {len(cases) + 10} cases pass")
+    print(f"ci-stuck selftest: {len(cases) + 13} cases pass")
 
 
 def main(argv):

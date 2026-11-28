@@ -11,8 +11,9 @@ app.yml's matrix made a pull request queue behind a busy lane while others sat e
 17:30 about 35 shards waited in two lanes while the other 34 were idle. So `changes` runs this before any shard is
 created: it reads the shards still waiting or running in the other pull requests' App runs (each run's picks are on
 its `What this change touches` job, as the annotation `Lanes picked`), counts each lane's expected minutes (half a
-shard's `timeout`, which is twice its measured time plus margins; less what a running one has already spent), and
-gives this run's shards that will run, longest first, each to the lane with the fewest minutes ahead of it.
+shard's limit, which ci-shards.py `timeouts` derives as twice its measured time plus margins; less what a running one
+has already spent), and gives this run's shards that will run, longest first, each to the lane with the fewest
+minutes ahead of it.
 
 Anything it can't read (the API, a run without the annotation, which came before this) counts as nothing in the
 lanes, and if it fails outright each shard keeps its `lane` from app.yml's matrix, 1 to 18 (the callers fall back to
@@ -49,13 +50,18 @@ def _shards():
     return module
 
 
-def entries(text):
-    """[{shard, timeout, lane, pr_tests, pr_when}] for every first-try shard in app.yml."""
+def repo_limits():
+    """{shard: job limit in minutes}, as `changes` derives them from scripts/ci-shards/ (ci-shards.py `timeouts`)."""
+    return {s: v[0] for s, v in _shards().timeouts().items()}
+
+
+def entries(text, limits):
+    """[{shard, timeout, lane, pr_tests, pr_when}] for every first-try shard in app.yml, `timeout` its limit."""
     out = []
     for job, _device, e in _shards().shards(text):
         if job.startswith("retry"):
             continue
-        out.append({"shard": e["shard"], "timeout": int(e["timeout"]), "lane": int(e["lane"]),
+        out.append({"shard": e["shard"], "timeout": limits[e["shard"]], "lane": int(e["lane"]),
                     "pr_tests": e.get("pr_tests", ""), "pr_when": e.get("pr_when", "")})
     return out
 
@@ -152,8 +158,8 @@ def gh_api(path, key):
     return [json.loads(line) for line in out.splitlines() if line.strip()]
 
 
-def run_pick(text, api, env, now, out):
-    shards = entries(text)
+def run_pick(text, api, env, now, out, limits=None):
+    shards = entries(text, repo_limits() if limits is None else limits)
     full, fired = env.get("FULL", ""), env.get("FIRED", "")
     run_id = env.get("RUN_ID", "")
     try:
@@ -266,8 +272,9 @@ def selftest():
     check(got == [] and "Out of time" in warned[0], f"past its deadline it stops reading and picks from what it has: {warned}")
 
     text = open(APP, encoding="utf-8").read()
-    shards = entries(text)
+    shards = entries(text, repo_limits())
     check(len(shards) > 40 and all(1 <= e["lane"] <= 18 for e in shards), f"app.yml's {len(shards)} shards each have a matrix lane")
+    check(all(e["timeout"] >= 30 for e in shards), "each weighs its limit, derived from scripts/ci-shards/")
     lines = []
     value = run_pick(text, lambda *_: (_ for _ in ()).throw(subprocess.CalledProcessError(1, "gh")), {"FULL": "true"}, now, lines.append)
     picked = json.loads(value)

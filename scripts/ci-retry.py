@@ -48,7 +48,8 @@ def _shards():
 
 
 def app_shards(text):
-    """([{shard, device, sim, tests, skip, cold, timeout, lane}], {job id: its name's prefix, "iPad place"})."""
+    """([{shard, device, sim, tests, skip, cold, lane}], {job id: its name's prefix, "iPad place"}). A retry's limit is
+    its shard's, which its caller reads from `changes` (scripts/ci-shards.py `timeouts`), as the first try's does."""
     ci = _shards()
     entries, prefixes = [], {}
     for job, lines in ci.jobs(text).items():
@@ -63,7 +64,7 @@ def app_shards(text):
             entries.append({
                 "shard": e["shard"], "device": ci.scalar(device.group(1)), "sim": ci.scalar(sim.group(1)),
                 "tests": e.get("tests", "").strip(), "skip": e.get("skip", "").strip(),
-                "cold": e.get("cold") == "true", "timeout": int(e["timeout"]), "lane": int(e["lane"]),
+                "cold": e.get("cold") == "true", "lane": int(e["lane"]),
             })
     return entries, prefixes
 

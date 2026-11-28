@@ -17,11 +17,13 @@ every open pull request, first come first served. See "macOS lanes" at the top o
   - a pull request's shard doesn't wait in the one shared pool of SHARD_POOL lanes, or its caller doesn't pass the
     lane `changes` picked (PICKED, scripts/ci-lane-pick.py, falling back to `matrix.lane`), or the picker's POOL differs,
   - a shard has no `lane` between 1 and SHARD_LANES (its fallback, and what balances the lanes when nothing is busy),
-  - one shard lane's `timeout`s add up to more than LANE_SHARE times the mean lane's,
+  - one shard lane's limits (scripts/ci-shards.py `timeouts`, from the store) add up to more than LANE_SHARE times
+    the mean lane's,
   - the lanes add up to more than BUDGET.
 Reads only; no dependencies beyond python3. It runs in the job `CI scripts, offline`, which `GatefoldCore tests` (a
 required check) stands for.
 """
+import importlib.util
 import os
 import re
 import sys
@@ -37,8 +39,15 @@ SHARD_POOL = 36
 # when the picker wrote nothing (a main push, dispatch, the merge queue, or a picker that failed).
 PICKED = "${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}"
 PICKER = os.path.join(ROOT, "scripts", "ci-lane-pick.py")
-# A full-list run takes as long as its busiest shard lane, so no lane's shard timeouts may add up to more than this
-# times the mean lane's (the timeouts are 2x measured time plus a fixed margin). On 2026-11-27 lane 2 summed 475 min
+
+
+def _shards():
+    spec = importlib.util.spec_from_file_location("ci_shards", os.path.join(ROOT, "scripts", "ci-shards.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+# A full-list run takes as long as its busiest shard lane, so no lane's shard limits may add up to more than this
+# times the mean lane's (each limit is 2x measured time plus a fixed margin, derived from scripts/ci-shards/). On 2026-11-27 lane 2 summed 475 min
 # of timeouts against a mean of 227 (2.1x), and 113 min of main's measured shard time against 53; after moving six
 # shards the busiest is 285 (1.26x), 60 min measured.
 LANE_SHARE = 1.4
@@ -194,8 +203,9 @@ def lane(pr, block=None):
     return m.group(1), len(picked)
 
 
-def check(files):
-    """files: {filename: text}. Returns a list of errors."""
+def check(files, limits):
+    """files: {filename: text}; limits: {shard: its job limit in minutes} (scripts/ci-shards.py `timeouts`). Returns a
+    list of errors."""
     errors, names, total = [], {}, 0
     for fname in sorted(files):
         text = files[fname]
@@ -269,7 +279,7 @@ def check(files):
         if not cancel or cancel.group(1).strip() != "${{ github.event_name == 'pull_request' }}":
             errors.append(f"{fname}: cancel-in-progress must be ${{{{ github.event_name == 'pull_request' }}}}, so a "
                           "newer push never cancels main's run in progress")
-    errors += check_shards(files.get("app.yml", ""), files.get("ui-tests.yml", ""))
+    errors += check_shards(files.get("app.yml", ""), files.get("ui-tests.yml", ""), limits)
     errors += check_places(files.get("real-unfold.yml", ""), files.get("real-unfold-place.yml", ""))
     for fname in ("real-unfold.yml", "real-unfold-place.yml"):
         for job, block in jobs(files.get(fname, "")):
@@ -282,7 +292,7 @@ def check(files):
     return errors
 
 
-def check_shards(app, ui):
+def check_shards(app, ui, limits):
     errors, lanes = [], {}
     if not re.search(r"^      lane:\n(?:        .*\n)*?        required: true", ui, re.M):
         errors.append("ui-tests.yml: the `lane` input must be required, so a caller can't drop it")
@@ -317,17 +327,17 @@ def check_shards(app, ui):
             if not lane or not 1 <= int(lane.group(1)) <= SHARD_LANES:
                 errors.append(f"app.yml: {job} shard {shard.group(1)} needs `lane:` from 1 to {SHARD_LANES}")
                 continue
-            timeout = re.search(r"^            timeout: (\d+)", entry, re.M)
-            if not timeout:
-                errors.append(f"app.yml: {job} shard {shard.group(1)} needs a literal `timeout:`, which weighs its lane")
+            if shard.group(1) not in limits:
+                errors.append(f"app.yml: {job} shard {shard.group(1)} has no limit from `python3 -I scripts/ci-shards.py "
+                              "timeouts`, which weighs its lane")
                 continue
-            lanes.setdefault(int(lane.group(1)), []).append((int(timeout.group(1)), shard.group(1)))
+            lanes.setdefault(int(lane.group(1)), []).append((limits[shard.group(1)], shard.group(1)))
     # Fewer shards than lanes can't be balanced; the real matrix has three per lane.
     if sum(len(v) for v in lanes.values()) >= SHARD_LANES:
         mean = sum(t for v in lanes.values() for t, _ in v) / SHARD_LANES
         for n, v in sorted(lanes.items()):
             if sum(t for t, _ in v) > LANE_SHARE * mean:
-                errors.append(f"app.yml: shard lane {n}'s timeouts add up to {sum(t for t, _ in v)} min, over "
+                errors.append(f"app.yml: shard lane {n}'s limits add up to {sum(t for t, _ in v)} min, over "
                               f"{LANE_SHARE} x the mean lane's {mean:.0f} ({', '.join(s for _, s in v)}): a full-list run "
                               "waits on its busiest lane, so move a shard to the lightest one")
     return errors
@@ -453,7 +463,6 @@ GOOD_CALLER = """
       matrix:
         include:
           - shard: duo-a
-            timeout: 30
             lane: 3
     uses: ./.github/workflows/ui-tests.yml
     with:
@@ -464,8 +473,12 @@ GOOD_CALLER = """
 
 def spread():
     """A shard caller with one 30-minute shard in each of the 18 lanes."""
-    return GOOD_CALLER.replace("          - shard: duo-a\n            timeout: 30\n            lane: 3\n", "".join(
-        f"          - shard: duo-{i}\n            timeout: 30\n            lane: {i}\n" for i in range(1, SHARD_LANES + 1)))
+    return GOOD_CALLER.replace("          - shard: duo-a\n            lane: 3\n", "".join(
+        f"          - shard: duo-{i}\n            lane: {i}\n" for i in range(1, SHARD_LANES + 1)))
+
+
+# Every selftest shard's limit: 30 min each.
+LIMITS = {"duo-a": 30, **{f"duo-{i}": 30 for i in range(1, SHARD_LANES + 1)}}
 
 
 def selftest():
@@ -501,8 +514,10 @@ def selftest():
                             "keep its name"),
         "shard has no lane": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("            lane: 3\n", "")}, "needs `lane:`"),
         "balanced lanes": ({**good, "app.yml": app + GOOD_JOB + spread()}, None),
-        "a lane carries double": ({**good, "app.yml": app + GOOD_JOB + spread().replace("lane: 2\n", "lane: 1\n")}, "shard lane 1's timeouts"),
-        "shard has no timeout": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("            timeout: 30\n", "")}, "literal `timeout:`"),
+        "a lane carries double": ({**good, "app.yml": app + GOOD_JOB + spread().replace("lane: 2\n", "lane: 1\n")}, "shard lane 1's limits"),
+        # The weights are the limits scripts/ci-shards.py derives from the store, not a number in app.yml.
+        "a long shard weighs its lane": ({**good, "app.yml": app + GOOD_JOB + spread()}, "shard lane 1's limits", {**LIMITS, "duo-1": 90}),
+        "shard has no limit": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER}, "has no limit", {}),
         "lane out of range": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("lane: 3", "lane: 19")}, "needs `lane:`"),
         "optional input": ({**good, "ui-tests.yml": GOOD_UI.replace("required: true", "required: false")}, "must be required"),
         "unbounded lane": ({**good, "app.yml": app + GOOD_JOB.replace("(endsWith(format('{0}', github.event.pull_request.number), '1') || endsWith(format('{0}', github.event.pull_request.number), '4')) && '1' || '0'", "github.event.pull_request.number") + GOOD_CALLER}, "last-digit chain"),
@@ -543,8 +558,8 @@ def selftest():
         "linux": ({**good, "app.yml": app + GOOD_JOB + "  core:\n    runs-on: ubuntu-latest\n" + GOOD_CALLER}, None),
     }
     failed = 0
-    for name, (files, want) in cases.items():
-        errs = check(files)
+    for name, (files, want, *limits) in cases.items():
+        errs = check(files, limits[0] if limits else LIMITS)
         ok = (not errs) if want is None else any(want in e for e in errs)
         print(("ok   " if ok else "FAIL ") + name + ("" if ok else f": {errs}"))
         failed += not ok
@@ -553,7 +568,7 @@ def selftest():
         f"        ${{{{ github.event_name == 'pull_request'\n        && 'gatefold-macos-pr-lane-r{i}-0'\n"
         f"        || format('r-{{0}}-{{1}}', github.run_id, github.run_attempt) }}}}\n      queue: max\n"
         for i in range(BUDGET))
-    over = check({"app.yml": app + GOOD_JOB + many + GOOD_CALLER, "ui-tests.yml": GOOD_UI})
+    over = check({"app.yml": app + GOOD_JOB + many + GOOD_CALLER, "ui-tests.yml": GOOD_UI}, LIMITS)
     ok = any("over the budget" in e for e in over)
     print(("ok   " if ok else "FAIL ") + "over budget")
     failed += not ok
@@ -565,7 +580,7 @@ def main(argv):
     if argv[1:] == ["--selftest"]:
         return selftest()
     if argv[1:] == ["check"]:
-        errors = check(read())
+        errors = check(read(), {s: v[0] for s, v in _shards().timeouts().items()})
         picker = open(PICKER, encoding="utf-8").read()
         pool = re.search(r"^POOL = (\d+)$", picker, re.M)
         if not pool or int(pool.group(1)) != SHARD_POOL:
