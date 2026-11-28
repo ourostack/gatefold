@@ -60,23 +60,37 @@ public enum SpreadSettler {
     /// past the reflow's 12 s watchdog, which started the restore (and this) again, three times an open.
     public static let readBudget = 32
 
-    /// Waits until two reads of `stillness` agree, up to `reads` reads.
+    /// Waits until two reads of `stillness` agree, up to `reads` reads. Returns how many reads it made.
     @MainActor
-    /// Returns how many reads it made.
     @discardableResult
     static func waitStill(_ s: SpreadSurface, current: () -> Bool, reads: Int = 12) async -> Int {
-        guard reads > 0 else { return 0 }
+        await wait(s, current: current, reads: reads).reads
+    }
+
+    /// The wait, and whether its last read had an answer. A read with none (a spread still loading, where a
+    /// script never runs) never agrees with another: two of them are not a still page (gatefold#29).
+    @MainActor
+    private static func wait(_ s: SpreadSurface, current: () -> Bool, reads: Int) async -> (reads: Int, answered: Bool) {
+        guard reads > 0 else { return (0, false) }
         var last = await s.stillness()
         var made = 1
         while made < reads {
             await s.beat()
-            guard current() else { return made }
+            guard current() else { return (made, last != nil) }
             let now = await s.stillness()
             made += 1
-            if now == last { return made }
+            if let now, now == last { return (made, true) }
             last = now
         }
-        return made
+        return (made, last != nil)
+    }
+
+    /// How a settle ended: `moved` as `keepOnLeft` returns it, and whether it ended on a measurement of the page,
+    /// as it answered, that found the words starting the left page. False when it ran out of reads or passes, the
+    /// words were not found, or the page never answered: a landing then says nothing about the words on top.
+    public struct Settled: Sendable, Equatable {
+        public let moved: Bool?
+        public let wordsOnLeft: Bool
     }
 
     /// True when the page was moved, nil when the words were already right or are not here.
@@ -98,6 +112,13 @@ public enum SpreadSettler {
     @MainActor
     public static func keepOnLeft(_ s: SpreadSurface, current: () -> Bool, maxPasses: Int = 8,
                                   purpose: Purpose) async -> Bool? {
+        await settleOnLeft(s, current: current, maxPasses: maxPasses, purpose: purpose).moved
+    }
+
+    /// `keepOnLeft`, and whether it ended with the words judged on the left page (`Settled`).
+    @MainActor
+    public static func settleOnLeft(_ s: SpreadSurface, current: () -> Bool, maxPasses: Int = 8,
+                                    purpose: Purpose) async -> Settled {
         var held = false
         let result = await settle(s, current: current, maxPasses: maxPasses, breaksColumns: purpose == .restore) {
             // Before every move: a cover that was up when the settle began may have lifted since.
@@ -110,15 +131,16 @@ public enum SpreadSettler {
 
     @MainActor
     private static func settle(_ s: SpreadSurface, current: () -> Bool, maxPasses: Int, breaksColumns: Bool,
-                               beforeMove: () async -> Void) async -> Bool? {
+                               beforeMove: () async -> Void) async -> Settled {
         var moved = false
         var pinTried = false
         var confirmed = false
         var readsLeft = readBudget
         for _ in 0..<maxPasses {
-            guard current(), readsLeft > 0 else { return current() && moved ? true : nil }
-            readsLeft -= await waitStill(s, current: current, reads: min(12, readsLeft))
-            guard current(), let side = await s.wordsSide() else { return moved ? true : nil }
+            guard current(), readsLeft > 0 else { return Settled(moved: current() && moved ? true : nil, wordsOnLeft: false) }
+            let waited = await wait(s, current: current, reads: min(12, readsLeft))
+            readsLeft -= waited.reads
+            guard current(), let side = await s.wordsSide() else { return Settled(moved: moved ? true : nil, wordsOnLeft: false) }
             switch side {
             case .before, .after:
                 await beforeMove()
@@ -138,7 +160,10 @@ public enum SpreadSettler {
                     }
                 }
                 if side == .left {
-                    if !moved || confirmed { return moved ? true : nil }
+                    // Words found on the left of a page that never answered may be a spread still loading,
+                    // which Readium then puts back where the jump sent it (gatefold#29): look again.
+                    guard waited.answered else { continue }
+                    if !moved || confirmed { return Settled(moved: moved ? true : nil, wordsOnLeft: true) }
                     confirmed = true
                     continue
                 }
@@ -150,6 +175,6 @@ public enum SpreadSettler {
             moved = true
             confirmed = false
         }
-        return moved ? true : nil
+        return Settled(moved: moved ? true : nil, wordsOnLeft: false)
     }
 }

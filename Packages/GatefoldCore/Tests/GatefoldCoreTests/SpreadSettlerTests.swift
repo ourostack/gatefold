@@ -508,4 +508,26 @@ struct LoadingSettleTests {
         }
         #expect(missed.isEmpty, "\(missed.count) landings left his words off the left page; first: \(missed.first ?? "")")
     }
+
+    /// The landing's verdict (`ReaderHostController.settleLanding`: are his words on top of the left page?) is
+    /// the page's own answer. A spread that never loads within the settle's reads gets no "on top", whatever the
+    /// words' side read there; one that loads gets it only once its words do open the left page.
+    @Test func aLandingSaysItsWordsAreOnTopOnlyFromAPageThatAnswered() async {
+        var wrong: [String] = []
+        for loadReads in [8, SpreadSettler.readBudget + 1] {
+            for wordsColumn in 40...47 {
+                for pinnable in [false, true] {
+                    let fake = FakeSpreads(columns: 52, wordsColumn: wordsColumn, pinnable: pinnable, startSpread: 0, relayoutAt: nil)
+                    await fake.goToSavedPlace()
+                    let page = LoadingSpreads(fake, loadReads: loadReads)
+                    let settled = await SpreadSettler.settleOnLeft(page, current: { true }, purpose: .restore)
+                    page.finishLoading()
+                    if settled.wordsOnLeft, !fake.landed || loadReads > SpreadSettler.readBudget {
+                        wrong.append("load \(loadReads) words \(wordsColumn) pinnable \(pinnable): on top, spread \(fake.spread) of \(fake.columns) columns")
+                    }
+                }
+            }
+        }
+        #expect(wrong.isEmpty, "\(wrong.count) landings said their words were on top of a page that never answered or wasn't; first: \(wrong.first ?? "")")
+    }
 }
