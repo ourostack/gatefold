@@ -210,7 +210,9 @@ final class PlaceUndoUITests: XCTestCase {
         let back = control("reader.back")
         XCTAssertTrue(back.waitForExistence(timeout: 10), "a way back")
         back.tap()
-        XCTAssertTrue(held.waitForExistence(timeout: 30), "Back's chapter load is held open")
+        // Kept after the hold ends: on a starved runner the tap's wait for the app to idle outlasted the
+        // held load (main run 46165507672), so the live marker alone can be gone before it is looked for.
+        XCTAssertTrue(el("reader.backSendsHeldOnce").waitForExistence(timeout: 120), "Back's chapter load is held open")
         // Sampled until the held load ends: how long the veil stayed, for the log (it may let go at its limit).
         // A trip that stops sending leaves it held: 400 samples, past the 25 sends' 50 s of reads.
         var samples = 0, bare = 0
@@ -233,15 +235,22 @@ final class PlaceUndoUITests: XCTestCase {
         XCTAssertNotEqual((try? back.snapshot())?.label, "Couldn't go back. Try again")
     }
 
-    /// A Contents jump whose chapter load never ends: the veil lets go at its limit (about 30 s), his
-    /// page stays on screen and answers his taps; the screen is never frozen behind it (gatefold#173).
+    /// A Contents jump whose chapter load never ends: the veil lets go at its limit (30 s on the clock),
+    /// his page stays on screen and answers his taps; the screen is never frozen behind it (gatefold#173).
+    /// The app's marker says when the veil let go, and the screen says what was left. Looking for the veil
+    /// itself missed it on a starved runner (main run 46165507672): the jump's tap waited 60 s for the
+    /// app to idle, and the veil had come and gone by then.
     func testAContentsJumpThatNeverLoadsLetsTheVeilGo() {
         let first = openFresh(["-GatefoldHangLinkJumps", "1"])
-        let veil = el("reader.veil")
+        let veil = el("reader.veil"), letGo = el("reader.veilLetGo")
         contentsJump(to: "Chapter XL")
-        XCTAssertTrue(veil.waitForExistence(timeout: 10), "the jump put up no veil")
-        // The veil's limit is 150 beats of 200 ms; well past it, it must have let go.
-        XCTAssertTrue(veil.waitForNonExistence(timeout: 90), "the veil froze the screen past its limit")
+        // Long enough for a starved runner: the limit is on the app's clock, not this wait's.
+        XCTAssertTrue(letGo.waitForExistence(timeout: 180), "the veil never let go")
+        let held = (try? letGo.snapshot())?.value as? String ?? "?"
+        print("VEIL let go after \(held) s")
+        // Its limit, and the one beat (200 ms, stretched on a busy runner) it takes to notice.
+        XCTAssertLessThanOrEqual(Double(held) ?? .infinity, 32, "the veil let go past its 30 s, or with no cover up: \(held)")
+        XCTAssertTrue(veil.waitForNonExistence(timeout: 60), "the veil is still on the screen after it let go")
         let shown = waitForWords()
         XCTAssertEqual(opening(shown), opening(first), "the jump that never came back moved the page")
         // His taps reach the page again: one brings the controls up.

@@ -1,3 +1,4 @@
+import Foundation
 /// A jump to a place, sent until the page says it is there.
 ///
 /// A web view still loading takes a jump, opens the jump's file at its first page and drops the place
@@ -9,10 +10,38 @@ public enum JumpLanding {
     public static let reads = 150
     /// While the page is short, the jump is sent again once every this many reads.
     public static let resendEvery = 10
+    /// A page already on screen whose report still names another (Readium placed a fragment itself as its file
+    /// loaded, and reports it a beat later): how many reads its report is waited for before the jump is sent
+    /// there, so Readium names it (main run 46178410452: the report came 270 ms after the page).
+    public static let reportReads = 10
     /// Reads more a landing may make while the page says its chapter is still loading: a slow load is
     /// waited for, not given up on (gatefold#170: CI's iPad gave Back up after 150 reads with the chapter
     /// still on its way). Past them the load has died.
     public static let loadingReads = 450
+    /// How long a veil may hold the screen over a jump still on its way: on the clock, not in beats. A
+    /// beat is a 200 ms sleep that stretches under load (CI's iPad at load 360: 150 beats took 31.9 s),
+    /// and a veil held past this is a frozen screen however slow the device.
+    public static let veilLimit: Duration = .seconds(30)
+
+    /// One veil's limit, from the moment its watch began: reached once `veilLimit` has passed on the
+    /// clock, or after `reads` beats where beats take no time (tests' yields), whichever comes first.
+    /// A beat is never shorter than 200 ms on a device, so there the clock always comes first.
+    @MainActor public struct VeilLimit {
+        private let start: ContinuousClock.Instant
+        private let now: () -> ContinuousClock.Instant
+        public init(now: @escaping () -> ContinuousClock.Instant = { .now }) {
+            self.now = now
+            start = now()
+        }
+        /// How long the veil has been up.
+        public var held: Duration { now() - start }
+        public func reached(beats: Int) -> Bool { beats >= JumpLanding.reads || held >= JumpLanding.veilLimit }
+        /// `held` in seconds, for a log line or a test's marker.
+        public var heldSeconds: String {
+            let c = held.components
+            return String(format: "%.1f", Double(c.seconds) + Double(c.attoseconds) / 1e18)
+        }
+    }
 
     /// What one landing may still spend: a read while the chapter is loading comes from `loadingReads`
     /// until those run out, any other read from `reads`.

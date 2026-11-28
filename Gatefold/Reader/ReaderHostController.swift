@@ -1190,9 +1190,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             // A restore placing his words on the left page is not stalled: it is measuring, within its
             // own read budget. Starting it again threw that work away and began it once more (CI's cold
             // iPad: three restarts, a 91 s open, and a place job run out of time).
+            var waited = false
             while let self, self.placingGeneration == generation, generation == self.reflowGeneration {
+                waited = true
                 try? await Task.sleep(for: .milliseconds(200))
             }
+            // A placing it waited on ends with a few steps left before the restore is settled (the picture
+            // over the page fades, the columns are looked at): judged at once, a restore that had just put
+            // him back on his words was started again. Those steps get 3 s; past that, it is stalled.
+            if waited { try? await Task.sleep(for: .seconds(3)) }
             guard let self, generation == self.reflowGeneration, self.settledGeneration != generation,
                   self.weakModel != nil else { return }
             // Twelve seconds is already too long to look at a picture of the old page: show the page as
@@ -1419,7 +1425,19 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             // landing is looked at again first (`RestoreLanding.looks`): on a slow host it lands late.
             let jumpBudget = ContinuousClock.now + .seconds(4)
             let landing = await RestoreLanding.land(
-                go: { _ = await self.navigator.go(to: locator, options: .init(animated: false)) },
+                go: {
+                    _ = await self.navigator.go(to: locator, options: .init(animated: false))
+                    // Tests only: the jump lands on the page before his (gatefold#686). A step back taken while the
+                    // jump is still landing can be lost (proof run 46152715243: the second jump's stayed on his
+                    // page), so it is taken again while his words are still on the page, up to 12 reads.
+                    if LaunchOptions.restoreLandsShort {
+                        for _ in 0..<12 {
+                            _ = await self.navigator.goBackward(options: .init(animated: false))
+                            try? await Task.sleep(for: .milliseconds(160))
+                            if let shown = await self.liveVisibleRange(), !shown.contains(anchor) { break }
+                        }
+                    }
+                },
                 read: { await laidOutRange(within: max(.zero, jumpBudget - ContinuousClock.now)) },
                 beat: { try? await Task.sleep(for: .milliseconds(160)) },
                 arrived: { $0.contains(anchor) },
@@ -1431,6 +1449,31 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             if landing.reads > 0 { after = landing.range }
             // Numbers only (no book text), so a real unfold's restore can be followed from the log.
             readerLog.notice("restore: jumped \(landing.jumps, privacy: .public) times, page read \(landing.reads, privacy: .public) times, at \(after?.start ?? -1, privacy: .public)..\(after?.end ?? -1, privacy: .public), his words \(after?.contains(anchor) == true, privacy: .public)")
+            // The budget spent, or the jumps, with his words off the page: the cover never lifts onto it. On a starved
+            // Duo, a text-size change's three jumps all landed on the page before his while it was still laying out,
+            // and the cover lifted there (gatefold#686). Once the page stands still, his words are gone to where they
+            // are in it now, the way the one-page break below finds them; held, as a restore placing his words is,
+            // against the 12 s watchdog. One page only: a spread's settle below goes to words off the spread itself.
+            if columns == 1, let text = anchor.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+               after.map({ !$0.contains(anchor) }) ?? true {
+                placingGeneration = generation
+                // His words are looked for in the chapter on screen; with another one there, the saved place is gone
+                // to as it is, and looked for again once his chapter is laid out.
+                var shown: VisibleRange?
+                let late = await RestoreLanding.landLate(
+                    read: { shown = await self.liveVisibleRange(); return shown },
+                    beat: { try? await Task.sleep(for: .milliseconds(160)) },
+                    locate: { shown?.href == anchor.href ? await self.progression(of: text) : locator.locations.progression },
+                    go: { at in _ = await self.navigator.go(to: locator.copy(locations: { $0.progression = at }), options: .init(animated: false)) },
+                    arrived: { $0.contains(anchor) },
+                    current: { current() && !Task.isCancelled && !(reapplied != nil && (model.touchedSinceLocation || self.isTurning)) },
+                    href: anchor.href)
+                if placingGeneration == generation { placingGeneration = -1 }
+                guard current(), !Task.isCancelled else { return }
+                if late.reads > 0 { after = late.range }
+                let landed = after?.contains(anchor) == true
+                readerLog.notice("restore: \(landed ? "landed on his words" : "the landing failed", privacy: .public) after its budget; jumped \(late.jumps, privacy: .public) times more, page read \(late.reads, privacy: .public) times, at \(after?.start ?? -1, privacy: .public)..\(after?.end ?? -1, privacy: .public)")
+            }
         }
         // A spread keeps the reader's sentence on its left page, the page he was on.
         var target: ReadingAnchor? = held
@@ -1583,17 +1626,20 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// page shifts every page one side over. Returns what's on screen after a move, and whether a column break at
     /// the words now starts the left page with them (`wordsOnTop`); nil when no move was needed.
     /// The moves are `SpreadSettler`'s: each is judged by measuring the page again once it stands still.
-    private func keepOnLeft(_ anchor: ReadingAnchor, purpose: SpreadSettler.Purpose,
+    private func keepOnLeft(_ anchor: ReadingAnchor, purpose: SpreadSettler.Purpose, loadReads: Int = 0,
                             current: () -> Bool) async -> (visible: VisibleRange?, wordsOnTop: Bool)? {
         guard let text = anchor.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
         let surface = WebSpread(host: self, anchor: anchor, text: text)
-        guard await SpreadSettler.keepOnLeft(surface, current: current, purpose: purpose) == true, current() else { return nil }
+        let settled = await SpreadSettler.settleOnLeft(surface, current: current, purpose: purpose, loadReads: loadReads)
+        guard settled.moved == true, current() else { return nil }
         // Judged from the page as the web view has it, once it shows text: read straight after the moves, the
         // start Readium reports can still be the layout before (gatefold#58: 1.0 on a page that was at 0.8696).
         let (visible, reads) = await LaidOutPage.read({ await self.liveVisibleRange() }, beat: { await surface.beat() }, current: current)
         // The settler also ends here when its passes run out with the words still off the left page.
-        readerLog.notice("spread: words placed on the left page; \(surface.moves, privacy: .public) moves (last read side \(surface.lastSide.map { String($0.rawValue) } ?? "nil", privacy: .public)); page read \(reads, privacy: .public) times, words \(visible?.text != nil, privacy: .public)")
-        return (visible, surface.pinned && surface.lastSide == .left)
+        readerLog.notice("spread: words placed on the left page; \(surface.moves, privacy: .public) moves (last read side \(surface.lastSide.map { String($0.rawValue) } ?? "nil", privacy: .public)); page read \(reads, privacy: .public) times, words \(visible?.text != nil, privacy: .public); judged on the left of a page that answered \(settled.wordsOnLeft, privacy: .public)")
+        // On top only from the settle's own measure of the page as it answered: words read on the left of a spread
+        // still loading were put back where the jump sent them once it loaded (gatefold#29).
+        return (visible, surface.pinned && settled.wordsOnLeft)
     }
 
     func keepWordsOnPage(_ anchor: ReadingAnchor, placing: Bool, stillWanted: @escaping @MainActor () -> Bool) async -> VisibleRange? {
@@ -1656,7 +1702,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         lateSettling = true
         defer { lateSettling = false }
-        guard let settled = await keepOnLeft(anchor, purpose: .restore, current: stillWanted) else { return false }
+        // A spread still loading is waited for (`SpreadSettler.landingLoadReads`): judged before it loaded, the landing
+        // was left where Readium's load put it, a spread from the one the same place lands on otherwise (gatefold#29).
+        guard let settled = await keepOnLeft(anchor, purpose: .restore, loadReads: SpreadSettler.landingLoadReads,
+                                             current: stillWanted) else { return false }
         readerLog.notice("spread: a landing settled the way a reopen of its place will (veil \(self.veil != nil, privacy: .public), its words on top \(settled.wordsOnTop, privacy: .public))")
         return settled.wordsOnTop
     }
@@ -1733,8 +1782,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                         : await host.navigator.goBackward(options: .init(animated: false))
         }
 
+        /// Nil when the page didn't answer (a spread still loading): no answer is never a still page (gatefold#29).
         func stillness() async -> String? {
-            let geometry = await ReaderHostController.onSpread { try await self.host.navigator.answer(ReaderJS.geometry) as? String } ?? "-"
+            let answer: String? = await ReaderHostController.onSpread { try await self.host.navigator.answer(ReaderJS.geometry) as? String }
+            guard let geometry = answer else { return nil }
             let at = host.navigator.currentLocation?.locations.progression ?? -1
             return "\(geometry)@\(at)"
         }
@@ -2652,7 +2703,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return true
         }
         if LaunchOptions.isUITest, let sends = LaunchOptions.holdBackSends, sends > 0, weakModel?.isGoingBack == true {
-            if !heldSendsArmed { heldSendsArmed = true; heldSends = sends; holdLoadForTest(looks: 0) }
+            if !heldSendsArmed {
+                heldSendsArmed = true; heldSends = sends; holdLoadForTest(looks: 0)
+                // Kept after the hold ends: a test busy elsewhere while it was up (a starved runner's wait for
+                // the app to idle, main run 46165507672) still knows it armed.
+                let marker = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+                marker.isAccessibilityElement = true
+                marker.isUserInteractionEnabled = false
+                marker.accessibilityIdentifier = "reader.backSendsHeldOnce"
+                view.addSubview(marker)
+            }
             // The hold has proved its point once the trip has waited on the load for more reads than a trip may
             // make without one: it lets the rest of its sends go. A real load slow enough to spend the trip's
             // waiting reads first (100 s on CI's starved iPad, run 44152627391) left the held sends nothing to
@@ -2830,17 +2890,38 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// page and his taps back, and the next jump puts up a veil of its own. The hung jump, if it ever
     /// returns, takes down only its own cover.
     /// Only `jump`'s own veil: a jump that ran unveiled under another's leaves that one alone.
-    func abandonVeil(jump: Int) {
+    /// `after`: the seconds the veil was held, when it let go at its limit (`JumpLanding.VeilLimit`).
+    func abandonVeil(jump: Int, after held: String? = nil) {
         guard veilJump == jump else { return }
         veilJump = nil
         guard let cover = veil else {
             readerLog.notice("veil: a jump that never came back puts up no cover")
+            if let held { markVeilLetGo("no cover after \(held) s") }
             return
         }
         readerLog.notice("veil: a jump that never came back lets go of the page")
+        if let held { markVeilLetGo(held) }
         veil = nil
         withAnimation(.easeInOut(duration: 0.2)) { weakModel?.heldRunningHead = nil }
         UIView.animate(withDuration: 0.2, animations: { cover.alpha = 0 }, completion: { _ in cover.removeFromSuperview() })
+    }
+
+    /// UI tests: up once a veil has let go at its limit, kept after, its value the seconds it was held
+    /// (`reader.veilLetGo`). A test busy elsewhere while the veil was up (a starved runner's 60 s wait for
+    /// the app to idle, main run 46165507672) still knows it went up and when it let go; the screen
+    /// itself says what was left.
+    private var veilLetGoMarker: UIView?
+    private func markVeilLetGo(_ value: String) {
+        guard LaunchOptions.isUITest else { return }
+        if veilLetGoMarker == nil {
+            let marker = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+            marker.isAccessibilityElement = true
+            marker.isUserInteractionEnabled = false
+            marker.accessibilityIdentifier = "reader.veilLetGo"
+            view.addSubview(marker)
+            veilLetGoMarker = marker
+        }
+        veilLetGoMarker?.accessibilityValue = value
     }
 
     /// Fast leaves curl away, like a thumb riffling to a place: at least three, more while the far

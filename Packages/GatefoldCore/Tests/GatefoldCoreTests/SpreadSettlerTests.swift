@@ -50,6 +50,14 @@ private final class FakeSpreads: SpreadSurface {
 
     func finish() { if let r = relayoutAt, ticks < r { snapToSaved() } }
 
+    /// The navigator, once the spread it was sent to has loaded, puts the page at that progression.
+    private(set) var sentProgression: Double?
+    func reapplyNavigation() {
+        guard let p = sentProgression else { return }
+        spread = Int((p * Double(spreadCount) + 0.0007).rounded(.down))
+        clamp()
+    }
+
     /// What a reader sees when the restore has ended: the words open the left page.
     var landed: Bool { column % 2 == 0 && spread == column / 2 }
 
@@ -75,7 +83,7 @@ private final class FakeSpreads: SpreadSurface {
         clamp()
     }
 
-    func goToSavedPlace() async { tick(); snapToSaved() }
+    func goToSavedPlace() async { tick(); sentProgression = savedProgression; snapToSaved() }
 
     func goToWords() async { tick(); spread = column / 2; clamp() }
 
@@ -430,5 +438,143 @@ struct VisibleSettleTests {
         let page = VisibleSpreads(fake)
         _ = await SpreadSettler.keepOnLeft(page, current: { page.moves == 0 }, purpose: .restore)
         #expect(page.releases == [false])
+    }
+}
+
+/// A landing's spread Readium is still loading (gatefold#29): a script on it never runs (`spreadNotLoaded`), so
+/// the geometry read that tells a still page from a moving one has no answer for `loadReads` reads. Moves made
+/// meanwhile show at once, but once the spread has loaded Readium puts the page back at the progression the jump
+/// sent it to, as `FakeSpreads` does after a rotation.
+@MainActor
+private final class LoadingSpreads: SpreadSurface {
+    let page: FakeSpreads
+    let loadReads: Int
+    /// The words' side answers while the spread loads. In the app it doesn't: its script, like the geometry's,
+    /// never runs on a spread not loaded (`spreadNotLoaded`).
+    let sideWhileLoading: Bool
+    private var loading: Int
+    private(set) var unanswered = 0
+
+    init(_ page: FakeSpreads, loadReads: Int, sideWhileLoading: Bool = true) {
+        self.page = page
+        self.loadReads = loadReads
+        self.sideWhileLoading = sideWhileLoading
+        loading = loadReads
+    }
+
+    /// The rest of the load, as it goes on after a settle that has stopped reading.
+    func finishLoading() { if loading > 0 { loading = 0; page.reapplyNavigation() } }
+
+    func wordsSide() async -> WordsSide? {
+        guard sideWhileLoading || loading == 0 else { return nil }
+        return await page.wordsSide()
+    }
+    func pinWords() async -> Bool { await page.pinWords() }
+    func toggleVerso() async { await page.toggleVerso() }
+    func goToSavedPlace() async { await page.goToSavedPlace() }
+    func goToWords() async { await page.goToWords() }
+    func stepSpread(forward: Bool) async { await page.stepSpread(forward: forward) }
+    func stillness() async -> String? {
+        guard loading > 0 else { return await page.stillness() }
+        loading -= 1
+        unanswered += 1
+        if loading == 0 { page.reapplyNavigation() }
+        return nil
+    }
+    func beat() async { await page.beat() }
+}
+
+/// gatefold#29: the Cloud's landing in Pride and Prejudice reopened one spread on from the one it showed. Its
+/// settle read the page while Readium was still loading the spread ("script: no spread answered" six times):
+/// two reads with no answer were taken for a still page, the words were judged on top of the left page, and
+/// Readium's load then put the spread back where it had been sent. Main run 46122901989 wrote the same
+/// wrong place (@0.16667 for @0.19355) after the same unanswered reads, in a test that doesn't judge it.
+@MainActor
+struct LoadingSettleTests {
+    /// A read with no answer says nothing about whether the page has stopped moving.
+    @Test func readsWithNoAnswerAreNeverAStillPage() async {
+        let page = LoadingSpreads(FakeSpreads(columns: 52, wordsColumn: 44, pinnable: false, startSpread: 22, relayoutAt: nil),
+                                  loadReads: 4)
+        let reads = await SpreadSettler.waitStill(page, current: { true })
+        #expect(reads >= page.loadReads + 2, "judged still after \(reads) reads, \(page.unanswered) of them unanswered")
+    }
+
+    /// Every landing whose spread is still loading ends with his words opening the left page once it has
+    /// loaded: the settle judges the page only as it is once loaded.
+    @Test func aLandingOnASpreadStillLoadingEndsWithHisWordsOnTheLeft() async {
+        var missed: [String] = []
+        // 8: the CI miss's six unanswered reads and more; 11 and 23: the first answer is a wait's last read.
+        for loadReads in [8, 11, 23] {
+            for wordsColumn in 40...47 {
+                for pinnable in [false, true] {
+                    let fake = FakeSpreads(columns: 52, wordsColumn: wordsColumn, pinnable: pinnable, startSpread: 0, relayoutAt: nil)
+                    await fake.goToSavedPlace()
+                    let page = LoadingSpreads(fake, loadReads: loadReads)
+                    _ = await SpreadSettler.keepOnLeft(page, current: { true }, purpose: .restore)
+                    page.finishLoading()
+                    if !fake.landed { missed.append("load \(loadReads) words \(wordsColumn) pinnable \(pinnable): spread \(fake.spread) of \(fake.columns) columns") }
+                }
+            }
+        }
+        #expect(missed.isEmpty, "\(missed.count) landings left his words off the left page; first: \(missed.first ?? "")")
+    }
+
+    /// The landing's verdict (`ReaderHostController.settleLanding`: are his words on top of the left page?) is
+    /// the page's own answer. A spread that never loads within the settle's reads gets no "on top", whatever the
+    /// words' side read there; one that loads gets it only once its words do open the left page.
+    @Test func aLandingSaysItsWordsAreOnTopOnlyFromAPageThatAnswered() async {
+        var wrong: [String] = []
+        for loadReads in [8, 11, 23, SpreadSettler.readBudget + 1] {
+            for wordsColumn in 40...47 {
+                for pinnable in [false, true] {
+                    let fake = FakeSpreads(columns: 52, wordsColumn: wordsColumn, pinnable: pinnable, startSpread: 0, relayoutAt: nil)
+                    await fake.goToSavedPlace()
+                    let page = LoadingSpreads(fake, loadReads: loadReads)
+                    let settled = await SpreadSettler.settleOnLeft(page, current: { true }, purpose: .restore)
+                    page.finishLoading()
+                    if settled.wordsOnLeft, !fake.landed || loadReads > SpreadSettler.readBudget {
+                        wrong.append("load \(loadReads) words \(wordsColumn) pinnable \(pinnable): on top, spread \(fake.spread) of \(fake.columns) columns")
+                    }
+                }
+            }
+        }
+        #expect(wrong.isEmpty, "\(wrong.count) landings said their words were on top of a page that never answered or wasn't; first: \(wrong.first ?? "")")
+    }
+
+    /// gatefold#29's other half: the same Cloud place lands on the same spread however long its spread takes to load.
+    /// A spread that loads after the settle's own reads have run out (more than 12 unanswered: on CI a Cloud place's
+    /// page has taken 4.7 s and 18.8 s to load, #660's run 46131982061) still ends with his words opening the left
+    /// page, as one that loads at once does, and the landing says so. Scripts on a spread still loading never run,
+    /// the words' side's included.
+    @Test func aLandingWaitsForASpreadThatLoadsLateAndEndsWithHisWordsOnTheLeft() async {
+        var missed: [String] = []
+        for loadReads in [13, SpreadSettler.readBudget + 1, 60, SpreadSettler.landingLoadReads - 1] {
+            for wordsColumn in 40...47 {
+                for pinnable in [false, true] {
+                    let fake = FakeSpreads(columns: 52, wordsColumn: wordsColumn, pinnable: pinnable, startSpread: 0, relayoutAt: nil)
+                    await fake.goToSavedPlace()
+                    let page = LoadingSpreads(fake, loadReads: loadReads, sideWhileLoading: false)
+                    let settled = await SpreadSettler.settleOnLeft(page, current: { true }, purpose: .restore,
+                                                                   loadReads: SpreadSettler.landingLoadReads)
+                    page.finishLoading()
+                    if !fake.landed || !settled.wordsOnLeft {
+                        missed.append("load \(loadReads) words \(wordsColumn) pinnable \(pinnable): on top \(settled.wordsOnLeft), spread \(fake.spread) of \(fake.columns) columns")
+                    }
+                }
+            }
+        }
+        #expect(missed.isEmpty, "\(missed.count) late-loading landings left his words off the left page or said so; first: \(missed.first ?? "")")
+    }
+
+    /// The wait for a spread to load has an end: one that never loads costs `landingLoadReads` reads and more of
+    /// the settle's own, never more, and says nothing about the words on top.
+    @Test func aLandingOnASpreadThatNeverLoadsEndsWithinItsReads() async {
+        let fake = FakeSpreads(columns: 52, wordsColumn: 44, pinnable: true, startSpread: 0, relayoutAt: nil)
+        await fake.goToSavedPlace()
+        let page = LoadingSpreads(fake, loadReads: .max, sideWhileLoading: false)
+        let settled = await SpreadSettler.settleOnLeft(page, current: { true }, purpose: .restore,
+                                                       loadReads: SpreadSettler.landingLoadReads)
+        #expect(!settled.wordsOnLeft)
+        #expect(page.unanswered <= SpreadSettler.landingLoadReads + SpreadSettler.readBudget)
     }
 }

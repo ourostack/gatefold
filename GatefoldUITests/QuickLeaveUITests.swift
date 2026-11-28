@@ -18,7 +18,12 @@ final class QuickLeaveUITests: XCTestCase {
                         "-GatefoldSignedIn", "YES", "-GatefoldAllowReopen", "YES", "-GatefoldNoLatency", "YES"]
 
     private func el(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
-    private var words: String { (el("reader.visibleText").value as? String) ?? "" }
+    /// A probe's value, or nil while the probe isn't there: reading `value` on a missing element fails the test at once,
+    /// and on a cold, slow runner the reader can still be coming up when a read starts (ReaderReads.ready; main run
+    /// 46176287643, RotationRepro, "Failed to get matching snapshot" for reader.pageReady at 37 s).
+    private func probe(_ id: String) -> String? { let e = el(id); return e.exists ? e.value as? String : nil }
+
+    private var words: String { probe("reader.visibleText") ?? "" }
     /// The page Readium last reported, as "file@progression": set as the report arrives, before any write.
     private var shown: String { (el("reader.shownPlace").value as? String) ?? "" }
 
@@ -56,7 +61,7 @@ final class QuickLeaveUITests: XCTestCase {
         app.relaunch()
         XCTAssertTrue(el("reader.page").waitForExistence(timeout: 120), "the book opened")
         XCTAssertFalse(settle(120).isEmpty, "the page never came up")
-        XCTAssertTrue(reads(300) { (el("reader.pageReady").value as? String) == "1" }, "the page never became ready for a turn")
+        XCTAssertTrue(reads(300) { probe("reader.pageReady") == "1" }, "the page never became ready for a turn")
         let opened = shown
         var last = opened
         for turn in 1...3 {
@@ -83,7 +88,7 @@ final class QuickLeaveUITests: XCTestCase {
         XCTAssertFalse(settle(120).isEmpty, "the reopened page never came up")
         // Judged as the cover lifts: the page itself is on his last turn's page. His saved place offered and taken,
         // or put right after the page showed, is not a landing (gatefold#310).
-        XCTAssertTrue(reads(1200) { (el("reader.pageReady").value as? String) == "1" }, "the reopened page never showed")
+        XCTAssertTrue(reads(1200) { probe("reader.pageReady") == "1" }, "the reopened page never showed")
         let landed = reads(4) { shown == last }
         if app.buttons["banner.jump"].exists { print("QUICKLEAVE reopened \(shown) with his saved place offered") }
         print("QUICKLEAVE reopened \(shown)")
@@ -104,7 +109,7 @@ final class QuickLeaveUITests: XCTestCase {
                                       "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31"]
         app.relaunch()
         XCTAssertTrue(el("reader.page").waitForExistence(timeout: 120), "the book opened")
-        XCTAssertTrue(reads(1200) { (el("reader.pageReady").value as? String) == "1" }, "the page never became ready for a turn")
+        XCTAssertTrue(reads(1200) { probe("reader.pageReady") == "1" }, "the page never became ready for a turn")
         for turn in 1...3 {
             let before = shown
             el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()

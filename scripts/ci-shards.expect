@@ -104,6 +104,7 @@ main|iPad Pro 13-inch|RotationRepro/testRotateThenLeaveWithoutTurning
 main|iPad Pro 13-inch|RotationRepro/testRotateThenLeaveWithoutTurningAfterStalledReflows
 main|iPad Pro 13-inch|ShelfAccessibilityUITests/testNoPageBehindTheShelfReachesAccessibility
 main|iPad Pro 13-inch|SignInPromptUITests/testLaterPutsTheSlipAwayForThisOpen
+main|iPad Pro 13-inch|SignInPromptUITests/testTheAskNeverStandsOnALine
 main|iPad Pro 13-inch|SignInPromptUITests/testTheReaderAsksToSignInAgainAndOneTapOpensSignIn
 main|iPad Pro 13-inch|SingleColumnUITests/testAOnePageScreenStaysOneColumnThroughTheReviewSteps
 main|iPad Pro 13-inch|SpreadTurnSettleUITests/testSpreadTurnsLandWithoutSliding
@@ -156,6 +157,7 @@ main|iPhone Duo|JustifyPlaceUITests/testJustifyThenReopenKeepsHisPage
 main|iPhone Duo|PageNumberUITests/testEveryTurnMovesOnAPageAndAReopenKeepsTheNumbers
 main|iPhone Duo|PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptly
 main|iPhone Duo|PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptlyWithinAChapter
+main|iPhone Duo|PositionUITests/testATextSizeChangeWhoseRestoreLandsShortKeepsThePlace
 main|iPhone Duo|PositionUITests/testBookmarkInTheTopBarBookmarks
 main|iPhone Duo|PositionUITests/testEveryPostureKeepsThePlace
 main|iPhone Duo|PositionUITests/testFontChangeKeepsThePlace

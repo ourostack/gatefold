@@ -177,4 +177,32 @@ private final class ColdPage {
                                             reported: { nil }, beat: {})
         #expect(!landed)
     }
+
+    /// A veil's limit is on the clock: beats a second long (a device under load stretches a 200 ms beat)
+    /// reach it at 30 s, not at 150 beats.
+    @Test func aVeilsLimitIsReachedOnTheClockWhenBeatsStretch() {
+        let start = ContinuousClock.now
+        var beats = 0
+        let limit = JumpLanding.VeilLimit(now: { start + .seconds(beats) })
+        while !limit.reached(beats: beats) { beats += 1 }
+        #expect(beats == 30, "reached after \(beats) beats of a second each")
+        #expect(limit.heldSeconds == "30.0")
+    }
+
+    /// Beats that take no time (tests' yields) still reach it, at `reads` of them.
+    @Test func aVeilsLimitIsReachedAtItsReadsWhenBeatsTakeNoTime() {
+        let start = ContinuousClock.now
+        let limit = JumpLanding.VeilLimit(now: { start })
+        #expect(!limit.reached(beats: JumpLanding.reads - 1))
+        #expect(limit.reached(beats: JumpLanding.reads))
+    }
+
+    /// 200 ms beats, a device's quickest: the clock and the count agree, 150 beats being 30 s.
+    @Test func aVeilsLimitInDeviceBeatsIsBothThirtySecondsAndItsReads() {
+        let start = ContinuousClock.now
+        var beats = 0
+        let limit = JumpLanding.VeilLimit(now: { start + .milliseconds(200 * beats) })
+        while !limit.reached(beats: beats) { beats += 1 }
+        #expect(beats == JumpLanding.reads)
+    }
 }
