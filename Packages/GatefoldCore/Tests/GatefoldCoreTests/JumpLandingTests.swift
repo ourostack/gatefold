@@ -178,15 +178,21 @@ private final class ColdPage {
         #expect(!landed)
     }
 
+    /// A veil's limit is a few seconds on the clock, never the half-minute "panel I can't dismiss" (Ari): 5 s,
+    /// from CI's healthy jump veils scaled to a device (see `JumpLanding.veilLimit`).
+    @Test func aVeilsLimitIsAFewSeconds() {
+        #expect(JumpLanding.veilLimit == .seconds(5))
+    }
+
     /// A veil's limit is on the clock: beats a second long (a device under load stretches a 200 ms beat)
-    /// reach it at 30 s, not at 150 beats.
+    /// reach it at 5 s, not at 150 beats.
     @Test func aVeilsLimitIsReachedOnTheClockWhenBeatsStretch() {
         let start = ContinuousClock.now
         var beats = 0
         let limit = JumpLanding.VeilLimit(now: { start + .seconds(beats) })
         while !limit.reached(beats: beats) { beats += 1 }
-        #expect(beats == 30, "reached after \(beats) beats of a second each")
-        #expect(limit.heldSeconds == "30.0")
+        #expect(beats == 5, "reached after \(beats) beats of a second each")
+        #expect(limit.heldSeconds == "5.0")
     }
 
     /// Beats that take no time (tests' yields) still reach it, at `reads` of them.
@@ -197,12 +203,12 @@ private final class ColdPage {
         #expect(limit.reached(beats: JumpLanding.reads))
     }
 
-    /// 200 ms beats, a device's quickest: the clock and the count agree, 150 beats being 30 s.
-    @Test func aVeilsLimitInDeviceBeatsIsBothThirtySecondsAndItsReads() {
+    /// 200 ms beats, a device's quickest: the clock comes first, at 25 beats, long before the 150 reads.
+    @Test func aVeilsLimitInDeviceBeatsComesOnTheClock() {
         let start = ContinuousClock.now
         var beats = 0
         let limit = JumpLanding.VeilLimit(now: { start + .milliseconds(200 * beats) })
         while !limit.reached(beats: beats) { beats += 1 }
-        #expect(beats == JumpLanding.reads)
+        #expect(beats == 25)
     }
 }

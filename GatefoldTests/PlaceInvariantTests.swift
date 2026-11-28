@@ -1002,6 +1002,105 @@ import Testing
         f.model.close()
     }
 
+    /// A tap on a jump's veil lets it go at once, however long its limit has left: a veil he can't dismiss is the
+    /// "panel I can't dismiss" Ari complained of. His page and his taps are his again within a beat or two (here
+    /// beats take no time, so the limit alone would hold on to `JumpLanding.reads` of them), and the jump goes on
+    /// and still lands when the load comes in.
+    @Test func aTapOnAJumpsVeilLetsItGoAndTheJumpStillLands() async throws {
+        let clock = StretchedBeats()
+        let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05, jumpBeat: { @MainActor in
+            clock.beats += 1
+            await Task.yield()
+        })
+        await f.model.load()
+        await f.model.locationDidChange(try #require(f.page.currentLocation))
+        f.page.holdsJumps = true
+        f.page.loadingChapter = true
+        let jump = Task { await f.model.go(toProgression: 0.7, rememberBack: true) }
+        for _ in 0..<(JumpLanding.reads * 4) where clock.beats < 3 { await Task.yield() }
+        try #require(clock.beats >= 3, "the jump's veil was never up")
+        let tapped = clock.beats
+        f.model.veilTapped()
+        for _ in 0..<(JumpLanding.reads * 20) where f.model.jumpsPastTheVeil < 1 { await Task.yield() }
+        try #require(f.model.jumpsPastTheVeil == 1, "the veil never let go")
+        #expect(clock.beats - tapped < 20, "the veil held the screen \(clock.beats - tapped) beats after his tap")
+        f.page.loadingChapter = false
+        f.page.holdsJumps = false
+        f.page.releaseJumps()
+        await jump.value
+        await Self.settle { abs((Self.kept(f) ?? -1) - 0.7) < 0.03 }
+        #expect(abs((f.page.currentLocation?.locations.totalProgression ?? -1) - 0.7) < 0.03, "the jump never landed")
+        #expect(abs((Self.kept(f) ?? -1) - 0.7) < 0.03, "the place kept isn't where the jump landed")
+        f.model.close()
+    }
+
+    /// The same for a Contents jump into a chapter's fragment, whose veil is let go by its own reads: a tap lets
+    /// it go within a beat or two, and the jump still lands on the chapter he chose.
+    @Test func aTapOnAContentsJumpsVeilLetsItGoAndTheJumpStillLands() async throws {
+        let clock = StretchedBeats()
+        let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05, jumpBeat: { @MainActor in
+            clock.beats += 1
+            await Task.yield()
+        })
+        await f.model.load()
+        await f.model.locationDidChange(try #require(f.page.currentLocation))
+        let entry = try await placedEntry(f)
+        let fragment = try #require(entry.link.url().fragment)
+        nonisolated(unsafe) let publication = f.publication
+        let opened = try #require(await publication.locate(entry.link))
+        f.page.linkOpens = opened.copy(locations: { $0.fragments = []; $0.progression = 0 }, text: { $0 = Locator.Text() })
+        f.page.fragmentAt[fragment] = 0.6
+        f.page.holdsLinkJumps = true
+        f.page.loadingChapter = true
+        let jump = Task { await f.model.go(to: entry) }
+        for _ in 0..<(JumpLanding.reads * 4) where clock.beats < 3 { await Task.yield() }
+        try #require(clock.beats >= 3, "the Contents jump's veil was never up")
+        let tapped = clock.beats
+        f.model.veilTapped()
+        for _ in 0..<(JumpLanding.reads * 20) where f.model.jumpsPastTheVeil < 1 { await Task.yield() }
+        try #require(f.model.jumpsPastTheVeil == 1, "the Contents jump's veil never let go")
+        #expect(clock.beats - tapped < 20, "the Contents jump's veil held the screen \(clock.beats - tapped) beats after his tap")
+        f.page.loadingChapter = false
+        f.page.holdsLinkJumps = false
+        f.page.releaseJumps()
+        await jump.value
+        await Self.settle { (f.page.currentLocation?.locations.progression ?? 0) > 0.5 }
+        #expect((f.page.currentLocation?.locations.progression ?? 0) > 0.5, "the jump never landed on the chapter he chose")
+        f.model.close()
+    }
+
+    /// Back's veil too: a tap lets it go within a beat or two, and the trip goes on and takes him back.
+    @Test func aTapOnBacksVeilLetsItGoAndTheTripStillLands() async throws {
+        let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05)
+        await f.model.load()
+        await f.model.locationDidChange(try #require(f.page.currentLocation))
+        let first = try #require(f.page.currentLocation?.locations.totalProgression)
+        await f.model.go(toProgression: 0.7, rememberBack: true)
+        let clock = StretchedBeats()
+        f.model.backBeat = { @MainActor in
+            clock.beats += 1
+            await Task.yield()
+        }
+        f.page.holdsJumps = true
+        f.page.loadingChapter = true
+        let trip = Task { await f.model.goBack() }
+        for _ in 0..<(JumpLanding.reads * 4) where !f.model.isGoingBack || clock.beats < 3 { await Task.yield() }
+        try #require(f.model.isGoingBack && clock.beats >= 3, "Back's veil was never up")
+        let tapped = clock.beats
+        f.model.veilTapped()
+        for _ in 0..<(JumpLanding.reads * 20) where f.model.tripsPastTheVeil < 1 { await Task.yield() }
+        try #require(f.model.tripsPastTheVeil == 1, "Back's veil never let go")
+        #expect(clock.beats - tapped < 20, "Back's veil held the screen \(clock.beats - tapped) beats after his tap")
+        #expect(f.model.isGoingBack, "his tap on the veil ended the trip")
+        f.page.loadingChapter = false
+        f.page.holdsJumps = false
+        f.page.releaseJumps()
+        await trip.value
+        await Self.settle { abs((Self.kept(f) ?? -1) - first) < 0.03 }
+        #expect(abs((f.page.currentLocation?.locations.totalProgression ?? -1) - first) < 0.03, "Back did not take him back")
+        f.model.close()
+    }
+
     /// A turn or a swipe of his while a jump is still on its way past the veil's limit ends it quietly:
     /// when the hung jump comes back at last, his page stands and is the place kept, and no way back
     /// is offered for a jump he never saw land (gatefold#173).

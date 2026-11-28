@@ -3943,6 +3943,8 @@ final class ReaderModel {
     @ObservationIgnored var backBeat: () async -> Void = { try? await Task.sleep(for: .milliseconds(200)) }
     /// The clock a veil's limit is read on (`JumpLanding.veilLimit`); tests stretch its beats on their own.
     @ObservationIgnored var veilClock: () -> ContinuousClock.Instant = { .now }
+    /// A tap of his on a jump's veil (`ReaderHostController`). Not yet acted on.
+    func veilTapped() {}
     /// Tests: a wait inside a place write, before it maps its position (a busy runner's slow mapper), so
     /// a newer move can be kept while an older one's write is still on its way.
     @ObservationIgnored var placeWriteWait: () async -> Void = {}
