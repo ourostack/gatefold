@@ -73,6 +73,20 @@ struct Squircle: Shape {
     }
 }
 
+/// A book's cover, a squircle: continuous corners, tighter at the spine (the leading edge) than at the fore-edge, as a
+/// bound book's are. Every cover Gatefold shows, made or real, is clipped to it: on the shelf, in a catalog row, and on
+/// the reader's opening and end leaf. Ouro UI has no cover radius of its own, so this is the one.
+struct CoverShape: Shape {
+    static let spine: CGFloat = 3
+    static let foreEdge: CGFloat = 6
+
+    func path(in rect: CGRect) -> Path {
+        let (spine, fore) = (Self.spine, Self.foreEdge)
+        return UnevenRoundedRectangle(topLeadingRadius: spine, bottomLeadingRadius: spine, bottomTrailingRadius: fore, topTrailingRadius: fore, style: .continuous)
+            .path(in: rect)
+    }
+}
+
 extension Font {
     /// Chrome titles: SF, like the rest of the room. Serif lives in the book.
     static func display(_ style: Font.TextStyle, weight: Font.Weight = .bold) -> Font {
@@ -281,6 +295,9 @@ enum LaunchOptions {
     static var showChrome: Bool { defaults.bool(forKey: "GatefoldShowChrome") }
     static var noLatency: Bool { defaults.bool(forKey: "GatefoldNoLatency") }
     static var downloadAll: Bool { defaults.bool(forKey: "GatefoldDownloadAll") }
+    /// UI tests: the shelf's on-device count never opens the book asked for, as it failed to on CI (gatefold#432), so
+    /// only the library's word that the book landed can open it (`AskedBookOpensUITests`).
+    static var missCountOpen: Bool { defaults.bool(forKey: "GatefoldMissCountOpen") }
     static var sheet: String? { defaults.string(forKey: "GatefoldSheet") }
     /// Screenshots and UI tests: switch the forced posture to `GatefoldFlipTo` (default spread) after
     /// this many seconds, and back after `GatefoldFlipBackAfter` more, to film the unfold.

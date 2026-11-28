@@ -15,6 +15,7 @@ every open pull request, first come first served. See "macOS lanes" at the top o
   - App's or Real unfold's run-level group lets a later push to main replace a waiting one (it must be per commit),
   - two jobs share a lane name, so one would wait on the other's lanes,
   - a shard caller doesn't pass `lane: ${{ matrix.lane }}`, or a shard has no `lane` between 1 and SHARD_LANES,
+  - one shard lane's `timeout`s add up to more than LANE_SHARE times the mean lane's,
   - the lanes add up to more than BUDGET.
 Reads only; no dependencies beyond python3. It runs in the job `CI scripts, offline`, which `GatefoldCore tests` (a
 required check) stands for.
@@ -28,6 +29,11 @@ WORKFLOWS = os.path.join(ROOT, ".github", "workflows")
 SHARD_LANES = 18
 # Odd and even pull requests each get their own set of the shard lanes (the last-digit parity in ui-tests.yml's group).
 SHARD_SETS = 2
+# A full-list run takes as long as its busiest shard lane, so no lane's shard timeouts may add up to more than this
+# times the mean lane's (the timeouts are 2x measured time plus a fixed margin). On 2026-11-27 lane 2 summed 475 min
+# of timeouts against a mean of 227 (2.1x), and 113 min of main's measured shard time against 53; after moving six
+# shards the busiest is 285 (1.26x), 60 min measured.
+LANE_SHARE = 1.4
 # Real unfold's places: the lanes 1 to 5 its caller's matrix gives them (real-unfold.yml; real-unfold-place.yml waits in them).
 PLACE_LANES = 5
 # Lanes in all, a hard cap on laned jobs: the 36 shard lanes (18 for each parity), 3 each for Release build and Unit
@@ -67,11 +73,14 @@ PR_NUMBER = r"endsWith\(format\('\{0\}', github\.event\.pull_request\.number\), 
 LINK = re.compile(r"\(" + PR_NUMBER + r"(?: \|\| " + PR_NUMBER.replace("(\\d)", "\\d") + r")*\) && '(\d)' \|\| ")
 GROUP = re.compile(r"^\$\{\{ github\.event_name == 'pull_request' && (?P<pr>.+) \|\| (?P<off>format\('[^']*', .+\)) \}\}$")
 PUSH = " || github.event_name == 'push' && "
-# Workflows whose laned jobs must lane main pushes too: each main commit has an App and a Real unfold run of its own
-# (their run-level group is per commit), so without lanes a burst of merges would start a full set of Macs per commit.
+# Workflows whose laned jobs must lane main pushes too: main's runs share one group per workflow, and a lane per job
+# still lines up each job behind the one before it, as it did when each main commit had a run of its own.
 MAIN_LANED = {"app.yml", "ui-tests.yml", "real-unfold-place.yml"}
-# The run-level groups that must be per commit on main pushes, never shared ('main'), or a later merge replaces a
-# waiting run and its commit gets no verdict (fast-honest-ci 2.7; 10 of 18 main runs on 2026-11-22).
+# The run-level groups main's pushes share, one per workflow, never cancelling the run in progress: one runs, one
+# waits, and a newer push replaces the waiting one. A group per commit (2026-11-22 to 11-27) queued one full run per
+# merge, 13 App runs of about 430 Mac minutes each on 2026-11-27, and TestFlight, which publishes only the newest green
+# commit, waited from build 67 on 2026-11-23. A replaced commit is covered by the newer one's verdict; auto-revert
+# reads a red range of commits (ourostack/.github tools/red-main).
 PER_COMMIT = {"app.yml": "app-", "real-unfold.yml": "real-unfold-"}
 # A main push's lane: this job's own name, alone or one per shard, place or matrix leg; never a pull request's lane.
 # Main's lanes are outside BUDGET: together they hold one main run's worth of Macs, as one batched run did.
@@ -251,9 +260,13 @@ def check(files):
             continue
         top = re.search(r"^concurrency:\n  group: >-\n((?:    .*\n)+)", text, re.M)
         group = " ".join(l.strip() for l in top.group(1).splitlines()) if top else ""
-        if f"{prefix}${{{{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && format('main-{{0}}', github.sha) ||" not in group:
-            errors.append(f"{fname}: the run's group must give each push to main its own, "
-                          "format('main-{0}', github.sha), so a later merge never replaces it")
+        if f"{prefix}${{{{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && 'main' ||" not in group:
+            errors.append(f"{fname}: the run's group must have main's pushes share one group, 'main', so one runs, "
+                          "one waits and a newer push replaces the waiting one")
+        cancel = re.search(r"^  cancel-in-progress: (.+)$", text, re.M)
+        if not cancel or cancel.group(1).strip() != "${{ github.event_name == 'pull_request' }}":
+            errors.append(f"{fname}: cancel-in-progress must be ${{{{ github.event_name == 'pull_request' }}}}, so a "
+                          "newer push never cancels main's run in progress")
     errors += check_shards(files.get("app.yml", ""), files.get("ui-tests.yml", ""))
     errors += check_places(files.get("real-unfold.yml", ""), files.get("real-unfold-place.yml", ""))
     for fname in ("real-unfold.yml", "real-unfold-place.yml"):
@@ -268,7 +281,7 @@ def check(files):
 
 
 def check_shards(app, ui):
-    errors = []
+    errors, lanes = [], {}
     if not re.search(r"^      lane:\n(?:        .*\n)*?        required: true", ui, re.M):
         errors.append("ui-tests.yml: the `lane` input must be required, so a caller can't drop it")
     for job, block in jobs(app):
@@ -283,6 +296,20 @@ def check_shards(app, ui):
             lane = re.search(r"^            lane: (\d+)\s*$", entry, re.M)
             if not lane or not 1 <= int(lane.group(1)) <= SHARD_LANES:
                 errors.append(f"app.yml: {job} shard {shard.group(1)} needs `lane:` from 1 to {SHARD_LANES}")
+                continue
+            timeout = re.search(r"^            timeout: (\d+)", entry, re.M)
+            if not timeout:
+                errors.append(f"app.yml: {job} shard {shard.group(1)} needs a literal `timeout:`, which weighs its lane")
+                continue
+            lanes.setdefault(int(lane.group(1)), []).append((int(timeout.group(1)), shard.group(1)))
+    # Fewer shards than lanes can't be balanced; the real matrix has three per lane.
+    if sum(len(v) for v in lanes.values()) >= SHARD_LANES:
+        mean = sum(t for v in lanes.values() for t, _ in v) / SHARD_LANES
+        for n, v in sorted(lanes.items()):
+            if sum(t for t, _ in v) > LANE_SHARE * mean:
+                errors.append(f"app.yml: shard lane {n}'s timeouts add up to {sum(t for t, _ in v)} min, over "
+                              f"{LANE_SHARE} x the mean lane's {mean:.0f} ({', '.join(s for _, s in v)}): a full-list run "
+                              "waits on its busiest lane, so move a shard to the lightest one")
     return errors
 
 
@@ -311,9 +338,10 @@ def read():
 
 
 def top(prefix):
-    """A run-level group that gives each main push its own."""
+    """A run-level group that main's pushes share, never cancelling the one in progress."""
     return (f"concurrency:\n  group: >-\n    {prefix}${{{{ github.event_name == 'pull_request' && github.ref\n"
-            "    || github.event_name == 'push' && format('main-{0}', github.sha) || github.sha }}\n")
+            "    || github.event_name == 'push' && 'main' || github.sha }}\n"
+            "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n")
 
 
 GOOD_JOB = """jobs:
@@ -402,6 +430,12 @@ GOOD_CALLER = """
 """
 
 
+def spread():
+    """A shard caller with one 30-minute shard in each of the 18 lanes."""
+    return GOOD_CALLER.replace("          - shard: duo-a\n            timeout: 30\n            lane: 3\n", "".join(
+        f"          - shard: duo-{i}\n            timeout: 30\n            lane: {i}\n" for i in range(1, SHARD_LANES + 1)))
+
+
 def selftest():
     app = top("app-")
     good = {"app.yml": app + GOOD_JOB + GOOD_CALLER, "ui-tests.yml": GOOD_UI}
@@ -419,6 +453,9 @@ def selftest():
         "caller drops lane": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("      lane: ${{ matrix.lane }}\n", "")},
                               "must pass"),
         "shard has no lane": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("            lane: 3\n", "")}, "needs `lane:`"),
+        "balanced lanes": ({**good, "app.yml": app + GOOD_JOB + spread()}, None),
+        "a lane carries double": ({**good, "app.yml": app + GOOD_JOB + spread().replace("lane: 2\n", "lane: 1\n")}, "shard lane 1's timeouts"),
+        "shard has no timeout": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("            timeout: 30\n", "")}, "literal `timeout:`"),
         "lane out of range": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("lane: 3", "lane: 19")}, "needs `lane:`"),
         "optional input": ({**good, "ui-tests.yml": GOOD_UI.replace("required: true", "required: false")}, "must be required"),
         "unbounded lane": ({**good, "app.yml": app + GOOD_JOB.replace("(endsWith(format('{0}', github.event.pull_request.number), '1') || endsWith(format('{0}', github.event.pull_request.number), '4')) && '1' || '0'", "github.event.pull_request.number") + GOOD_CALLER}, "last-digit chain"),
@@ -439,7 +476,11 @@ def selftest():
         "exempt build": ({**good, "app.yml": app + GOOD_JOB + "  build:\n    runs-on: xcode-27\n" + GOOD_CALLER}, None),
         "one shard set": ({**good, "ui-tests.yml": re.sub(r"format\('gatefold-macos-pr-lane-shard-\{0\}-\{1\}', inputs\.lane, .*\)\n", "format('gatefold-macos-pr-lane-shard-{0}-{1}', inputs.lane, '0')\n", GOOD_UI)}, "shard lane's {1}"),
         "place workflow": ({**good, "real-unfold.yml": top("real-unfold-") + GOOD_PLACES, "real-unfold-place.yml": GOOD_PLACE}, None),
-        "main shares a run group": ({**good, "app.yml": good["app.yml"].replace("format('main-{0}', github.sha)", "github.run_attempt == 1 && 'main'")}, "its own, format('main-{0}'"),
+        # 2026-11-27: one run per main commit queued 13 App runs of about 430 Mac minutes each, and TestFlight, which
+        # publishes the newest green commit, waited from build 67 on 2026-11-23.
+        "main gets a run per commit": ({**good, "app.yml": good["app.yml"].replace("&& 'main' ||", "&& format('main-{0}', github.sha) ||")}, "share one group, 'main'"),
+        "main cancels in progress": ({**good, "app.yml": good["app.yml"].replace("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", "cancel-in-progress: true")}, "never cancels main's run in progress"),
+        "unfold cancels in progress": ({**good, "real-unfold.yml": top("real-unfold-").replace("cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n", "") + GOOD_PLACES, "real-unfold-place.yml": GOOD_PLACE}, "real-unfold.yml: cancel-in-progress"),
         "unfold shares a run group": ({**good, "real-unfold.yml": GOOD_PLACES, "real-unfold-place.yml": GOOD_PLACE}, "real-unfold.yml: the run's group"),
         "main skips the lanes": ({**good, "app.yml": good["app.yml"].replace(unit_push, "")}, "must wait in a main lane too"),
         "main shard skips the lanes": ({**good, "ui-tests.yml": GOOD_UI.replace("        || github.event_name == 'push' && format('gatefold-macos-main-lane-shard-{0}', inputs.shard)\n", "")}, "must wait in a main lane too"),
@@ -481,7 +522,7 @@ def main(argv):
         for e in errors:
             print(f"::error::{e}")
         if not errors:
-            print("Every pull-request macOS job waits in a lane, App's and Real unfold's wait in a main lane each on main pushes, each main push has a run of its own, and the pull-request lanes fit the budget")
+            print("Every pull-request macOS job waits in a lane, App's and Real unfold's wait in a main lane each on main pushes, main's pushes share one group that never cancels its run in progress, and the pull-request lanes fit the budget")
         return 1 if errors else 0
     print(__doc__)
     return 2

@@ -8,9 +8,9 @@ name: App
 #
 # Two tiers (gatefold#39, #198). A pull request runs the build, the unit tests, GatefoldCore and at most five UI shards,
 # picked by the paths it touches: an iPad and a Duo smoke on every app change, and the place and taps guards when it
-# touches that code (`changes` output `fired`; the lists are the Gatefold agent's). Every push to main runs the full UI
-# suite in a run of its own, never cancelled or replaced, so every main commit gets a verdict; a red main is fixed as
-# AGENTS.md says ("CI").
+# touches that code (`changes` output `fired`; the lists are the Gatefold agent's). Main runs the full UI suite on its
+# newest commit: one run at a time, never cancelled, and a newer push replaces the one waiting (see `concurrency`); a
+# red main is fixed as AGENTS.md says ("CI").
 # Each new simulator's first boot holds the runner's load at 500 to 760 for about 15 min (#198), so fewer shards per
 # pull request is the lever, not more.
 #
@@ -45,19 +45,21 @@ on:
       - "**/*.md"
   workflow_dispatch:
 
-# A newer push to a pull request cancels its older run. Each push to main has a group of its own (`main-<sha>`), so a
-# later merge never cancels or replaces it and every main commit gets its own verdict (fast-honest-ci 2.7). From
-# gatefold#246 to 2026-11-22 main pushes shared one group, and a waiting run was replaced by the next push: of the 18
-# main runs from 16:09Z to 23:57Z that day, 10 were replaced before any job ran, #600's (45067597797) among them, so
-# those commits never got a verdict of their own. The cost is held where #246 held it, at the macOS pool: on main
-# pushes each shard, Release build and Unit tests waits in a main lane of its own (see "macOS lanes" below), so a lone
-# run starts them all at once as before, and overlapping runs line up job by job, oldest first, holding at most one
-# run's worth of those Macs between them. A re-run keeps its commit's group. A manual run has a group per commit
-# of its own, and the merge queue one per commit. TestFlight is its own workflow, outside these groups.
+# A newer push to a pull request cancels its older run. Main's pushes share one group, `main`, that never cancels the
+# run in progress: one runs, one waits, and a newer push replaces the waiting one, so main always tests its newest
+# commit next. From 2026-11-22 to 11-27 each push to main had a group of its own (`main-<sha>`) so every commit got a
+# verdict, but a full run takes about 430 Mac minutes and merges came faster: on 2026-11-27 13 App runs and 6 Real
+# unfold runs were queued, and TestFlight, which publishes only the newest green commit, waited from build 67 on
+# 2026-11-23. A replaced commit is covered by the next verdict: a green one carries it to TestFlight, and auto-revert
+# reads a red run as a range of commits (ourostack/.github tools/red-main). scripts/ci-rerun-runner.py never reruns a
+# main run once a newer one exists, which would replace that newer one. On main pushes each shard, Release build and
+# Unit tests still wait in a main lane of its own (see "macOS lanes" below). A re-run keeps its group. A manual run
+# has a group per commit of its own, and the merge queue one per commit. TestFlight is its own workflow, outside these
+# groups.
 concurrency:
   group: >-
     app-${{ github.event_name == 'pull_request' && github.ref
-    || github.event_name == 'push' && format('main-{0}', github.sha) || github.sha }}
+    || github.event_name == 'push' && 'main' || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # macOS lanes (gatefold#286). The Ouro Labs enterprise has 50 macOS slots, shared by every org in it (spoonjoy too).
@@ -65,7 +67,11 @@ concurrency:
 # every macOS job but Build for testing waits in a shared lane, a job-level `concurrency` group with `queue: max`: a
 # lane runs one job at a time across every open pull request, first come first served, and never cancels one.
 #   - UI test shards: 18 lanes, `lane` in each matrix entry, balanced by timeout; ui-tests.yml waits in it. Odd and
-#     even pull requests (last digit) each get their own 18, so 36 shard lanes in all.
+#     even pull requests (last digit) each get their own 18, so 36 shard lanes in all. A full-list run (one that
+#     edits the CI) takes as long as its busiest lane, and each pull request on the same parity queues behind it: on
+#     2026-11-27 lane 2 held six shards, 113 min of main's measured shard time against a mean lane of 53, so four
+#     full-list pull requests took 5 to 9 hours. No lane's timeouts may sum past LANE_SHARE of the mean
+#     (scripts/ci-lanes.py); when a new shard trips it, move a shard to the lightest lane.
 #   - Release build and Unit tests: 3 lanes each, by the pull request number's last digit.
 #   - Duo tour, the cloud package, and the screenshots' build and shots: 1 lane each.
 # Real unfold's five places wait in 5 more lanes of their own (real-unfold.yml).
@@ -74,8 +80,8 @@ concurrency:
 # ourostack has all 50 slots and main still gets its share through the hosted queue; with 28 lanes 12 open pull
 # requests left about 27 Macs idle. If spoonjoy rejoins, go back to one shard set (SHARD_SETS and BUDGET in
 # scripts/ci-lanes.py).
-# Main lanes: each main commit has a run of its own, so without a lane a burst of merges would start a full run each at
-# once (#246: 7 overlapping runs, 48 to 84 Macs in a pool of 50). On a main push each shard waits in
+# Main lanes: main's runs share one group, so at most one runs, but a lane per job still lines up a run's jobs behind
+# the one before it (#246: 7 overlapping runs, 48 to 84 Macs in a pool of 50). On a main push each shard waits in
 # `gatefold-macos-main-lane-shard-<shard>`, Release build and Unit tests in `gatefold-macos-main-lane-release` and
 # `-unit`, and Real unfold's places in `-unfold-<lane>` (one per place): one lane per job, not the 18 numbered shard
 # lanes, which would hold a lone run's shards to its busiest lane, 70 to 79 min against 36 to 61 min of wall clock
@@ -404,6 +410,10 @@ jobs:
         run: |
           python3 -I scripts/ci-lanes.py --selftest
           python3 -I scripts/ci-lanes.py check
+      - name: Every job that unpacks the downloaded build tests it whole first and downloads it again if not (gatefold#89)
+        run: |
+          python3 -I scripts/ci-downloads.py --selftest
+          python3 -I scripts/ci-downloads.py check
 
   # UI tests run in shards, each on its own runner (.github/workflows/ui-tests.yml). A shard starts with the run, or
   # when its matrix has a free slot: it boots its new simulator (alongside `build`, when it starts with the run), then
@@ -552,7 +562,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 55 # 30 + 2 x 3.6 + 5 + 12
-            lane: 16
+            lane: 10
           - shard: ipad-place-rest
             # The catch-all for new place tests: 200 + 200 + 244 + 224. The quick leave (gatefold#301) runs in ipad-place-late.
             tests: >-
@@ -607,7 +617,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 72 # 30 + 2 x 12.4 + 5 + 12
-            lane: 3
+            lane: 9
           - shard: ipad-place-finetune
             # Main only: Fine-Tune's font and text size keep the page he was reading (FineTunePlaceUITests). Estimates
             # until CI has run them, from Justify's 270 on the iPad
@@ -751,7 +761,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 80 # 30 + 2 x 16.1 + 5 + 12
-            lane: 2
+            lane: 7
           - shard: ipad-taps-edges
             # Main only: a 20-pt brush turns nothing and taps at 3% and 97% of the window turn, both ways up
             # (gatefold#536; estimates until CI has timed them)
@@ -836,9 +846,10 @@ jobs:
       matrix:
         include:
           - shard: ipad-reviewer-smoke
-            # The PR smoke: the last page's number is the count (#30), and the reader fits its window: 169 + 80 + 77
+            # The PR smoke: the last page's number is the count (#30), and the reader fits its window: 169 + 80 + 77.
+            # On main, App Review's path too: a fresh install with no account reads a bundled classic.
             tests: >-
-              ReviewerChecksUITests/testTheLastPagesNumberIsTheCount WindowFitUITests
+              ReviewerChecksUITests/testTheLastPagesNumberIsTheCount WindowFitUITests NoAccountUITests
             skip: ""
             pr_tests: >-
               NavigationPlaceUITests/testOpenedFromTheShelfThenLeftTwiceWithoutATurnKeepsThePlace
@@ -846,7 +857,7 @@ jobs:
             # On a pull request: iPad smoke, on every app change: open, leave and reopen on his page; a tap turns back (285 s).
             pr_when: smoke
             cold: false
-            timeout: 68 # 30 + 2 x 10.4 + 5 + 12
+            timeout: 73 # 30 + 2 x 12.9 + 5 + 12
             lane: 17
           - shard: ipad-reviewer-controls
             # Main only: 900, the first two of five reopens (the other three are ipad-reviewer-controls-more)
@@ -868,7 +879,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 88 # 30 + 2 x 20.2 + 5 + 12
-            lane: 2
+            lane: 13
           - shard: ipad-reviewer-numbers
             # Main only: 926
             tests: >-
@@ -891,15 +902,15 @@ jobs:
             # Main only, the catch-all for new reviewer checks: 842 + 88, about 240 for one column on a portrait page (#303),
             # about 90 for the pages behind the shelf staying out of accessibility (#357), and about 20 for the shelf
             # reading no reader words, about 60 for showing the controls moving no line (build 53), and an estimated 90
-            # for the reader's sign-in slip (build 53)
+            # for the reader's sign-in slip (build 53), and an estimated 120 for the asked-for book opening as it lands (#432)
             tests: >-
               ReviewerChecksUITests SingleColumnUITests ShelfAccessibilityUITests ReaderVisibleTextUITests ControlsOverPageUITests
-              SignInPromptUITests
+              SignInPromptUITests AskedBookOpensUITests
             skip: >-
               ReviewerChecksUITests/testTheLastPagesNumberIsTheCount ReviewerChecksUITests/testPageNumbersAreOnOrOffInEveryBook ReviewerChecksUITests/testEveryReopenReturnsTheSameWords
             pr_tests: none
             cold: false
-            timeout: 83 # 30 + 2 x 17.9 + 5 + 12
+            timeout: 87 # 30 + 2 x 19.9 + 5 + 12
             lane: 2
           - shard: ipad-reviewer-contents
             # Main only: Contents closes on a swipe down from its header or its list's top, and on a pull past the list's
@@ -1079,7 +1090,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 83 # 30 + 2 x 18.0 + 5 + 12
-            lane: 6
+            lane: 12
           - shard: duo-justify
             # Main only: Justify on and off keeps the page he was reading on the cover screen, where every new look
             # reworked the margins the book opened with, and a reopen came back on other pages (build 47). Estimates
@@ -1112,7 +1123,7 @@ jobs:
             cold: false
             hinge: true
             timeout: 95 # 30 + 2 x 24.0 + 5 + 12
-            lane: 2
+            lane: 18
           - shard: duo-place-finetune
             # Main only: Fine-Tune's font and text size keep the page he was reading on the cover screen
             # (FineTunePlaceUITests). Estimates until CI has run them, from Justify's 200 on the Duo
