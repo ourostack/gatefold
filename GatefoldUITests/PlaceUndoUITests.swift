@@ -249,7 +249,7 @@ final class PlaceUndoUITests: XCTestCase {
         let held = (try? letGo.snapshot())?.value as? String ?? "?"
         print("VEIL let go after \(held) s")
         // Its limit, and the one beat (200 ms, stretched on a busy runner) it takes to notice.
-        XCTAssertLessThanOrEqual(Double(held) ?? .infinity, 32, "the veil held the screen \(held) s, past its 30 s")
+        XCTAssertLessThanOrEqual(Double(held) ?? .infinity, 32, "the veil let go past its 30 s, or with no cover up: \(held)")
         XCTAssertTrue(veil.waitForNonExistence(timeout: 60), "the veil is still on the screen after it let go")
         let shown = waitForWords()
         XCTAssertEqual(opening(shown), opening(first), "the jump that never came back moved the page")

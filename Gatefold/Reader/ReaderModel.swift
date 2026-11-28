@@ -3793,9 +3793,11 @@ final class ReaderModel {
                 self.backTripWaited = budget.waited
                 await self.backBeat()
                 beats += 1
-                // Only while the trip still has reads to wait on the load: one about to give up says so instead.
-                // On the clock as well as in beats (`JumpLanding.VeilLimit`): a beat stretches under load.
-                if !letGo, budget.waited > 0, self.goingBack == trip, limit.reached(beats: beats) {
+                // Only while the trip still has reads left (to wait on the load, or plain ones): one about to give
+                // up says so instead. On the clock as well as in beats (`JumpLanding.VeilLimit`): a beat stretches
+                // under load, so 30 s can come with plain reads still to go.
+                if !letGo, budget.waited > 0 || budget.spent < JumpLanding.reads, self.goingBack == trip,
+                   limit.reached(beats: beats) {
                     letGo = true
                     readerLog.notice("back: trip \(trip, privacy: .public) still on its way after \(beats, privacy: .public) beats (\(limit.heldSeconds, privacy: .public) s); the veil lets go, the trip goes on")
                     self.tripsPastTheVeil += 1
