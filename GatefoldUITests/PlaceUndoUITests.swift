@@ -425,14 +425,15 @@ final class PlaceUndoUITests: XCTestCase {
         XCTAssertNotEqual(opening(swiped), opening(start), "a swipe right on a chapter's first page didn't turn back")
     }
 
-    /// A tap on the turn zone while a jump's veil is up is not a turn: the page lands where he chose.
-    /// A Contents jump leaves the controls up, and a tap that got past the veil would put them down
-    /// (`handleTap`), so the controls still up after it prove the tap was swallowed, not just harmless.
-    /// Each wait is judged in reads (gatefold#166): a starved runner's queries take seconds each, and
-    /// 10 s for the veil ran out on #182. The chapter's load is held for 800 looks (about 20 s), so the
-    /// veil outlasts the slow reads and the tap.
+    /// A tap on the turn zone while a jump's veil is up is not a turn: it lets the veil go, and the page
+    /// still lands where he chose. A Contents jump leaves the controls up, and a tap that got past the veil
+    /// would put them down (`handleTap`), so the controls still up after it prove the tap was swallowed,
+    /// not just harmless. Each wait is judged in reads (gatefold#166): a starved runner's queries take
+    /// seconds each, and 10 s for the veil ran out on #182. The chapter's load is held for 800 looks (about
+    /// 20 s), and the veil's limit is set past this test's reach (`-GatefoldVeilLimitSeconds 600`), so only
+    /// his tap lets the first veil go, and the untouched jump's veil stays up until it lands.
     func testATapWhileAJumpIsUnderWayLandsWhereHeChose() {
-        let first = openFresh(["-GatefoldHoldChapterLoad", "800"])
+        let first = openFresh(["-GatefoldHoldChapterLoad", "800", "-GatefoldVeilLimitSeconds", "600"])
         contentsJump(to: "Chapter XL")
         let veil = el("reader.veil")
         let contents = control("reader.contents")
@@ -441,11 +442,16 @@ final class PlaceUndoUITests: XCTestCase {
         XCTAssertTrue(up.ok, "the jump's veil is up")
         XCTAssertTrue(contents.exists, "the controls are up under the veil")
         el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
-        // One veil a jump: still up after the tap means it was up when the tap landed.
-        XCTAssertTrue(veil.exists, "the tap landed under the jump's veil")
+        // The tap landed on the veil, not the page: the veil's marker says his tap let it go, and the jump
+        // goes on behind it (run 46197304374: "tap: under a jump's veil ... the veil lets go").
+        let letGo = el("reader.veilLetGo")
+        XCTAssertTrue(letGo.waitForExistence(timeout: 60), "the tap didn't land on the jump's veil")
+        let how = (try? letGo.snapshot())?.value as? String ?? "?"
+        print("UNDO tapped jump: the veil let go: \(how) s")
+        XCTAssertTrue(how.hasPrefix("tap"), "the veil let go, but not by his tap: \(how)")
         let jump = landed(from: first, reads: 1200)
         print("UNDO tapped jump landed after \(jump.reads) reads")
-        XCTAssertTrue(jump.ok, "the jump's veil lifts")
+        XCTAssertTrue(jump.ok, "the tapped jump lands")
         XCTAssertTrue(contents.exists, "the tap under the veil was swallowed (the controls it would have put down are up)")
         let chosen = settledWords()
         XCTAssertNotEqual(opening(chosen), opening(first))
