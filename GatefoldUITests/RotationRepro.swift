@@ -45,7 +45,12 @@ final class RotationRepro: XCTestCase {
     ]
 
     private func el(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
-    private var vtext: String { (el("reader.visibleText").value as? String) ?? "" }
+    /// A probe's value, or nil while the probe isn't there: reading `value` on a missing element fails the test at once,
+    /// and on a cold, slow runner the reader can still be coming up when a read starts (ReaderReads.ready; main run
+    /// 46176287643, RotationRepro, "Failed to get matching snapshot" for reader.pageReady at 37 s).
+    private func probe(_ id: String) -> String? { let e = el(id); return e.exists ? e.value as? String : nil }
+
+    private var vtext: String { probe("reader.visibleText") ?? "" }
     private func note(_ s: String) { print("REPRO " + s) }
     private func hash(_ s: String) -> String {
         SHA256.hash(data: Data(s.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
@@ -78,7 +83,7 @@ final class RotationRepro: XCTestCase {
         let hung = Date().addingTimeInterval(hangGuard)
         var last = "", same = 0, reads = 0, shown = false
         while Date() < hung {
-            if !shown { shown = (el("reader.pageReady").value as? String) == "1" }
+            if !shown { shown = probe("reader.pageReady") == "1" }
             let now = vtext
             reads += 1
             if now.isEmpty || now != last || !shown { last = now; same = now.isEmpty || !shown ? 0 : 1 } else { same += 1 }

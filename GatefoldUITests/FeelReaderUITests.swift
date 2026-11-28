@@ -193,8 +193,13 @@ final class FeelReaderUITests: XCTestCase {
     }
 
     private func el(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
-    private var words: String { (el("reader.visibleText").value as? String) ?? "" }
-    private var ready: Bool { (el("reader.pageReady").value as? String) == "1" }
+    /// A probe's value, or nil while the probe isn't there: reading `value` on a missing element fails the test at once,
+    /// and on a cold, slow runner the reader can still be coming up when a read starts (ReaderReads.ready; main run
+    /// 46176287643, RotationRepro, "Failed to get matching snapshot" for reader.pageReady at 37 s).
+    private func probe(_ id: String) -> String? { let e = el(id); return e.exists ? e.value as? String : nil }
+
+    private var words: String { probe("reader.visibleText") ?? "" }
+    private var ready: Bool { probe("reader.pageReady") == "1" }
 
     /// The words once the reader says its page is ready and eight reads in a row agree, counted in reads rather than
     /// seconds (a loaded runner reads less often and the rule still holds); at most 240 reads, with HangGuard's wall
