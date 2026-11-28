@@ -248,9 +248,14 @@ final class PlaceUndoUITests: XCTestCase {
         XCTAssertTrue(letGo.waitForExistence(timeout: 180), "the veil never let go")
         let held = (try? letGo.snapshot())?.value as? String ?? "?"
         print("VEIL let go after \(held) s")
-        // Its limit, and the beat it takes to notice: 200 ms, stretched on a busy runner, where the app's main
-        // thread has been seen held up to 2.9 s ("main: held 2927 ms", #660's iPad run).
-        XCTAssertLessThanOrEqual(Double(held) ?? .infinity, 8, "the veil let go past its 5 s, or with no cover up: \(held)")
+        // "5.2 after 4.9": held 5.2 s when it let go, and 4.9 s at the app's look before. The limit is on the
+        // app's clock, and a main thread held between two looks makes the let-go late by as much (CI's iPad
+        // main thread is held up to 10 s in the undo shards), so the witness is that look: under the limit,
+        // the veil let go at its first look past it. "no cover after ..." fails here too.
+        let parts = held.components(separatedBy: " after ")
+        let at = Double(parts[0]) ?? -1, before = parts.count == 2 ? Double(parts[1]) ?? .infinity : .infinity
+        XCTAssertGreaterThanOrEqual(at, 5, "the veil let go before its 5 s, or with no cover up: \(held)")
+        XCTAssertLessThan(before, 5, "the veil was still up at a look past its 5 s: \(held)")
         XCTAssertTrue(veil.waitForNonExistence(timeout: 60), "the veil is still on the screen after it let go")
         let shown = waitForWords()
         XCTAssertEqual(opening(shown), opening(first), "the jump that never came back moved the page")

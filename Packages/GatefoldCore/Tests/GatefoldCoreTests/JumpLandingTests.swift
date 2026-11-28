@@ -211,4 +211,20 @@ private final class ColdPage {
         while !limit.reached(beats: beats) { beats += 1 }
         #expect(beats == 25)
     }
+
+    /// A main thread held for 9 s between two looks lets the veil go 9 s late. The look before the one
+    /// that reached the limit says whether the veil let go at its first look past the limit (a test's
+    /// witness), however late that look came.
+    @Test func aVeilSaysWhereItsLookBeforeTheLimitWas() {
+        let start = ContinuousClock.now
+        var at: Duration = .zero
+        let limit = JumpLanding.VeilLimit(now: { start + at })
+        for step in [Duration.milliseconds(200), .seconds(1), .seconds(9)] {
+            at += step
+            if limit.reached(beats: 1) { break }
+        }
+        #expect(limit.heldSeconds == "10.2")
+        #expect(limit.beforeSeconds == "1.2")
+        #expect(limit.letGo == "10.2 after 1.2")
+    }
 }
