@@ -2353,7 +2353,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // from wherever the jump has got to, and the place he chose is lost.
         guard veil == nil, !jumpStarting else {
             // Logged, so a tap that does nothing still leaves a trace (gatefold#304's swallowed taps).
-            readerLog.notice("tap: under a jump's veil at x \(Int(point.x), privacy: .public) of \(Int(width), privacy: .public); no turn, no controls")
+            readerLog.notice("tap: under a jump's veil at x \(Int(point.x), privacy: .public) of \(Int(width), privacy: .public); no turn, no controls\(self.veil != nil ? "; the veil lets go" : "", privacy: .public)")
+            // A veil he taps lets go: the page and his taps are his again, and the jump goes on behind it.
+            // The model lets go of its watch within a beat (its own record of the let-go); not while the old
+            // page is still being pictured, before any veil is up, whose watch hasn't begun.
+            if veil != nil { weakModel?.veilTapped() }
             return true
         }
         let zone = TapZones.zone(x: point.x, viewWidth: width, spread: model.layout.columns == .two)
@@ -2920,8 +2924,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         UIView.animate(withDuration: 0.2, animations: { cover.alpha = 0 }, completion: { _ in cover.removeFromSuperview() })
     }
 
-    /// UI tests: up once a veil has let go at its limit, kept after, its value the seconds it was held
-    /// (`reader.veilLetGo`). A test busy elsewhere while the veil was up (a starved runner's 60 s wait for
+    /// UI tests: up once a veil has let go at its limit, kept after, its value the seconds it was held and
+    /// the seconds at its look before (`JumpLanding.VeilLimit.letGo`, `reader.veilLetGo`). A test busy elsewhere while the veil was up (a starved runner's 60 s wait for
     /// the app to idle, main run 46165507672) still knows it went up and when it let go; the screen
     /// itself says what was left.
     private var veilLetGoMarker: UIView?
@@ -2960,7 +2964,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         var page: UIImage?
         var pictured = false
         let picturing = Task { @MainActor in page = await fresh(); pictured = true }
-        while i < 3 || (page == nil && i < 40) {
+        // Stopped once the veil lets go (his tap, or its limit): the leaves never curl on over a page that is his again.
+        while veil === cover, i < 3 || (page == nil && i < 40) {
             await leaf(top: old, beneath: old, index: i, size: size, forward: forward, duration: 0.12)
             i += 1
         }
