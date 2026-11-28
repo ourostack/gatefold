@@ -272,6 +272,11 @@ final class PlaceUndoUITests: XCTestCase {
         let veil = el("reader.veil"), letGo = el("reader.veilLetGo")
         contentsJump(to: "Chapter XL")
         XCTAssertTrue(veil.waitForExistence(timeout: 180), "the jump put up no veil")
+        // A jump made from the controls leaves them up, perhaps still fading in: wait for them, so the tap
+        // that lets the veil go can be seen to leave them as they were (they were up in run 46194311491).
+        let contents = control("reader.contents")
+        _ = readsUntil(reads: 20) { contents.exists && contents.isHittable }
+        let wasUp = contents.exists
         el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(letGo.waitForExistence(timeout: 120), "a tap on the veil didn't let it go")
         let how = (try? letGo.snapshot())?.value as? String ?? "?"
@@ -280,10 +285,13 @@ final class PlaceUndoUITests: XCTestCase {
         XCTAssertTrue(veil.waitForNonExistence(timeout: 60), "the veil is still on the screen after his tap let it go")
         let shown = waitForWords()
         XCTAssertEqual(opening(shown), opening(first), "the jump that never came back moved the page")
-        // The tap that let the veil go did nothing else; the next brings the controls up.
-        XCTAssertFalse(control("reader.contents").exists, "the tap that let the veil go also brought the controls up")
+        // The tap that let the veil go did nothing else: the controls are as they were. The next tap reaches
+        // the page, and puts them down or brings them up.
+        print("VEIL controls up before his tap: \(wasUp)")
+        XCTAssertEqual(contents.exists, wasUp, "the tap that let the veil go also \(wasUp ? "put the controls down" : "brought the controls up")")
         el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertTrue(control("reader.contents").waitForExistence(timeout: 10), "a tap on the page after the veil let go brought no controls")
+        XCTAssertTrue(readsUntil(reads: 50) { contents.exists != wasUp }.ok,
+                      "a tap on the page after the veil let go \(wasUp ? "left the controls up" : "brought no controls")")
     }
 
     /// A touch resting on the scrubber, and a short wobble on it, never move the page.
