@@ -397,6 +397,8 @@ QUIET_LIMIT = setting("CI_SIMULATOR_QUIET_LIMIT", "300")
 QUIET_PARALLEL = int(setting("CI_SIMULATOR_QUIET_PARALLEL", "4"))
 # Each removal's own bound; a setting so the offline test can make one removal outlast it.
 QUIET_CALL = setting("CI_SIMULATOR_QUIET_CALL", "20")
+# A removal that got no answer in QUIET_CALL is tried once more, with this bound, after the others (see `quiet`).
+QUIET_RETRY_CALL = setting("CI_SIMULATOR_QUIET_RETRY_CALL", "40")
 
 
 def quiet_labels(labels=QUIET_LABELS):
@@ -423,16 +425,24 @@ def quiet(udid, labels=QUIET_LABELS):
     never reached was then seen running through the tests in 88% of cases (1152 of 1308), against 0.2% when it got
     through them all, and those shards ran at a load over 400 in 45% of cases (iPad) against 10%, and failed 17.9%
     of the time against 6.4% (App runs 2026-11-27 16:00 to 11-28 01:00 UTC, 904 shards). So QUIET_PARALLEL removals
-    run side by side, heaviest first, inside QUIET_LIMIT."""
+    run side by side, heaviest first, inside QUIET_LIMIT.
+
+    A removal that gets no answer in QUIET_CALL goes to the back of the queue and is tried once more with
+    QUIET_RETRY_CALL. Those were the most common failure: in gatefold#685's run 46174953335, 22 removals on 21 of 57
+    devices got no answer in 20 s, mostly homed, managedassetsd and cloudphotod, and a job left loaded can run through
+    the tests. Keeping them from starting instead doesn't hold: launchd keeps a `launchctl disable` on the device it
+    was run on, but not on its clones (probe run 46200248156)."""
     names = quiet_labels(labels)
     if not names:
         print(f"no {labels}; {udid} not quieted", file=sys.stderr)
         return
     end = time.time() + min(QUIET_LIMIT, left() - 5)
     lock = threading.Lock()
-    queue = list(names)
+    queue = [(name, QUIET_CALL) for name in names]
     counts = {"removed": 0, "tried": 0, "stopped": False}
     failed = {}  # why -> the jobs whose removal failed that way
+    retried = []  # the jobs that got no answer once and were tried again
+    again = []  # those of them the second try removed
 
     def worker():
         while True:
@@ -443,21 +453,28 @@ def quiet(udid, labels=QUIET_LABELS):
                 if rest < 1:
                     counts["stopped"] = True
                     return
-                name = queue.pop(0)
+                name, limit = queue.pop(0)
                 counts["tried"] += 1
-            bound = min(QUIET_CALL, rest)
+            bound = min(limit, rest)
             try:
                 p = subprocess.run(["xcrun", "simctl", "spawn", udid, "launchctl", "remove", name],
                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=bound)
                 said = (p.stderr or p.stdout).decode(errors="replace").strip().splitlines()
                 why = None if p.returncode == 0 else f"exit {p.returncode}" + (f" ({said[0][:100]})" if said else "")
             except subprocess.TimeoutExpired:
-                why = f"no answer in {int(bound)} s"
+                if name not in retried:
+                    with lock:
+                        retried.append(name)
+                        queue.append((name, QUIET_RETRY_CALL))
+                    continue
+                why = f"no answer in {int(QUIET_CALL)} s, then none in {int(bound)} s"
             except (OSError, subprocess.SubprocessError) as e:
                 why = f"could not run ({type(e).__name__})"
             with lock:
                 if why is None:
                     counts["removed"] += 1
+                    if name in retried:
+                        again.append(name)
                 else:
                     failed.setdefault(why, []).append(name)
 
@@ -471,6 +488,9 @@ def quiet(udid, labels=QUIET_LABELS):
         print(f"quieting {udid} stopped at its limit after {counts['tried']} of {len(names)} jobs", file=sys.stderr)
     print(f"quieted {udid}: removed {counts['removed']} of {len(names)} first-boot jobs in {int(time.time() - began)} s "
           "(gatefold#209)", file=sys.stderr)
+    if retried:
+        print(f"retried on {udid} after no answer: {len(retried)}, removed {len(again)} ({', '.join(retried)})",
+              file=sys.stderr)
     # Which removals failed and why, so a run's logs show whether those jobs were already gone or the simulator was
     # too slow to answer (#673's run: 22 of 56 shards lost 1 to 11 removals, and the log didn't say which).
     for why, jobs in sorted(failed.items()):
