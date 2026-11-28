@@ -67,22 +67,25 @@ public enum SpreadSettler {
         await wait(s, current: current, reads: reads).reads
     }
 
-    /// The wait, and whether its last read had an answer. A read with none (a spread still loading, where a
-    /// script never runs) never agrees with another: two of them are not a still page (gatefold#29).
+    /// The wait, and whether the page answered its last two reads. A read with no answer (a spread still
+    /// loading, where a script never runs) never agrees with another: two of them are not a still page, and a
+    /// wait that ends on one, or on a first answer after them, has not seen the page loaded (gatefold#29).
     @MainActor
     private static func wait(_ s: SpreadSurface, current: () -> Bool, reads: Int) async -> (reads: Int, answered: Bool) {
         guard reads > 0 else { return (0, false) }
         var last = await s.stillness()
+        var before: String?
         var made = 1
         while made < reads {
             await s.beat()
-            guard current() else { return (made, last != nil) }
+            guard current() else { return (made, last != nil && before != nil) }
             let now = await s.stillness()
             made += 1
             if let now, now == last { return (made, true) }
+            before = last
             last = now
         }
-        return (made, last != nil)
+        return (made, last != nil && before != nil)
     }
 
     /// How a settle ended: `moved` as `keepOnLeft` returns it, and whether it ended on a measurement of the page,
@@ -146,6 +149,10 @@ public enum SpreadSettler {
                 await beforeMove()
                 await s.goToWords()
             case .left, .right:
+                // Words read on a page that never answered may be a spread still loading, which Readium then
+                // puts back where the jump sent it (gatefold#29), and a column break tried there fails and is
+                // never tried again: look again.
+                guard waited.answered else { continue }
                 if !pinTried {
                     pinTried = true
                     if breaksColumns {
@@ -160,9 +167,6 @@ public enum SpreadSettler {
                     }
                 }
                 if side == .left {
-                    // Words found on the left of a page that never answered may be a spread still loading,
-                    // which Readium then puts back where the jump sent it (gatefold#29): look again.
-                    guard waited.answered else { continue }
                     if !moved || confirmed { return Settled(moved: moved ? true : nil, wordsOnLeft: true) }
                     confirmed = true
                     continue

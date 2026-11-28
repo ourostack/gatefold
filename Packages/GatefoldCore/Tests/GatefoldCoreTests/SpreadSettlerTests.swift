@@ -496,14 +496,17 @@ struct LoadingSettleTests {
     /// loaded: the settle judges the page only as it is once loaded.
     @Test func aLandingOnASpreadStillLoadingEndsWithHisWordsOnTheLeft() async {
         var missed: [String] = []
-        for wordsColumn in 40...47 {
-            for pinnable in [false, true] {
-                let fake = FakeSpreads(columns: 52, wordsColumn: wordsColumn, pinnable: pinnable, startSpread: 0, relayoutAt: nil)
-                await fake.goToSavedPlace()
-                let page = LoadingSpreads(fake, loadReads: 8)
-                _ = await SpreadSettler.keepOnLeft(page, current: { true }, purpose: .restore)
-                page.finishLoading()
-                if !fake.landed { missed.append("words \(wordsColumn) pinnable \(pinnable): spread \(fake.spread) of \(fake.columns) columns") }
+        // 8: the CI miss's six unanswered reads and more; 11 and 23: the first answer is a wait's last read.
+        for loadReads in [8, 11, 23] {
+            for wordsColumn in 40...47 {
+                for pinnable in [false, true] {
+                    let fake = FakeSpreads(columns: 52, wordsColumn: wordsColumn, pinnable: pinnable, startSpread: 0, relayoutAt: nil)
+                    await fake.goToSavedPlace()
+                    let page = LoadingSpreads(fake, loadReads: loadReads)
+                    _ = await SpreadSettler.keepOnLeft(page, current: { true }, purpose: .restore)
+                    page.finishLoading()
+                    if !fake.landed { missed.append("load \(loadReads) words \(wordsColumn) pinnable \(pinnable): spread \(fake.spread) of \(fake.columns) columns") }
+                }
             }
         }
         #expect(missed.isEmpty, "\(missed.count) landings left his words off the left page; first: \(missed.first ?? "")")
@@ -514,7 +517,7 @@ struct LoadingSettleTests {
     /// words' side read there; one that loads gets it only once its words do open the left page.
     @Test func aLandingSaysItsWordsAreOnTopOnlyFromAPageThatAnswered() async {
         var wrong: [String] = []
-        for loadReads in [8, SpreadSettler.readBudget + 1] {
+        for loadReads in [8, 11, 23, SpreadSettler.readBudget + 1] {
             for wordsColumn in 40...47 {
                 for pinnable in [false, true] {
                     let fake = FakeSpreads(columns: 52, wordsColumn: wordsColumn, pinnable: pinnable, startSpread: 0, relayoutAt: nil)
