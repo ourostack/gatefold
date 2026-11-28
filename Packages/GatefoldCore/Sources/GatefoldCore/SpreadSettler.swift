@@ -60,6 +60,9 @@ public enum SpreadSettler {
     /// past the reflow's 12 s watchdog, which started the restore (and this) again, three times an open.
     public static let readBudget = 32
 
+    /// How many reads a landing may spend waiting for a spread still loading to answer (`settleOnLeft`'s `loadReads`).
+    public static let landingLoadReads = 100
+
     /// Waits until two reads of `stillness` agree, up to `reads` reads. Returns how many reads it made.
     @MainActor
     @discardableResult
@@ -121,7 +124,7 @@ public enum SpreadSettler {
     /// `keepOnLeft`, and whether it ended with the words judged on the left page (`Settled`).
     @MainActor
     public static func settleOnLeft(_ s: SpreadSurface, current: () -> Bool, maxPasses: Int = 8,
-                                    purpose: Purpose) async -> Settled {
+                                    purpose: Purpose, loadReads: Int = 0) async -> Settled {
         var held = false
         let result = await settle(s, current: current, maxPasses: maxPasses, breaksColumns: purpose == .restore) {
             // Before every move: a cover that was up when the settle began may have lifted since.
