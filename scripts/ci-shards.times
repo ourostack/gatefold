@@ -47,6 +47,7 @@ iPad Pro 13-inch|PageFurnitureUITests/testTurningNumbersOnKeepsTheWordsAndIsKept
 iPad Pro 13-inch|PageNumberUITests/testOnASpreadEveryTurnMovesOnTwoPages	419	# p95 of 112, slowest 527
 iPad Pro 13-inch|PlaceUndoUITests/testAChaptersFirstPageTurnsBackByTapAndBySwipe	228	# p95 of 126, slowest 342
 iPad Pro 13-inch|PlaceUndoUITests/testAContentsJumpThatNeverLoadsLetsTheVeilGo	228	# p95 of 11 (#195's runs), slowest 228
+iPad Pro 13-inch|PlaceUndoUITests/testATapOnAJumpsVeilLetsItGo	228	# an estimate: the never-loading Contents jump's slowest, until CI has run it
 iPad Pro 13-inch|PlaceUndoUITests/testAJumpIsOneTapToUndoWithTheControlsHidden	261	# p95 of 148, slowest 313
 iPad Pro 13-inch|PlaceUndoUITests/testATapAboveYourPageClosesItAndKeepsThePage	164	# p95 of 127, slowest 236
 iPad Pro 13-inch|PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptly	151	# p95 of 163, slowest 291
@@ -138,6 +139,8 @@ iPad Pro 13-inch|RotationMidTransitionUITests/testAColdTurnOnItsSideOpensAWholeS
 iPhone Duo|ScrollModeUITests/testASidewaysSwipeInScrollKeepsThePlace	120	# estimate: 40 locally at load 900, until CI has run it
 iPhone Duo|ScrollModeUITests/testATapOnTheStatusBarKeepsThePlace	90	# estimate: 32 locally at load 900, until CI has run it
 iPhone Duo|ScrollModeUITests/testScrollingPastAChaptersEndAndBackLandsWhereHeWas	300	# estimate: 100 locally at load 900, until CI has run it
+iPhone Duo|BackPillFloatsUITests/testTheBackPillFloatsOverEveryLine	150	# estimate until CI has run it (77 s locally at load 500, 2026-11-27)
+iPhone Duo|BackPillFloatsUITests/testTheBackPillFloatsOverEveryLineInScroll	180	# estimate until CI has run it (92 s locally at load 500, 2026-11-27)
 iPhone Duo|FeelReaderUITests/testClosedScroll	300	# an estimate until CI has timed it (Ouro Feel over the reader, 2026-11-15)
 iPhone Duo|FeelReaderUITests/testClosedPaged	300	# an estimate until CI has timed it (Ouro Feel over the reader, 2026-11-15)
 iPhone Duo|FeelReaderUITests/testOpenPortraitScroll	360	# an estimate until CI has timed it (Ouro Feel over the reader, 2026-11-15)
@@ -182,3 +185,7 @@ iPad Pro 13-inch|ArrivalNoteUITests/testANoteScrollsTheShelfBackUpToIt	75	# esti
 iPhone Duo|ArrivalNoteUITests/testANoteScrollsTheShelfBackUpToIt	75	# estimate (the arrival note, scrolled)
 iPad Pro 13-inch|NoAccountUITests/testAFreshInstallReadsAClassicWithoutAnAccount	150	# an estimate (a cold launch, seven books copied, one open) until CI has timed it
 iPad Pro 13-inch|SignInPromptUITests/testTheAskNeverStandsOnALine	90	# estimate until CI has run it (gatefold#654)
+iPad Pro 13-inch|PostureLeafUITests/testHalfOpenToFlatPlaysNoLeaf	150	# estimate until CI has run it (2026-11-27)
+iPad Pro 13-inch|PostureLeafUITests/testScrollModeChangesPostureWithNoLeaf	150	# estimate until CI has run it (2026-11-27)
+iPad Pro 13-inch|PostureLeafUITests/testOpeningAndShuttingTheBookPlaysItsLeaves	90	# estimate until CI has run it (2026-11-27)
+iPad Pro 13-inch|PostureLeafUITests/testTurningTheDevicePlaysNoLeaf	130	# estimate until CI has run it (2026-11-27)

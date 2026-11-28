@@ -69,10 +69,15 @@ main|iPad Pro 13-inch|PlaceUndoUITests/testATapAboveYourPageClosesItAndKeepsTheP
 main|iPad Pro 13-inch|PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptly
 main|iPad Pro 13-inch|PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptlyWithinAChapter
 main|iPad Pro 13-inch|PlaceUndoUITests/testATapNearTheLeftEdgeOfASpreadTurnsBack
+main|iPad Pro 13-inch|PlaceUndoUITests/testATapOnAJumpsVeilLetsItGo
 main|iPad Pro 13-inch|PlaceUndoUITests/testATapWhileAJumpIsUnderWayLandsWhereHeChose
 main|iPad Pro 13-inch|PlaceUndoUITests/testATouchOnTheScrubberNeverJumps
 main|iPad Pro 13-inch|PlaceUndoUITests/testBackToAChapterStillLoadingWaitsForItAndTakesHimBack
 main|iPad Pro 13-inch|PositionUITests/testEveryPostureKeepsThePlace
+main|iPad Pro 13-inch|PostureLeafUITests/testHalfOpenToFlatPlaysNoLeaf
+main|iPad Pro 13-inch|PostureLeafUITests/testOpeningAndShuttingTheBookPlaysItsLeaves
+main|iPad Pro 13-inch|PostureLeafUITests/testScrollModeChangesPostureWithNoLeaf
+main|iPad Pro 13-inch|PostureLeafUITests/testTurningTheDevicePlaysNoLeaf
 main|iPad Pro 13-inch|QuickLeaveUITests/testALeaveUnderTheReopensCoverAfterTheWatchdogKeepsHisPlace
 main|iPad Pro 13-inch|QuickLeaveUITests/testTurnsThenAQuickLeaveReopenOnTheLastTurnsPage
 main|iPad Pro 13-inch|ReaderVisibleTextUITests/testTheShelfReadsNoWords
@@ -113,6 +118,8 @@ main|iPad Pro 13-inch|WindowFitUITests/testOnItsSide
 main|iPad Pro 13-inch|WindowFitUITests/testUpright
 main|iPhone Duo|ArrivalNoteUITests/testANoteScrollsTheShelfBackUpToIt
 main|iPhone Duo|ArrivalNoteUITests/testTheArrivalNoteCoversNeitherTheTitleNorTheButtons
+main|iPhone Duo|BackPillFloatsUITests/testTheBackPillFloatsOverEveryLine
+main|iPhone Duo|BackPillFloatsUITests/testTheBackPillFloatsOverEveryLineInScroll
 main|iPhone Duo|ContentsCloseUITests/testAFastSwipeDownFromTheHeaderClosesContents
 main|iPhone Duo|ContentsCloseUITests/testAFastSwipeDownInTheListAtItsTopClosesContents
 main|iPhone Duo|ContentsCloseUITests/testAPullPastTheTopOfTheListClosesContents

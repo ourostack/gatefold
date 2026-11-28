@@ -184,9 +184,17 @@ jobs:
             git diff --name-only $range > compile.txt || : > compile.txt
             # A pull request that edits what orchestrates the macOS jobs (this workflow, the shards' workflow, the CI
             # scripts and actions) runs them: they would otherwise first run on main (scripts/ci-orchestration.py).
-            if [ "$EVENT" = pull_request ] && [ "$(python3 -I scripts/ci-orchestration.py compile.txt)" = yes ]; then
-              echo "::notice::This change edits what orchestrates the macOS jobs: they run on this pull request."
-              echo "native=true" >> "$GITHUB_OUTPUT"
+            # A change to the UI shard lists alone (a test class added to a shard, its timeout, the expect and times
+            # files) is a test change: `CI scripts, offline` checks the lists here and the class runs in its shard on
+            # main (gatefold#639: such pull requests ran every shard, 9,928 macOS min in one day).
+            if [ "$EVENT" = pull_request ]; then
+              # Anything but "no" (a crash prints nothing) runs them: it fails closed.
+              if [ "$(python3 -I scripts/ci-orchestration.py compile.txt --base "$BASE" --head "$HEAD" || true)" != no ]; then
+                echo "::notice::This change edits what orchestrates the macOS jobs: they run on this pull request."
+                echo "native=true" >> "$GITHUB_OUTPUT"
+              elif [ "$(python3 -I scripts/ci-orchestration.py compile.txt)" = yes ]; then
+                echo "::notice::Only the UI shard lists changed: CI scripts, offline checks them, and their tests run in their shards on main."
+              fi
             fi
             nobuild='^([^/]+\.md|(docs|changelog\.d|distribution|screenshots|tools|GatefoldListingShots|scripts|\.github/scripts)/.+|\.github/workflows/[^/]+|\.github/[^/]+)$'
             if [ -s compile.txt ] && ! grep -qvE "$nobuild" compile.txt && ! grep -qxF .github/workflows/app.yml compile.txt; then
@@ -546,14 +554,15 @@ jobs:
             timeout: 70 # 30 + 2 x 11.5 + 5 + 12
             lane: 16
           - shard: ipad-place-counting
-            # The catch-all for new placeholder tests: 85 + 40
+            # The catch-all for new placeholder tests: 85 + 40; and a change of posture plays a leaf only as the book
+            # opens or shuts, never half open to flat or scrolling (2026-11-27, estimates until CI has run them)
             tests: >-
-              CountingPlaceholderUITests NavigationPlaceUITests/testTheOpeningCoverLetsTheControlsThrough
+              CountingPlaceholderUITests NavigationPlaceUITests/testTheOpeningCoverLetsTheControlsThrough PostureLeafUITests
             skip: >-
               CountingPlaceholderUITests/testAFreshOpenOnItsSideNeverLeavesTheNumbersSlotBlank
             pr_tests: none
             cold: false
-            timeout: 55 # 30 + 2 x 3.6 + 5 + 12
+            timeout: 72 # 30 + 2 x 12.3 + 5 + 12
             lane: 10
           - shard: ipad-place-rest
             # The catch-all for new place tests: 200 + 200 + 244 + 224. The quick leave (gatefold#301) runs in ipad-place-late.
@@ -698,7 +707,7 @@ jobs:
               PlaceUndoUITests/testATapWhileAJumpIsUnderWayLandsWhereHeChose PlaceUndoUITests/testATapAboveYourPageClosesItAndKeepsThePage PlaceUndoUITests/testAChaptersFirstPageTurnsBackByTapAndBySwipe PlaceUndoUITests/testAJumpIsOneTapToUndoWithTheControlsHidden PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptly PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptlyWithinAChapter
             pr_tests: none
             cold: false
-            timeout: 73 # 30 + 2 x 13.0 + 5 + 12
+            timeout: 81 # 30 + 2 x 16.8 + 5 + 12
             lane: 15
     permissions:
       contents: read
@@ -1025,13 +1034,14 @@ jobs:
             timeout: 97 # 30 + 2 x 25.0 + 5 + 12
             lane: 5
           - shard: duo-scroll
-            # Scroll mode keeps the place: a sideways swipe, a status-bar tap, a chapter's end and back (estimates until CI has run them)
+            # Scroll mode keeps the place: a sideways swipe, a status-bar tap, a chapter's end and back; and the Back
+            # pill floats over every line, paged and scrolling (2026-11-27) (estimates until CI has run them)
             tests: >-
-              ScrollModeUITests
+              ScrollModeUITests BackPillFloatsUITests
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 64 # 30 + 2 x 8.5 + 5 + 12
+            timeout: 75 # 30 + 2 x 14.0 + 5 + 12
             lane: 2
           - shard: duo-pagenumber
             # A page a turn, and a reopen keeps the numbers: 295

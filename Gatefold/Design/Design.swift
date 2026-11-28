@@ -206,6 +206,15 @@ enum LaunchOptions {
         nil
         #endif
     }
+    /// Debug only: a veil's limit in seconds in place of `JumpLanding.veilLimit`, so a UI test can tap a
+    /// veil still up however slow the runner is.
+    static var veilLimitSeconds: Int? {
+        #if DEBUG
+        defaults.object(forKey: "GatefoldVeilLimitSeconds") == nil ? nil : defaults.integer(forKey: "GatefoldVeilLimitSeconds")
+        #else
+        nil
+        #endif
+    }
     /// Debug only: when a jump starts, the page it leaves counts as still loading (Readium's spinner
     /// up) for this many looks, as a page still loading on a slow device does (gatefold#73).
     static var holdOldPageLoadLooks: Int? {

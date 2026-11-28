@@ -64,6 +64,14 @@ final class ReaderModel {
     /// After any jump that is not a turn, the way back stays on screen with the controls hidden, until
     /// he has read on `JumpBack.turnsToKeep` turns or taken it.
     private(set) var showJumpBack = false
+    /// Room a scrolling page keeps at its foot for the Back pill floating over it, so its last line can scroll clear
+    /// of the pill (`ReaderScreen.pillRoom`); 0 with no pill alone on the page.
+    @ObservationIgnored private(set) var footRoom: CGFloat = 0
+    func setFootRoom(_ room: CGFloat) {
+        guard room != footRoom else { return }
+        footRoom = room
+        host?.refreshScrollInset()
+    }
     /// Turns since the way back came up.
     @ObservationIgnored private var turnsSinceJump = 0
     @ObservationIgnored private var slipTask: Task<Void, Never>?
@@ -383,6 +391,16 @@ final class ReaderModel {
     /// The device has a hinge or a fold (a Duo), or a posture is forced: its spread opens with the unfold and shuts
     /// with the fold. Without one (an iPad) a new layout comes from turning the device, and fades in (gatefold#537).
     @ObservationIgnored var hasFold = false
+    /// When the hinge last moved, or a forced posture's switch stood in for it, since the last change of posture: only
+    /// a change of posture within a few seconds of it may play a leaf (`PostureLeaf`). A turn of the device moves no
+    /// hinge. A real unfold resizes the window 1.1 to 1.6 s after the hinge opens (real-unfold log, run 46047807595), and
+    /// the window bounds it so a jiggle of the hinge long ago can't make a later turn of the device swing a leaf.
+    @ObservationIgnored private var hingeMovedAt: ContinuousClock.Instant?
+    func noteHingeMoved() { hingeMovedAt = .now }
+    var hingeMovedLately: Bool { hingeMovedAt.map { ContinuousClock.now - $0 < .seconds(4) } ?? false }
+    /// The leaf the last change of posture plays (`PostureLeaf`), set as the layout changes: the host lifts the
+    /// unfold's leaf only when this is `.unfold`.
+    @ObservationIgnored private(set) var postureLeaf: PostureLeaf?
     var pageTurn: PageTurnStyle { preferences.effectivePageTurn(reduceMotion: reduceMotion) }
     /// A reflowable book scrolling: its page can stay at the screen's top with its text inset below the camera
     /// (`PageSafeArea.placing`). A fixed-layout page keeps Readium's own insets.
@@ -518,6 +536,8 @@ final class ReaderModel {
     var slotBlankProbe = 0
     /// UI tests: display frames an unfold's leaf stood risen, waiting on its spread (gatefold#302).
     var leafStoodFramesProbe = 0
+    /// UI tests: the leaves a change of posture has played over the page, the unfold's and the fold's.
+    var postureLeavesProbe = 0
     /// UI tests: display frames, from a turn of the device until its reflow is shown, that showed a page other than
     /// whole: a picture cut off, short of the page or out of its own proportions, a leaf over it, or the page itself
     /// mid-layout ("3 broken (cover squeezed, leaf)", gatefold#537). Never set outside UI tests.
@@ -1678,7 +1698,7 @@ final class ReaderModel {
     private func watchVeil(jump: Int, toward: AnyURL?, _ watch: VeilWatch) {
         // On the clock as well as in beats (`JumpLanding.VeilLimit`): a beat stretches under load, and 150
         // of them took 31.9 s on CI's iPad at load 360 (main run 46165507672).
-        let limit = JumpLanding.VeilLimit(now: veilClock)
+        let limit = veilLimit()
         Task { [weak self] in
             var beats = 0
             while !limit.reached(beats: beats) {
@@ -1690,8 +1710,8 @@ final class ReaderModel {
             watch.letGo = true
             self.strayJump = (jump, toward)
             self.jumpsPastTheVeil += 1
-            readerLog.notice("veil: jump \(jump, privacy: .public) still on its way after \(beats, privacy: .public) beats (\(limit.heldSeconds, privacy: .public) s); the veil lets go, the jump goes on")
-            self.host?.abandonVeil(jump: jump, after: limit.heldSeconds)
+            readerLog.notice("veil: jump \(jump, privacy: .public) still on its way after \(beats, privacy: .public) beats (\(limit.heldSeconds, privacy: .public) s\(limit.byTap ? ", his tap" : "", privacy: .public)); the veil lets go, the jump goes on")
+            self.host?.abandonVeil(jump: jump, after: limit.letGo)
         }
     }
     /// Every move of the page, his or ours: a jump, a turn, a swipe. Only the newest one's landing is
@@ -2297,6 +2317,9 @@ final class ReaderModel {
             pendingReflowReason = reason
         }
         let clearanceChanged = new.textTopClearance != layout.textTopClearance
+        postureLeaf = PostureLeaf.plays(from: layout.posture, to: new.posture, scrolls: scrollsReflowable, hasFold: hasFold,
+                                        hingeMoved: hingeMovedLately)
+        if new.posture != layout.posture { hingeMovedAt = nil }
         layout = new
         if clearanceChanged { host?.refreshScrollInset() }
         if columnsChanged {
@@ -3571,13 +3594,15 @@ final class ReaderModel {
         // go at its old limit while the reads go on: from then his touch, turn or Contents ends the trip.
         let loading = { [weak self] in self?.page?.isLoadingChapter == true }
         var budget = JumpLanding.Budget(), read = 0, letGo = false
-        let limit = JumpLanding.VeilLimit(now: veilClock)
+        let limit = veilLimit()
         while target == nil, !absent, wanted(), budget.take(loading: loading()) {
             read += 1
-            if !letGo, budget.waited > 0, limit.reached(beats: read - 1) {
+            // Looked at every read, so its look before (`VeilLimit.letGo`) is the read before.
+            let reached = limit.reached(beats: read - 1)
+            if !letGo, budget.waited > 0 || limit.byTap, reached {
                 letGo = true
-                readerLog.notice("contents: the jump to \(fragment, privacy: .public) still on its way after \(read - 1, privacy: .public) reads (\(limit.heldSeconds, privacy: .public) s); the veil lets go, the jump goes on")
-                host?.abandonVeil(jump: jump, after: limit.heldSeconds)
+                readerLog.notice("contents: the jump to \(fragment, privacy: .public) still on its way after \(read - 1, privacy: .public) reads (\(limit.heldSeconds, privacy: .public) s\(limit.byTap ? ", his tap" : "", privacy: .public)); the veil lets go, the jump goes on")
+                host?.abandonVeil(jump: jump, after: limit.letGo)
             }
             if let here = page?.currentLocation, ContentsIndex.sameResource(here.href.string, href) {
                 // -1: laid out, and no such element (a broken anchor): Readium's landing stands. A place is
@@ -3791,10 +3816,10 @@ final class ReaderModel {
         let jump = takeStep()
         // Reads while the chapter is still loading come from their own, larger count: a slow load is waited
         // for (gatefold#170), and only one that has died gives the trip up. The veil isn't: at its old
-        // limit (`JumpLanding.veilLimit`, 30 s on the clock) it lets go and the chapter shows its own loading,
+        // limit (`JumpLanding.veilLimit`, 5 s on the clock, or his tap) it lets go and the chapter shows its own loading,
         // never a screen frozen for minutes, while the trip goes on and lands when the load comes in.
         // A move of his meanwhile (a turn, a swipe, a jump) ends the trip quietly: his new page stands.
-        let limit = JumpLanding.VeilLimit(now: veilClock)
+        let limit = veilLimit()
         Task { [weak self] in
             var budget = JumpLanding.Budget(), beats = 0, letGo = false
             while let self, self.goingBack == trip, !self.isClosed {
@@ -3819,9 +3844,9 @@ final class ReaderModel {
                 if !letGo, budget.waited > 0 || budget.spent < JumpLanding.reads, self.goingBack == trip,
                    limit.reached(beats: beats) {
                     letGo = true
-                    readerLog.notice("back: trip \(trip, privacy: .public) still on its way after \(beats, privacy: .public) beats (\(limit.heldSeconds, privacy: .public) s); the veil lets go, the trip goes on")
+                    readerLog.notice("back: trip \(trip, privacy: .public) still on its way after \(beats, privacy: .public) beats (\(limit.heldSeconds, privacy: .public) s\(limit.byTap ? ", his tap" : "", privacy: .public)); the veil lets go, the trip goes on")
                     self.tripsPastTheVeil += 1
-                    self.host?.abandonVeil(jump: jump, after: limit.heldSeconds)
+                    self.host?.abandonVeil(jump: jump, after: limit.letGo)
                 }
             }
             guard let self, self.goingBack == trip, !self.isClosed, self.moves == move, self.steps == jump else { return }
@@ -3963,6 +3988,22 @@ final class ReaderModel {
     @ObservationIgnored var backBeat: () async -> Void = { try? await Task.sleep(for: .milliseconds(200)) }
     /// The clock a veil's limit is read on (`JumpLanding.veilLimit`); tests stretch its beats on their own.
     @ObservationIgnored var veilClock: () -> ContinuousClock.Instant = { .now }
+    /// His taps on a jump's veil (`ReaderHostController`): a veil whose watch began before one lets go at once.
+    @ObservationIgnored private var veilTaps = 0
+    /// A tap of his on a jump's veil: it lets go within a beat, and the jump goes on behind it.
+    func veilTapped() {
+        veilTaps += 1
+        readerLog.notice("veil: tapped; it lets go, the jump goes on")
+    }
+    /// A veil's limit from now: `JumpLanding.veilLimit` on `veilClock`, or his tap. A UI test's own limit
+    /// (`-GatefoldVeilLimitSeconds`) is on the clock only, never reached by a count of beats however slow the runner.
+    private func veilLimit() -> JumpLanding.VeilLimit {
+        let taps = veilTaps
+        let seconds = LaunchOptions.isUITest ? LaunchOptions.veilLimitSeconds : nil
+        return JumpLanding.VeilLimit(now: veilClock, limit: seconds.map { .seconds($0) } ?? JumpLanding.veilLimit,
+                                     reads: seconds == nil ? JumpLanding.reads : .max,
+                                     tapped: { [weak self] in (self?.veilTaps ?? taps) > taps })
+    }
     /// Tests: a wait inside a place write, before it maps its position (a busy runner's slow mapper), so
     /// a newer move can be kept while an older one's write is still on its way.
     @ObservationIgnored var placeWriteWait: () async -> Void = {}
