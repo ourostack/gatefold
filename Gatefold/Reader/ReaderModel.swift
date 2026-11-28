@@ -3598,7 +3598,27 @@ final class ReaderModel {
         var landed = false
         if let target, wanted(), let at = page?.currentLocation {
             let place = ReadingAnchor(href: at.href.string, progression: target, text: nil)
+            // On its page already, as Readium placed the fragment while the file loaded, once Readium's report names
+            // that page too: the place written is the report, and a report still naming the file's start kept the
+            // file's start under the chapter he saw (main run 46178410452, 2 of 112 such landings in five runs).
+            // A report that never comes is sent for, as a page short of the fragment is.
+            func reportShows(_ shown: VisibleRange) -> Bool {
+                guard let now = page?.currentLocation else { return false }
+                return shown.contains(ReadingAnchor(href: now.href.string, progression: now.locations.progression ?? -1, text: nil))
+            }
+            var onPage = false
             if let shown = await page?.pageRange(), shown.contains(place) {
+                var reads = 0
+                while !reportShows(shown), reads < JumpLanding.reportReads, wanted() {
+                    await jumpBeat()
+                    reads += 1
+                }
+                onPage = reportShows(shown)
+                if reads > 0 {
+                    readerLog.notice("contents: the jump to \(fragment, privacy: .public) was on its page; its report \(onPage ? "named it after \(reads) reads" : "never did, so the jump is sent there", privacy: .public)")
+                }
+            }
+            if onPage {
                 landed = true
             } else {
                 let locator = at.copy(locations: { $0.fragments = []; $0.progression = target }, text: { $0 = Locator.Text() })

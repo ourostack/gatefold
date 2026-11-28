@@ -10,6 +10,10 @@ public enum JumpLanding {
     public static let reads = 150
     /// While the page is short, the jump is sent again once every this many reads.
     public static let resendEvery = 10
+    /// A page already on screen whose report still names another (Readium placed a fragment itself as its file
+    /// loaded, and reports it a beat later): how many reads its report is waited for before the jump is sent
+    /// there, so Readium names it (main run 46178410452: the report came 270 ms after the page).
+    public static let reportReads = 10
     /// Reads more a landing may make while the page says its chapter is still loading: a slow load is
     /// waited for, not given up on (gatefold#170: CI's iPad gave Back up after 150 reads with the chapter
     /// still on its way). Past them the load has died.
