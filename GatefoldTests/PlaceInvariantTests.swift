@@ -817,6 +817,34 @@ import Testing
         f.model.close()
     }
 
+    /// The same with a chapter that never says it is loading (its jumps simply never come back): the trip
+    /// still has plain reads left at 30 s of stretched beats, so its veil lets go on the clock then too,
+    /// not only once those reads run out (at 150 stretched beats, 32 s or more).
+    @Test func aBackWhoseBeatsStretchLetsItsVeilGoOnTheClockWithNoLoadShowing() async throws {
+        let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05)
+        await f.model.load()
+        await f.model.locationDidChange(try #require(f.page.currentLocation))
+        await f.model.go(toProgression: 0.7, rememberBack: true)
+        let clock = StretchedBeats()
+        f.model.veilClock = { clock.now }
+        f.model.backBeat = { @MainActor in
+            clock.beats += 1
+            await Task.yield()
+        }
+        f.page.holdsJumps = true
+        let trip = Task { await f.model.goBack() }
+        for _ in 0..<(JumpLanding.reads * 4) where !f.model.isGoingBack { await Task.yield() }
+        let before = clock.beats
+        for _ in 0..<(JumpLanding.reads * 20) where f.model.tripsPastTheVeil < 1 && f.model.isGoingBack { await Task.yield() }
+        let beats = clock.beats - before
+        try #require(f.model.tripsPastTheVeil == 1, "Back's veil never let go before the trip gave up, after \(beats) beats of a second each")
+        #expect(beats <= StretchedBeats.limit, "Back's veil held the screen \(beats) beats of a second each, past its \(JumpLanding.veilLimit)")
+        f.page.holdsJumps = false
+        f.page.releaseJumps()
+        await trip.value
+        f.model.close()
+    }
+
     /// A Back whose chapter is still loading waits for the load, not a fixed count of reads: a slow load
     /// (CI's iPad, job 129949744000, gatefold#170: Back gave up after 34 s and left him where he had
     /// jumped to) still takes him back, and his page is the place kept. The veil doesn't wait with it:
