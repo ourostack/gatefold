@@ -1676,17 +1676,22 @@ final class ReaderModel {
         return true
     }
     private func watchVeil(jump: Int, toward: AnyURL?, _ watch: VeilWatch) {
+        // On the clock as well as in beats (`JumpLanding.VeilLimit`): a beat stretches under load, and 150
+        // of them took 31.9 s on CI's iPad at load 360 (main run 46165507672).
+        let limit = JumpLanding.VeilLimit(now: veilClock)
         Task { [weak self] in
-            for _ in 0..<JumpLanding.reads {
+            var beats = 0
+            while !limit.reached(beats: beats) {
                 guard let self, !watch.back, !self.isClosed else { return }
                 await self.jumpBeat()
+                beats += 1
             }
             guard let self, !watch.back, !self.isClosed else { return }
             watch.letGo = true
             self.strayJump = (jump, toward)
             self.jumpsPastTheVeil += 1
-            readerLog.notice("veil: jump \(jump, privacy: .public) still on its way after \(JumpLanding.reads, privacy: .public) beats; the veil lets go, the jump goes on")
-            self.host?.abandonVeil(jump: jump)
+            readerLog.notice("veil: jump \(jump, privacy: .public) still on its way after \(beats, privacy: .public) beats (\(limit.heldSeconds, privacy: .public) s); the veil lets go, the jump goes on")
+            self.host?.abandonVeil(jump: jump, after: limit.heldSeconds)
         }
     }
     /// Every move of the page, his or ours: a jump, a turn, a swipe. Only the newest one's landing is
@@ -3565,12 +3570,14 @@ final class ReaderModel {
         // #254: a load past the flat 30 s ended the jump on the file's first page and kept it). The veil lets
         // go at its old limit while the reads go on: from then his touch, turn or Contents ends the trip.
         let loading = { [weak self] in self?.page?.isLoadingChapter == true }
-        var budget = JumpLanding.Budget(), read = 0
+        var budget = JumpLanding.Budget(), read = 0, letGo = false
+        let limit = JumpLanding.VeilLimit(now: veilClock)
         while target == nil, !absent, wanted(), budget.take(loading: loading()) {
             read += 1
-            if read == JumpLanding.reads + 1, budget.waited > 0 {
-                readerLog.notice("contents: the jump to \(fragment, privacy: .public) still on its way after \(JumpLanding.reads, privacy: .public) reads; the veil lets go, the jump goes on")
-                host?.abandonVeil(jump: jump)
+            if !letGo, budget.waited > 0, limit.reached(beats: read - 1) {
+                letGo = true
+                readerLog.notice("contents: the jump to \(fragment, privacy: .public) still on its way after \(read - 1, privacy: .public) reads (\(limit.heldSeconds, privacy: .public) s); the veil lets go, the jump goes on")
+                host?.abandonVeil(jump: jump, after: limit.heldSeconds)
             }
             if let here = page?.currentLocation, ContentsIndex.sameResource(here.href.string, href) {
                 // -1: laid out, and no such element (a broken anchor): Readium's landing stands. A place is
@@ -3764,11 +3771,12 @@ final class ReaderModel {
         let jump = takeStep()
         // Reads while the chapter is still loading come from their own, larger count: a slow load is waited
         // for (gatefold#170), and only one that has died gives the trip up. The veil isn't: at its old
-        // limit (`JumpLanding.reads` beats, about 30 s) it lets go and the chapter shows its own loading,
+        // limit (`JumpLanding.veilLimit`, 30 s on the clock) it lets go and the chapter shows its own loading,
         // never a screen frozen for minutes, while the trip goes on and lands when the load comes in.
         // A move of his meanwhile (a turn, a swipe, a jump) ends the trip quietly: his new page stands.
+        let limit = JumpLanding.VeilLimit(now: veilClock)
         Task { [weak self] in
-            var budget = JumpLanding.Budget(), beats = 0
+            var budget = JumpLanding.Budget(), beats = 0, letGo = false
             while let self, self.goingBack == trip, !self.isClosed {
                 guard self.moves == move, self.steps == jump else {
                     // No jump of it out (none sent yet, or one between re-sends): the landing sees the move
@@ -3786,10 +3794,12 @@ final class ReaderModel {
                 await self.backBeat()
                 beats += 1
                 // Only while the trip still has reads to wait on the load: one about to give up says so instead.
-                if beats == JumpLanding.reads, budget.waited > 0, self.goingBack == trip {
-                    readerLog.notice("back: trip \(trip, privacy: .public) still on its way after \(beats, privacy: .public) beats; the veil lets go, the trip goes on")
+                // On the clock as well as in beats (`JumpLanding.VeilLimit`): a beat stretches under load.
+                if !letGo, budget.waited > 0, self.goingBack == trip, limit.reached(beats: beats) {
+                    letGo = true
+                    readerLog.notice("back: trip \(trip, privacy: .public) still on its way after \(beats, privacy: .public) beats (\(limit.heldSeconds, privacy: .public) s); the veil lets go, the trip goes on")
                     self.tripsPastTheVeil += 1
-                    self.host?.abandonVeil(jump: jump)
+                    self.host?.abandonVeil(jump: jump, after: limit.heldSeconds)
                 }
             }
             guard let self, self.goingBack == trip, !self.isClosed, self.moves == move, self.steps == jump else { return }
