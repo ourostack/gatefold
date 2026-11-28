@@ -1583,11 +1583,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// page shifts every page one side over. Returns what's on screen after a move, and whether a column break at
     /// the words now starts the left page with them (`wordsOnTop`); nil when no move was needed.
     /// The moves are `SpreadSettler`'s: each is judged by measuring the page again once it stands still.
-    private func keepOnLeft(_ anchor: ReadingAnchor, purpose: SpreadSettler.Purpose,
+    private func keepOnLeft(_ anchor: ReadingAnchor, purpose: SpreadSettler.Purpose, loadReads: Int = 0,
                             current: () -> Bool) async -> (visible: VisibleRange?, wordsOnTop: Bool)? {
         guard let text = anchor.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
         let surface = WebSpread(host: self, anchor: anchor, text: text)
-        let settled = await SpreadSettler.settleOnLeft(surface, current: current, purpose: purpose)
+        let settled = await SpreadSettler.settleOnLeft(surface, current: current, purpose: purpose, loadReads: loadReads)
         guard settled.moved == true, current() else { return nil }
         // Judged from the page as the web view has it, once it shows text: read straight after the moves, the
         // start Readium reports can still be the layout before (gatefold#58: 1.0 on a page that was at 0.8696).
@@ -1659,7 +1659,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         lateSettling = true
         defer { lateSettling = false }
-        guard let settled = await keepOnLeft(anchor, purpose: .restore, current: stillWanted) else { return false }
+        // A spread still loading is waited for (`SpreadSettler.landingLoadReads`): judged before it loaded, the landing
+        // was left where Readium's load put it, a spread from the one the same place lands on otherwise (gatefold#29).
+        guard let settled = await keepOnLeft(anchor, purpose: .restore, loadReads: SpreadSettler.landingLoadReads,
+                                             current: stillWanted) else { return false }
         readerLog.notice("spread: a landing settled the way a reopen of its place will (veil \(self.veil != nil, privacy: .public), its words on top \(settled.wordsOnTop, privacy: .public))")
         return settled.wordsOnTop
     }

@@ -60,8 +60,23 @@ public enum SpreadSettler {
     /// past the reflow's 12 s watchdog, which started the restore (and this) again, three times an open.
     public static let readBudget = 32
 
-    /// How many reads a landing may spend waiting for a spread still loading to answer (`settleOnLeft`'s `loadReads`).
+    /// How many reads a landing may spend waiting for a spread still loading to answer (`settleOnLeft`'s `loadReads`),
+    /// on top of `readBudget`. On CI a Cloud place's page took 4.7 s and 18.8 s to load (#660's run 46131982061);
+    /// the app's beat is 120 ms, so 100 reads wait 12 s or more. A landing that judged the page before it loaded
+    /// left it wherever Readium's load put it, a spread from the one the same place lands on otherwise (gatefold#29).
     public static let landingLoadReads = 100
+
+    /// Reads the page until it answers, up to `reads` reads. Returns how many went unanswered.
+    @MainActor
+    private static func waitForAnswer(_ s: SpreadSurface, current: () -> Bool, reads: Int) async -> Int {
+        var unanswered = 0
+        while unanswered < reads, current() {
+            if await s.stillness() != nil { return unanswered }
+            unanswered += 1
+            await s.beat()
+        }
+        return unanswered
+    }
 
     /// Waits until two reads of `stillness` agree, up to `reads` reads. Returns how many reads it made.
     @MainActor
@@ -121,12 +136,15 @@ public enum SpreadSettler {
         await settleOnLeft(s, current: current, maxPasses: maxPasses, purpose: purpose).moved
     }
 
-    /// `keepOnLeft`, and whether it ended with the words judged on the left page (`Settled`).
+    /// `keepOnLeft`, and whether it ended with the words judged on the left page (`Settled`). `loadReads`: reads it may
+    /// also spend, before a pass, waiting for a page that doesn't answer (a spread still loading) to answer
+    /// (`landingLoadReads`); none by default, since a reflow's restore has its own 12 s watchdog.
     @MainActor
     public static func settleOnLeft(_ s: SpreadSurface, current: () -> Bool, maxPasses: Int = 8,
                                     purpose: Purpose, loadReads: Int = 0) async -> Settled {
         var held = false
-        let result = await settle(s, current: current, maxPasses: maxPasses, breaksColumns: purpose == .restore) {
+        let result = await settle(s, current: current, maxPasses: maxPasses, breaksColumns: purpose == .restore,
+                                  loadReads: loadReads) {
             // Before every move: a cover that was up when the settle began may have lifted since.
             guard !held, !s.isCovered else { return }
             held = await s.hold()
@@ -137,13 +155,17 @@ public enum SpreadSettler {
 
     @MainActor
     private static func settle(_ s: SpreadSurface, current: () -> Bool, maxPasses: Int, breaksColumns: Bool,
-                               beforeMove: () async -> Void) async -> Settled {
+                               loadReads: Int, beforeMove: () async -> Void) async -> Settled {
         var moved = false
         var pinTried = false
         var confirmed = false
         var readsLeft = readBudget
+        var loadLeft = loadReads
         for _ in 0..<maxPasses {
             guard current(), readsLeft > 0 else { return Settled(moved: current() && moved ? true : nil, wordsOnLeft: false) }
+            // A spread still loading answers no script, the words' side's included: waited for first, from its own reads.
+            if loadLeft > 0 { loadLeft -= await waitForAnswer(s, current: current, reads: loadLeft) }
+            guard current() else { return Settled(moved: nil, wordsOnLeft: false) }
             let waited = await wait(s, current: current, reads: min(12, readsLeft))
             readsLeft -= waited.reads
             guard current(), let side = await s.wordsSide() else { return Settled(moved: moved ? true : nil, wordsOnLeft: false) }
