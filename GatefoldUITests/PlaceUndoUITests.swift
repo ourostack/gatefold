@@ -265,8 +265,8 @@ final class PlaceUndoUITests: XCTestCase {
     }
 
     /// A tap on a jump's veil lets it go at once, the jump still on its way behind it: never a panel he can't
-    /// dismiss. The limit is set past this test's reach (`-GatefoldVeilLimitSeconds 600`), so only his tap can
-    /// let it go, and the app's marker says it was the tap.
+    /// dismiss. The limit is set past this test's reach (`-GatefoldVeilLimitSeconds 600`, on the clock only, however
+    /// slow the runner's beats), so only his tap can let it go, and the app's marker says it was the tap.
     func testATapOnAJumpsVeilLetsItGo() {
         let first = openFresh(["-GatefoldHangLinkJumps", "1", "-GatefoldVeilLimitSeconds", "600"])
         let veil = el("reader.veil"), letGo = el("reader.veilLetGo")
@@ -281,7 +281,8 @@ final class PlaceUndoUITests: XCTestCase {
         let shown = waitForWords()
         XCTAssertEqual(opening(shown), opening(first), "the jump that never came back moved the page")
         // The tap that let the veil go did nothing else; the next brings the controls up.
-        if !control("reader.contents").exists { el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+        XCTAssertFalse(control("reader.contents").exists, "the tap that let the veil go also brought the controls up")
+        el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(control("reader.contents").waitForExistence(timeout: 10), "a tap on the page after the veil let go brought no controls")
     }
 

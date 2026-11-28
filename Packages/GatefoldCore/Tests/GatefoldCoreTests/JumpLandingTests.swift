@@ -227,4 +227,38 @@ private final class ColdPage {
         #expect(limit.beforeSeconds == "1.2")
         #expect(limit.letGo == "10.2 after 1.2")
     }
+
+    /// The look before is rounded down, so one just under the limit never reads as the limit.
+    @Test func aVeilsLookBeforeTheLimitIsRoundedDown() {
+        let start = ContinuousClock.now
+        var at: Duration = .zero
+        let limit = JumpLanding.VeilLimit(now: { start + at })
+        at = .milliseconds(4960)
+        #expect(!limit.reached(beats: 1))
+        at = .milliseconds(5170)
+        #expect(limit.reached(beats: 2))
+        #expect(limit.letGo == "5.2 after 4.9")
+    }
+
+    /// His tap reaches the limit at once, says so, and a tap from before the veil's watch began doesn't count.
+    @Test func aTapOnAVeilReachesItsLimitAtOnce() {
+        let start = ContinuousClock.now
+        var taps = 1
+        let atStart = taps
+        var at: Duration = .zero
+        let limit = JumpLanding.VeilLimit(now: { start + at }, tapped: { taps > atStart })
+        at = .milliseconds(1300)
+        #expect(!limit.reached(beats: 1), "a tap from before the watch began let the veil go")
+        taps += 1
+        #expect(limit.reached(beats: 2))
+        #expect(limit.byTap)
+        #expect(limit.letGo == "tap after 1.3")
+    }
+
+    /// A limit with its reads taken away (a UI test's own limit) is reached on the clock or by a tap only.
+    @Test func aVeilWithNoReadsLimitIsReachedOnlyOnTheClock() {
+        let start = ContinuousClock.now
+        let limit = JumpLanding.VeilLimit(now: { start }, limit: .seconds(600), reads: .max)
+        #expect(!limit.reached(beats: JumpLanding.reads * 10))
+    }
 }

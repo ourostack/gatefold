@@ -1034,8 +1034,9 @@ import Testing
         f.model.close()
     }
 
-    /// The same for a Contents jump into a chapter's fragment, whose veil is let go by its own reads: a tap lets
-    /// it go within a beat or two, and the jump still lands on the chapter he chose.
+    /// The same for a Contents jump into a chapter's fragment, parked before its own reads begin (the chapter's file
+    /// never opens): its veil watch lets go on a tap within a beat or two, and the jump still lands on the chapter
+    /// he chose.
     @Test func aTapOnAContentsJumpsVeilLetsItGoAndTheJumpStillLands() async throws {
         let clock = StretchedBeats()
         let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05, jumpBeat: { @MainActor in
