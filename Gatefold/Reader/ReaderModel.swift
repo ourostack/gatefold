@@ -3929,6 +3929,8 @@ final class ReaderModel {
     /// One beat of the wait for Back's jump (a sleep, counted as `JumpLanding` counts its reads):
     /// `JumpLanding.reads` of them free Back again.
     @ObservationIgnored var backBeat: () async -> Void = { try? await Task.sleep(for: .milliseconds(200)) }
+    /// The clock a veil's limit is read on (`JumpLanding.veilLimit`); tests stretch its beats on their own.
+    @ObservationIgnored var veilClock: () -> ContinuousClock.Instant = { .now }
     /// Tests: a wait inside a place write, before it maps its position (a busy runner's slow mapper), so
     /// a newer move can be kept while an older one's write is still on its way.
     @ObservationIgnored var placeWriteWait: () async -> Void = {}

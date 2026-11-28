@@ -13,6 +13,10 @@ public enum JumpLanding {
     /// waited for, not given up on (gatefold#170: CI's iPad gave Back up after 150 reads with the chapter
     /// still on its way). Past them the load has died.
     public static let loadingReads = 450
+    /// How long a veil may hold the screen over a jump still on its way: on the clock, not in beats. A
+    /// beat is a 200 ms sleep that stretches under load (CI's iPad at load 360: 150 beats took 31.9 s),
+    /// and a veil held past this is a frozen screen however slow the device.
+    public static let veilLimit: Duration = .seconds(30)
 
     /// What one landing may still spend: a read while the chapter is loading comes from `loadingReads`
     /// until those run out, any other read from `reads`.
