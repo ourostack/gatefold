@@ -859,7 +859,7 @@ struct ReaderScreen: View {
     /// Where the sign-in tab stands while he reads, and how it sits in that frame: in the running head's own place, which
     /// it takes over until the ask goes (the head comes back then), so it is in the page's top margin, clear of the camera
     /// and of every line (gatefold#654). Beside the camera, the head's side of it, at the leading edge; else in the last
-    /// page's head band, centred. Only where neither band holds it whole (a scrolling page, the tabletop deck, a margin
+    /// page's head band, centred. Only where neither band holds it whole (a scrolling page, a margin
     /// set too small) does it float at the top centre, over text he can scroll or turn out from under it, or put away
     /// with its cross.
     private func signInTabPlace(layout: ReaderLayout, proxy: GeometryProxy, clearance: ChromeClearance, slipTop: CGFloat) -> (frame: CGRect, alignment: Alignment) {
@@ -867,7 +867,7 @@ struct ReaderScreen: View {
         let textTop = layout.pageFrame.minY + pageTopClearance(layout, clearance: clearance)
         let side: CGFloat = 24, gap: CGFloat = 2
         let frame = layout.pageFrame
-        let paged = model.pageTurn != .scroll && layout.deck == nil
+        let paged = model.pageTurn != .scroll
         // Centred in the camera's band, the glass ends half its height below the band's middle.
         if paged, let camera, camera.midY + SignInTab.height / 2 + gap <= textTop {
             let left = (frame.minX + side, min(frame.maxX - side, camera.minX - 14))
