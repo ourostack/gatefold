@@ -1587,13 +1587,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                             current: () -> Bool) async -> (visible: VisibleRange?, wordsOnTop: Bool)? {
         guard let text = anchor.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
         let surface = WebSpread(host: self, anchor: anchor, text: text)
-        guard await SpreadSettler.keepOnLeft(surface, current: current, purpose: purpose) == true, current() else { return nil }
+        let settled = await SpreadSettler.settleOnLeft(surface, current: current, purpose: purpose)
+        guard settled.moved == true, current() else { return nil }
         // Judged from the page as the web view has it, once it shows text: read straight after the moves, the
         // start Readium reports can still be the layout before (gatefold#58: 1.0 on a page that was at 0.8696).
         let (visible, reads) = await LaidOutPage.read({ await self.liveVisibleRange() }, beat: { await surface.beat() }, current: current)
         // The settler also ends here when its passes run out with the words still off the left page.
-        readerLog.notice("spread: words placed on the left page; \(surface.moves, privacy: .public) moves (last read side \(surface.lastSide.map { String($0.rawValue) } ?? "nil", privacy: .public)); page read \(reads, privacy: .public) times, words \(visible?.text != nil, privacy: .public)")
-        return (visible, surface.pinned && surface.lastSide == .left)
+        readerLog.notice("spread: words placed on the left page; \(surface.moves, privacy: .public) moves (last read side \(surface.lastSide.map { String($0.rawValue) } ?? "nil", privacy: .public)); page read \(reads, privacy: .public) times, words \(visible?.text != nil, privacy: .public); judged on the left of a page that answered \(settled.wordsOnLeft, privacy: .public)")
+        // On top only from the settle's own measure of the page as it answered: words read on the left of a spread
+        // still loading were put back where the jump sent them once it loaded (gatefold#29).
+        return (visible, surface.pinned && settled.wordsOnLeft)
     }
 
     func keepWordsOnPage(_ anchor: ReadingAnchor, placing: Bool, stillWanted: @escaping @MainActor () -> Bool) async -> VisibleRange? {
@@ -1733,8 +1736,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                         : await host.navigator.goBackward(options: .init(animated: false))
         }
 
+        /// Nil when the page didn't answer (a spread still loading): no answer is never a still page (gatefold#29).
         func stillness() async -> String? {
-            let geometry = await ReaderHostController.onSpread { try await self.host.navigator.answer(ReaderJS.geometry) as? String } ?? "-"
+            let answer: String? = await ReaderHostController.onSpread { try await self.host.navigator.answer(ReaderJS.geometry) as? String }
+            guard let geometry = answer else { return nil }
             let at = host.navigator.currentLocation?.locations.progression ?? -1
             return "\(geometry)@\(at)"
         }
@@ -2652,7 +2657,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return true
         }
         if LaunchOptions.isUITest, let sends = LaunchOptions.holdBackSends, sends > 0, weakModel?.isGoingBack == true {
-            if !heldSendsArmed { heldSendsArmed = true; heldSends = sends; holdLoadForTest(looks: 0) }
+            if !heldSendsArmed {
+                heldSendsArmed = true; heldSends = sends; holdLoadForTest(looks: 0)
+                // Kept after the hold ends: a test busy elsewhere while it was up (a starved runner's wait for
+                // the app to idle, main run 46165507672) still knows it armed.
+                let marker = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+                marker.isAccessibilityElement = true
+                marker.isUserInteractionEnabled = false
+                marker.accessibilityIdentifier = "reader.backSendsHeldOnce"
+                view.addSubview(marker)
+            }
             // The hold has proved its point once the trip has waited on the load for more reads than a trip may
             // make without one: it lets the rest of its sends go. A real load slow enough to spend the trip's
             // waiting reads first (100 s on CI's starved iPad, run 44152627391) left the held sends nothing to
@@ -2830,17 +2844,38 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// page and his taps back, and the next jump puts up a veil of its own. The hung jump, if it ever
     /// returns, takes down only its own cover.
     /// Only `jump`'s own veil: a jump that ran unveiled under another's leaves that one alone.
-    func abandonVeil(jump: Int) {
+    /// `after`: the seconds the veil was held, when it let go at its limit (`JumpLanding.VeilLimit`).
+    func abandonVeil(jump: Int, after held: String? = nil) {
         guard veilJump == jump else { return }
         veilJump = nil
         guard let cover = veil else {
             readerLog.notice("veil: a jump that never came back puts up no cover")
+            if let held { markVeilLetGo("no cover after \(held) s") }
             return
         }
         readerLog.notice("veil: a jump that never came back lets go of the page")
+        if let held { markVeilLetGo(held) }
         veil = nil
         withAnimation(.easeInOut(duration: 0.2)) { weakModel?.heldRunningHead = nil }
         UIView.animate(withDuration: 0.2, animations: { cover.alpha = 0 }, completion: { _ in cover.removeFromSuperview() })
+    }
+
+    /// UI tests: up once a veil has let go at its limit, kept after, its value the seconds it was held
+    /// (`reader.veilLetGo`). A test busy elsewhere while the veil was up (a starved runner's 60 s wait for
+    /// the app to idle, main run 46165507672) still knows it went up and when it let go; the screen
+    /// itself says what was left.
+    private var veilLetGoMarker: UIView?
+    private func markVeilLetGo(_ value: String) {
+        guard LaunchOptions.isUITest else { return }
+        if veilLetGoMarker == nil {
+            let marker = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+            marker.isAccessibilityElement = true
+            marker.isUserInteractionEnabled = false
+            marker.accessibilityIdentifier = "reader.veilLetGo"
+            view.addSubview(marker)
+            veilLetGoMarker = marker
+        }
+        veilLetGoMarker?.accessibilityValue = value
     }
 
     /// Fast leaves curl away, like a thumb riffling to a place: at least three, more while the far

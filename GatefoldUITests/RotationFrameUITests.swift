@@ -14,7 +14,12 @@ final class RotationFrameUITests: XCTestCase {
     override func tearDown() { XCUIDevice.shared.orientation = .portrait }
 
     private func el(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
-    private var words: String { (el("reader.visibleText").value as? String) ?? "" }
+    /// A probe's value, or nil while the probe isn't there: reading `value` on a missing element fails the test at once,
+    /// and on a cold, slow runner the reader can still be coming up when a read starts (ReaderReads.ready; main run
+    /// 46176287643, RotationRepro, "Failed to get matching snapshot" for reader.pageReady at 37 s).
+    private func probe(_ id: String) -> String? { let e = el(id); return e.exists ? e.value as? String : nil }
+
+    private var words: String { probe("reader.visibleText") ?? "" }
     private var turnFrames: String { (el("reader.turnFrames").value as? String) ?? "" }
 
     /// Reads until `done`, never seconds; the hang guard only ends a wait whose reads stopped coming back.
@@ -33,7 +38,7 @@ final class RotationFrameUITests: XCTestCase {
         var last = "", same = 0
         _ = readsUntil(reads: 600) {
             let now = words
-            let shown = (el("reader.pageReady").value as? String) == "1"
+            let shown = probe("reader.pageReady") == "1"
             if now.isEmpty || now != last || !shown { last = now; same = 0 } else { same += 1 }
             return same >= 6
         }

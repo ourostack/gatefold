@@ -787,6 +787,64 @@ import Testing
         f.model.close()
     }
 
+    /// Back's trip keeps its own watch on its veil, on the clock too: beats of a second each let its veil
+    /// go once `JumpLanding.veilLimit` has passed, not after 150 of them, and the trip goes on.
+    @Test func aBackWhoseBeatsStretchLetsItsVeilGoOnTheClock() async throws {
+        let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05)
+        await f.model.load()
+        await f.model.locationDidChange(try #require(f.page.currentLocation))
+        await f.model.go(toProgression: 0.7, rememberBack: true)
+        let clock = StretchedBeats()
+        f.model.veilClock = { clock.now }
+        f.model.backBeat = { @MainActor in
+            clock.beats += 1
+            await Task.yield()
+        }
+        f.page.holdsJumps = true
+        f.page.loadingChapter = true
+        let trip = Task { await f.model.goBack() }
+        for _ in 0..<(JumpLanding.reads * 4) where !f.model.isGoingBack { await Task.yield() }
+        let before = clock.beats
+        for _ in 0..<(JumpLanding.reads * 20) where f.model.tripsPastTheVeil < 1 { await Task.yield() }
+        let beats = clock.beats - before
+        try #require(f.model.tripsPastTheVeil == 1, "the trip never got past its veil's limit")
+        #expect(f.model.isGoingBack, "Back gave up while its chapter was still loading")
+        #expect(beats <= StretchedBeats.limit, "Back's veil held the screen \(beats) beats of a second each, past its \(JumpLanding.veilLimit)")
+        f.page.loadingChapter = false
+        f.page.holdsJumps = false
+        f.page.releaseJumps()
+        await trip.value
+        f.model.close()
+    }
+
+    /// The same with a chapter that never says it is loading (its jumps simply never come back): the trip
+    /// still has plain reads left at 30 s of stretched beats, so its veil lets go on the clock then too,
+    /// not only once those reads run out (at 150 stretched beats, 32 s or more).
+    @Test func aBackWhoseBeatsStretchLetsItsVeilGoOnTheClockWithNoLoadShowing() async throws {
+        let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05)
+        await f.model.load()
+        await f.model.locationDidChange(try #require(f.page.currentLocation))
+        await f.model.go(toProgression: 0.7, rememberBack: true)
+        let clock = StretchedBeats()
+        f.model.veilClock = { clock.now }
+        f.model.backBeat = { @MainActor in
+            clock.beats += 1
+            await Task.yield()
+        }
+        f.page.holdsJumps = true
+        let trip = Task { await f.model.goBack() }
+        for _ in 0..<(JumpLanding.reads * 4) where !f.model.isGoingBack { await Task.yield() }
+        let before = clock.beats
+        for _ in 0..<(JumpLanding.reads * 20) where f.model.tripsPastTheVeil < 1 && f.model.isGoingBack { await Task.yield() }
+        let beats = clock.beats - before
+        try #require(f.model.tripsPastTheVeil == 1, "Back's veil never let go before the trip gave up, after \(beats) beats of a second each")
+        #expect(beats <= StretchedBeats.limit, "Back's veil held the screen \(beats) beats of a second each, past its \(JumpLanding.veilLimit)")
+        f.page.holdsJumps = false
+        f.page.releaseJumps()
+        await trip.value
+        f.model.close()
+    }
+
     /// A Back whose chapter is still loading waits for the load, not a fixed count of reads: a slow load
     /// (CI's iPad, job 129949744000, gatefold#170: Back gave up after 34 s and left him where he had
     /// jumped to) still takes him back, and his page is the place kept. The veil doesn't wait with it:
@@ -884,6 +942,36 @@ import Testing
         #expect(abs((f.page.currentLocation?.locations.totalProgression ?? -1) - 0.7) < 0.03, "the jump never landed")
         #expect(abs((Self.kept(f) ?? -1) - 0.7) < 0.03, "the place kept isn't where the jump landed")
         #expect(f.model.showJumpBack, "the jump has no way back")
+        f.model.close()
+    }
+
+    /// A veil's limit is on the clock, not in beats: a beat is a 200 ms sleep that stretches under load
+    /// (CI's iPad at load 360, main run 46165507672: 150 beats took 31.9 s, and the UI test missed the
+    /// veil). Beats of a second each let the veil go once `JumpLanding.veilLimit` has passed, never after
+    /// 150 of them; the jump still lands when the load comes in.
+    @Test func aVeilWhoseBeatsStretchLetsGoOnTheClock() async throws {
+        let clock = StretchedBeats()
+        let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05, jumpBeat: { @MainActor in
+            clock.beats += 1
+            await Task.yield()
+        })
+        f.model.veilClock = { clock.now }
+        await f.model.load()
+        await f.model.locationDidChange(try #require(f.page.currentLocation))
+        f.page.holdsJumps = true
+        f.page.loadingChapter = true
+        let before = clock.beats
+        let jump = Task { await f.model.go(toProgression: 0.7, rememberBack: true) }
+        await Self.settle { f.model.jumpsPastTheVeil == 1 }
+        let beats = clock.beats - before
+        try #require(f.model.jumpsPastTheVeil == 1, "the veil never let go")
+        #expect(beats <= StretchedBeats.limit, "the veil held the screen \(beats) beats of a second each, past its \(JumpLanding.veilLimit)")
+        f.page.loadingChapter = false
+        f.page.holdsJumps = false
+        f.page.releaseJumps()
+        await jump.value
+        await Self.settle { abs((Self.kept(f) ?? -1) - 0.7) < 0.03 }
+        #expect(abs((f.page.currentLocation?.locations.totalProgression ?? -1) - 0.7) < 0.03, "the jump never landed")
         f.model.close()
     }
 
@@ -1725,4 +1813,14 @@ import Testing
         for _ in 0..<200 where !done() { try? await Task.sleep(for: .milliseconds(10)) }
         try? await Task.sleep(for: .milliseconds(100))
     }
+}
+
+/// Beats a second long on a clock of their own: what a device under load does to a 200 ms sleep, stretched
+/// further so a limit kept in beats shows at once.
+@MainActor private final class StretchedBeats {
+    /// The veil's limit in these beats, and the one beat it may take to notice.
+    static let limit = Int(JumpLanding.veilLimit.components.seconds) + 1
+    var beats = 0
+    private let start = ContinuousClock.now
+    var now: ContinuousClock.Instant { start + .seconds(beats) }
 }
