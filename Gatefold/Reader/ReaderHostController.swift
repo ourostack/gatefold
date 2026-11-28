@@ -2293,7 +2293,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // from wherever the jump has got to, and the place he chose is lost.
         guard veil == nil, !jumpStarting else {
             // Logged, so a tap that does nothing still leaves a trace (gatefold#304's swallowed taps).
-            readerLog.notice("tap: under a jump's veil at x \(Int(point.x), privacy: .public) of \(Int(width), privacy: .public); no turn, no controls")
+            readerLog.notice("tap: under a jump's veil at x \(Int(point.x), privacy: .public) of \(Int(width), privacy: .public); no turn, no controls\(self.veil != nil ? "; the veil lets go" : "", privacy: .public)")
+            // A veil he taps lets go: the page and his taps are his again, and the jump goes on behind it.
+            // The model lets go of its watch within a beat (its own record of the let-go); not while the old
+            // page is still being pictured, before any veil is up, whose watch hasn't begun.
+            if veil != nil { weakModel?.veilTapped() }
             return true
         }
         let zone = TapZones.zone(x: point.x, viewWidth: width, spread: model.layout.columns == .two)

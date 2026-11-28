@@ -67,6 +67,7 @@ main|iPad Pro 13-inch|PlaceUndoUITests/testATapAboveYourPageClosesItAndKeepsTheP
 main|iPad Pro 13-inch|PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptly
 main|iPad Pro 13-inch|PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptlyWithinAChapter
 main|iPad Pro 13-inch|PlaceUndoUITests/testATapNearTheLeftEdgeOfASpreadTurnsBack
+main|iPad Pro 13-inch|PlaceUndoUITests/testATapOnAJumpsVeilLetsItGo
 main|iPad Pro 13-inch|PlaceUndoUITests/testATapWhileAJumpIsUnderWayLandsWhereHeChose
 main|iPad Pro 13-inch|PlaceUndoUITests/testATouchOnTheScrubberNeverJumps
 main|iPad Pro 13-inch|PlaceUndoUITests/testBackToAChapterStillLoadingWaitsForItAndTakesHimBack

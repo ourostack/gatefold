@@ -818,7 +818,7 @@ import Testing
     }
 
     /// The same with a chapter that never says it is loading (its jumps simply never come back): the trip
-    /// still has plain reads left at 30 s of stretched beats, so its veil lets go on the clock then too,
+    /// still has plain reads left at 5 s of stretched beats, so its veil lets go on the clock then too,
     /// not only once those reads run out (at 150 stretched beats, 32 s or more).
     @Test func aBackWhoseBeatsStretchLetsItsVeilGoOnTheClockWithNoLoadShowing() async throws {
         let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05)

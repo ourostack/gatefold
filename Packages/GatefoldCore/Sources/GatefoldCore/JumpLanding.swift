@@ -16,22 +16,38 @@ public enum JumpLanding {
     public static let loadingReads = 450
     /// How long a veil may hold the screen over a jump still on its way: on the clock, not in beats. A
     /// beat is a 200 ms sleep that stretches under load (CI's iPad at load 360: 150 beats took 31.9 s),
-    /// and a veil held past this is a frozen screen however slow the device.
-    public static let veilLimit: Duration = .seconds(30)
+    /// and a veil held past this is a frozen screen however slow the device. 5 s, from evidence:
+    /// - CI's healthy jump veils (189 that lifted with no let-go, in four green main runs on 2026-11-28)
+    ///   lifted by 32.0 s at the 95th percentile, and CI opens a book about 6 times slower than a device
+    ///   does (a tap's first page: CI's median 9.6 s, the device's 1 to 2 s), so a device's 95th is about 5 s.
+    /// - On a device, PostHog's counts hold 1 jump (lifted in under 1 s) and 4 opens (1 to 2 s): too few to
+    ///   set the number alone, but none near it.
+    /// 30 s held his screen like a panel he couldn't dismiss (Ari); a tap on the veil lets it go sooner.
+    public static let veilLimit: Duration = .seconds(5)
 
-    /// One veil's limit, from the moment its watch began: reached once `veilLimit` has passed on the
-    /// clock, or after `reads` beats where beats take no time (tests' yields), whichever comes first.
-    /// A beat is never shorter than 200 ms on a device, so there the clock always comes first.
+    /// One veil's limit, from the moment its watch began: reached once `limit` (`veilLimit`) has passed on
+    /// the clock, once he has tapped the veil, or after `reads` beats where beats take no time (tests'
+    /// yields), whichever comes first. A beat is never shorter than 200 ms on a device, so there the clock
+    /// or his tap always comes first.
     @MainActor public struct VeilLimit {
         private let start: ContinuousClock.Instant
         private let now: () -> ContinuousClock.Instant
-        public init(now: @escaping () -> ContinuousClock.Instant = { .now }) {
+        private let limit: Duration
+        private let tapped: () -> Bool
+        public init(now: @escaping () -> ContinuousClock.Instant = { .now }, limit: Duration = JumpLanding.veilLimit,
+                    tapped: @escaping () -> Bool = { false }) {
             self.now = now
+            self.limit = limit
+            self.tapped = tapped
             start = now()
         }
         /// How long the veil has been up.
         public var held: Duration { now() - start }
-        public func reached(beats: Int) -> Bool { beats >= JumpLanding.reads || held >= JumpLanding.veilLimit }
+        public func reached(beats: Int) -> Bool { beats >= JumpLanding.reads || held >= limit || tapped() }
+        /// He tapped the veil since its watch began.
+        public var byTap: Bool { tapped() }
+        /// For a log line or a test's marker: the seconds held, and "tap" first when his tap let it go.
+        public var letGo: String { byTap ? "tap after \(heldSeconds)" : heldSeconds }
         /// `held` in seconds, for a log line or a test's marker.
         public var heldSeconds: String {
             let c = held.components

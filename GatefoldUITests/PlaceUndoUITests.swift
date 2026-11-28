@@ -235,7 +235,7 @@ final class PlaceUndoUITests: XCTestCase {
         XCTAssertNotEqual((try? back.snapshot())?.label, "Couldn't go back. Try again")
     }
 
-    /// A Contents jump whose chapter load never ends: the veil lets go at its limit (30 s on the clock),
+    /// A Contents jump whose chapter load never ends: the veil lets go at its limit (5 s on the clock),
     /// his page stays on screen and answers his taps; the screen is never frozen behind it (gatefold#173).
     /// The app's marker says when the veil let go, and the screen says what was left. Looking for the veil
     /// itself missed it on a starved runner (main run 46165507672): the jump's tap waited 60 s for the
@@ -248,12 +248,34 @@ final class PlaceUndoUITests: XCTestCase {
         XCTAssertTrue(letGo.waitForExistence(timeout: 180), "the veil never let go")
         let held = (try? letGo.snapshot())?.value as? String ?? "?"
         print("VEIL let go after \(held) s")
-        // Its limit, and the one beat (200 ms, stretched on a busy runner) it takes to notice.
-        XCTAssertLessThanOrEqual(Double(held) ?? .infinity, 32, "the veil let go past its 30 s, or with no cover up: \(held)")
+        // Its limit, and the beat it takes to notice: 200 ms, stretched on a busy runner, where the app's main
+        // thread has been seen held up to 2.9 s ("main: held 2927 ms", #660's iPad run).
+        XCTAssertLessThanOrEqual(Double(held) ?? .infinity, 8, "the veil let go past its 5 s, or with no cover up: \(held)")
         XCTAssertTrue(veil.waitForNonExistence(timeout: 60), "the veil is still on the screen after it let go")
         let shown = waitForWords()
         XCTAssertEqual(opening(shown), opening(first), "the jump that never came back moved the page")
         // His taps reach the page again: one brings the controls up.
+        if !control("reader.contents").exists { el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+        XCTAssertTrue(control("reader.contents").waitForExistence(timeout: 10), "a tap on the page after the veil let go brought no controls")
+    }
+
+    /// A tap on a jump's veil lets it go at once, the jump still on its way behind it: never a panel he can't
+    /// dismiss. The limit is set past this test's reach (`-GatefoldVeilLimitSeconds 600`), so only his tap can
+    /// let it go, and the app's marker says it was the tap.
+    func testATapOnAJumpsVeilLetsItGo() {
+        let first = openFresh(["-GatefoldHangLinkJumps", "1", "-GatefoldVeilLimitSeconds", "600"])
+        let veil = el("reader.veil"), letGo = el("reader.veilLetGo")
+        contentsJump(to: "Chapter XL")
+        XCTAssertTrue(veil.waitForExistence(timeout: 180), "the jump put up no veil")
+        el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(letGo.waitForExistence(timeout: 120), "a tap on the veil didn't let it go")
+        let how = (try? letGo.snapshot())?.value as? String ?? "?"
+        print("VEIL let go: \(how) s")
+        XCTAssertTrue(how.hasPrefix("tap"), "the veil let go, but not by his tap: \(how)")
+        XCTAssertTrue(veil.waitForNonExistence(timeout: 60), "the veil is still on the screen after his tap let it go")
+        let shown = waitForWords()
+        XCTAssertEqual(opening(shown), opening(first), "the jump that never came back moved the page")
+        // The tap that let the veil go did nothing else; the next brings the controls up.
         if !control("reader.contents").exists { el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
         XCTAssertTrue(control("reader.contents").waitForExistence(timeout: 10), "a tap on the page after the veil let go brought no controls")
     }
