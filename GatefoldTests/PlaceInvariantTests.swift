@@ -181,6 +181,63 @@ import Testing
         f.model.close()
     }
 
+    /// A contents entry partway through its file whose page is already on screen when its place is read, while
+    /// Readium still names the file's first page: the place kept is the page shown, never the file's start (main
+    /// run 46178410452, ipad-place-loading: "Chapter XXX" landed on screen at 0.42308 of its file and was kept
+    /// at 0.00000; 2 of 112 such landings in five runs' logs). `reportCatchesUp`: Readium's report names the page
+    /// a few beats on (that run's came 270 ms after the page), and nothing is sent; otherwise the report never
+    /// comes, and the jump is sent to the chapter's place, where Readium names it.
+    @Test(arguments: [true, false]) func aContentsJumpAlreadyOnItsPageKeepsThatPageNotTheReportedFileStart(reportCatchesUp: Bool) async throws {
+        nonisolated(unsafe) var beats = 0
+        nonisolated(unsafe) var catchUp: (() -> Void)?
+        let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05, jumpBeat: { @MainActor in
+            beats += 1
+            if beats == 3 { catchUp?() }
+            await Task.yield()
+        })
+        await f.model.load()
+        await f.model.locationDidChange(try #require(f.page.currentLocation))
+        let entry = try await placedEntry(f)
+        let fragment = try #require(entry.link.url().fragment)
+        nonisolated(unsafe) let publication = f.publication
+        let opened = try #require(await publication.locate(entry.link))
+        let fileStart = opened.copy(locations: { $0.fragments = []; $0.progression = 0 }, text: { $0 = Locator.Text() })
+        f.page.linkOpens = fileStart
+        f.page.fragmentAt[fragment] = 0.6
+        // A jump sent there lands on the page that holds the place, as Readium's does.
+        f.page.pageStartsBefore = 0
+        // Readium placed the fragment as the file loaded: its page is on screen, but its report is the file's start.
+        f.page.holdsLinkJumps = true
+        let jump = Task { await f.model.go(to: entry) }
+        for _ in 0..<2000 where f.page.heldJumps == 0 { await Task.yield() }
+        try #require(f.page.heldJumps == 1, "the Contents jump never went to its file")
+        let shown = fileStart.copy(locations: { $0.progression = 0.6 })
+        f.page.shownLocation = shown
+        if reportCatchesUp {
+            catchUp = { [page = f.page, model = f.model] in
+                page.currentLocation = shown
+                Task { await model.locationDidChange(shown) }
+            }
+        }
+        beats = 0
+        let sentBefore = f.page.jumps.count
+        f.page.holdsLinkJumps = false
+        f.page.releaseJumps()
+        await jump.value
+        await waitWhile { (saved(f).flatMap { try? Locator(jsonString: $0) }?.locations.progression ?? 0) < 0.5 }
+
+        let kept = try #require(saved(f).flatMap { try? Locator(jsonString: $0) }, "the jump kept no place")
+        #expect(ContentsIndex.sameResource(kept.href.string, fileStart.href.string), "the place is in another file")
+        #expect(abs((kept.locations.progression ?? -1) - 0.6) < 0.01, "the place kept isn't the page shown (Readium reported the file's start): \(kept.locations.progression ?? -1)")
+        let sent = f.page.jumps.count - sentBefore
+        if reportCatchesUp {
+            #expect(sent == 0, "a jump already on its page was sent again \(sent) times")
+        } else {
+            #expect(sent >= 1, "a jump whose report never named its page was never sent there")
+        }
+        f.model.close()
+    }
+
     /// A file that never lays out in columns (every read of the anchor's place comes back empty): the
     /// jump ends within its reads, keeps Readium's landing in that file and lets its veil go, never a
     /// read loop that outlives its budget (gatefold#172 asked whether 1f50a36's empty reads could hang).
