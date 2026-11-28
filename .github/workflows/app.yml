@@ -561,9 +561,10 @@ jobs:
             cold: false
             lane: 16
           - shard: ipad-place-counting
-            # The catch-all for new placeholder tests: 85 + 40
+            # The catch-all for new placeholder tests: 85 + 40; and a change of posture plays a leaf only as the book
+            # opens or shuts, never half open to flat or scrolling (2026-11-27, estimates until CI has run them)
             tests: >-
-              CountingPlaceholderUITests NavigationPlaceUITests/testTheOpeningCoverLetsTheControlsThrough
+              CountingPlaceholderUITests NavigationPlaceUITests/testTheOpeningCoverLetsTheControlsThrough PostureLeafUITests
             skip: >-
               CountingPlaceholderUITests/testAFreshOpenOnItsSideNeverLeavesTheNumbersSlotBlank
             pr_tests: none
@@ -1004,9 +1005,10 @@ jobs:
             cold: false
             lane: 5
           - shard: duo-scroll
-            # Scroll mode keeps the place: a sideways swipe, a status-bar tap, a chapter's end and back (estimates until CI has run them)
+            # Scroll mode keeps the place: a sideways swipe, a status-bar tap, a chapter's end and back; and the Back
+            # pill floats over every line, paged and scrolling (2026-11-27) (estimates until CI has run them)
             tests: >-
-              ScrollModeUITests
+              ScrollModeUITests BackPillFloatsUITests
             skip: ""
             pr_tests: none
             cold: false
