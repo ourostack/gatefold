@@ -1587,13 +1587,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                             current: () -> Bool) async -> (visible: VisibleRange?, wordsOnTop: Bool)? {
         guard let text = anchor.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
         let surface = WebSpread(host: self, anchor: anchor, text: text)
-        guard await SpreadSettler.keepOnLeft(surface, current: current, purpose: purpose) == true, current() else { return nil }
+        let settled = await SpreadSettler.settleOnLeft(surface, current: current, purpose: purpose)
+        guard settled.moved == true, current() else { return nil }
         // Judged from the page as the web view has it, once it shows text: read straight after the moves, the
         // start Readium reports can still be the layout before (gatefold#58: 1.0 on a page that was at 0.8696).
         let (visible, reads) = await LaidOutPage.read({ await self.liveVisibleRange() }, beat: { await surface.beat() }, current: current)
         // The settler also ends here when its passes run out with the words still off the left page.
-        readerLog.notice("spread: words placed on the left page; \(surface.moves, privacy: .public) moves (last read side \(surface.lastSide.map { String($0.rawValue) } ?? "nil", privacy: .public)); page read \(reads, privacy: .public) times, words \(visible?.text != nil, privacy: .public)")
-        return (visible, surface.pinned && surface.lastSide == .left)
+        readerLog.notice("spread: words placed on the left page; \(surface.moves, privacy: .public) moves (last read side \(surface.lastSide.map { String($0.rawValue) } ?? "nil", privacy: .public)); page read \(reads, privacy: .public) times, words \(visible?.text != nil, privacy: .public); judged on the left of a page that answered \(settled.wordsOnLeft, privacy: .public)")
+        // On top only from the settle's own measure of the page as it answered: words read on the left of a spread
+        // still loading were put back where the jump sent them once it loaded (gatefold#29).
+        return (visible, surface.pinned && settled.wordsOnLeft)
     }
 
     func keepWordsOnPage(_ anchor: ReadingAnchor, placing: Bool, stillWanted: @escaping @MainActor () -> Bool) async -> VisibleRange? {
@@ -1733,8 +1736,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                         : await host.navigator.goBackward(options: .init(animated: false))
         }
 
+        /// Nil when the page didn't answer (a spread still loading): no answer is never a still page (gatefold#29).
         func stillness() async -> String? {
-            let geometry = await ReaderHostController.onSpread { try await self.host.navigator.answer(ReaderJS.geometry) as? String } ?? "-"
+            let answer: String? = await ReaderHostController.onSpread { try await self.host.navigator.answer(ReaderJS.geometry) as? String }
+            guard let geometry = answer else { return nil }
             let at = host.navigator.currentLocation?.locations.progression ?? -1
             return "\(geometry)@\(at)"
         }
