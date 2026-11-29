@@ -510,6 +510,7 @@ jobs:
               RotationMidTransitionUITests RotationRepro/testRotateThenLeaveWithoutTurning
             skip: >-
               RotationMidTransitionUITests/testTurningDuringAContentsJump
+              RotationMidTransitionUITests/testATurnOfThePageThenOnItsSideAtOnceKeepsThePageHeTurnedToWhenItsPageAnswersLate
             pr_tests: >-
               NavigationPlaceUITests/testAContentsJumpKeepsThePlace
               RotationMidTransitionUITests/testTurningDuringAPageTurn
@@ -532,14 +533,15 @@ jobs:
             lane: 17
           - shard: ipad-rotate-contents
             # Rotation, on this job's new iPad: 237, and the frames of a turn and back (gatefold#537), 150 estimated
-            # from 44 locally
+            # from 44 locally; and a tap's turn then a rotation with the page he turned to answering late, 250 estimated
             tests: >-
               RotationMidTransitionUITests/testTurningDuringAContentsJump
               RotationFrameUITests
+              RotationMidTransitionUITests/testATurnOfThePageThenOnItsSideAtOnceKeepsThePageHeTurnedToWhenItsPageAnswersLate
             skip: ""
             pr_tests: none
             cold: true
-            timeout: 60 # 30 + 2 x 6.5 + 5 + 12
+            timeout: 69 # 30 + 2 x 10.7 + 5 + 12
             lane: 11
           - shard: ipad-place-portrait
             # 299 s median

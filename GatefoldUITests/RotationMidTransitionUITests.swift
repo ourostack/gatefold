@@ -306,13 +306,25 @@ final class RotationMidTransitionUITests: XCTestCase {
     /// unfinished layout showed: back upright he was on the page before the turn, a page behind it, or in the
     /// previous chapter, and the reopen kept it (gatefold#534). Judged by hash; no book text is printed.
     func testATurnOfThePageThenOnItsSideAtOnceKeepsThePageHeTurnedTo() throws {
+        try turnThenOnItsSideAtOnce()
+    }
+
+    /// The same, with the page he turned to answering late: #706's run 46244752711, on a cold simulator, read it 2.3 s
+    /// after the tap, with the iPad already turning ("the page it reaches read before it moves: none"), so the restore
+    /// put back the page he turned from and the place kept had no words. Its words are known before the tap, read as
+    /// the page sat still.
+    func testATurnOfThePageThenOnItsSideAtOnceKeepsThePageHeTurnedToWhenItsPageAnswersLate() throws {
+        try turnThenOnItsSideAtOnce(["-GatefoldHoldTurnedToRead", "2"])
+    }
+
+    private func turnThenOnItsSideAtOnce(_ more: [String] = []) throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "a spread on rotation is an iPad path")
         // Every tap's leaf holds 2 s on the page beneath before it lands (its words already read), so the turn of the
         // iPad sent straight after the tap always begins while the turn is under way, the order build 46's review hit
         // at 0.12, 0.31 and 0.47. On a slow runner the rotation can still begin before the page beneath answers
         // (main's run for #565: 170 ms after the turn moved); the words read before the turn moved are put back then
         // (TurnUnderReflowTests).
-        launch(["-GatefoldHoldTapTurnLanding", "2"])
+        launch(["-GatefoldHoldTapTurnLanding", "2"] + more)
         let page = settle(30)
         let savedProbe = el("reader.savedWords")
         var saved: String { (savedProbe.value as? String) ?? "" }

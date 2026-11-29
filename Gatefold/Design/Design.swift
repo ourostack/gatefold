@@ -206,6 +206,13 @@ enum LaunchOptions {
         guard isUITest, defaults.object(forKey: "GatefoldHoldTapTurnLanding") != nil else { return nil }
         return defaults.double(forKey: "GatefoldHoldTapTurnLanding")
     }
+    /// UI tests only: a tap's turn reads the page it reaches only this many seconds after the tap, as a cold runner's
+    /// page answered 2.3 s after the tap, the iPad already turning (#706's run 46244752711), so the turn of the iPad
+    /// sent straight after the tap always begins before that read answers.
+    static var holdTurnedToRead: Double? {
+        guard isUITest, defaults.object(forKey: "GatefoldHoldTurnedToRead") != nil else { return nil }
+        return defaults.double(forKey: "GatefoldHoldTurnedToRead")
+    }
     /// UI tests only: the leave's ordinary place write never lands (it holds before it maps its position), as
     /// when the jump's chapter still loading holds that write's read of the page until iOS has ended Gatefold
     /// (gatefold#309). Only what leaving writes at once reaches the reopen.

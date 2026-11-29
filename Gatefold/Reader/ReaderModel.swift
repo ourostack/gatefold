@@ -3385,7 +3385,7 @@ final class ReaderModel {
     }
 
     /// Reflows begun (`reflowMove`), so a turn's state is tied to the reflow it was under.
-    @ObservationIgnored private var reflowSerial = 0
+    @ObservationIgnored private(set) var reflowSerial = 0
     /// Tap turns that moved Readium onto the page beneath (`turnMovedBeneath`), and whether the latest is still to land.
     @ObservationIgnored private var beneathTurns = 0
     @ObservationIgnored private var beneathOpen = false
