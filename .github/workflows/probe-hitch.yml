@@ -78,7 +78,7 @@ jobs:
           set -o pipefail
           xcodebuild build-for-testing -project Gatefold.xcodeproj -scheme Gatefold \
             -destination 'generic/platform=iOS Simulator' ARCHS="$(uname -m)" \
-            -derivedDataPath "$RUNNER_TEMP/dd" 2>&1 | tee "$RUNNER_TEMP/build.log" | tail -60
+            -derivedDataPath "$RUNNER_TEMP/dd" SWIFT_OPTIMIZATION_LEVEL=-O 2>&1 | tee "$RUNNER_TEMP/build.log" | tail -60
           ls "$RUNNER_TEMP"/dd/Build/Products/*.xctestrun
           # A pull request's or the merge queue's build only proves it compiles: no shard downloads it.
           if [ "$NATIVE" != false ]; then tar -czf "$RUNNER_TEMP/products.tgz" -C "$RUNNER_TEMP/dd/Build" Products; fi
@@ -99,7 +99,7 @@ jobs:
           overwrite: true
 
   ipad:
-    name: iPad hitch census (${{ matrix.shard }})
+    name: iPad hitch census, -O (${{ matrix.shard }})
     needs: [yield, build]
     strategy:
       fail-fast: false
