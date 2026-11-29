@@ -39,6 +39,27 @@ final class ViewAnimationLedgerTests: XCTestCase {
         XCTAssertEqual(open("opacity", 0.6), 0, "and closed when it stopped")
     }
 
+    /// One open on a layer that leaves every window (its view taken out mid-animation) still says which layer it is.
+    func testOneOpenOnALayerThatLeftTheWindowsSaysWhichItIs() throws {
+        ViewAnimationLedger.install()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = try XCTUnwrap(scene.windows.first)
+        let holder = UIView(frame: CGRect(x: 0, y: 0, width: 50, height: 50))
+        let view = UIScrollView(frame: CGRect(x: 1, y: 2, width: 3, height: 4))
+        holder.addSubview(view)
+        window.addSubview(holder)
+        defer { holder.removeFromSuperview() }
+
+        UIView.animate(withDuration: 0.7, animations: { view.alpha = 0.3 })
+        spin(until: { open("opacity", 0.7) > 0 })
+        XCTAssertEqual(open("opacity", 0.7), 1, "the block's animation is open while it runs")
+        holder.layer.removeFromSuperlayer()
+        let held = AnimationCensus.heldLong(over: 0) ?? ""
+        XCTAssertTrue(held.contains("opacity 0.70 s from 1 to 0.3"), held)
+        XCTAssertTrue(held.contains("on UIScrollView<UIView (UIKit's), key opacity, still on it, in a tree 1 up"), held)
+        XCTAssertTrue(held.contains("frame 1,2 3x4"), held)
+    }
+
     func testACoreAnimationOfItsOwnOpensNothing() throws {
         ViewAnimationLedger.install()
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
