@@ -450,7 +450,8 @@ struct ReaderScreen: View {
     /// The room a scrolling page keeps at its foot while the Back pill stands alone over it, so its last line can
     /// scroll up clear of the pill: from the screen's foot to a gap above the pill (`ReaderChrome.backButton`).
     private func pillRoom(proxy: GeometryProxy, layout: ReaderLayout) -> CGFloat {
-        let backAlone = model.showJumpBack && !model.chromeVisible && layout.deck == nil && model.backLocator != nil
+        // Not under a pill moved to the top, clear of a search match low on the page (gatefold#652).
+        let backAlone = model.showJumpBack && !model.chromeVisible && layout.deck == nil && model.backLocator != nil && model.backEdge == .foot
         guard backAlone, model.scrollsReflowable else { return 0 }
         return max(proxy.safeAreaInsets.bottom, 12) + 8 + 44 + 8
     }
@@ -595,6 +596,12 @@ struct ReaderScreen: View {
                 .opacity(0.01)
                 .accessibilityIdentifier("reader.jumpLanding")
                 .accessibilityValue(model.jumpLandingProbe)
+                .allowsHitTesting(false)
+            Text("match frame")
+                .font(.system(size: 1))
+                .opacity(0.01)
+                .accessibilityIdentifier("reader.matchFrame")
+                .accessibilityValue(model.matchProbe)
                 .allowsHitTesting(false)
             Text("saved words")
                 .font(.system(size: 1))
