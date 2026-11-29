@@ -537,6 +537,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             guard !Task.isCancelled else { return }
             readerLog.notice("pages: counted \(counted, privacy: .public) of \(links.count, privacy: .public) chapters with \(made.count, privacy: .public) counters in \(ReaderModel.ms(since: started), privacy: .public) ms")
             if self?.counter?.counters === workers { self?.stopCounting() }
+            #if DEBUG
+            // Every UI test: the hung shards never asked for the census.
+            if LaunchOptions.isUITest {
+                AnimationCensus.countsFinished += 1
+                let running = AnimationCensus.running()
+                readerLog.notice("animations at the count's end: \(running.count, privacy: .public) running\(running.isEmpty ? "" : ": " + running.joined(separator: "; "), privacy: .public)")
+            }
+            #endif
             finished()
         }
         counter = (workers, task)

@@ -565,13 +565,14 @@ jobs:
             timeout: 57 # 30 + 2 x 4.7 + 5 + 12
             lane: 1
           - shard: ipad-place-shelf
-            # 155 + 155
+            # 155 + 155; and the shelf's animations stop under the reader (2026-11-29, an estimate until main has run it)
             tests: >-
               NavigationPlaceUITests/testOpenedFromTheShelfThenLeftTwiceWithoutATurnKeepsThePlace PositionUITests/testEveryPostureKeepsThePlace
+              NothingAnimatesUnseenUITests
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 70 # 30 + 2 x 11.5 + 5 + 12
+            timeout: 78 # 30 + 2 x 15.5 + 5 + 12
             lane: 16
           - shard: ipad-place-counting
             # The catch-all for new placeholder tests: 85 + 40; and a change of posture plays a leaf only as the book
