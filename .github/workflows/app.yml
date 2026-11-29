@@ -71,7 +71,7 @@ concurrency:
 # Main's pool, 24 lanes (main's App runs share one group, so one runs at a time, and Real unfold's likewise):
 #   - UI test shards: 19 lanes, `gatefold-macos-main-lane-shard-<n>`. `changes` lays a main push's shards over them,
 #     longest first, reading no other run (scripts/ci-lane-pick.py); ui-tests.yml waits in the lane it picked.
-#   - Release build and Unit tests: `gatefold-macos-main-lane-release` and `-unit`, 1 each.
+#   - Release build and Unit tests: `gatefold-macos-main-lane-release` and `-unit`, 1 each (`unit-retry` shares `-unit`).
 #   - Real unfold's five places: `-unfold-<main_lane>`, 3 lanes (real-unfold.yml).
 # Pull requests' pool, 22 lanes, shared by every open pull request:
 #   - UI test shards: 16 lanes. `changes` picks each shard's lane when the run begins: the one with the fewest minutes
@@ -80,7 +80,8 @@ concurrency:
 #     waiting with 10 or more Macs free). If the pick fails, a shard waits in its matrix `lane`, 1 to 16, balanced by
 #     limit: no lane's shard limits (derived from scripts/ci-shards/) may sum past LANE_SHARE of the mean
 #     (scripts/ci-lanes.py); when a new shard trips it, move a shard to the lightest lane.
-#   - Unit tests: 2 lanes, by whether the pull request's number is odd. Release build: 1 lane.
+#   - Unit tests: 2 lanes, by whether the pull request's number is odd, which its one retry (`unit-retry`) shares.
+#     Release build: 1 lane.
 #   - Duo tour, the cloud package, and the screenshots' build and shots: 1 lane they share (`misc`).
 #   - Real unfold's five places: 2 lanes (real-unfold.yml).
 # 24 + 22 leaves 4 slots for what isn't laned: one Build for testing per run being pushed (the shards and Unit tests
@@ -1805,7 +1806,11 @@ jobs:
     permissions:
       contents: read
       actions: write
-    steps:
+    # `launch` is true when the tests failed before any test started, for a reason in the machine: `unit-retry` then
+    # runs the same steps once more on a fresh runner.
+    outputs:
+      launch: ${{ steps.launch.outputs.launch }}
+    steps: &unit-steps
       - name: Note when the job began, so each test step can stop in time to upload its logs (gatefold#126)
         run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
@@ -1860,6 +1865,7 @@ jobs:
           limit: "58" # the job's timeout-minutes
           boot: "30" # the simulator wait step's timeout-minutes
       - name: Unit tests
+        id: tests
         timeout-minutes: ${{ fromJSON(steps.left_unit.outputs.minutes) }}
         env:
           STEP_UNTIL: ${{ steps.left_unit.outputs.until }}
@@ -1869,6 +1875,21 @@ jobs:
             -destination "$DESTINATION" \
             -only-testing:GatefoldTests \
             -resultBundlePath "$RUNNER_TEMP/unit.xcresult" 2>&1 | tee "$RUNNER_TEMP/unit.log" | tail -200
+      # The test runner never started, for a reason in the machine (scripts/ci-bootstrap.py; gatefold#135): main's App
+      # run 46238422178 (job 141273691229) failed here on "Mach error -308 - (ipc/mig) server died" as GatefoldTests
+      # launched, and nothing ran it again, so TestFlight waited. `unit-retry` runs the job once more on a fresh runner;
+      # the line is also the one rerun-runner.yml reads. A run in which any test started is never retried: its failure
+      # is the test's.
+      - name: Did any test start? (a launch the machine failed runs once more, on a fresh runner)
+        id: launch
+        if: failure() && steps.tests.outcome == 'failure'
+        run: |
+          if why=$(python3 -I scripts/ci-bootstrap.py why "$RUNNER_TEMP/unit.log"); then
+            echo "launch=true" >> "$GITHUB_OUTPUT"
+            echo "::error title=The runner, not the app::No test started: $why. No app code ran; rerun it on a fresh runner (gatefold#135)."
+          else
+            echo "A test started, so this failure is the tests' and is not retried."
+          fi
       - name: Why each failed test failed (from the result bundles, text withheld)
         if: failure() || cancelled()
         timeout-minutes: 5
@@ -1879,7 +1900,7 @@ jobs:
         # A green job stays green if the artifact store has a bad moment.
         continue-on-error: true
         with:
-          name: unit-results-${{ github.run_attempt }}
+          name: unit-results-${{ github.run_attempt }}${{ github.job == 'unit-retry' && '-retry' || '' }}
           retention-days: ${{ job.status != 'failure' && 3 || 0 }} # 0: the repository's default
           path: ${{ runner.temp }}/unit.log
       - uses: actions/upload-artifact@v4
@@ -1887,12 +1908,36 @@ jobs:
         if: failure() || cancelled()
         continue-on-error: true
         with:
-          name: unit-xcresults-${{ github.run_attempt }}
+          name: unit-xcresults-${{ github.run_attempt }}${{ github.job == 'unit-retry' && '-retry' || '' }}
           path: ${{ runner.temp }}/unit.xcresult
       # Merge queue only: a failed job cancels the other runs on this commit, so the queue drops it now
       # (.github/actions/fail-fast). Last, so the logs above are uploaded first.
       - if: failure() && github.event_name == 'merge_group'
         uses: ./.github/actions/fail-fast
+
+  # Unit tests once more, on a fresh runner, only when the first try's tests never started for a reason in the machine
+  # (`launch`, from scripts/ci-bootstrap.py). A failure after any test started is never retried, and a retry is never
+  # retried; rerun-runner.yml still reruns the run's failed jobs once after it ends if every failure was the runner's.
+  # The same steps as `unit` (its anchor), so the two never drift.
+  unit-retry:
+    name: Unit tests (iPhone Duo), once more
+    needs: [changes, unit]
+    if: ${{ !cancelled() && needs.unit.result == 'failure' && needs.unit.outputs.launch == 'true' }}
+    runs-on: xcode-27
+    # Unit tests' lanes, which it shares: it runs only after `unit` ended (see "macOS lanes" at the top of app.yml).
+    # Never cancel-in-progress.
+    concurrency:
+      group: >-
+        ${{ github.event_name == 'pull_request'
+        && format('gatefold-macos-pr-lane-unit-{0}', (endsWith(format('{0}', github.event.pull_request.number), '1') || endsWith(format('{0}', github.event.pull_request.number), '3') || endsWith(format('{0}', github.event.pull_request.number), '5') || endsWith(format('{0}', github.event.pull_request.number), '7') || endsWith(format('{0}', github.event.pull_request.number), '9')) && '1' || '0')
+        || github.event_name == 'push' && 'gatefold-macos-main-lane-unit'
+        || format('app-unit-retry-{0}-{1}', github.run_id, github.run_attempt) }}
+      queue: max
+    timeout-minutes: 58 # unit's
+    permissions:
+      contents: read
+      actions: write
+    steps: *unit-steps
 
   app:
     # The required check for the app's Release build and unit tests: green when both passed, or when only Markdown
@@ -1900,7 +1945,7 @@ jobs:
     # it red. On a pull request and in the merge queue it is green only when Build for testing compiled the app and both
     # test targets, or when nothing changed that the build reads (`compile`).
     name: Build and unit-test the app
-    needs: [changes, build, release, unit]
+    needs: [changes, build, release, unit, unit-retry]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -1909,7 +1954,8 @@ jobs:
           APP: ${{ needs.changes.outputs.app }}
           BUILD: ${{ needs.build.result }}
           RELEASE: ${{ needs.release.result }}
-          UNIT: ${{ needs.unit.result }}
+          # The unit tests passed on their first try, or on their one retry after a launch the machine failed.
+          UNIT: ${{ needs.unit.result == 'failure' && needs.unit-retry.result || needs.unit.result }}
           NATIVE: ${{ needs.changes.outputs.native }}
           COMPILE: ${{ needs.changes.outputs.compile }}
           PROVEN: ${{ needs.changes.outputs.proven }}

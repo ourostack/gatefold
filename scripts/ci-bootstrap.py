@@ -24,7 +24,8 @@ import os
 import re
 import sys
 
-STARTED = re.compile(r"^Test Case '-\[\S+ \S+\]' started\.", re.M)
+# A test that started: XCTest's case line, or Swift Testing's, which the unit tests (GatefoldTests) use.
+STARTED = re.compile(r"^(?:Test Case '-\[\S+ \S+\]' started\.|\u25c7 (?:Test|Suite) .+ started\.)", re.M)
 
 # What xcodebuild says when the runner never got going: scripts/ci-runner-faults.py's XCODEBUILD, the one list.
 def _faults():
@@ -136,7 +137,24 @@ def selftest():
     started = "Test Case '-[GatefoldUITests.FineTuneTapUITests testATapOnTheRowsNameChangesItsSwitch]' started.\n"
     failed = ("/x/ReviewerChecksUITests.swift:355: error: -[GatefoldUITests.ReviewerChecksUITests "
               "testPageNumbersAreOnOrOffInEveryBook] : XCTAssertTrue failed\n")
+    # Main's App run 46238422178, Unit tests (job 141273691229): the end of its log, as xcodebuild wrote it.
+    unit = ("2026-11-29 08:00:37.072 xcodebuild[44293:112237] [MT] IDELaunchReport: f282378276616240:f282378276616a00:"
+            "Launching GatefoldTests Finished with error: The operation couldn\u2019t be completed. (Mach error -308 - "
+            "(ipc/mig) server died)\nTesting failed:\n\tThe operation couldn\u2019t be completed. (Mach error -308 - "
+            "(ipc/mig) server died)\n\tGatefold encountered an error (Failed to install or launch the test runner. "
+            "(Underlying Error: The operation couldn\u2019t be completed. (Mach error -308 - (ipc/mig) server died)))\n\n"
+            "** TEST EXECUTE FAILED **\n\nTesting started\n")
+    # Swift Testing's lines (main's run 46231132252, job 141248439117).
+    swift = "\u25c7 Test aTurnIntoTheNextChapterWithNoWordsReadPutsBackItsStart() started.\n"
+    swift_failed = ("\u2718 Test aTurnIntoTheNextChapterWithNoWordsReadPutsBackItsStart() recorded an issue at "
+                    "PlaceTests.swift:40:9: Expectation failed\n\u2718 Test run with 1 test failed\n")
     cases = [
+        (unit, "the test runner could not be installed or launched"),
+        # The unit tests' strict rule: once any test has started, whether XCTest's or Swift Testing's, a failure is the
+        # test's and is never retried, whatever follows it.
+        (swift + unit, None),
+        (swift + swift_failed + "** TEST FAILED **\n", None),
+        (swift + swift_failed, None),
         (launch, "the test runner could not be installed or launched"),
         (boot, "the test runner never finished starting"),
         (stalled, "the test runner timed out while starting"),
