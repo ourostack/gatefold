@@ -458,6 +458,11 @@ final class PlaceUndoUITests: XCTestCase {
         // Judged against the entry he chose: Chapter XL starts 0.80 into its file, and a landing on the
         // file's first page (an earlier chapter) was kept as his place (gatefold#166, #254).
         XCTAssertTrue(keptAtChapterXL(), "the tapped jump didn't keep the chapter he chose")
+        // The way back is up once the jump has landed, though his tap let its veil go: on main run 46206398808
+        // the jump waited on its chapter's load to picture a page for a veil already gone, and Back wasn't up.
+        let backUp = readsUntil(reads: 30) { control("reader.back").exists }
+        print("UNDO tapped jump: Back up after \(backUp.reads) reads")
+        XCTAssertTrue(backUp.ok, "the tapped jump landed with no way back up after \(backUp.reads) reads")
         // The same jump again, untouched, from his first page: the page it lands on is where he chose.
         control("reader.back").tap()
         let back = landed(from: chosen, reads: 1200)
