@@ -3196,6 +3196,15 @@ final class ReaderModel {
     private var openedLocation: Locator?
     /// The navigator's last report, to tell a swipe that moved the page from a touch that didn't.
     @ObservationIgnored private var lastReported: Locator?
+    /// The place Readium last reported, as the reader holds it (`locationDidChange`).
+    var lastReport: Locator? { lastReported }
+
+    /// A brush's leaf laid back on `locator`'s page, and Readium's report of that page never came: the reader takes it
+    /// as the page shown, as that report would have, and writes nothing (a brush is no move, and the saved place never
+    /// left this page).
+    func pageLaidBack(on locator: Locator) async {
+        await locationDidChange(locator, duringTurn: true)
+    }
 
     /// A turn landed or sprang back: take the place from where the navigator is now.
     func userTurnedPage() {
