@@ -2,9 +2,12 @@ name: App
 
 # The macOS jobs below run on pushes to main only, never on a pull request or in the merge queue (`changes` output `native`); the gate jobs
 # report success without them there, so a pull request is judged by the Linux checks. A red main is the alarm.
-# The one exception is Build for testing: there it compiles the app and both test targets whenever the change touches
-# anything the build reads (`changes` output `compile`, fail-closed), and the required `Build and unit-test the app`
-# is red unless it passed, so code that doesn't compile can't merge (#577 did, and blocked TestFlight until #579).
+# The exceptions are Build for testing and the unit tests. Build for testing compiles the app and both test targets
+# whenever the change touches anything the build reads (`changes` output `compile`, fail-closed), and the required
+# `Build and unit-test the app` is red unless it passed, so code that doesn't compile can't merge (#577 did, and blocked
+# TestFlight until #579). On a pull request that compiles, the unit tests run too and that check is red unless they
+# passed: #733 merged a failing unit test while they ran on main only, and the check passed on the compile alone.
+# The merge queue only compiles.
 #
 # Two tiers (gatefold#39, #198). A pull request runs the build, the unit tests, GatefoldCore and at most five UI shards,
 # picked by the paths it touches: an iPad and a Duo smoke on every app change, and the place and taps guards when it
@@ -299,8 +302,8 @@ jobs:
   build:
     name: Build for testing
     needs: changes
-    # On main, for the shards. On a pull request and in the merge queue, to compile only: `compile` (above) picks it,
-    # nothing downloads it, and the required `Build and unit-test the app` needs it to pass.
+    # On main, for the shards and the unit tests. On a pull request, for the unit tests too (`unit`'s `if`); in the merge
+    # queue to compile only. `compile` (above) picks it, and the required `Build and unit-test the app` needs it to pass.
     if: >-
       ${{ !cancelled() && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true'
       && (needs.changes.outputs.native != 'false' || needs.changes.outputs.compile != 'false') }}
@@ -336,17 +339,17 @@ jobs:
         # About 13 to 16 min measured in each job that used to build (gatefold#39).
         timeout-minutes: 25
         env:
-          NATIVE: ${{ needs.changes.outputs.native }}
+          TESTS: ${{ (needs.changes.outputs.native != 'false' || github.event_name == 'pull_request' && needs.changes.outputs.compile != 'false') }}
         run: |
           set -o pipefail
           xcodebuild build-for-testing -project Gatefold.xcodeproj -scheme Gatefold \
             -destination 'generic/platform=iOS Simulator' ARCHS="$(uname -m)" \
             -derivedDataPath "$RUNNER_TEMP/dd" 2>&1 | tee "$RUNNER_TEMP/build.log" | tail -60
           ls "$RUNNER_TEMP"/dd/Build/Products/*.xctestrun
-          # A pull request's or the merge queue's build only proves it compiles: no shard downloads it.
-          if [ "$NATIVE" != false ]; then tar -czf "$RUNNER_TEMP/products.tgz" -C "$RUNNER_TEMP/dd/Build" Products; fi
+          # The merge queue's build only proves it compiles: no shard or unit test downloads it (`unit`'s `if`).
+          if [ "$TESTS" = true ]; then tar -czf "$RUNNER_TEMP/products.tgz" -C "$RUNNER_TEMP/dd/Build" Products; fi
       - uses: actions/upload-artifact@v4
-        if: needs.changes.outputs.native != 'false'
+        if: (needs.changes.outputs.native != 'false' || github.event_name == 'pull_request' && needs.changes.outputs.compile != 'false')
         with:
           name: ${{ steps.name.outputs.artifact }}
           path: ${{ runner.temp }}/products.tgz
@@ -1790,7 +1793,12 @@ jobs:
   unit:
     name: Unit tests (iPhone Duo)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
+    # On main, and on a pull request whose change the build reads (`compile`, fail-closed): app or test code. #733 merged
+    # a failing unit test when they ran on main only (#531) and the gate passed on Build for testing alone. Not in the
+    # merge queue: the pull request's own run tested its merge with main, and main tests it again.
+    if: >-
+      ${{ !cancelled() && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true'
+      && (needs.changes.outputs.native != 'false' || github.event_name == 'pull_request' && needs.changes.outputs.compile != 'false') }}
     runs-on: xcode-27
     # PR lane (gatefold#286): see "macOS lanes" at the top of app.yml. Never cancel-in-progress.
     concurrency:
@@ -1941,8 +1949,9 @@ jobs:
   app:
     # The required check for the app's Release build and unit tests: green when both passed, or when only Markdown
     # changed (gatefold#42). Always runs, so the check reports on every pull request; a failed or cancelled job turns
-    # it red. On a pull request and in the merge queue it is green only when Build for testing compiled the app and both
-    # test targets, or when nothing changed that the build reads (`compile`).
+    # it red. On a pull request it is green only when Build for testing compiled the app and both test targets and the unit
+    # tests passed, and in the merge queue when the build compiled, or when nothing changed that the build reads
+    # (`compile`). Run against real runs' job results in `ci-retry.py --selftest` (#733's run 46262271049 first).
     name: Build and unit-test the app
     needs: [changes, build, release, unit, unit-retry]
     if: ${{ always() }}
@@ -1959,15 +1968,22 @@ jobs:
           COMPILE: ${{ needs.changes.outputs.compile }}
           PROVEN: ${{ needs.changes.outputs.proven }}
           PROOF: ${{ needs.changes.outputs.proof }}
+          EVENT: ${{ github.event_name }}
         run: |
+          if [ "$APP" = false ]; then echo "Only Markdown changed; nothing to build."; exit 0; fi
           if [ "$NATIVE" = false ]; then
-            echo "The Release build and the unit tests run on main after the merge, not on a pull request or in the merge queue."
-            if [ "$COMPILE" = false ]; then echo "Nothing this change touches reaches the app's build; nothing to compile."; exit 0; fi
+            echo "The Release build runs on main after the merge, not on a pull request or in the merge queue."
+            if [ "$COMPILE" = false ]; then echo "Nothing this change touches reaches the app's build; nothing to compile or test."; exit 0; fi
             echo "Build for testing (the app and both test targets compile): $BUILD"
             [ "$BUILD" = success ] || { echo "::error title=Build for testing::The app or its tests don't compile here (or the build didn't finish): see the job \"Build for testing\"."; exit 1; }
+            # A pull request that changes app or test code runs the unit tests, and a skip is no pass (#733 merged a
+            # failing test that way). The merge queue only compiles: the pull request's run tested its merge with main.
+            if [ "$EVENT" = pull_request ]; then
+              echo "Unit tests: $UNIT"
+              [ "$UNIT" = success ] || { echo "::error title=Unit tests::The unit tests didn't pass on this pull request ($UNIT): see the job \"Unit tests (iPhone Duo)\"."; exit 1; }
+            fi
             exit 0
           fi
-          if [ "$APP" = false ]; then echo "Only Markdown changed; nothing to build."; exit 0; fi
           if [ "$PROVEN" = true ]; then echo "::notice::Passed by proof: the Release build and the unit tests passed on this tree in $PROOF"; exit 0; fi
           echo "Release build: $RELEASE; unit tests: $UNIT"
           [ "$RELEASE" = success ] && [ "$UNIT" = success ]

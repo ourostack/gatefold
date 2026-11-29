@@ -274,9 +274,20 @@ def _ctx(results, changes, event):
 def job_runs(text, job, results, changes, event):
     """Whether app.yml's `job` runs, by its `if:`, given the results of the jobs it needs and `changes`' outputs."""
     block = "\n".join(_shards().jobs(text).get(job, []))
-    cond = re.search(r"^    if: (.*)$", block, re.M)
-    expr = re.sub(r"^\$\{\{\s*|\s*\}\}$", "", cond.group(1).strip()) if cond else "success()"
+    cond = re.search(r"^    if: (?:>-\n((?:      .*\n?)+)|(.*)$)", block, re.M)  # one line, or folded (>-)
+    expr = " ".join((cond.group(1) or cond.group(2)).split()) if cond else "success()"
+    expr = re.sub(r"^\$\{\{\s*|\s*\}\}$", "", expr)
     return bool(evaluate(expr, _ctx(results, changes, event)) not in ("", False, "false"))
+
+
+def build_uploads(text, changes, event):
+    """Whether Build for testing packs (env TESTS) and uploads (its upload step's `if`) the build the unit tests download."""
+    block = "\n".join(_shards().jobs(text)["build"])
+    tests = re.search(r"^          TESTS: \$\{\{\s*(.*?)\s*\}\}$", block, re.M)
+    upload = re.search(r"^      - uses: actions/upload-artifact@v4\n        if: (.*)\n        with:\n          name: \$\{\{ steps\.name\.outputs\.artifact \}\}", block, re.M)
+    packs = 'if [ "$TESTS" = true ]; then tar' in block
+    ctx = _ctx({}, changes, event)
+    return bool(tests and upload and packs and evaluate(tests.group(1), ctx) is True and evaluate(upload.group(1), ctx) is True)
 
 
 def app_gate(text, results, changes, event):
@@ -491,6 +502,9 @@ def selftest():
     code, out, env = app_gate(text, RUN_733, RUN_733_CHANGES, "pull_request")
     check(code != 0, f"#733's run: unit tests skipped on a pull request that changes app code, the gate is red: {env} {out.strip()}")
     check(job_runs(text, "unit", {}, RUN_733_CHANGES, "pull_request"), "#733's run: the unit tests run on a pull request that changes app code")
+    check(build_uploads(text, RUN_733_CHANGES, "pull_request"), "#733's run: Build for testing uploads the build its unit tests download")
+    check(not build_uploads(text, RUN_733_CHANGES, "merge_group"), "the merge queue's build uploads nothing")
+    check(build_uploads(text, {"app": "true", "native": "true"}, "push"), "main's build uploads the build")
     green = {"build": "success", "release": "skipped", "unit": "success", "unit-retry": "skipped"}
     code, out, env = app_gate(text, green, RUN_733_CHANGES, "pull_request")
     check(code == 0, f"a pull request whose app compiled and unit tests passed: the gate is green: {env} {out.strip()}")
@@ -507,6 +521,9 @@ def selftest():
     code, out, env = app_gate(text, skipped, docs, "pull_request")
     check(code == 0, f"a pull request the build never reads (scripts, docs): the gate is green: {out.strip()}")
     check(not job_runs(text, "unit", {}, docs, "pull_request"), "...and runs no unit tests")
+    md = {"app": "false", "native": "false", "compile": "true", "proven": ""}  # e.g. Gatefold/Notes.md alone
+    code, out, env = app_gate(text, skipped, md, "pull_request")
+    check(code == 0 and not job_runs(text, "unit", {}, md, "pull_request"), f"a Markdown-only pull request: green, no tests: {out.strip()}")
     # The merge queue only compiles: the pull request's own run tested its merge with main, and main tests it again.
     check(not job_runs(text, "unit", {}, RUN_733_CHANGES, "merge_group"), "the merge queue runs no unit tests")
     code, out, env = app_gate(text, RUN_733 | {"unit": "skipped"}, RUN_733_CHANGES, "merge_group")
