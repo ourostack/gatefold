@@ -172,9 +172,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
         // Any touch on the page means the next location is the reader's own (slide and scroll swipes
         // belong to Readium, so they're noticed here rather than in the pan handler).
-        let noticer = TouchNoticer(onTouch: { [weak self] alone in
+        let noticer = TouchNoticer(onTouch: { [weak self] alone, point in
             // A finger down with no other on the glass: no finger the page still waits on is down.
             if alone { self?.pageTaps.aloneOnTheGlass() }
+            if LaunchOptions.isUITest { self?.noteTouchReach(at: point) }
             // Web views loaded since the last location change bring their own scroll pans; switch them
             // off before this touch can drag the page sideways under the curl.
             self?.disablePanningIfNeeded()
@@ -2851,6 +2852,32 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// No page scrolls to its top on a tap on the status bar, in any mode (Ari, build 39: "tapping top
     /// of screen goes to start of chapter? when would i ever want that"). Each chapter's own scroll view
     /// gets the pull past its end or start that turns the chapter in scroll mode (`pagePanned`).
+    /// UI tests: a touch on the page that no web view would take is logged with what stands in its way, so a red where
+    /// his swipes moved nothing says why. Main's starved iPad (run 46300269134) scrolled nothing in six swipes after a
+    /// switch to Scroll's watchdog restart, and logged nothing; a navigator whose state never returned to idle keeps
+    /// every touch from its pages (Readium's `isUserInteractionEnabled`, or ourostack/swift-toolkit#9's
+    /// `blocksTouches` in its pagination view's `hitTest`), and holds back every location report.
+    private func noteTouchReach(at point: CGPoint) {
+        let page = navigator.view!
+        let hit = page.hitTest(point, with: nil)
+        var reached = hit
+        while let v = reached, !(v is WKWebView) { reached = v.superview }
+        guard reached == nil else { return }
+        var blockers: [String] = []
+        func walk(_ v: UIView) {
+            let inside = v.convert(point, from: page)
+            guard v.bounds.contains(inside) else { return }
+            if !v.isUserInteractionEnabled || v.isHidden || v.alpha < 0.01 {
+                blockers.append("\(type(of: v)) interaction \(v.isUserInteractionEnabled) hidden \(v.isHidden) alpha \(v.alpha)")
+            } else if v !== page, v.hitTest(inside, with: nil) == nil, v.subviews.contains(where: { $0.frame.contains(inside) }) {
+                blockers.append("\(type(of: v)) takes no touch of its own pages")
+            }
+            v.subviews.forEach(walk)
+        }
+        walk(page)
+        readerLog.notice("touch: reached \(hit.map { "\(type(of: $0))" } ?? "nothing", privacy: .public), no web view, at \(Int(point.x), privacy: .public),\(Int(point.y), privacy: .public); in the way [\(blockers.joined(separator: "; "), privacy: .public)]")
+    }
+
     func disablePanningIfNeeded() {
         let ownsSwipes = model.pageTurn == .curl || model.pageTurn == .fade
         func walk(_ v: UIView) {
@@ -4003,14 +4030,14 @@ struct ReaderHostView: UIViewControllerRepresentable {
 
 /// Reports that a touch began, then steps aside without claiming it.
 private final class TouchNoticer: UIGestureRecognizer {
-    /// Called with true when no other finger is on the glass.
-    private let onTouch: (Bool) -> Void
+    /// Called with true when no other finger is on the glass, and where the finger went down in the view.
+    private let onTouch: (Bool, CGPoint) -> Void
     private let onDrag: () -> Void
     /// The first finger down and where it went down, until it travels far enough to be a drag (a tap
     /// never does). Only that finger is measured: two fingers apart are no drag.
     private var first: (touch: UITouch, at: CGPoint)?
 
-    init(onTouch: @escaping (Bool) -> Void, onDrag: @escaping () -> Void) {
+    init(onTouch: @escaping (Bool, CGPoint) -> Void, onDrag: @escaping () -> Void) {
         self.onTouch = onTouch
         self.onDrag = onDrag
         super.init(target: nil, action: nil)
@@ -4021,7 +4048,7 @@ private final class TouchNoticer: UIGestureRecognizer {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         let down = event.allTouches?.filter { $0.phase != .ended && $0.phase != .cancelled }.count ?? touches.count
-        onTouch(down <= touches.count)
+        onTouch(down <= touches.count, touches.first?.location(in: view) ?? .zero)
         if first == nil, let touch = touches.first { first = (touch, touch.location(in: view)) }
     }
 
