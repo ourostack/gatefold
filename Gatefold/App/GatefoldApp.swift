@@ -173,6 +173,13 @@ enum WebWarmup {
         web.isUserInteractionEnabled = false
         ReaderHostController.sealed(web, true)
         window?.insertSubview(web, at: 0)
+        // Then out again, kept so the page process stays warm. Left in the window, its scroll view re-insets in
+        // UIKit's animation each time the status bar shows or hides with the reader's controls, and a UI test's
+        // taps wait on those animations (one that never stopped held every tap after it 60 s).
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(500))
+            web.removeFromSuperview()
+        }
     }
 }
 
