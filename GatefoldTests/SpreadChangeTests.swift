@@ -60,34 +60,50 @@ import WebKit
             host.removeFromParent()
         }
 
-        // The book opens on its cover, a picture with no words: first a chapter with words. 2 min is only a hang guard.
+        // The book opens on its cover, a picture with no words: first a chapter with words. 2 min is only a hang
+        // guard, kept on the clock: counted in turns of a loop, a starved runner stretched it (gatefold#751).
+        var deadline = ContinuousClock.now + .seconds(120)
         var shown = false
-        for _ in 0..<1200 where !shown {
+        while !shown, ContinuousClock.now < deadline {
             shown = host.navigator.currentLocation != nil && !Self.webViews(in: host.navigator.view).contains { $0.isLoading }
             if !shown { try await Task.sleep(for: .milliseconds(100)) }
         }
         let notShown = shown ? "" : await Self.state(of: host)
         try #require(shown, "the first page loaded: \(notShown)")
         _ = await host.navigator.go(to: order[3], options: .init(animated: false))
+        deadline = ContinuousClock.now + .seconds(120)
         var opened = false
-        for _ in 0..<1200 where !opened {
+        while !opened, ContinuousClock.now < deadline {
             opened = await host.currentAnchor()?.0.text != nil
             if !opened { try await Task.sleep(for: .milliseconds(100)) }
         }
         let notOpened = opened ? "" : await Self.state(of: host)
         try #require(opened, "a chapter's page answered with its words: \(notOpened)")
+        // The reader is still opening until its first page is ready (it waits out Readium's loading and the settle,
+        // then lifts the cover). A jump sent before that raced the opening: on 2026-11-29 both of gatefold#746's
+        // unit runs saw the reader become ready 4.6 and 7.4 s into the jump and never saw the jump's page; of 9
+        // passing runs that day, 4 were ready before the jump and 5 not until after the test. So the jumps start
+        // once the reader has opened, as his would.
+        deadline = ContinuousClock.now + .seconds(120)
+        while !model.pageReady, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(100)) }
+        let notReady = model.pageReady ? "" : await Self.state(of: host)
+        try #require(model.pageReady, "the reader finished opening its first page: \(notReady)")
 
         // A jump to a chapter, and the anchor asked while its page is still loading (only the page on
         // screen is loaded here, so the jump makes a new one).
-        let before = Set(Self.webViews(in: host.navigator.view).map(ObjectIdentifier.init))
+        // The web views themselves, held: a set of their identifiers let a page the jump freed give its address to
+        // the jump's new page, which then looked like one already there.
+        let before = Self.webViews(in: host.navigator.view)
         Task { _ = await host.navigator.go(to: order[6], options: .init(animated: false)) }
         var loading: WKWebView?
-        for _ in 0..<24000 where loading == nil { // until the jump's page exists; 2 min is only a hang guard
+        deadline = ContinuousClock.now + .seconds(120) // until the jump's page exists; 2 min is only a hang guard
+        while loading == nil, ContinuousClock.now < deadline {
             await Task.yield()
-            loading = Self.webViews(in: host.navigator.view).first { !before.contains(ObjectIdentifier($0)) }
+            loading = Self.webViews(in: host.navigator.view).first { web in !before.contains { $0 === web } }
             if loading == nil { try await Task.sleep(for: .milliseconds(5)) }
         }
-        let first = try #require(loading, "the jump made a new page")
+        let noPage = loading == nil ? await Self.state(of: host) : ""
+        let first = try #require(loading, "the jump made a new page: \(noPage)")
         let asked = Asked()
         let (answered, signal) = AsyncStream<Void>.makeStream()
         Task { @MainActor in
