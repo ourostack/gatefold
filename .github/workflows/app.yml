@@ -66,12 +66,14 @@ concurrency:
 # On 2026-11-12 gatefold's pull requests held 48 of them with 270 more queued, and spoonjoy got 2. So on a pull request
 # every macOS job but Build for testing waits in a shared lane, a job-level `concurrency` group with `queue: max`: a
 # lane runs one job at a time across every open pull request, first come first served, and never cancels one.
-#   - UI test shards: 18 lanes, `lane` in each matrix entry, balanced by limit; ui-tests.yml waits in it. Odd and
-#     even pull requests (last digit) each get their own 18, so 36 shard lanes in all. A full-list run (one that
-#     edits the CI) takes as long as its busiest lane, and each pull request on the same parity queues behind it: on
-#     2026-11-27 lane 2 held six shards, 113 min of main's measured shard time against a mean lane of 53, so four
-#     full-list pull requests took 5 to 9 hours. No lane's shard limits (derived from scripts/ci-shards/) may
-#     sum past LANE_SHARE of the mean (scripts/ci-lanes.py); when a new shard trips it, move a shard to the lightest lane.
+#   - UI test shards: 36 lanes every pull request shares. `changes` picks each shard's lane when the run begins: the
+#     one with the fewest minutes of other pull requests' shards ahead of it, longest shard first, and records its
+#     picks for the runs after it (scripts/ci-lane-pick.py); ui-tests.yml waits in it. Fixed lanes made shards queue
+#     behind a busy lane while others sat empty: from 2026-11-27 17:30 to 11-28 18:02, 40,082 job-minutes of waiting
+#     came with 10 or more Macs free, and at 17:30 about 35 shards waited in lane 2 while 34 lanes and about 40 Macs
+#     were idle. If the pick fails, a shard waits in its matrix `lane`, 1 to 18, balanced by limit: no lane's
+#     shard limits (derived from scripts/ci-shards/) may sum past LANE_SHARE of the mean (scripts/ci-lanes.py); when
+#     a new shard trips it, move a shard to the lightest lane.
 #   - Release build and Unit tests: 3 lanes each, by the pull request number's last digit, and 1 for Unit tests' one
 #     retry after a launch the machine failed (`unit-retry`).
 #   - Duo tour, the cloud package, and the screenshots' build and shots: 1 lane each.
@@ -79,8 +81,8 @@ concurrency:
 # That is 52 lanes, a hard cap, plus one Build for testing per pull request being pushed (not laned: the shards and
 # Unit tests wait for its artifact inside their own jobs). Since 2026-11-13 spoonjoy is outside the enterprise, so
 # ourostack has all 50 slots and main still gets its share through the hosted queue; with 28 lanes 12 open pull
-# requests left about 27 Macs idle. If spoonjoy rejoins, go back to one shard set (SHARD_SETS and BUDGET in
-# scripts/ci-lanes.py).
+# requests left about 27 Macs idle. If spoonjoy rejoins, go back to 18 shard lanes (SHARD_POOL and BUDGET in
+# scripts/ci-lanes.py, POOL in scripts/ci-lane-pick.py).
 # Main lanes: main's runs share one group, so at most one runs, but a lane per job still lines up a run's jobs behind
 # the one before it (#246: 7 overlapping runs, 48 to 84 Macs in a pool of 50). On a main push each shard waits in
 # `gatefold-macos-main-lane-shard-<shard>`, Release build and Unit tests in `gatefold-macos-main-lane-release`,
@@ -115,11 +117,14 @@ jobs:
       proven: ${{ steps.proof.outputs.proven }}
       proof: ${{ steps.proof.outputs.proof }}
       shards: ${{ steps.shards.outputs.shards }}
+      lanes: ${{ steps.lanes.outputs.lanes }}
       timeouts: ${{ steps.timeouts.outputs.timeouts }}
-    # Its own token scope: the proof reads which pull request was merged as this commit.
+    # Its own token scope: the proof reads which pull request was merged as this commit, and the lane pick reads the
+    # other pull requests' runs and the lanes they picked (their annotations, so `checks: read`).
     permissions:
       contents: read
       actions: read
+      checks: read
       pull-requests: read
     steps:
       - uses: actions/checkout@v4
@@ -274,6 +279,22 @@ jobs:
           timeouts=$(python3 -I scripts/ci-shards.py timeouts "$@")
           echo "timeouts=$timeouts" >> "$GITHUB_OUTPUT"
           echo "::notice title=Shard limits::$timeouts"
+      # A pull request's shards share 36 lanes ("macOS lanes" above): pick each one that runs the lane with the fewest
+      # minutes ahead of it now, from the other pull requests' shards still waiting or running, and record the picks
+      # (annotation "Lanes picked") for the runs after this one. If it can't, the callers fall back to `matrix.lane`.
+      - id: lanes
+        name: Pick each shard's lane from the ones free now (pull requests)
+        if: github.event_name == 'pull_request' && steps.diff.outputs.native != 'false' && steps.diff.outputs.app != 'false'
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          FULL: ${{ steps.diff.outputs.full }}
+          FIRED: ${{ steps.diff.outputs.fired }}
+          TIMEOUTS: ${{ steps.timeouts.outputs.timeouts }}
+        run: python3 -I scripts/ci-lane-pick.py pick
 
   build:
     name: Build for testing
@@ -429,6 +450,7 @@ jobs:
         run: |
           python3 -I scripts/ci-lanes.py --selftest
           python3 -I scripts/ci-lanes.py check
+          python3 -I scripts/ci-lane-pick.py --selftest
       - name: Every job that unpacks the downloaded build tests it whole first and downloads it again if not (gatefold#89)
         run: |
           python3 -I scripts/ci-downloads.py --selftest
@@ -566,14 +588,15 @@ jobs:
             timeout: 57 # 30 + 2 x 4.7 + 5 + 12
             lane: 1
           - shard: ipad-place-shelf
-            # 155 + 155; and the shelf's animations stop under the reader (2026-11-29, an estimate until main has run it)
+            # 155 + 155; and nothing moves out of sight: under the reader, after a count, on the shelf at rest (2026-11-29,
+            # estimates until main has run them)
             tests: >-
               NavigationPlaceUITests/testOpenedFromTheShelfThenLeftTwiceWithoutATurnKeepsThePlace PositionUITests/testEveryPostureKeepsThePlace
               NothingAnimatesUnseenUITests
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 78 # 30 + 2 x 15.5 + 5 + 12
+            timeout: 86 # 30 + 2 x 19.5 + 5 + 12
             lane: 16
           - shard: ipad-place-counting
             # The catch-all for new placeholder tests: 85 + 40; and a change of posture plays a leaf only as the book
@@ -679,7 +702,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ matrix.lane }}
+      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
 
   ipad-undo:
     name: iPad undo shard (${{ matrix.shard }})
@@ -749,7 +772,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ matrix.lane }}
+      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
 
   ipad-taps:
     name: iPad taps shard (${{ matrix.shard }})
@@ -823,13 +846,14 @@ jobs:
             timeout: 74 # 30 + 2 x 13.3 + 5 + 12
             lane: 12
           - shard: ipad-taps-landscape
-            # Main only, every tap (#200): 295
+            # Main only, every tap (#200): 295; and the controls settle each time they come up, 160 estimated
             tests: >-
               FineTuneTapUITests/testEveryTapFlipsJustifyLandscape
+              ControlsSettleUITests
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 59 # 30 + 2 x 5.7 + 5 + 12
+            timeout: 64 # 30 + 2 x 8.4 + 5 + 12
             lane: 4
           - shard: ipad-taps-landscape-more
             # Main only, every tap (#200): 165 + 146
@@ -858,7 +882,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ matrix.lane }}
+      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
 
   ipad-reviewer:
     name: iPad reviewer shard (${{ matrix.shard }})
@@ -924,17 +948,18 @@ jobs:
           - shard: ipad-reviewer-rest
             # Main only, the catch-all for new reviewer checks: 842 + 88, about 240 for one column on a portrait page (#303),
             # about 90 for the pages behind the shelf staying out of accessibility (#357), and about 20 for the shelf
-            # reading no reader words, about 60 for showing the controls moving no line (build 53), and an estimated 90
-            # for the reader's sign-in slip (build 53), an estimated 120 for the asked-for book opening as it lands (#432),
-            # and an estimated 270 for one tap opening a book in the Cloud
+            # reading no reader words, about 60 for showing the controls moving no line (build 53), an estimated 90
+            # for the reader's sign-in slip (build 53), an estimated 135 for the arrival note covering nothing, an
+            # estimated 120 for the asked-for book opening as it lands (#432), and an estimated 270 for one tap opening a
+            # book in the Cloud
             tests: >-
               ReviewerChecksUITests SingleColumnUITests ShelfAccessibilityUITests ReaderVisibleTextUITests ControlsOverPageUITests
-              SignInPromptUITests AskedBookOpensUITests OpenAfterDownloadUITests
+              SignInPromptUITests ArrivalNoteUITests AskedBookOpensUITests OpenAfterDownloadUITests
             skip: >-
               ReviewerChecksUITests/testTheLastPagesNumberIsTheCount ReviewerChecksUITests/testPageNumbersAreOnOrOffInEveryBook ReviewerChecksUITests/testEveryReopenReturnsTheSameWords
             pr_tests: none
             cold: false
-            timeout: 99 # 30 + 2 x 25.9 + 5 + 12
+            timeout: 104 # 30 + 2 x 28.2 + 5 + 12
             lane: 2
           - shard: ipad-reviewer-contents
             # Main only: Contents closes on a swipe down from its header or its list's top, and on a pull past the list's
@@ -976,7 +1001,7 @@ jobs:
       # On a pull request that runs the PR lists, a smoke shard that also runs the classes it edits gets their slowest
       # passes too (`changes`' step `timeouts`; gatefold#260).
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ matrix.lane }}
+      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
 
   duo:
     name: Duo shard (${{ matrix.shard }})
@@ -1103,14 +1128,15 @@ jobs:
           - shard: duo-reviewer-rest
             # Main only, the catch-all for new reviewer checks: 964 + 204 (the default spread skips on the Duo), about
             # 240 for one column on the cover screen (#303), about 60 for showing the controls moving no line (build 53),
-            # and about 45 for a sideways drag in scroll moving no line (2026-11-27)
+            # about 45 for a sideways drag in scroll moving no line (2026-11-27), and an estimated 135 for the arrival note
+            # covering nothing
             tests: >-
-              ReviewerChecksUITests SingleColumnUITests ControlsOverPageUITests SidewaysPanUITests
+              ReviewerChecksUITests SingleColumnUITests ControlsOverPageUITests SidewaysPanUITests ArrivalNoteUITests
             skip: >-
               ReviewerChecksUITests/testEveryReopenReturnsTheSameWords ReviewerChecksUITests/testPageNumbersAreOnOrOffInEveryBook
             pr_tests: none
             cold: false
-            timeout: 81 # 30 + 2 x 17.0 + 5 + 12
+            timeout: 86 # 30 + 2 x 19.3 + 5 + 12
             lane: 3
           - shard: duo-reviewer-numbers
             # Main only: 1075, out of duo-reviewer-rest
@@ -1195,7 +1221,7 @@ jobs:
       # On a pull request that runs the PR lists, a smoke shard that also runs the classes it edits gets their slowest
       # passes too (`changes`' step `timeouts`; gatefold#260).
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ matrix.lane }}
+      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
 
   # A shard GitHub cancelled from outside (about 1 in 12, during the simulator's first boot; gatefold#404) runs again in
   # this run, on a fresh runner, as soon as its own group of shards has ended: each group has its own `retry-plan-*`,
@@ -1253,7 +1279,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ matrix.lane }}
+      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-retry"
 
   retry-verdict-ipad-place:
@@ -1324,7 +1350,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ matrix.lane }}
+      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-retry"
 
   retry-verdict-ipad-undo:
@@ -1395,7 +1421,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ matrix.lane }}
+      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-retry"
 
   retry-verdict-ipad-taps:
@@ -1466,7 +1492,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ matrix.lane }}
+      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-retry"
 
   retry-verdict-ipad-reviewer:
@@ -1537,7 +1563,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ matrix.lane }}
+      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-retry"
 
   retry-verdict-duo:

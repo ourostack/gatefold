@@ -145,6 +145,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         view.clipsToBounds = true
         // A book opened ahead of the tap waits behind the shelf, out of accessibility's reach until it is tapped.
         if weakModel?.isWarming == true { Self.sealed(view, true) }
+        // Behind the shelf nobody sees its spinner, which would turn for as long as the page loads: paused, it still says
+        // the page is loading (`isLoadingPage`) and draws no frame (#717).
+        navigator.animatesLoadingIndicator = weakModel?.isWarming != true
+        #if DEBUG
+        AnimationCensus.tag(view, weakModel?.isWarming == true ? "warm page" : "open book")
+        #endif
         addChild(navigator)
         navigator.view.frame = view.bounds
         navigator.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -230,6 +236,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         next.view.isUserInteractionEnabled = false
         // Out of sight and out of VoiceOver's reach until it is the page.
         Self.sealed(next.view, true)
+        // Under the page, its spinner would turn unseen until it loads, or for good when it never does: paused (#717).
+        next.animatesLoadingIndicator = false
+        #if DEBUG
+        AnimationCensus.tag(next.view, "standby page")
+        #endif
         view.insertSubview(next.view, belowSubview: navigator.view)
         next.didMove(toParent: self)
         let columns = columns
@@ -339,6 +350,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         next.navigator.view.frame = old.view.frame
         next.navigator.view.isUserInteractionEnabled = true
         Self.sealed(next.navigator.view, false)
+        next.navigator.animatesLoadingIndicator = true
+        #if DEBUG
+        AnimationCensus.tag(next.navigator.view, "open book")
+        #endif
         navigator = next.navigator
         wire(navigator)
         standbyInsets = nil
@@ -455,6 +470,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// He tapped this book while it waited open behind the shelf: its count goes ahead of the others'.
     func becameTheOpenBook() {
         if isViewLoaded { Self.sealed(view, false) }
+        navigator.animatesLoadingIndicator = true
+        #if DEBUG
+        if isViewLoaded { AnimationCensus.tag(view, "open book") }
+        #endif
         Self.countingTurns.opened(self)
     }
 
@@ -561,6 +580,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         counting.view.frame = navigator.view.frame.offsetBy(dx: view.bounds.width + 64, dy: 0)
         counting.view.isUserInteractionEnabled = false
         Self.sealed(counting.view, true)
+        // Off to the side of the page, its spinner would turn unseen for every chapter it lays out: paused (#717).
+        counting.animatesLoadingIndicator = false
+        #if DEBUG
+        AnimationCensus.tag(counting.view, "counter")
+        #endif
         view.insertSubview(counting.view, at: 0)
         counting.didMove(toParent: self)
     }
@@ -1567,7 +1591,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         reflowStage("placed", generation: generation)
         guard current() else { return }
         if let picture = restorePicture {
-            if settlePicture === picture { await releaseSettlePicture() }
+            if settlePicture === picture { await releaseSettlePicture(current: current) }
             restorePicture = nil
         }
         guard current() else { return }
@@ -1690,7 +1714,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             visible = landing.range
             reads += landing.reads
         }
-        if let picture, settlePicture === picture, current() { await releaseSettlePicture() }
+        if let picture, settlePicture === picture, current() { await releaseSettlePicture(current: current) }
         readerLog.notice("page: a column break at his words starts the page; page read \(reads, privacy: .public) times, his words \(visible?.contains(anchor) == true, privacy: .public)")
         return visible
     }
@@ -1751,7 +1775,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             arrived: { $0.contains(anchor) },
             current: { stillWanted() && !Task.isCancelled })
         if let picture, settlePicture === picture {
-            if stillWanted() { await releaseSettlePicture() } else { dropSettlePicture() }
+            if stillWanted() { await releaseSettlePicture(current: stillWanted) } else { dropSettlePicture() }
         }
         readerLog.notice("page: a late layout had moved his words off the page; jumped back \(landing.jumps, privacy: .public) times, page read \(landing.reads, privacy: .public) times, his words \(landing.range?.contains(anchor) == true, privacy: .public)")
         return landing.range
@@ -1885,10 +1909,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
         func hold() async -> Bool { host.holdSettlePicture() }
 
-        func release(landed: Bool) async {
+        func release(landed: Bool, current: () -> Bool) async {
             // Overtaken by his move, a reflow or the close: nothing may stand over his page.
             guard landed else { host.dropSettlePicture(); return }
-            await host.releaseSettlePicture()
+            await host.releaseSettlePicture(current: current)
         }
     }
 
@@ -1912,10 +1936,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     }
 
     /// Fades the held picture onto the page as the moves left it, once that has painted: one change.
-    fileprivate func releaseSettlePicture() async {
+    fileprivate func releaseSettlePicture(current: () -> Bool) async {
         guard let cover = settlePicture else { return }
-        _ = await renderedSnapshot(afterChange: true)
-        guard settlePicture === cover else { return }
+        let how = await SettlePicture.letGo(painted: { _ = await renderedSnapshot(afterChange: true, stillWanted: current) },
+                                            current: current, held: { settlePicture === cover })
+        guard how != .gone else { return }
+        if how == .drop {
+            readerLog.notice("spread: a move of his came as the page beneath the settle's picture painted; the picture goes at once")
+            dropSettlePicture()
+            return
+        }
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseInOut]) {
                 cover.alpha = 0
@@ -3057,6 +3087,44 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         veilLetGoMarker?.accessibilityValue = value
         veilLetGoMarker?.accessibilityLabel = jumpBack ? "its jump back" : "its jump on its way"
+        if screenMarker == nil {
+            let marker = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+            marker.isAccessibilityElement = true
+            marker.isUserInteractionEnabled = false
+            marker.accessibilityIdentifier = "reader.screen"
+            marker.read = { [weak self] in self?.pageShows().rawValue }
+            view.addSubview(marker)
+            screenMarker = marker
+        }
+    }
+
+    /// UI tests: up with `reader.veilLetGo`, its value what the open book's page shows at the moment a test reads
+    /// it (`PageShows`: "words", "spinner" or "bare"). Read off the screen at each look, it never lags the page
+    /// the way the words probe does.
+    private var screenMarker: UIView?
+    /// What the open book's page shows now: its words once Readium has shown a web view in view, else its
+    /// spinner if one turns, else nothing.
+    private func pageShows() -> PageShows {
+        let host = navigator.view!
+        func shown(_ v: UIView) -> Bool {
+            var at: UIView? = v
+            while let x = at, x !== host {
+                if x.isHidden || x.alpha < 0.01 { return false }
+                at = x.superview
+            }
+            return at === host && !host.isHidden && host.alpha >= 0.01 && host.window != nil
+        }
+        var pages: [PageShows.WebPage] = []
+        func walk(_ v: UIView) {
+            if let w = v as? WKWebView {
+                // Readium shows a spread by its web view's scroll view (`showSpread`).
+                pages.append(.init(inView: w.convert(w.bounds, to: host).intersects(host.bounds), shown: shown(w.scrollView)))
+                return
+            }
+            v.subviews.forEach(walk)
+        }
+        walk(host)
+        return PageShows.judge(pages: pages, spinner: readiumSpinner != nil)
     }
 
     /// UI tests: up once a veiled jump is back (Readium has gone to its page), kept after, its value the jump.
@@ -4190,6 +4258,15 @@ extension EPUBNavigatorViewController {
 
 /// Tests only: the held load's marker, which counts how often a UI test has read it (each read of the screen asks
 /// every element for its value), so a hold can wait on the test's reads rather than on time.
+/// UI tests: a marker whose value is read fresh at each look (`reader.screen`).
+private final class LiveValueMarker: UIView {
+    var read: () -> String? = { nil }
+    override var accessibilityValue: String? {
+        get { read() }
+        set {}
+    }
+}
+
 private final class ReadCountingMarker: UIView {
     private(set) var reads = 0
     private var value: String?

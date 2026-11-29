@@ -81,7 +81,7 @@ def starved_line(found, unread):
     names = None if unread else FAULTS.starved([message for _, message in found])
     if not names:
         return None
-    return (f"::warning title={FAULTS.STARVED_TITLE}::Every one of the {len(found)} failure(s) is a starved runner's "
+    return (f"::warning title={escape(FAULTS.STARVED_TITLE, title=True)}::Every one of the {len(found)} failure(s) is a starved runner's "
             f"({', '.join(names)}), and none is an assertion, so scripts/ci-retry.py runs this shard once more "
             f"(gatefold#363).")
 
@@ -129,8 +129,13 @@ def selftest():
                ("NavigationPlaceUITests/testAJumpFromAPageStillLoadingStartsAtOnce()",
                 "Failed to terminate bot.ouro.gatefold:11653: Failed to terminate bot.ouro.gatefold:0")]
     line = starved_line(loading, False)
-    check(line and line.startswith(f"::warning title={FAULTS.STARVED_TITLE}::Every one of the 2 failure(s)"),
+    check(line and line.startswith("::warning title=") and "::Every one of the 2 failure(s)" in line,
           f"a starved runner's failures are marked: {line}")
+    # The title GitHub stores, which is what ci-retry.py compares: a comma or colon in it ends the property, so
+    # unescaped, "The runner was starved, not the app" was stored as "The runner was starved" and no starved shard was
+    # retried (gatefold#667's run 46235938225, job 141261903952).
+    stored = FAULTS.stored_title(line) if line else None
+    check(stored == FAULTS.STARVED_TITLE, f"GitHub stores the mark's title whole: {stored!r}")
     assertion = ("PlaceUndoUITests/testATap()", "XCTAssertEqual failed: (\"3\") is not equal to (\"4\")")
     check(starved_line(loading + [assertion], False) is None, "an assertion next to them: no mark")
     check(starved_line(loading, True) is None, "a bundle that could not be read: no mark")

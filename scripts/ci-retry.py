@@ -284,8 +284,26 @@ def selftest():
          "message": "Failed to get matching snapshots: Timed out while evaluating UI query."},
         {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 65."},
     ]
-    mark = {"annotation_level": "warning", "title": FAULTS.STARVED_TITLE, "message": "Every one of the 2 failure(s) ..."}
-    check(starved(loading + [mark]), "the starved run's annotations, with ci-failures.py's mark: starved")
+    # The mark as GitHub stores it from ci-failures.py's own line, not as this file spells it: the line's title once
+    # carried an unescaped comma, GitHub stored "The runner was starved", and no starved shard was ever retried.
+    failures = FAULTS.load("ci-failures.py")
+    line = failures.starved_line([(a["title"], a["message"]) for a in loading[1:3]], False)
+    mark = {"annotation_level": "warning", "title": FAULTS.stored_title(line),
+            "message": line.split("::", 2)[2]}
+    check(starved(loading + [mark]), f"the starved run's annotations, with ci-failures.py's mark as stored: starved ({mark['title']!r})")
+    # gatefold#667's run 46235938225, ipad-reviewer-rest (job 141261903952): its annotations as GitHub gave them, its
+    # mark's title as ci-failures.py's line now has GitHub store it.
+    reviewer = [
+        {"annotation_level": "warning", "title": "", "message": "Node.js 20 is deprecated. The following actions ..."},
+        {"annotation_level": "warning", "title": FAULTS.stored_title(failures.starved_line([("ControlsOverPageUITests/x()",
+         "Failed to terminate bot.ouro.gatefold:18013: Failed to terminate bot.ouro.gatefold:0")], False)),
+         "message": "Every one of the 1 failure(s) is a starved runner's (#363's Failed to terminate), and none is an "
+                    "assertion, so scripts/ci-retry.py runs this shard once more (gatefold#363)."},
+        {"annotation_level": "failure", "title": "ControlsOverPageUITests/testShowingTheControlsLeavesEveryLineTurningPages()",
+         "message": "Failed to terminate bot.ouro.gatefold:18013: Failed to terminate bot.ouro.gatefold:0"},
+        {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 65."},
+    ]
+    check(starved(reviewer), f"#667's starved ipad-reviewer-rest, its mark as GitHub stores it: starved ({reviewer[1]['title']!r})")
     check(not starved(loading), "the same without the mark (the bundle had more, or was unread): not starved")
     assertion = {"annotation_level": "failure", "title": "PlaceUndoUITests/testATap()", "message": "XCTAssertEqual failed (text withheld)"}
     check(not starved(loading + [mark, assertion]), "a real assertion next to them: not starved")
