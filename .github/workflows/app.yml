@@ -575,9 +575,11 @@ jobs:
             cold: false
             lane: 1
           - shard: ipad-place-scroll-stalled
-            # The switch to Scroll under a stalled reflow (gatefold#342): 265-280 s on CI, its own job so place-rest keeps its budget
+            # The switch to Scroll under a stalled reflow (gatefold#342): 265-280 s on CI, its own job so place-rest keeps its budget;
+            # and the first turn after launch against the turns after it, 150 estimated
             tests: >-
               NavigationPlaceUITests/testScrolledAfterAStalledSwitchToScrollKeepsWhereHeScrolled
+              FirstTurnUITests
             skip: ""
             pr_tests: none
             cold: false
@@ -1066,9 +1068,11 @@ jobs:
             cold: false
             lane: 16
           - shard: duo-turnback
-            # The folded Duo's turn checks (#61): within 12 reads and 24 looks, a TURNWAIT line each: 120 + 99
+            # The folded Duo's turn checks (#61): within 12 reads and 24 looks, a TURNWAIT line each: 120 + 99; and the first
+            # turn after launch against the turns after it, 150 estimated
             tests: >-
               PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptly PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptlyWithinAChapter
+              FirstTurnUITests
             skip: ""
             pr_tests: none
             cold: false
