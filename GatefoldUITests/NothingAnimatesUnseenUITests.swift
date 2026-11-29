@@ -1,0 +1,85 @@
+import XCTest
+
+/// Nothing keeps animating once there is nothing to show. XCTest waits for the app's animations to end before each
+/// tap; from the moment a book's pages were counted, that wait never ended, every tap waited its 60 s, and whole shards
+/// ran out of time (#667's run 46221294840: SingleColumnUITests and SwallowedTapUITests; #682's runs 46207990515 and
+/// 46214445306: FineTuneTapUITests). For a reader, an animation nobody sees still draws and spends the battery.
+///
+/// The app lists every animation in its windows (`app.animations`, `-GatefoldAnimationCensus`). One still there on
+/// every one of a dozen reads, 3 s apart in all, is one that doesn't end. Judged in reads, never seconds, except the
+/// tap's wait, which is XCTest's own.
+@MainActor
+final class NothingAnimatesUnseenUITests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func setUp() {
+        continueAfterFailure = true
+        app = XCUIApplication()
+    }
+
+    private let common = [
+        "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES", "-GatefoldSignedIn", "YES",
+        "-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES", "-GatefoldNoLatency", "YES", "-GatefoldAnimationCensus", "YES",
+    ]
+
+    private func el(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
+    private var census: String { (el("app.animations").value as? String) ?? "" }
+
+    /// The animations on every one of `reads` reads of the census.
+    private func lasting(reads: Int = 12, _ what: String) -> [String] {
+        var common: [String]?
+        for read in 1...reads {
+            let now = census
+            let running = now.components(separatedBy: " running: ").dropFirst().first?.components(separatedBy: "; ") ?? []
+            print("ANIMATIONS \(what) read \(read): \(now)")
+            common = common.map { $0.filter(running.contains) } ?? running
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        return common ?? []
+    }
+
+    /// Once a book's pages are counted, nothing keeps animating, and a tap waits on no animation.
+    func testNothingAnimatesOnceABooksPagesAreCounted() {
+        app.launchArguments = common + ["-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31"]
+        app.launch()
+        XCTAssertTrue(el("reader.page").waitForExistence(timeout: 60), "the book opened")
+        var reads = 0
+        while reads < 1200, !census.hasPrefix("counted 1") {
+            reads += 1
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        XCTAssertTrue(census.hasPrefix("counted 1"), "the book's pages were counted within \(reads) reads (\(census))")
+        let left = lasting("after the count")
+        print("ANIMATIONS after the count, on every read: \(left)")
+        XCTAssertEqual(left, [], "nothing keeps animating once the pages are counted")
+
+        // XCTest's own wait for the app to settle, before a tap: the controls come up.
+        let began = Date()
+        el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let waited = Date().timeIntervalSince(began)
+        print("ANIMATIONS a tap after the count took \(String(format: "%.1f", waited)) s")
+        XCTAssertLessThan(waited, 20, "a tap after the count waited on no animation (\(census))")
+    }
+
+    /// On the shelf with nothing loading, nothing keeps animating.
+    func testNothingAnimatesOnTheShelfAtRest() {
+        app.launchArguments = common
+        app.launch()
+        XCTAssertTrue(el("library.grid").waitForExistence(timeout: 60), "the shelf")
+        // Every book on the device and the books behind the shelf warm: nothing left to load.
+        var reads = 0
+        func atRest() -> Bool {
+            let warm = (el("library.warmReady").value as? String) ?? ""
+            let parts = warm.components(separatedBy: " of ")
+            return parts.count == 2 && parts[0] == parts[1]
+        }
+        while reads < 600, !atRest() {
+            reads += 1
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        print("ANIMATIONS shelf at rest after \(reads) reads: \((el("library.warmReady").value as? String) ?? "?")")
+        let left = lasting("on the shelf")
+        print("ANIMATIONS on the shelf, on every read: \(left)")
+        XCTAssertEqual(left, [], "nothing keeps animating on the shelf at rest")
+    }
+}

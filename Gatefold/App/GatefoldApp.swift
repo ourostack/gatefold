@@ -242,6 +242,9 @@ struct RootView: View {
                     .allowsHitTesting(false)
             }
         }
+        #if DEBUG
+        .overlay(alignment: .topLeading) { if LaunchOptions.animationCensus { AnimationCensusProbe().frame(width: 1, height: 1) } }
+        #endif
         .task(id: warmKeys) { await warmUp() }
         .task {
             if let tour = LaunchOptions.openTour { await openTour(tour) }
