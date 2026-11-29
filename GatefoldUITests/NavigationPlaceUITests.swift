@@ -146,8 +146,11 @@ final class NavigationPlaceUITests: XCTestCase {
     /// A veil that lets go at its limit while the jump's chapter still loads leaves words or the loading
     /// sign on screen, never a bare page (gatefold#173 let it go; #38 is the bare page it must not show).
     /// The limit is 1 s on the clock (`-GatefoldVeilLimitSeconds 1`) and the load is held far longer, so
-    /// the let-go always comes mid-load. Every look until the held load ends must find the page's words
-    /// (`reader.visibleText`) or Readium's spinner.
+    /// the let-go always comes mid-load. Every look until the held load ends must find the page's words or
+    /// Readium's spinner, as the app reads its screen at that look (`reader.screen`). The words probe can't
+    /// judge it: it lags the page by its location report and a read of its words, and a look in that gap
+    /// (0.76 s on probe run 46245496638) found no words and no spinner on a page that showed its words
+    /// (run 46236533019, `samples=17 bare=1`).
     func testAVeilLetGoMidLoadLeavesWordsOrTheLoadingSign() {
         _ = openFresh(["-GatefoldHoldChapterLoad", "4000", "-GatefoldVeilLimitSeconds", "1"])
         showChrome()
@@ -159,20 +162,24 @@ final class NavigationPlaceUITests: XCTestCase {
         let held = app.descendants(matching: .any)["reader.loadingHeld"]
         let veil = app.descendants(matching: .any)["reader.veil"]
         let letGo = app.descendants(matching: .any)["reader.veilLetGo"]
+        let screen = app.descendants(matching: .any)["reader.screen"]
         XCTAssertTrue(held.waitForExistence(timeout: 10), "the chapter's load is held open")
         // Long enough for a starved runner: the limit is on the app's clock, not this wait's.
         XCTAssertTrue(letGo.waitForExistence(timeout: 120), "the veil never let go at its 1 s limit")
         XCTAssertTrue(held.exists, "the veil let go only once the load had ended: no let-go mid-load to judge")
-        var samples = 0, bare = 0
+        XCTAssertTrue(screen.exists, "the app reads its screen once the veil lets go")
+        var samples = 0, bare = 0, shows: [String: Int] = [:]
         let up = Date().addingTimeInterval(30)
         while held.exists, Date() < up {
             if !veil.exists {
                 samples += 1
-                if visibleText.isEmpty, !app.activityIndicators.firstMatch.exists { bare += 1 }
+                let now = screen.value as? String ?? "unread"
+                shows[now, default: 0] += 1
+                if now != "words", now != "spinner" { bare += 1 }
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.3))
         }
-        print("VEIL let go mid-load: samples=\(samples) bare=\(bare) heldAtEnd=\(held.exists)")
+        print("VEIL let go mid-load: samples=\(samples) bare=\(bare) shows=\(shows.sorted { $0.key < $1.key }) heldAtEnd=\(held.exists)")
         XCTAssertGreaterThan(samples, 0, "the veil never came off while the load was held")
         XCTAssertEqual(bare, 0, "a veil let go mid-load left a page with no words and no loading sign")
     }
