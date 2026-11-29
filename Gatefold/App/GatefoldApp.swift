@@ -141,7 +141,7 @@ enum LaunchClock {
 /// instead of paying for the process launch behind the cover.
 @MainActor
 enum WebWarmup {
-    private static var view: WKWebView?
+    private(set) static var view: WKWebView?
     /// A book opening (behind the shelf, or the reader's own at launch) starts WebKit itself, and
     /// sooner; the warm-up would only hold the main thread and start a second page process beside it.
     static var bookIsOpening = false
