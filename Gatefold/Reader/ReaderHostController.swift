@@ -2972,8 +2972,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // A picture that came back bare or black (a page still loading, or a test's held load pictured
         // as one) is never held over the jump: the screen stays as it is beneath the veil instead.
         let paper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
-        let bare = (LaunchOptions.isUITest && LaunchOptions.holdOldPageLoadLooks != nil && heldLoadLooks > 0)
-            || PageSignature(old).map { $0.isBlack(paper: paper) || $0.isBare(paper: paper) } ?? true
+        let heldBare = LaunchOptions.isUITest && LaunchOptions.holdOldPageLoadLooks != nil && heldLoadLooks > 0
+        let oldSignature = heldBare ? nil : await PageSignature.of(old)
+        let bare = heldBare || oldSignature.map { $0.isBlack(paper: paper) || $0.isBare(paper: paper) } ?? true
         let hold = OldPagePicture.hold(bare: bare)
         if LaunchOptions.isUITest, LaunchOptions.holdOldPageLoadLooks != nil { heldLoadLooks = heldBefore }
         jumpStarting = false
