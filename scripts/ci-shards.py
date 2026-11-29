@@ -30,7 +30,8 @@ never conflict (gatefold#639, #660, #664 and #667 each conflicted on the one-fil
 conflict restarted hours of tests). A file has a line `tier|device` for each tier and device a shard runs the test in
 (`write` writes these), then `device<TAB>seconds` for its slowest pass on that device, then any notes. Its README.md
 says where the seconds come from.
-Until `write --fold` retires them, the one-file lists the store replaced stay as an overlay: scripts/ci-shards.expect
+`write --fold` retired them on 2026-11-29; until then, and again if a late pull request adds lines to them, the
+one-file lists the store replaced are an overlay: scripts/ci-shards.expect
 (`tier|device|Class/test`) and scripts/ci-shards.times (`device|Class/test<TAB>seconds`), with each shard's `timeout:`
 line in app.yml. A pull request made before the store adds its test's lines there, as it always did, and merges
 cleanly on top of the store; the store reads them in (read_data below). Each overlay line must agree with the store,
