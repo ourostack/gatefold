@@ -43,7 +43,7 @@ final class MainThreadWatch: @unchecked Sendable {
 
     private static let shared = MainThreadWatch()
     private static let logAtMs = 1_000
-    private static let maxFrames = 40
+    private static let maxFrames = 64
     private static let framesPerLine = 3
     private static let stateBytes = 272
     private static let stateCount = mach_msg_type_number_t(272 / 4)
@@ -196,6 +196,10 @@ final class MainThreadWatch: @unchecked Sendable {
     }
 
     private static let profileEvery = 0.002
+    /// System functions whose callers a profile lists (`StackProfile.paths`): a first-responder change (the keyboard's
+    /// input views reload), the render server's synchronous snapshots, and SwiftUI rendering a layer on main.
+    private static let profilePaths = ["-[UIResponder becomeFirstResponder]", "takeSnapshotWithConfiguration",
+                                       "CARenderServerSnapshot (", "-[RBLayer display]"]
     /// 60 s of samples at 2 ms; a profile that runs longer keeps its first minute.
     private static let profileCapacity = 30_000
     private var profileTimer: DispatchSourceTimer?
@@ -244,7 +248,7 @@ final class MainThreadWatch: @unchecked Sendable {
             (0..<depth).map { name(store[sample * Self.maxFrames + $0], isReturn: $0 > 0) }
         }
         profileDepths = []
-        return StackProfile(samples: stacks, every: Self.profileEvery).text(top: 80, ours: "(Gatefold", holds: 3)
+        return StackProfile(samples: stacks, every: Self.profileEvery).text(top: 80, ours: "(Gatefold", holds: 3, paths: Self.profilePaths)
     }
 
     private static func describe(_ address: UInt, isReturn: Bool) -> String {
