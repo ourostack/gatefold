@@ -5,6 +5,7 @@
 # requests and main from 42938568336 to 43280151381 (2026-11-08 to 11-12, 176 runs, runner load up to 800), so one
 # freak run doesn't set it; the slowest single pass is noted after it. A new test needs a line: its slowest pass so
 # far, or an estimate until CI has run it. Notes after the seconds are ignored.
+iPad Pro 13-inch|ControlsSettleUITests/testTheControlsSettleEveryTimeTheyComeUp	160	# probe runs 46247195998 and 46250263747 ran 12 rounds in 260 to 295 s, so 6 in about 140; an estimate until main has run it (2026-11-29)
 iPad Pro 13-inch|CountingPlaceholderUITests/testAFreshOpenNeverLeavesTheNumbersSlotBlank	144	# p95 of 109, slowest 215
 iPad Pro 13-inch|CountingPlaceholderUITests/testAFreshOpenOnItsSideNeverLeavesTheNumbersSlotBlank	169	# p95 of 108, slowest 206
 iPad Pro 13-inch|FineTuneTapUITests/testAQuickTouchChangesEverySwitchOnce	219	# p95 of 134, slowest 265
@@ -184,6 +185,10 @@ iPhone Duo|FineTuneTapUITests/testFineTuneShowsEveryWordWhole	180	# an estimate 
 iPad Pro 13-inch|ControlsTapUITests/testContentsOpensWhenTappedAsTheControlsComeUp	300	# estimate until CI has run it: 40 tries took 840 s on probe run 45125426107, this is 6
 iPad Pro 13-inch|AskedBookOpensUITests/testTheAskedBookOpensWhenItLandsLastAndTheCountMissesIt	120	# estimate (#432)
 iPhone Duo|ControlsTapUITests/testContentsOpensWhenTappedAsTheControlsComeUp	300	# estimate until CI has run it: 40 tries took 869 s on probe run 45125426107, this is 6
+iPad Pro 13-inch|ArrivalNoteUITests/testTheArrivalNoteCoversNeitherTheTitleNorTheButtons	60	# estimate (the arrival note)
+iPhone Duo|ArrivalNoteUITests/testTheArrivalNoteCoversNeitherTheTitleNorTheButtons	60	# estimate (the arrival note)
+iPad Pro 13-inch|ArrivalNoteUITests/testANoteScrollsTheShelfBackUpToIt	75	# estimate (the arrival note, scrolled)
+iPhone Duo|ArrivalNoteUITests/testANoteScrollsTheShelfBackUpToIt	75	# estimate (the arrival note, scrolled)
 iPad Pro 13-inch|NoAccountUITests/testAFreshInstallReadsAClassicWithoutAnAccount	150	# an estimate (a cold launch, seven books copied, one open) until CI has timed it
 iPad Pro 13-inch|SignInPromptUITests/testTheAskNeverStandsOnALine	90	# estimate until CI has run it (gatefold#654)
 iPad Pro 13-inch|PostureLeafUITests/testHalfOpenToFlatPlaysNoLeaf	150	# estimate until CI has run it (2026-11-27)
@@ -196,3 +201,7 @@ iPhone Duo|DuoLayoutUITests/testASearchHitStandsClearOfEveryButton	80	# estimate
 iPhone Duo|DuoLayoutUITests/testASearchWhoseVeilLetGoLandsOnItsMarkedMatch	120	# estimate: #682's Duo searches ran 96 to 195 s
 iPhone Duo|ScrollModeUITests/testATurnAfterAScrollKeepsTheScrolledPlace	100	# estimate until CI has run it: 59 s on a local iPad (2026-11-27)
 iPad Pro 13-inch|NavigationPlaceUITests/testAVeilLetGoMidLoadLeavesWordsOrTheLoadingSign	160
+iPad Pro 13-inch|NothingAnimatesUnseenUITests/testNothingAnimatesOnTheShelfAtRest	150	# probe run 46239427870 ran it in 128 s before its 10 s wait for rest; an estimate until main has run it (2026-11-29)
+iPad Pro 13-inch|NothingAnimatesUnseenUITests/testNothingAnimatesOnceABooksPagesAreCounted	90	# probe run 46239427870 ran it in 73 s; an estimate until main has run it (2026-11-29)
+iPad Pro 13-inch|NothingAnimatesUnseenUITests/testNothingAnimatesUnderTheReader	240	# probe run 46233360495 ran it in 197 s; an estimate until main has run it (2026-11-29)
+iPad Pro 13-inch|NavigationPlaceUITests/testAVeilLetGoWithItsJumpBackLeavesBackUp	300	# slowest of 5 passes in probe run 46236031433 (123 to 300 s)

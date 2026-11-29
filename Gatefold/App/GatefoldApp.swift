@@ -16,6 +16,7 @@ struct GatefoldApp: App {
         let entered = LaunchClock.sinceLaunch
         #if DEBUG
         MainThreadWatch.startIfUITest()
+        ViewAnimationLedger.startIfUITest()
         #endif
         // Counts-only download telemetry (TestFlight and release builds only).
         GatefoldTelemetry.shared.start()
@@ -176,6 +177,7 @@ enum WebWarmup {
 struct RootView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
     @Namespace private var covers
     @State private var reader: ReaderModel?
     @State private var openError: String?
@@ -202,6 +204,7 @@ struct RootView: View {
                     }
             } else if app.hasOnboarded {
                 LibraryView(namespace: covers) { book in open(book) }
+                    .environment(\.shelfInView, reader == nil && scenePhase == .active)
                     .transition(.opacity)
             } else {
                 WelcomeView()
@@ -242,10 +245,14 @@ struct RootView: View {
                     .allowsHitTesting(false)
             }
         }
+        #if DEBUG
+        .overlay(alignment: .topLeading) { if LaunchOptions.animationCensus { AnimationCensusProbe().frame(width: 1, height: 1) } }
+        #endif
         .task(id: warmKeys) { await warmUp() }
         .task {
             if let tour = LaunchOptions.openTour { await openTour(tour) }
         }
+        .onChange(of: reader == nil, initial: true) { _, none in app.readerShowing = !none }
         .fullScreenCover(item: $reader) { model in
             ReaderScreen(model: model) { closeReader(model) }
             // Zooms from its cover, except when reopening onto his page's picture: a zoom there drew a

@@ -234,6 +234,7 @@ final class LibraryStore {
 
     /// Fetches the missing covers side by side; a big shelf shouldn't fill in one cover at a time.
     private func loadCovers(for cloudBooks: [CloudBook]) async {
+        if LaunchOptions.holdCovers { return }
         let wanted = cloudBooks.compactMap { book -> (String, URL)? in
             guard covers[book.id] == nil else { return nil }
             guard let url = book.largeCoverURL ?? book.coverURL else {

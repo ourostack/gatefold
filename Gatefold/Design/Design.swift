@@ -115,6 +115,13 @@ enum LaunchOptions {
     /// postures asks for them: anywhere else a tap in the page's top margin (a review driver's, gatefold#303)
     /// landed on the spread switch and laid a one-page screen out as two columns for the rest of the open.
     static var postureSwitches: Bool { isUITest && defaults.bool(forKey: "GatefoldPostureSwitches") }
+    /// Tests only: an element listing every animation running in the app's windows (`app.animations`), on the shelf
+    /// and in the reader, read as the test reads it.
+    static var animationCensus: Bool { isUITest && defaults.bool(forKey: "GatefoldAnimationCensus") }
+    /// UI tests only: the Cloud's covers never arrive, so every cloud book on the shelf shows its pending cover.
+    static var holdCovers: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldCovers") }
+    /// UI tests only: the shelf's sync line says it is checking the Cloud for as long as the app runs.
+    static var holdSyncCheck: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldSyncCheck") }
     /// UI tests only: `reader.columns` reports the web view's own count of the text columns on screen.
     static var columnsProbe: Bool { isUITest && defaults.bool(forKey: "GatefoldColumnsProbe") }
     /// UI tests only: the reader is told of a status column at its top trailing corner (144 x 82 pt) while the status
@@ -316,6 +323,16 @@ enum LaunchOptions {
     static var showChrome: Bool { defaults.bool(forKey: "GatefoldShowChrome") }
     static var noLatency: Bool { defaults.bool(forKey: "GatefoldNoLatency") }
     static var downloadAll: Bool { defaults.bool(forKey: "GatefoldDownloadAll") }
+    /// UI tests: sample books (resource names, comma-separated) arrive once the app has started, as if chosen in
+    /// Files, so the shelf's arrival note shows without the picker.
+    static var arrive: [String]? {
+        guard isUITest, let names = defaults.string(forKey: "GatefoldArrive") else { return nil }
+        return names.split(separator: ",").map(String.init)
+    }
+    /// UI tests: the arrival note stays until closed, so a slow runner still finds it.
+    static var holdNotes: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldNotes") }
+    /// How long after the start they arrive (`GatefoldArriveAfter`, seconds), so a test can be watching first.
+    static var arriveAfter: Double { defaults.double(forKey: "GatefoldArriveAfter") }
     /// UI tests: the shelf's on-device count never opens the book asked for, as it failed to on CI (gatefold#432), so
     /// only the library's word that the book landed can open it (`AskedBookOpensUITests`).
     static var missCountOpen: Bool { defaults.bool(forKey: "GatefoldMissCountOpen") }

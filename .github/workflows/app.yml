@@ -549,7 +549,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 64 # 30 + 2 x 8.1 + 5 + 12
-            lane: 4
+            lane: 6
           - shard: ipad-place-numbers
             # 303
             tests: >-
@@ -558,7 +558,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 64 # 30 + 2 x 8.1 + 5 + 12
-            lane: 6
+            lane: 5
           - shard: ipad-place-loading
             # 264 + 68
             tests: >-
@@ -567,7 +567,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 68 # 30 + 2 x 10.1 + 5 + 12
-            lane: 12
+            lane: 13
           - shard: ipad-place-jumps
             # 180 + 165
             tests: >-
@@ -585,16 +585,18 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 57 # 30 + 2 x 4.7 + 5 + 12
-            lane: 14
+            lane: 11
           - shard: ipad-place-shelf
-            # 155 + 155
+            # 155 + 155; and nothing moves out of sight: under the reader, after a count, on the shelf at rest (2026-11-29,
+            # estimates until main has run them)
             tests: >-
               NavigationPlaceUITests/testOpenedFromTheShelfThenLeftTwiceWithoutATurnKeepsThePlace PositionUITests/testEveryPostureKeepsThePlace
+              NothingAnimatesUnseenUITests
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 70 # 30 + 2 x 11.5 + 5 + 12
-            lane: 2
+            timeout: 86 # 30 + 2 x 19.5 + 5 + 12
+            lane: 12
           - shard: ipad-place-counting
             # The catch-all for new placeholder tests: 85 + 40; and a change of posture plays a leaf only as the book
             # opens or shuts, never half open to flat or scrolling (2026-11-27, estimates until CI has run them)
@@ -614,8 +616,8 @@ jobs:
               NavigationPlaceUITests/testReadInPortraitRotatedThenLeftKeepsHisFirstWords NavigationPlaceUITests/testWithPageNumbersOnReadInPortraitRotatedThenLeftKeepsHisFirstWords NavigationPlaceUITests/testAJumpFromAPageStillLoadingStartsAtOnce NavigationPlaceUITests/testAContentsJumpKeepsThePlace NavigationPlaceUITests/testScrolledAfterTheLaunchReflowThenLeftKeepsWhereHeScrolled NavigationPlaceUITests/testScrolledAfterAStalledSwitchToScrollKeepsWhereHeScrolled NavigationPlaceUITests/testOpenedFromTheShelfThenLeftTwiceWithoutATurnKeepsThePlace NavigationPlaceUITests/testTheOpeningCoverLetsTheControlsThrough NavigationPlaceUITests/testAScrubberJumpLeftWhileItsChapterLoadsKeepsItsTarget NavigationPlaceUITests/testNoWordsAreReadUnderTheOpeningCover NavigationPlaceUITests/testTheCloudsOfferOverTheOpeningCoverTakesHisTap
             pr_tests: none
             cold: false
-            timeout: 82 # 30 + 2 x 17.2 + 5 + 12
-            lane: 12
+            timeout: 92 # 30 + 2 x 22.2 + 5 + 12
+            lane: 8
           - shard: ipad-place-late
             # Main only: the other half of what ipad-place-rest ran, 239 + 150 + 175 + 200 + 117
             tests: >-
@@ -624,7 +626,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 77 # 30 + 2 x 14.7 + 5 + 12
-            lane: 11
+            lane: 9
           - shard: ipad-rotate-stalled
             # Main only: 470 (#266's probe 43110085155, the slowest of 3 passes)
             tests: >-
@@ -640,7 +642,7 @@ jobs:
             pr_tests: none
             cold: true
             timeout: 66 # 30 + 2 x 9.4 + 5 + 12
-            lane: 13
+            lane: 9
           - shard: ipad-place-justify
             # Main only: Justify on and off keeps the page he was reading (build 47), two of its four places. Estimates
             # until CI has run them, from 157 s locally each
@@ -650,7 +652,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 65 # 30 + 2 x 9.0 + 5 + 12
-            lane: 3
+            lane: 4
           - shard: ipad-place-justify-more
             # Main only: the other two of Justify's places, and the catch-all for new Justify tests
             tests: >-
@@ -660,7 +662,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 72 # 30 + 2 x 12.4 + 5 + 12
-            lane: 4
+            lane: 3
           - shard: ipad-place-finetune
             # Main only: Fine-Tune's font and text size keep the page he was reading (FineTunePlaceUITests). Estimates
             # until CI has run them, from Justify's 270 on the iPad
@@ -717,7 +719,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 64 # 30 + 2 x 8.2 + 5 + 12
-            lane: 1
+            lane: 12
           - shard: ipad-undo-chapter
             # 173 + 127
             tests: >-
@@ -726,7 +728,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 64 # 30 + 2 x 8.2 + 5 + 12
-            lane: 2
+            lane: 1
           - shard: ipad-undo-edge
             # 128 + 110
             tests: >-
@@ -740,7 +742,7 @@ jobs:
             pr_when: place-undo
             cold: false
             timeout: 67 # 30 + 2 x 9.9 + 5 + 12
-            lane: 10
+            lane: 12
           - shard: ipad-undo-rest
             # The catch-all for new undo tests: 94, the spread's left edge, and the jumps whose veil lets go (9.8 min: the slowest passes, 190 s, 179 s, 124 s and 95 s)
             tests: >-
@@ -750,7 +752,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 81 # 30 + 2 x 16.8 + 5 + 12
-            lane: 16
+            lane: 15
     permissions:
       contents: read
       actions: write
@@ -792,7 +794,7 @@ jobs:
             pr_when: taps
             cold: false
             timeout: 66 # 30 + 2 x 9.1 + 5 + 12
-            lane: 9
+            lane: 10
           - shard: ipad-taps-rest
             # The catch-all for new Fine-Tune tests: 183, margin taps on a fresh spread (gatefold#304), and taps after
             # swipes on a book opened from the shelf (gatefold#321; no pass on main yet)
@@ -804,7 +806,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 80 # 30 + 2 x 16.1 + 5 + 12
-            lane: 13
+            lane: 16
           - shard: ipad-taps-edges
             # Main only: a 20-pt brush turns nothing and taps at 3% and 97% of the window turn, both ways up
             # (gatefold#536; estimates until CI has timed them)
@@ -823,7 +825,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 68 # 30 + 2 x 10.1 + 5 + 12
-            lane: 11
+            lane: 15
           - shard: ipad-taps-portrait
             # Main only, every tap, one switch each (#200): 168 + 135
             tests: >-
@@ -832,7 +834,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 64 # 30 + 2 x 8.1 + 5 + 12
-            lane: 5
+            lane: 2
           - shard: ipad-taps-portrait-more
             # Main only, every tap (#200): 120 + 129 + 149
             tests: >-
@@ -841,16 +843,17 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 74 # 30 + 2 x 13.3 + 5 + 12
-            lane: 9
+            lane: 7
           - shard: ipad-taps-landscape
-            # Main only, every tap (#200): 295
+            # Main only, every tap (#200): 295; and the controls settle each time they come up, 160 estimated
             tests: >-
               FineTuneTapUITests/testEveryTapFlipsJustifyLandscape
+              ControlsSettleUITests
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 59 # 30 + 2 x 5.7 + 5 + 12
-            lane: 9
+            timeout: 64 # 30 + 2 x 8.4 + 5 + 12
+            lane: 3
           - shard: ipad-taps-landscape-more
             # Main only, every tap (#200): 165 + 146
             tests: >-
@@ -859,7 +862,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 68 # 30 + 2 x 10.4 + 5 + 12
-            lane: 14
+            lane: 11
     permissions:
       contents: read
       actions: write
@@ -901,7 +904,7 @@ jobs:
             pr_when: smoke
             cold: false
             timeout: 73 # 30 + 2 x 12.9 + 5 + 12
-            lane: 5
+            lane: 6
           - shard: ipad-reviewer-controls
             # Main only: 900, the first two of five reopens (the other three are ipad-reviewer-controls-more)
             tests: >-
@@ -922,7 +925,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 88 # 30 + 2 x 20.2 + 5 + 12
-            lane: 9
+            lane: 10
           - shard: ipad-reviewer-numbers
             # Main only: 926
             tests: >-
@@ -931,7 +934,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 84 # 30 + 2 x 18.5 + 5 + 12
-            lane: 10
+            lane: 13
           - shard: ipad-reviewer-spread
             # Main only: 358 + 99
             tests: >-
@@ -940,21 +943,22 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 68 # 30 + 2 x 10.4 + 5 + 12
-            lane: 15
+            lane: 14
           - shard: ipad-reviewer-rest
             # Main only, the catch-all for new reviewer checks: 842 + 88, about 240 for one column on a portrait page (#303),
             # about 90 for the pages behind the shelf staying out of accessibility (#357), and about 20 for the shelf
-            # reading no reader words, about 60 for showing the controls moving no line (build 53), and an estimated 90
-            # for the reader's sign-in slip (build 53), an estimated 120 for the asked-for book opening as it lands (#432),
-            # and an estimated 270 for one tap opening a book in the Cloud
+            # reading no reader words, about 60 for showing the controls moving no line (build 53), an estimated 90
+            # for the reader's sign-in slip (build 53), an estimated 135 for the arrival note covering nothing, an
+            # estimated 120 for the asked-for book opening as it lands (#432), and an estimated 270 for one tap opening a
+            # book in the Cloud
             tests: >-
               ReviewerChecksUITests SingleColumnUITests ShelfAccessibilityUITests ReaderVisibleTextUITests ControlsOverPageUITests
-              SignInPromptUITests AskedBookOpensUITests OpenAfterDownloadUITests
+              SignInPromptUITests ArrivalNoteUITests AskedBookOpensUITests OpenAfterDownloadUITests
             skip: >-
               ReviewerChecksUITests/testTheLastPagesNumberIsTheCount ReviewerChecksUITests/testPageNumbersAreOnOrOffInEveryBook ReviewerChecksUITests/testEveryReopenReturnsTheSameWords
             pr_tests: none
             cold: false
-            timeout: 99 # 30 + 2 x 25.9 + 5 + 12
+            timeout: 104 # 30 + 2 x 28.2 + 5 + 12
             lane: 3
           - shard: ipad-reviewer-contents
             # Main only: Contents closes on a swipe down from its header or its list's top, and on a pull past the list's
@@ -966,7 +970,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 88 # 30 + 2 x 20.5 + 5 + 12
-            lane: 8
+            lane: 9
           - shard: ipad-reviewer-reopen
             # Main only: 994, out of ipad-reviewer-rest, as duo-reviewer-reopen is on the Duo
             tests: >-
@@ -975,7 +979,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 81 # 30 + 2 x 16.6 + 5 + 12
-            lane: 15
+            lane: 16
     permissions:
       contents: read
       actions: write
@@ -1014,7 +1018,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 78 # 30 + 2 x 15.2 + 5 + 12
-            lane: 15
+            lane: 13
           - shard: duo-taps-quick
             # 176 + 64
             tests: >-
@@ -1023,7 +1027,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 58 # 30 + 2 x 5.3 + 5 + 12
-            lane: 10
+            lane: 9
           - shard: duo-taps-rest
             # The catch-all for new Fine-Tune tests: 133, and the landscape every-tap test, which skips on the Duo
             tests: >-
@@ -1033,7 +1037,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 72 # 30 + 2 x 12.1 + 5 + 12
-            lane: 6
+            lane: 4
           - shard: duo-position
             # 151 + 137, and the tabletop deck floating over the page and going at a tap in every reading mode (estimates
             # of 150 each until CI has run them: about 50, 40 and 40 s locally)
@@ -1043,7 +1047,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 77 # 30 + 2 x 15.0 + 5 + 12
-            lane: 16
+            lane: 11
           - shard: duo-position-rest
             # The catch-all for new position tests: 66, rotation and posture, the quick leave (gatefold#301), and the
             # reader's layout holding still on the Duo (build 39)
@@ -1064,7 +1068,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 70 # 30 + 2 x 11.5 + 5 + 12
-            lane: 3
+            lane: 2
           - shard: duo-contents
             # Contents closes on a swipe down from its header or its list's top, and on a pull past the list's top, and
             # never on flicks through the list, and opens on a tap as the controls come up (estimates until CI has run them)
@@ -1101,7 +1105,7 @@ jobs:
             pr_when: smoke
             cold: false
             timeout: 63 # 30 + 2 x 7.8 + 5 + 12
-            lane: 12
+            lane: 13
           - shard: duo-turnback
             # The folded Duo's turn checks (#61): within 12 reads and 24 looks, a TURNWAIT line each: 120 + 99
             tests: >-
@@ -1110,7 +1114,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 58 # 30 + 2 x 5.2 + 5 + 12
-            lane: 11
+            lane: 10
           - shard: duo-reviewer-reopen
             # Main only: 791
             tests: >-
@@ -1123,15 +1127,16 @@ jobs:
           - shard: duo-reviewer-rest
             # Main only, the catch-all for new reviewer checks: 964 + 204 (the default spread skips on the Duo), about
             # 240 for one column on the cover screen (#303), about 60 for showing the controls moving no line (build 53),
-            # and about 45 for a sideways drag in scroll moving no line (2026-11-27)
+            # about 45 for a sideways drag in scroll moving no line (2026-11-27), and an estimated 135 for the arrival note
+            # covering nothing
             tests: >-
-              ReviewerChecksUITests SingleColumnUITests ControlsOverPageUITests SidewaysPanUITests
+              ReviewerChecksUITests SingleColumnUITests ControlsOverPageUITests SidewaysPanUITests ArrivalNoteUITests
             skip: >-
               ReviewerChecksUITests/testEveryReopenReturnsTheSameWords ReviewerChecksUITests/testPageNumbersAreOnOrOffInEveryBook
             pr_tests: none
             cold: false
-            timeout: 81 # 30 + 2 x 17.0 + 5 + 12
-            lane: 14
+            timeout: 86 # 30 + 2 x 19.3 + 5 + 12
+            lane: 11
           - shard: duo-reviewer-numbers
             # Main only: 1075, out of duo-reviewer-rest
             tests: >-
@@ -1140,7 +1145,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 83 # 30 + 2 x 18.0 + 5 + 12
-            lane: 11
+            lane: 14
           - shard: duo-justify
             # Main only: Justify on and off keeps the page he was reading on the cover screen, where every new look
             # reworked the margins the book opened with, and a reopen came back on other pages (build 47). Estimates
@@ -1151,7 +1156,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 81 # 30 + 2 x 16.7 + 5 + 12
-            lane: 13
+            lane: 15
           - shard: duo-feel-closed
             # Main only: Ouro Feel over the reader on the folded Duo, scroll and paged (FeelReaderUITests): an estimate
             # of 300 each until CI has timed them, and an estimated 180 for a page that never comes up
@@ -1161,7 +1166,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 73 # 30 + 2 x 13.0 + 5 + 12
-            lane: 7
+            lane: 5
           - shard: duo-feel-open
             # Main only, the catch-all for new Feel reader tests: the open Duo in portrait and on its side, its hinge
             # moved by Device Hub (`hinge`), an estimate of 360 each until CI has timed them
@@ -1183,7 +1188,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 61 # 30 + 2 x 6.7 + 5 + 12
-            lane: 13
+            lane: 14
           - shard: duo-place-finetune-more
             # Main only: line spacing and margins, and the catch-all for new Fine-Tune place tests
             tests: >-

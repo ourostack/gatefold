@@ -22,7 +22,14 @@ struct LibraryView: View {
     @State private var pickingFolder = false
     /// A drop of books hovering over the shelf.
     @State private var dropTargeted = false
-    @Environment(\.ouroToast) private var toast
+    /// What just came aboard, said under the title; `noteShown` folds it in and away.
+    @State private var note: ArrivalWords?
+    @State private var noteShown = false
+    @State private var noteClosing: Task<Void, Never>?
+    /// A note that came while a book was open: shown, but its clock and the scroll up wait for the shelf.
+    @State private var noteWaitsForShelf = false
+    /// Bumped to scroll the shelf back to its top, where a note shows.
+    @State private var scrollToTop = 0
     /// The classics are being copied onto the shelf (a second or so for seven books).
     @State private var addingSamples = false
     @State private var confirmSignOut = false
@@ -60,9 +67,13 @@ struct LibraryView: View {
             // The screen's safe area, measured outside the scroll view: its size is the safe size and its
             // insets the system's own, however the hardware reports them.
             GeometryReader { outer in
+            // Scrolls the shelf back to its top when a note comes, so it's seen.
+            ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     header
+                        .id(Self.topID)
+                    arrivalNote
                     if let greeting {
                         Text(greeting)
                             .font(.subheadline)
@@ -208,6 +219,7 @@ struct LibraryView: View {
                         .accessibilityHidden(true)
                 }
             }
+            .onChange(of: app.readerShowing) { _, showing in if !showing, noteWaitsForShelf { noteIsSeen() } }
             .onChange(of: app.lastArrival) { _, arrival in announce(arrival) }
             // A book opened in Gatefold at launch can arrive before the shelf is up to hear of it.
             .onAppear { announce(app.lastArrival) }
@@ -243,6 +255,10 @@ struct LibraryView: View {
                 readerLog.notice("shelf placement: safe width \(v[0], privacy: .public) leading \(v[1], privacy: .public) trailing \(v[2], privacy: .public)")
             }
             #endif
+            .onChange(of: scrollToTop) {
+                withOuroAnimation(.layout, reduceMotion: reduceMotion) { proxy.scrollTo(Self.topID, anchor: .top) }
+            }
+            }
             }
         }
     }
@@ -329,20 +345,68 @@ struct LibraryView: View {
         .padding(.bottom, 2)
     }
 
-    /// Says what just came aboard, with Read when it was one book.
+    /// Says what just came aboard, with Read when it was one book. In the page, under the title, so it covers
+    /// nothing: as a toast over the top it hid the title and Add while it showed. The shelf scrolls back up to it.
     private func announce(_ arrival: AppModel.Arrival?) {
         guard let arrival, arrival.id != announced,
               let words = arrival.watching.map({ ArrivalWords.watching($0, result: arrival.result) }) ?? ArrivalWords(arrival.result)
         else { return }
         announced = arrival.id
         if !arrival.result.added.isEmpty || arrival.result.linkedToCloud > 0 { importedCount += 1 }
-        // The shelf's own open path, as a tap on the cover takes.
-        nonisolated(unsafe) let open = onOpen
-        let library = app.library
-        let read = words.bookID.map { id in
-            OuroToastAction("Read") { if let book = library.book(id) { open(book) } }
+        noteClosing?.cancel()
+        if noteShown { report(.replaced) }
+        note = words
+        withOuroAnimation(.layout, reduceMotion: reduceMotion) { noteShown = true }
+        // Behind an open book the shelf keeps its place, and the note waits there to be seen.
+        if app.readerShowing { noteWaitsForShelf = true } else { noteIsSeen() }
+    }
+
+    /// The shelf is showing: scroll up to the note and start its clock. Like a toast, a note with nothing to do goes
+    /// after a few seconds; one with Read stays until it's used or closed, and so does any note while VoiceOver or
+    /// Switch Control is on (the toast held its clock for them too).
+    private func noteIsSeen() {
+        noteWaitsForShelf = false
+        scrollToTop += 1
+        guard note?.bookID == nil, !LaunchOptions.holdNotes, !Self.assistiveTechOn else { return }
+        noteClosing = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(OuroToastMetrics.defaultSeconds))
+            // VoiceOver or Switch Control turned on meanwhile: the note stays for them.
+            guard !Task.isCancelled, !Self.assistiveTechOn else { return }
+            closeNote(.timed)
         }
-        toast(words.message, description: words.description, tone: .success, systemImage: "books.vertical", action: read)
+    }
+
+    private func closeNote(_ end: GatefoldTelemetry.NoteEnd) {
+        noteClosing?.cancel()
+        noteWaitsForShelf = false
+        guard noteShown else { return }
+        withOuroAnimation(.layout, reduceMotion: reduceMotion) { noteShown = false }
+        report(end)
+    }
+
+    private func report(_ end: GatefoldTelemetry.NoteEnd) {
+        GatefoldTelemetry.shared.capture("gatefold_arrival_note", properties: GatefoldTelemetry.noteProperties(end: end, hadRead: note?.bookID != nil))
+    }
+
+    private static let topID = "library.top"
+    private static var assistiveTechOn: Bool { UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning }
+
+    /// The arrival note, folded away to nothing until books come aboard.
+    private var arrivalNote: some View {
+        OuroBanner(note?.message ?? "", description: note?.description, tone: .success, icon: .system("books.vertical"),
+                   dismissLabel: "Close", onDismiss: { closeNote(.closed) }, isPresented: noteShown) {
+            if let id = note?.bookID {
+                OuroButton("Read", tone: .success, variant: .soft, size: .sm) {
+                    closeNote(.read)
+                    if let book = app.library.book(id) { onOpen(book) }
+                }
+                .accessibilityIdentifier("library.arrival.read")
+            }
+        }
+        .accessibilityIdentifier("library.arrival")
+        .padding(.horizontal, metrics.gutter)
+        .padding(.top, noteShown ? 4 : 0)
+        .padding(.bottom, noteShown ? 8 : 0)
     }
 
     /// The order covers drop in: Reading Now left to right, then the rest of the shelf.
@@ -732,6 +796,7 @@ private struct AddButtonStyle: ViewModifier {
 private struct PendingCover: View {
     let title: String
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.shelfInView) private var inView
     @State private var lit = false
 
     var body: some View {
@@ -761,10 +826,15 @@ private struct PendingCover: View {
         }
         .clipped()
         .accessibilityHidden(true)
-        .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: false)) { lit = true }
+        // Only while the shelf is in view (`shelfInView`).
+        .onChange(of: !reduceMotion && inView, initial: true) { _, moving in
+            if moving {
+                withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: false)) { lit = true }
+            } else {
+                withTransaction(\.disablesAnimations, true) { lit = false }
+            }
         }
+        .censusNote("pending cover's light", running: lit && !reduceMotion)
     }
 }
 
@@ -808,8 +878,12 @@ struct GeneratedCover: View {
 private struct DustingShelf: View {
     let metrics: ShelfMetrics
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.shelfInView) private var inView
     @State private var breathe = false
     @State private var patient = false
+
+    /// Only while the shelf is in view (`shelfInView`).
+    private var moving: Bool { !reduceMotion && inView }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
@@ -833,11 +907,16 @@ private struct DustingShelf: View {
         .padding(.top, 18)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Fetching your books")
+        .censusNote("dusting shelf's breath", running: breathe && !reduceMotion)
+        .onChange(of: moving, initial: true) { _, moving in
+            if moving {
+                withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { breathe = true }
+            } else {
+                withTransaction(\.disablesAnimations, true) { breathe = false }
+            }
+        }
         .task {
             // A quick fetch shows only the outline; a slower one says what's going on.
-            if !reduceMotion {
-                withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { breathe = true }
-            }
             try? await Task.sleep(for: .milliseconds(600))
             withAnimation(.easeOut(duration: 0.4)) { patient = true }
         }
@@ -846,7 +925,7 @@ private struct DustingShelf: View {
     private func ghost(_ i: Int) -> some View {
         RoundedRectangle(cornerRadius: 5, style: .continuous)
             .fill(Color.ink.opacity(breathe ? 0.09 : 0.05))
-            .animation(reduceMotion ? nil : .easeInOut(duration: 1.1).repeatForever(autoreverses: true).delay(Double(i) * 0.12), value: breathe)
+            .animation(moving ? .easeInOut(duration: 1.1).repeatForever(autoreverses: true).delay(Double(i) * 0.12) : nil, value: breathe)
     }
 }
 
@@ -952,12 +1031,13 @@ private struct AccountBadge: View {
 private struct SyncStatusLine: View {
     @Environment(AppModel.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.shelfInView) private var inView
     @State private var reconnecting = false
 
     private var health: SyncHealth? {
         let library = app.library
         guard app.account != nil || (!app.hasStarted && app.accountInitial != nil) else { return nil }
-        if library.isRefreshing || !app.hasStarted { return .checking }
+        if library.isRefreshing || !app.hasStarted || LaunchOptions.holdSyncCheck { return .checking }
         if library.syncProblem == .offline { return .offline(lastSynced: library.lastSynced) }
         if let last = library.lastSynced, library.syncProblem == nil { return .upToDate(last) }
         return nil
@@ -1025,7 +1105,9 @@ private struct SyncStatusLine: View {
         switch health {
         case .checking:
             Image(systemName: "arrow.triangle.2.circlepath")
-                .symbolEffect(.rotate, options: .repeating, isActive: !reduceMotion)
+                // Only while the shelf is in view (`shelfInView`).
+                .symbolEffect(.rotate, options: .repeating, isActive: !reduceMotion && inView)
+                .censusNote("sync line's turning arrows", running: !reduceMotion && inView)
         case .upToDate:
             Image(systemName: "checkmark.circle").foregroundStyle(Color.ribbon)
         case .offline:
@@ -1111,3 +1193,9 @@ struct FinishedColophon: View {
     }
 }
 
+extension EnvironmentValues {
+    /// The shelf is what he sees: no reader over it, and the app in the foreground. Its repeating animations (a
+    /// cover's light, the dusting shelf's breath, the sync line's arrows) run only then: under the reader's
+    /// full-screen cover the sync line's arrows went on turning for good (`NothingAnimatesUnseenUITests`).
+    @Entry var shelfInView = true
+}

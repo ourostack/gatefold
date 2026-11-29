@@ -1732,7 +1732,7 @@ final class ReaderModel {
                 self.veilsLetGoWithTheirJumpBack += 1
                 watch.letGoAfterBack = true
                 readerLog.notice("veil: jump \(jump, privacy: .public) back but its page not yet pictured after \(beats, privacy: .public) beats (\(limit.heldSeconds, privacy: .public) s\(limit.byTap ? ", his tap" : "", privacy: .public)); the veil lets go")
-                self.host?.abandonVeil(jump: jump, after: limit.letGo)
+                self.host?.abandonVeil(jump: jump, after: limit.letGo, jumpBack: true)
                 return
             }
             watch.letGo = true

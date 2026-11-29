@@ -342,7 +342,7 @@ private final class VisibleSpreads: SpreadSurface {
     private func drew() { if !held, !isCovered, shown.last != state { shown.append(state) } }
 
     func hold() async -> Bool { held = true; return true }
-    func release(landed: Bool) async { held = false; releases.append(landed); drew() }
+    func release(landed: Bool, current: () -> Bool) async { held = false; releases.append(landed); drew() }
 
     func wordsSide() async -> WordsSide? { await page.wordsSide() }
     func pinWords() async -> Bool { let p = await page.pinWords(); if p { moves += 1 }; drew(); return p }
@@ -614,5 +614,26 @@ struct StillPageTests {
                                                        beat: {}, current: { wanted }, reads: 25)
         #expect(!still)
         #expect(reads == 3, "the wait read on \(reads - 3) times after it was no longer wanted")
+    }
+}
+
+/// The settle's picture over a spread he is reading is let go once the page beneath has painted. A move of his while
+/// it paints is his own page: the picture of the spread before it never fades in over it.
+@MainActor
+struct SettlePictureTests {
+    @Test func aPagePaintedWithNoMoveOfHisFadesIn() async {
+        let how = await SettlePicture.letGo(painted: {}, current: { true }, held: { true })
+        #expect(how == .fade)
+    }
+
+    @Test func aMoveOfHisWhileThePagePaintsDropsThePictureAtOnce() async {
+        var wanted = true
+        let how = await SettlePicture.letGo(painted: { wanted = false }, current: { wanted }, held: { true })
+        #expect(how == .drop, "the picture of the spread before his move faded in over his page: \(how)")
+    }
+
+    @Test func aPictureTakenMeanwhileIsLeftToWhatTookIt() async {
+        let how = await SettlePicture.letGo(painted: {}, current: { false }, held: { false })
+        #expect(how == .gone)
     }
 }
