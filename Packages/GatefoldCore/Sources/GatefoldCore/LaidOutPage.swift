@@ -28,14 +28,20 @@ public enum LaidOutPage {
 
     /// A one-page live read whose scroll is at a page's start, as every turn and jump leaves it. Its start and end are
     /// the scroll's left edge and right edge over the columns' width, so a page's start is a whole number of page widths
-    /// in; one a fraction of a page off holds the end of one page and the start of the next. Within a fiftieth of a page,
-    /// for a layout's rounding.
+    /// in; one a fraction of a page off holds the end of one page and the start of the next. A scroll at rest is on the
+    /// pixel, so the margin is a pixel or two for a layout's rounding (`pageMargin`): a fiftieth of a page, 18 px on the
+    /// iPad, took a scroll still 8 px short of his page as standing (ipad-rotate-midturn, App run 46178410452).
     static func standsOnAPage(_ range: VisibleRange) -> Bool {
         let width = range.end - range.start
         guard width > 0 else { return false }
         let pagesIn = range.start / width
-        return abs(pagesIn - pagesIn.rounded()) < 0.02
+        return abs(pagesIn - pagesIn.rounded()) < pageMargin
     }
+
+    /// How far off a whole page a standing scroll may be, in pages: 2.7 px of the iPad's 900 px page, 1.2 px of a
+    /// 390 px phone's. On a page up to 1,333 px wide that is under the 4 px the first-character scan (`ReaderJS.visibleText`)
+    /// starts in, so a scroll this close never reads the page before.
+    static let pageMargin = 0.003
 
     private static func read(_ read: () async -> VisibleRange?, beat: () async -> Void, current: () -> Bool, reads: Int,
                              until laidOut: (VisibleRange) -> Bool) async -> (range: VisibleRange?, reads: Int) {
