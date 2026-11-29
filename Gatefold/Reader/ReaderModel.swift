@@ -3176,6 +3176,7 @@ final class ReaderModel {
 
     /// A turn landed or sprang back: take the place from where the navigator is now.
     func userTurnedPage() {
+        if LaunchOptions.lateLayout != nil { BookOpener.lateLayoutArmed.withLock { $0 = true } }
         // The turn counts itself; its tap or swipe is no second move under a reflow.
         reflowTouches = 0
         hisMoves += 1

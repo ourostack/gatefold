@@ -404,6 +404,36 @@ final class RotationMidTransitionUITests: XCTestCase {
         XCTAssertEqual(hash(head(back)), hash(head(next)), "on its side again, the spread he turned to")
     }
 
+    /// A turn back from a chapter's first spread lands on the last spread of the chapter before, even when that
+    /// chapter lays out late. Main's run 46211919223 (and #586's): on a starved iPad, Readium went to the end of the
+    /// chapter it was loading before its columns were laid out, so the end was its first page, and he landed there.
+    /// Here every chapter loads late once his first turn has landed (`-GatefoldLateLayout`). Judged by hash and file
+    /// name; no book text is printed.
+    func testATurnBackIntoAChapterThatLaysOutLateLandsOnItsLastSpread() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "a spread across chapters is an iPad path")
+        // 0.477 is a few pages before chapter VIII's file ends (it ends at 0.4799 of the book).
+        launch(["-GatefoldLateLayout", "2"], at: "0.477")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        _ = readsUntil(reads: 100) { el("reader.posture").label == "spread" }
+        _ = settle(30)
+        // Forward a spread at a time until the next turn crosses into the next file.
+        var next = "", nextFile = "", page = "", pageFile = ""
+        for _ in 0..<8 {
+            page = settle(20); pageFile = shownFile
+            turn()
+            _ = readsUntil(reads: 150) { let now = words; return !now.isEmpty && now != page }
+            next = settle(20); nextFile = shownFile
+            if nextFile != pageFile { break }
+        }
+        XCTAssertNotEqual(nextFile, pageFile, "a turn crossed into the next file")
+        el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5)).tap()
+        _ = readsUntil(reads: 300) { words == page }
+        let back = settle(20), backFile = shownFile
+        print("BACKLATE pageHead=\(hash(head(page))) nextHead=\(hash(head(next))) backHead=\(hash(head(back))) backFile=\(backFile == pageFile ? "tapped-into" : backFile == nextFile ? "tapped-from" : "other") shown=[\((el("reader.shownPlace").value as? String).map { String($0.split(separator: "/").last ?? "") } ?? "")]")
+        XCTAssertEqual(backFile, pageFile, "back in the chapter before")
+        XCTAssertEqual(hash(head(back)), hash(head(page)), "on that chapter's last spread, where he turned from")
+    }
+
     func testTurningDuringAPageTurn() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "a spread on rotation is an iPad path")
         launch()
