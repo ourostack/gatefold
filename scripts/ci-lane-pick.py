@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""CI only: pick each UI shard's lane on a pull request, from the lanes that are free now (gatefold#286).
+"""CI only: pick each UI shard's lane, from the lanes that are free now (gatefold#286).
 
-    python3 -I scripts/ci-lane-pick.py pick       # GH_TOKEN, GH_REPO, RUN_ID, FULL, FIRED set; writes lanes= to $GITHUB_OUTPUT
+    python3 -I scripts/ci-lane-pick.py pick       # GH_TOKEN, GH_REPO, RUN_ID, EVENT, FULL, FIRED set; writes lanes= to $GITHUB_OUTPUT
     python3 -I scripts/ci-lane-pick.py --selftest
 
 A pull request's shards wait in POOL shared lanes (ui-tests.yml's `gatefold-macos-pr-lane-shard-<n>`, `queue: max`),
-which every open pull request draws on and which cap gatefold's pull requests at POOL Macs for shards. A lane fixed in
+which every open pull request draws on and which cap gatefold's pull requests at POOL Macs for shards. A main push's
+shards wait in MAIN_POOL lanes of main's own (`gatefold-macos-main-lane-shard-<n>`), which no pull request uses: main's
+App runs share one group, so one runs at a time, and its shards are laid out over empty lanes, longest first, without
+reading any other run. A lane fixed in
 app.yml's matrix made a pull request queue behind a busy lane while others sat empty: from 2026-11-27 17:30 to 11-28
 18:02, 40,082 job-minutes of waiting happened with 10 or more Macs free, every one of them with a lane empty, and at
 17:30 about 35 shards waited in two lanes while the other 34 were idle. So `changes` runs this before any shard is
@@ -16,8 +19,8 @@ has already spent), and gives this run's shards that will run, longest first, ea
 minutes ahead of it.
 
 Anything it can't read (the API, a run without the annotation, which came before this) counts as nothing in the
-lanes, and if it fails outright each shard keeps its `lane` from app.yml's matrix, 1 to 18 (the callers fall back to
-`matrix.lane`): fewer lanes, never more Macs. Main pushes and dispatch runs don't use it; their shards wait in lanes of
+lanes, and if it fails outright each shard keeps its `lane` from app.yml's matrix, 1 to 16 (the callers fall back to
+`matrix.lane`): fewer lanes, never more Macs. Dispatch and merge-queue runs don't use it; their shards wait in groups of
 their own (see "macOS lanes" in app.yml).
 """
 import datetime as dt
@@ -31,9 +34,11 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.join(HERE, "..", ".github", "workflows", "app.yml")
-# Shared lanes for pull requests' shards: 36, as when odd and even pull requests each had 18 (scripts/ci-lanes.py's
-# SHARD_POOL, which checks that the group and BUDGET agree).
-POOL = 36
+# Shared lanes for pull requests' shards, and main's own for its pushes' shards (scripts/ci-lanes.py's SHARD_POOL and
+# MAIN_SHARD_POOL, which check that the groups and the budgets agree). Main gets Macs first: 24 lanes in all for main,
+# 22 for pull requests and 4 for everything else, 50 slots (see BUDGET there).
+POOL = 16
+MAIN_POOL = 19
 TITLE = "Lanes picked"
 CHANGES = "What this change touches"
 SHARD_JOB = re.compile(r"^(?:.+ shard|Retry) \((?P<shard>[^)]+)\) / Tests$")
@@ -172,14 +177,21 @@ def run_pick(text, api, env, now, out, limits=None):
     shards = entries(text, limits)
     full, fired = env.get("FULL", ""), env.get("FIRED", "")
     run_id = env.get("RUN_ID", "")
-    try:
-        others = inflight(api, run_id, {e["shard"]: e["timeout"] for e in shards}, out, time.monotonic() + READ_FOR)
-    except Exception as err:  # noqa: BLE001 - the run list unreadable: pick from empty lanes, still within POOL
-        out(f"::warning::Could not read the other pull requests' lanes ({type(err).__name__}); picking as if they were empty.")
-        others = []
-    lanes, load = pick(shards, others, now, full, fired, turn=int(run_id) if run_id.isdigit() else 0)
+    main = env.get("EVENT") == "push"
+    if main:
+        # Main's lanes are its own and its runs go one at a time: nothing else is in them. Every shard runs on main.
+        others, full = [], "true"
+    else:
+        try:
+            others = inflight(api, run_id, {e["shard"]: e["timeout"] for e in shards}, out, time.monotonic() + READ_FOR)
+        except Exception as err:  # noqa: BLE001 - the run list unreadable: pick from empty lanes, still within POOL
+            out(f"::warning::Could not read the other pull requests' lanes ({type(err).__name__}); picking as if they were empty.")
+            others = []
+    lanes, load = pick(shards, others, now, full, fired, pool=MAIN_POOL if main else POOL,
+                       turn=0 if main else int(run_id) if run_id.isdigit() else 0)
     running = sorted(e["shard"] for e in shards if runs_here(e, full, fired))
-    out(f"{len(others)} shard(s) of other pull requests wait or run in the lanes; this run's {len(running)} shard(s):")
+    out(("A main push: main's own lanes, empty when its run begins" if main else
+         f"{len(others)} shard(s) of other pull requests wait or run in the lanes") + f"; this run's {len(running)} shard(s):")
     for s in running:
         out(f"  {s}: lane {lanes[s]}")
     out("Minutes ahead in each lane after picking: " + ", ".join(f"{n}={m:.0f}" for n, m in load.items()))
@@ -213,9 +225,9 @@ def selftest():
     check(len(set(lanes.values())) == 6, f"a full run's shards spread over empty lanes, not one lane: {lanes}")
     check(all(1 <= n <= POOL for n in lanes.values()), "every lane is within the pool")
 
-    busy = [{"shard": "o", "lane": n, "status": "pending", "started_at": None, "timeout": 60} for n in range(1, 35)]
+    busy = [{"shard": "o", "lane": n, "status": "pending", "started_at": None, "timeout": 60} for n in range(1, POOL - 1)]
     lanes, _ = pick([s("a", 60), s("b", 60)], busy, now, "true", "")
-    check(sorted(lanes.values()) == [35, 36], f"shards go to the lanes nobody waits in: {lanes}")
+    check(sorted(lanes.values()) == [POOL - 1, POOL], f"shards go to the lanes nobody waits in: {lanes}")
 
     almost = [{"shard": "o", "lane": n, "status": "pending", "started_at": None, "timeout": 60} for n in range(2, POOL + 1)]
     almost.append({"shard": "o", "lane": 1, "status": "in_progress", "started_at": "2026-11-28T17:35:00Z", "timeout": 60})
@@ -295,7 +307,24 @@ def selftest():
     check(any(l.startswith("::warning::") for l in lines) and any(l.startswith(f"::notice title={TITLE}::") for l in lines),
           "it warns, and records its picks for the next run")
     worst = max(sum(e["timeout"] / 2 for e in shards if picked[e["shard"]] == n) for n in range(1, POOL + 1))
-    check(worst <= max(e["timeout"] for e in shards), f"a lone full run's busiest lane holds about one shard ({worst:.0f} min)")
+    mean = sum(e["timeout"] / 2 for e in shards) / POOL
+    check(worst <= 1.3 * mean, f"a lone full run's busiest lane is near the mean ({worst:.0f} against {mean:.0f} min)")
+    check(all(1 <= e["lane"] <= POOL for e in shards), "every matrix lane (the fallback) is within the pull requests' pool")
+
+    # A main push reads no other run, puts every shard in main's own pool, and fills it longest first.
+    def no_reads(*_):
+        raise AssertionError("a main push read another run")
+    lines = []
+    picked = json.loads(run_pick(text, no_reads, {"EVENT": "push", "FULL": "true", "RUN_ID": "7"}, now, lines.append))
+    used = set(picked.values())
+    check(set(picked) == {e["shard"] for e in shards} and used == set(range(1, MAIN_POOL + 1)),
+          f"a main push spreads all {len(picked)} shards over main's {MAIN_POOL} lanes: {sorted(used)}")
+    check(not any(l.startswith("::warning::") for l in lines), "a main push reads nothing, so it warns of nothing")
+    worst = max(sum(e["timeout"] / 2 for e in shards if picked[e["shard"]] == n) for n in used)
+    mean = sum(e["timeout"] / 2 for e in shards) / MAIN_POOL
+    check(worst <= 1.3 * mean, f"main's busiest lane is near the mean ({worst:.0f} against {mean:.0f} min)")
+    picked = json.loads(run_pick(text, no_reads, {"EVENT": "push", "FULL": "false", "FIRED": ""}, now, lines.append))
+    check(len(set(picked.values())) == MAIN_POOL, "on main every shard runs, whatever FULL says")
     print(f"{failed} failed")
     return 1 if failed else 0
 

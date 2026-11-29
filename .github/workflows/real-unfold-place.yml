@@ -21,7 +21,11 @@ on:
         type: string
         default: "3"
       lane:
-        description: The pull-request lane, 1 to 5, that this place waits in (gatefold#286; see "macOS lanes" in app.yml)
+        description: The pull-request lane, 1 to 2, that this place waits in (gatefold#286; see "macOS lanes" in app.yml)
+        type: number
+        required: true
+      main_lane:
+        description: The main lane, 1 to 3, that this place waits in on a main push (see "macOS lanes" in app.yml)
         type: number
         required: true
       try:
@@ -44,13 +48,13 @@ jobs:
   place:
     name: Place
     runs-on: xcode-27
-    # Lane (gatefold#286): one lane per place, shared by every open pull request, and on main pushes a main lane per place
-    # (main's runs share one group; the lane still lines up a place behind the one before it); see "macOS lanes" in app.yml. Never cancel-in-progress.
+    # Lane (gatefold#286): on a pull request one of 2 lanes every open pull request shares (`lane`), and on a main push
+    # one of main's 3 (`main_lane`); see "macOS lanes" in app.yml. Never cancel-in-progress.
     concurrency:
       group: >-
         ${{ github.event_name == 'pull_request'
         && format('gatefold-macos-pr-lane-unfold-{0}', inputs.lane)
-        || github.event_name == 'push' && format('gatefold-macos-main-lane-unfold-{0}', inputs.lane)
+        || github.event_name == 'push' && format('gatefold-macos-main-lane-unfold-{0}', inputs.main_lane)
         || format('real-unfold-{0}-{1}-{2}{3}', github.run_id, github.run_attempt, inputs.place, inputs.try) }}
       queue: max
     timeout-minutes: ${{ inputs.timeout }}

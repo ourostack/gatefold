@@ -72,8 +72,8 @@ on:
         default: false
       lane:
         description: >-
-          The pull-request lane, 1 to 36, that this shard waits in: the one `changes` picked (scripts/ci-lane-pick.py),
-          or its matrix lane, 1 to 18 (gatefold#286; see "macOS lanes" in app.yml)
+          The lane this shard waits in, 1 to 16 on a pull request and 1 to 19 on a main push: the one `changes` picked
+          (scripts/ci-lane-pick.py), or its matrix lane, 1 to 16 (gatefold#286; see "macOS lanes" in app.yml)
         type: number
         required: true
       try:
@@ -115,15 +115,15 @@ jobs:
     name: Tests
     if: ${{ (inputs.full != 'false' || (inputs.pr_tests != 'none' && contains(format(' {0} ', inputs.fired), format(' {0} ', inputs.pr_when)))) && !contains(format(' {0} ', inputs.passed), format(' {0} ', inputs.shard)) }}
     runs-on: xcode-27
-    # Lane (gatefold#286): on a pull request, one of 36 shard lanes every pull request shares, the one `changes` picked
-    # from those free when the run began (scripts/ci-lane-pick.py; the matrix `lane`, 1 to 18, if it couldn't). On
-    # main pushes each shard waits in a main lane of its own (main's runs share one group; the lane still lines up a
-    # shard behind the one before it); see "macOS lanes" at the top of app.yml. Never cancel-in-progress.
+    # Lane (gatefold#286): on a pull request, one of 16 shard lanes every pull request shares, the one `changes` picked
+    # from those free when the run began; on a main push, one of main's own 19, laid out longest first
+    # (scripts/ci-lane-pick.py; the matrix `lane`, 1 to 16, if it couldn't). See "macOS lanes" at the top of app.yml.
+    # Never cancel-in-progress.
     concurrency:
       group: >-
         ${{ github.event_name == 'pull_request'
         && format('gatefold-macos-pr-lane-shard-{0}', inputs.lane)
-        || github.event_name == 'push' && format('gatefold-macos-main-lane-shard-{0}', inputs.shard)
+        || github.event_name == 'push' && format('gatefold-macos-main-lane-shard-{0}', inputs.lane)
         || format('ui-tests-{0}-{1}-{2}', github.run_id, github.run_attempt, inputs.shard) }}
       queue: max
     timeout-minutes: ${{ inputs.timeout }}
