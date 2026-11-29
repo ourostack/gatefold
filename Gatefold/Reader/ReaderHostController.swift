@@ -145,6 +145,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         view.clipsToBounds = true
         // A book opened ahead of the tap waits behind the shelf, out of accessibility's reach until it is tapped.
         if weakModel?.isWarming == true { Self.sealed(view, true) }
+        // Behind the shelf nobody sees its spinner, which would turn for as long as the page loads: paused, it still says
+        // the page is loading (`isLoadingPage`) and draws no frame (#717).
+        navigator.animatesLoadingIndicator = weakModel?.isWarming != true
         #if DEBUG
         AnimationCensus.tag(view, weakModel?.isWarming == true ? "warm page" : "open book")
         #endif
@@ -233,6 +236,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         next.view.isUserInteractionEnabled = false
         // Out of sight and out of VoiceOver's reach until it is the page.
         Self.sealed(next.view, true)
+        // Under the page, its spinner would turn unseen until it loads, or for good when it never does: paused (#717).
+        next.animatesLoadingIndicator = false
         #if DEBUG
         AnimationCensus.tag(next.view, "standby page")
         #endif
@@ -345,6 +350,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         next.navigator.view.frame = old.view.frame
         next.navigator.view.isUserInteractionEnabled = true
         Self.sealed(next.navigator.view, false)
+        next.navigator.animatesLoadingIndicator = true
         #if DEBUG
         AnimationCensus.tag(next.navigator.view, "open book")
         #endif
@@ -464,6 +470,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// He tapped this book while it waited open behind the shelf: its count goes ahead of the others'.
     func becameTheOpenBook() {
         if isViewLoaded { Self.sealed(view, false) }
+        navigator.animatesLoadingIndicator = true
         #if DEBUG
         if isViewLoaded { AnimationCensus.tag(view, "open book") }
         #endif
@@ -573,6 +580,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         counting.view.frame = navigator.view.frame.offsetBy(dx: view.bounds.width + 64, dy: 0)
         counting.view.isUserInteractionEnabled = false
         Self.sealed(counting.view, true)
+        // Off to the side of the page, its spinner would turn unseen for every chapter it lays out: paused (#717).
+        counting.animatesLoadingIndicator = false
         #if DEBUG
         AnimationCensus.tag(counting.view, "counter")
         #endif
