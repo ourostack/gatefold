@@ -1463,6 +1463,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// The newest reflow whose restore has had its first script back from the page.
     private var firstScriptBack = -1
     private var reflowRetries = 0
+    /// `LaunchOptions.stallFirstScript` has held its one script.
+    private var firstScriptStalled = false
 
     private func restoreAnchor(generation: Int) async {
         // A newer reflow may begin during any await below; it owns the restore from then on.
@@ -1479,6 +1481,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // what the restore puts back (gatefold#534).
         model.takeTurnUnderReflow()
         guard current() else { return }
+        // Tests only: the switch's first script never comes back; the watchdog's restart is what places the page.
+        if LaunchOptions.stallFirstScript, !firstScriptStalled, newLookUnsettled {
+            firstScriptStalled = true
+            readerLog.notice("reflow: its first script held until the watchdog starts it again, for the test (GatefoldStallFirstScript)")
+            while current(), !Task.isCancelled { try? await Task.sleep(for: .milliseconds(250)) }
+            return
+        }
         // Tests only: the page doesn't answer yet, as a spread whose chapter is still loading.
         if let until = slowRestoreDeadline {
             while ContinuousClock.now < until, current(), !Task.isCancelled { try? await Task.sleep(for: .milliseconds(250)) }
