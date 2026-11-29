@@ -78,7 +78,11 @@ final class PostureLeafUITests: XCTestCase {
         XCTAssertTrue(shown.ok, "a posture switch tapped under the opening cover changes the posture (\(el("reader.posture").label))")
 
         // Kept, not dropped, once the book opens: the cover lifts, the page settles, and it is a spread.
-        let opened = readsUntil(reads: 1200) { !cover.exists && (ready.value as? String) == "1" }
+        // The held load lets go only after the test has read its marker 10 times over the words beneath, then 600 looks.
+        let opened = readsUntil(reads: 1200) {
+            _ = held.exists ? held.value : nil
+            return !cover.exists && (ready.value as? String) == "1"
+        }
         XCTAssertTrue(opened.ok, "the opening cover lifted within \(opened.reads) reads")
         var last = "", same = 0
         let settled = readsUntil(reads: 240) {
