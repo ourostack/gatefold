@@ -158,14 +158,14 @@ struct LibraryView: View {
             }
         }
         #endif
-        .onGeometryChange(for: [CGFloat].self) { _ in
+        .modifier(HeldUnderCover(width: width) {
             // The header's band: the camera at the cover screen's top corner, in the safe area's own
             // space, where the header row runs from 0 to the safe width. A status column beside the
             // safe area isn't in the row and doesn't move it.
             let occlusions = FoldReader.occlusions(in: outer)
             return [ChromeClearance.headerDrop(occlusions: occlusions, band: 60, width: outer.size.width),
                     outer.size.width, outer.safeAreaInsets.trailing, CGFloat(occlusions.count)]
-        } action: { values in
+        } apply: { values in
             // Measurements arrive after the first layout (the camera band later still): apply them
             // without animation, and until the system has reported its regions, start from the band
             // this screen width had last time. (Versioned: build 13 measured some bands too low.)
@@ -183,7 +183,7 @@ struct LibraryView: View {
                 width = values[1]
                 trailingReserved = values[2] > 0
             }
-        }
+        })
         .sensoryFeedback(.impact(weight: .light, intensity: 0.4), trigger: arrivalTaps)
         .onChange(of: library.books.count, initial: true) { _, _ in dropIn() }
         .onChange(of: library.isRefreshing) { _, _ in dropIn() }
@@ -1196,4 +1196,36 @@ extension EnvironmentValues {
     /// cover's light, the dusting shelf's breath, the sync line's arrows) run only then: under the reader's
     /// full-screen cover the sync line's arrows went on turning for good (`NothingAnimatesUnseenUITests`).
     @Entry var shelfInView = true
+}
+
+/// The shelf header's measurements (`[drop, width, trailing inset, occlusions]`), held while a book covers the shelf
+/// (`shelfInView` false) and applied once it shows again: each time the reader's controls brought the status bar in
+/// or out, the new drop re-laid out the whole shelf under the book. A new width applies at once, so the close's zoom
+/// lands on a shelf laid out at the screen's size. A modifier, so only it (not the shelf) is re-evaluated when the
+/// shelf goes in and out of view.
+private struct HeldUnderCover: ViewModifier {
+    let width: CGFloat
+    let measure: () -> [CGFloat]
+    let apply: ([CGFloat]) -> Void
+    @Environment(\.shelfInView) private var inView
+    /// A reference, so holding a value doesn't invalidate anything.
+    @State private var hold = Hold()
+
+    init(width: CGFloat, measure: @escaping () -> [CGFloat], apply: @escaping ([CGFloat]) -> Void) {
+        self.width = width
+        self.measure = measure
+        self.apply = apply
+    }
+
+    private final class Hold { var held = HeldWhileCovered<[CGFloat]>() }
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: [CGFloat].self) { _ in measure() } action: { values in
+                if let now = hold.held.offer(values, shown: inView, resized: values[1] != width) { apply(now) }
+            }
+            .onChange(of: inView) { _, shown in
+                if shown, let waited = hold.held.revealed() { apply(waited) }
+            }
+    }
 }

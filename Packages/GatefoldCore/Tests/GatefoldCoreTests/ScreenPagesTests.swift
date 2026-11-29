@@ -231,4 +231,23 @@ struct ScreenPagesTests {
         #expect(ScreenPageGeometry.chapterOpened(after: "ch1.xhtml", scrollWidth: 0, scrollLeft: 0,
                                                  viewportWidth: 0, readingOrder: order) == nil)
     }
+
+    /// A brush lifts the leaf, the page beneath moves on under it, and the leaf lays back: the page shown is the one
+    /// from before, whatever Readium last said. Its report of the page put back can be lost on a starved main thread,
+    /// leaving the place a page ahead of the words (run 46302878010: shown 0.111 of the chapter, place 0.222). A
+    /// place is on the screen when its progression starts within half a screen of the screen's left edge.
+    @Test func aPlaceIsOnTheScreenOnlyWhenItStartsThere() {
+        // Nine columns of 900, one a screen; the screen shows the second (0.111 of the chapter).
+        #expect(ScreenPageGeometry.shows(progression: 1.0 / 9, scrollWidth: 8100, scrollLeft: 900, viewportWidth: 900))
+        // The page beneath, a column on: not this screen.
+        #expect(!ScreenPageGeometry.shows(progression: 2.0 / 9, scrollWidth: 8100, scrollLeft: 900, viewportWidth: 900))
+        #expect(!ScreenPageGeometry.shows(progression: 0, scrollWidth: 8100, scrollLeft: 900, viewportWidth: 900))
+        // A spread scrolls two columns a screen: its right column's start is still this screen.
+        #expect(ScreenPageGeometry.shows(progression: 0.125, scrollWidth: 6400, scrollLeft: 800, viewportWidth: 1600))
+        #expect(!ScreenPageGeometry.shows(progression: 0.375, scrollWidth: 6400, scrollLeft: 800, viewportWidth: 1600))
+        // Not laid out: no screen to be on.
+        #expect(!ScreenPageGeometry.shows(progression: 0, scrollWidth: 0, scrollLeft: 0, viewportWidth: 0))
+        // Right to left, Readium counts from the right: WebKit's scrollLeft is negative there.
+        #expect(ScreenPageGeometry.shows(progression: 1.0 / 9, scrollWidth: 8100, scrollLeft: -900, viewportWidth: 900))
+    }
 }

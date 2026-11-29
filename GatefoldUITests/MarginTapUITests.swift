@@ -77,6 +77,27 @@ final class MarginTapUITests: XCTestCase {
     func testABrushNeverTurnsInPortrait() throws { try brush(.portrait, posture: "single") }
     func testABrushNeverTurnsOnItsSide() throws { try brush(.landscapeLeft, posture: "spread") }
 
+    /// Main's starved iPad (run 46302878010): a 20-pt brush lifted the leaf, Readium moved on to the page beneath and
+    /// reported it, the leaf laid back and Readium went back, but its report of the page put back never came. His words
+    /// stayed, and the place stayed a page ahead on the page beneath (chapter II at 0.222, his page at 0.111), so the
+    /// page numbers did too. Here that report is lost every time (`LaunchOptions.loseLayBackReport`), and the place
+    /// still comes back to the page he sees.
+    func testABrushWhoseLayBackGoesUnreportedKeepsThePlaceOnHisPage() throws {
+        let r = try open(.portrait, posture: "single", extra: ["-GatefoldLoseLayBackReport", "YES"])
+        let shown = ReaderReads.settle(r.app, "the page before the brush") { print("BRUSH \($0)") }.words
+        let before = (landed: r.landed(), place: r.place())
+        r.at(0.5, 0.5).press(forDuration: 0.05, thenDragTo: r.at(0.5, 0.5).withOffset(CGVector(dx: -20, dy: 0)),
+                             withVelocity: Self.brushSpeed, thenHoldForDuration: 0)
+        let lifted = readsUntil(reads: Self.brushReads, "the brush lifts the leaf") { (r.el("reader.turning").value as? String) == "1" }
+        _ = readsUntil(reads: Self.reads, "the leaf lays back") { (r.el("reader.turning").value as? String) == "0" }
+        let after = ReaderReads.settle(r.app, "the page after the brush") { print("BRUSH \($0)") }.words
+        let back = readsUntil(reads: Self.brushReads, "the place comes back to his page") { r.place() == before.place }
+        print("BRUSH lost report: lifted \(lifted.ok) landed \(before.landed)->\(r.landed()) place \(before.place)->\(r.place()) back \(back.ok) after \(back.reads) reads, page same \(Self.opening(after) == Self.opening(shown))")
+        XCTAssertEqual(r.landed(), before.landed, "the brush turns no page")
+        XCTAssertEqual(Self.opening(after), Self.opening(shown), "the leaf lays back on his page (opening words \(Self.wordsHash(Self.opening(shown))) became \(Self.wordsHash(Self.opening(after))))")
+        XCTAssertEqual(r.place(), before.place, "the place is on his page once the leaf has laid back, though Readium never reported it")
+    }
+
     /// The same run's taps at 3% and 97% of the window's width did nothing at all in portrait. The window's width,
     /// not the page's: the portrait page is inset to a book's measure, and those taps land in the margin beside it.
     func testAnEdgeTapAlwaysTurnsInPortrait() throws { try edgeTaps(.portrait, posture: "single") }
@@ -99,7 +120,7 @@ final class MarginTapUITests: XCTestCase {
         func savedWords() -> String { (el("reader.savedWords").value as? String) ?? "" }
     }
 
-    private func open(_ orientation: UIDeviceOrientation, posture expected: String) throws -> Reader {
+    private func open(_ orientation: UIDeviceOrientation, posture expected: String, extra: [String] = []) throws -> Reader {
         guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("The iPad's margins and spread run on the iPad") }
         XCUIDevice.shared.orientation = orientation
         let app = XCUIApplication()
@@ -107,7 +128,7 @@ final class MarginTapUITests: XCTestCase {
             "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldReset", "YES", "-GatefoldSkipWelcome", "YES", "-GatefoldSignedIn", "YES",
             "-GatefoldDownloadAll", "YES", "-GatefoldNoLatency", "YES", "-GatefoldOpenBook", "gutenberg-alice-in-wonderland",
             "-GatefoldGoTo", "0.12", "-GatefoldTheme", "daylight", "-GatefoldPageTurn", "curl",
-        ]
+        ] + extra
         app.launch()
         let reader = Reader(app: app)
         XCTAssertTrue(readsUntil(reads: Self.reads, "the reader opens") { reader.el("reader.page").exists }.ok, "the reader opens")
