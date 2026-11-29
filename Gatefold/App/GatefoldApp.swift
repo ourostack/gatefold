@@ -16,6 +16,7 @@ struct GatefoldApp: App {
         let entered = LaunchClock.sinceLaunch
         #if DEBUG
         MainThreadWatch.startIfUITest()
+        if LaunchOptions.animationCensus { ViewAnimationLedger.install() }
         #endif
         // Counts-only download telemetry (TestFlight and release builds only).
         GatefoldTelemetry.shared.start()

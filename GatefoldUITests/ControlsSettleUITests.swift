@@ -7,10 +7,11 @@ import XCTest
 /// - SwallowedTapUITests, a centre tap with the Cloud slip up (46221294840)
 /// - FineTuneTapUITests, a centre tap, then Appearance (#682's runs 46207990515 and 46214445306)
 ///
-/// Here the review's steps go round a dozen times, each tap timed: a turn, a top-centre tap that brings the controls
-/// up, a centre tap that puts them away, then a centre tap up and one down. A tap that waits 45 s or more waited on
-/// an animation that never ends: the census (`app.animations`, `-GatefoldAnimationCensus`), also in the app's log
-/// every 5 s, says what was moving and whose it is.
+/// XCTest waits on the UIKit animations a UIKit animation block starts, each until it stops (`ViewAnimationLedger` in
+/// the app keeps the same ledger). Here the review's steps go round a dozen times: a turn, a top-centre tap that brings
+/// the controls up, a centre tap that puts them away, then a centre tap up and one down. Two seconds after each, no
+/// such animation is still open 5 s on (the app's own last under a second), and no tap waits 45 s. The census
+/// (`app.animations`, `-GatefoldAnimationCensus`), also in the app's log, says which are open and whose they are.
 @MainActor
 final class ControlsSettleUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -33,6 +34,12 @@ final class ControlsSettleUITests: XCTestCase {
         for _ in 0..<reads { RunLoop.current.run(until: Date().addingTimeInterval(0.25)) }
     }
 
+    /// The age of the oldest UIKit animation XCTest waits on, from the census ("XCTest waits on 2, oldest 0.3 s").
+    private func oldestOpen(in census: String) -> Double {
+        guard let match = census.firstMatch(of: /XCTest waits on \d+, oldest (\d+\.\d) s/) else { return 0 }
+        return Double(match.1) ?? 0
+    }
+
     /// Taps `at` on the page (offset by `down` points) and returns XCTest's wait for the app to settle, in seconds.
     private func timedTap(_ what: String, at point: CGVector, down: CGFloat = 0) -> TimeInterval {
         let began = Date()
@@ -53,6 +60,7 @@ final class ControlsSettleUITests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
         XCTAssertTrue(el("reader.anchorCheck").label.hasPrefix("ready"), "the first page is ready within \(reads) reads")
+        XCTAssertTrue(census.contains("XCTest waits on"), "the app keeps XCTest's ledger (\(census.prefix(200)))")
 
         let steps: [(String, CGVector, CGFloat)] = [
             ("a turn", CGVector(dx: 0.93, dy: 0.5), 0),
@@ -71,7 +79,14 @@ final class ControlsSettleUITests: XCTestCase {
                     return
                 }
                 pause(reads: 8)
-                if what.hasSuffix("the controls up") { print("CONTROLS up, round \(round): \(census)") }
+                let now = census
+                if what.hasSuffix("the controls up") { print("CONTROLS up, round \(round): \(now)") }
+                let oldest = oldestOpen(in: now)
+                if oldest >= 5 {
+                    print("CONTROLS held after round \(round), \(what): \(now)")
+                    XCTFail("round \(round), \(what): a UIKit animation XCTest waits on is still open \(oldest) s on (\(now))")
+                    return
+                }
             }
         }
     }

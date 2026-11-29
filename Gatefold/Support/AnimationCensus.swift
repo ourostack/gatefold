@@ -1,6 +1,64 @@
 #if DEBUG
+import ObjectiveC
 import SwiftUI
 import UIKit
+
+/// UI tests only: the UIKit animations XCTest's idle wait is waiting on. XCTest swizzles `UIViewAnimationState`, the
+/// delegate of every animation a UIKit animation block adds: each `animationDidStart:` opens one, its
+/// `animationDidStop:finished:` closes it, and a tap waits until none is open (60 s at most, then "App animations
+/// complete notification not received"). Core Animation's own and SwiftUI's own animations never open one, which is
+/// why a spinner that repeats for ever doesn't hold a tap. This keeps the same ledger, so the census can say which
+/// animations are open and for how long; one that never closes holds every tap after it.
+enum ViewAnimationLedger {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var open: [ObjectIdentifier: (animation: CAAnimation, since: CFTimeInterval)] = [:]
+    nonisolated(unsafe) private static var installed = false
+
+    /// The class XCTest counts by, if UIKit still has it.
+    nonisolated(unsafe) static let stateClass: AnyClass? = NSClassFromString("UIViewAnimationState")
+
+    static func install() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !installed, let state = stateClass else { return }
+        installed = true
+        let startSelector = NSSelectorFromString("animationDidStart:")
+        if let method = class_getInstanceMethod(state, startSelector) {
+            typealias Start = @convention(c) (AnyObject, Selector, CAAnimation) -> Void
+            let original = unsafeBitCast(method_getImplementation(method), to: Start.self)
+            let start: @convention(block) (AnyObject, CAAnimation) -> Void = { me, animation in
+                note(animation, open: true)
+                original(me, startSelector, animation)
+            }
+            method_setImplementation(method, imp_implementationWithBlock(start))
+        }
+        let stopSelector = NSSelectorFromString("animationDidStop:finished:")
+        if let method = class_getInstanceMethod(state, stopSelector) {
+            typealias Stop = @convention(c) (AnyObject, Selector, CAAnimation, Bool) -> Void
+            let original = unsafeBitCast(method_getImplementation(method), to: Stop.self)
+            let stop: @convention(block) (AnyObject, CAAnimation, Bool) -> Void = { me, animation, finished in
+                note(animation, open: false)
+                original(me, stopSelector, animation, finished)
+            }
+            method_setImplementation(method, imp_implementationWithBlock(stop))
+        }
+    }
+
+    private static func note(_ animation: CAAnimation, open isOpen: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        if isOpen { open[ObjectIdentifier(animation)] = (animation, CACurrentMediaTime()) }
+        else { open[ObjectIdentifier(animation)] = nil }
+    }
+
+    /// The open ones, oldest first, each with how long it has been open.
+    static func opened() -> [(animation: CAAnimation, age: CFTimeInterval)] {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = CACurrentMediaTime()
+        return open.values.sorted { $0.since < $1.since }.map { ($0.animation, now - $0.since) }
+    }
+}
 
 /// UI tests only: every Core Animation animation on a layer in the app's windows, and the app's own repeating SwiftUI
 /// ones, so a test can say what still moves when nothing should.
@@ -32,13 +90,47 @@ enum AnimationCensus {
         var found = repeating.sorted { $0.key < $1.key }.map { "SwiftUI \($0.key) x\($0.value) repeating" }
         for scene in UIApplication.shared.connectedScenes {
             guard let windows = (scene as? UIWindowScene)?.windows else { continue }
-            for window in windows where !window.isHidden {
-                walk(window.layer, in: window, seen: true, speed: 1, into: &found)
+            for window in windows {
+                walk(window.layer, in: window, seen: !window.isHidden, speed: 1, into: &found)
             }
         }
-        // Those that move first: the census is cut at 4000 characters, so the cut drops still ones before moving ones.
-        return found.filter { !$0.hasSuffix(" paused") && !$0.hasSuffix(" ended") }
-            + found.filter { $0.hasSuffix(" paused") || $0.hasSuffix(" ended") }
+        // Those XCTest waits on first, then those that move: the census is cut at 4000 characters, so the cut drops
+        // still ones first.
+        let holds = found.filter { $0.contains(" holds XCTest") }
+        let rest = found.filter { !$0.contains(" holds XCTest") }
+        return holds + rest.filter { !$0.hasSuffix(" paused") && !$0.hasSuffix(" ended") }
+            + rest.filter { $0.hasSuffix(" paused") || $0.hasSuffix(" ended") }
+    }
+
+    /// What XCTest's idle wait waits on now (`ViewAnimationLedger`): how many UIKit animations are open, the oldest
+    /// one's age, and each open one on no layer in any window (removed without a stop, so nothing in the walk shows it).
+    static func xctestWaits() -> String {
+        let open = ViewAnimationLedger.opened()
+        guard let oldest = open.first else { return "XCTest waits on 0" }
+        var seenInWindows = Set<ObjectIdentifier>()
+        for scene in UIApplication.shared.connectedScenes {
+            for window in (scene as? UIWindowScene)?.windows ?? [] {
+                collect(window.layer, into: &seenInWindows)
+            }
+        }
+        let lost = open.filter { !seenInWindows.contains(ObjectIdentifier($0.animation)) }.map { entry in
+            "\(describe(entry.animation)) open \(String(format: "%.1f", entry.age)) s"
+        }
+        return "XCTest waits on \(open.count), oldest \(String(format: "%.1f", oldest.age)) s"
+            + (lost.isEmpty ? "" : ", \(lost.count) on no layer: " + lost.joined(separator: ", "))
+    }
+
+    private static func collect(_ layer: CALayer, into ids: inout Set<ObjectIdentifier>) {
+        for key in layer.animationKeys() ?? [] {
+            if let animation = layer.animation(forKey: key) { ids.insert(ObjectIdentifier(animation)) }
+        }
+        for sublayer in layer.sublayers ?? [] { collect(sublayer, into: &ids) }
+        if let mask = layer.mask { collect(mask, into: &ids) }
+    }
+
+    private static func describe(_ animation: CAAnimation) -> String {
+        let key = (animation as? CAPropertyAnimation)?.keyPath ?? String(describing: type(of: animation))
+        return "\(key) \(String(format: "%.2f", animation.duration)) s"
     }
 
     private static func walk(_ layer: CALayer, in window: UIWindow, seen: Bool, speed: Float, into found: inout [String]) {
@@ -59,9 +151,14 @@ enum AnimationCensus {
             // One that never ends by its own clock (infinite duration) says where it is, to tell which view it is on.
             let place = animation.duration.isInfinite
                 ? " at \(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height))" : ""
-            found.append("\(owner(of: layer))\(role(of: layer)) (\(whose(layer)))\(place) \(key) \(String(format: "%.2f", animation.duration)) s \(repeats) \(visible ? "seen" : "unseen") \(moves)")
+            // One a UIKit animation block added: XCTest waits for it to stop (`ViewAnimationLedger`), with its age.
+            let holds = ViewAnimationLedger.stateClass.map { animation.delegate?.isKind(of: $0) ?? false } ?? false
+            let age = ViewAnimationLedger.opened().first { $0.animation === animation }.map { " \(String(format: "%.1f", $0.age)) s" } ?? ""
+            let hold = holds ? " holds XCTest\(age)" : ""
+            found.append("\(owner(of: layer))\(role(of: layer)) (\(whose(layer)))\(place) \(key) \(String(format: "%.2f", animation.duration)) s \(repeats)\(hold) \(visible ? "seen" : "unseen") \(moves)")
         }
         for sublayer in layer.sublayers ?? [] { walk(sublayer, in: window, seen: seen, speed: speed, into: &found) }
+        if let mask = layer.mask { walk(mask, in: window, seen: seen, speed: speed, into: &found) }
     }
 
     /// Whose an animation is, from the nearest view above it that says: "UIKit's <control>" under a UIKit control, even
@@ -160,9 +257,11 @@ struct AnimationCensusProbe: UIViewRepresentable {
         override var accessibilityValue: String? {
             get {
                 let running = AnimationCensus.running()
-                let line = "counted \(AnimationCensus.countsFinished); \(running.count) running" + (running.isEmpty ? "" : ": " + running.joined(separator: "; "))
-                // Every query of the screen reads every element's value: logged only when it changes.
-                if line != Self.logged { Self.logged = line; readerLog.notice("animations: \(line, privacy: .public)") }
+                let line = "counted \(AnimationCensus.countsFinished); \(AnimationCensus.xctestWaits()); \(running.count) running" + (running.isEmpty ? "" : ": " + running.joined(separator: "; "))
+                // Every query of the screen reads every element's value: logged only when it changes, ages aside
+                // (an open animation's age, "12.3 s", changes on every read).
+                let key = line.replacing(/\d+\.\d s/, with: "")
+                if key != Self.logged { Self.logged = key; readerLog.notice("animations: \(line, privacy: .public)") }
                 return String(line.prefix(4000))
             }
             set {}
