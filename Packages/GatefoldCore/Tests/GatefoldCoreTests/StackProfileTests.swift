@@ -92,6 +92,21 @@ struct StackProfileTests {
         #expect(text.contains("  2 4 ms becomeFirstResponder < tapped < UIApplicationMain"))
     }
 
+    /// What a chosen function was doing: the frames inside its innermost call, commonest first, so a system
+    /// function's cost (a layout pass) leads to the view or code it ran.
+    @Test func beneathLeadsFromAFunctionToWhatItRan() {
+        let reader = ["memcpy", "ReaderView.layoutSubviews", "layoutSublayersOfLayer", "Window.layoutSubviews",
+                      "layoutSublayersOfLayer", "CATransaction.flush", "UIApplicationMain"]
+        let shelf = ["ShelfView.layoutSubviews", "layoutSublayersOfLayer", "CATransaction.flush", "UIApplicationMain"]
+        let p = StackProfile(samples: [reader, reader, shelf, turn], every: 0.002)
+        let beneath = p.beneath("layoutSublayersOfLayer", depth: 2)
+        #expect(beneath.map(\.samples) == [2, 1])
+        #expect(beneath.first?.frames == ["layoutSublayersOfLayer", "ReaderView.layoutSubviews", "memcpy"])
+        let text = p.text(top: 3, beneath: ["layoutSublayersOfLayer"])
+        #expect(text.contains("beneath layoutSublayersOfLayer"))
+        #expect(text.contains("  2 4 ms layoutSublayersOfLayer > ReaderView.layoutSubviews > memcpy"))
+    }
+
     /// With each sample's time, a hold is as long as the clock says: when the whole process isn't run (a loaded
     /// machine), the sampler isn't either, and the samples on either side of that stall are one hold, as long as it.
     @Test func aHoldWithTimesIsAsLongAsTheClockSays() {
