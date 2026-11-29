@@ -68,3 +68,10 @@ com.apple.calaccessd
 # the 10 shards with 0 or 1 failure (probes 5 to 7) it never went over 20%. Probe 7 (46153386819) unloaded it in 3
 # shards and all 30 rounds passed, but maild didn't spin in its 2 control shards either. Gatefold uses no mail.
 com.apple.email.maild
+# Maps' navigation daemon: it ran at 36 to 50% of a CPU, with diagnosticd at 87 to 119%, through the whole of
+# ipad-taps-portrait in both of #682's runs (46207990515, 46214445306; in 70 and 73 of the load samples). In both,
+# the app never went idle after the Appearance tap ("App animations complete notification not received" every 60 s)
+# and the shard ran out of time. In the 115 other shards of three runs navd was busy in at most 25 samples, and no app
+# wait failed that way. The label is the one in the iOS 27.2 runtime's LaunchDaemons plist (com.apple.navd.plist,
+# RunAtLoad and KeepAlive). Gatefold uses no Maps.
+com.apple.navd
