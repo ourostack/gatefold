@@ -52,7 +52,9 @@ PLACE_LANES = 5
 # Plus 5 for Real unfold's places on pull requests that touch the reader (2026-11-17). From 2026-11-15 to 11-17 the
 # organization's macOS jobs peaked at 82 at once (gatefold, ouro-ui-apple, ouro-md, ouro-ui-core), so 50 is not a hard
 # ceiling, but main's unlaned shards waited 5 to 34 min whenever about 50 to 65 ran: the pool is busy, not idle.
-BUDGET = 51
+# Plus 1 for Unit tests' one retry after a launch the machine failed (app.yml's `unit-retry`), which runs only then
+# (2026-11-29). The next change splits the 50 into 24 for main, 22 for pull requests and 4 to spare.
+BUDGET = 52
 EXEMPT = {
     # The shards and Unit tests wait for this run's build inside their own jobs, so a laned build would spend their
     # setup budget. One runs per pull request being pushed.

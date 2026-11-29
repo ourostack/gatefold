@@ -154,6 +154,38 @@ def proof_job(text):
             "python3 -I scripts/ci-retry.py proof" in block)
 
 
+# Unit tests' one retry (app.yml's `unit-retry`): only when the first try's tests never started, for a reason in the
+# machine (scripts/ci-bootstrap.py `why`), never after any test started. Main's App run 46238422178 (job 141273691229)
+# failed Unit tests on "Mach error -308 - (ipc/mig) server died" as GatefoldTests launched, and nothing ran it again.
+UNIT_RETRY_IF = "${{ !cancelled() && needs.unit.result == 'failure' && needs.unit.outputs.launch == 'true' }}"
+UNIT_GATE = "UNIT: ${{ needs.unit.result == 'failure' && needs.unit-retry.result || needs.unit.result }}"
+
+
+def unit_retry_problems(text):
+    """What is wrong with app.yml's Unit tests retry, as written: [] when it holds."""
+    jobs = _shards().jobs(text)
+    unit, retry, gate = ("\n".join(jobs.get(j, [])) for j in ("unit", "unit-retry", "app"))
+    problems = []
+    if "      launch: ${{ steps.launch.outputs.launch }}" not in unit:
+        problems.append("unit must output `launch` from its step `launch`")
+    if "    steps: &unit-steps" not in unit or "    steps: *unit-steps" not in retry:
+        problems.append("unit-retry must run unit's own steps (`steps: *unit-steps`)")
+    step = re.search(r"^      - name: Did any test start\?.*\n((?:        .*\n)+)", unit + "\n", re.M)
+    body = step.group(1) if step else ""
+    if not re.search(r"^        id: launch$", body, re.M) or not re.search(
+            r'if why=\$\(python3 -I scripts/ci-bootstrap\.py why "\$RUNNER_TEMP/unit\.log"\); then\n\s+echo "launch=true"', body):
+        problems.append("unit's step `launch` must write launch=true only when ci-bootstrap.py finds no test started")
+    if body.count("launch=true") != 1:
+        problems.append("unit's step `launch` writes launch=true in one place only")
+    cond = re.search(r"^    if: (.*)$", retry, re.M)
+    if not cond or cond.group(1) != UNIT_RETRY_IF:
+        problems.append(f"unit-retry's `if` must be {UNIT_RETRY_IF}: {cond.group(1) if cond else 'none'}")
+    needs = re.search(r"^    needs: \[(.*)\]$", gate, re.M)
+    if not needs or "unit-retry" not in [n.strip() for n in needs.group(1).split(",")] or UNIT_GATE not in gate:
+        problems.append(f"the gate `app` must need unit-retry and read {UNIT_GATE}")
+    return problems
+
+
 def gh_lines(path, jq):
     out = subprocess.run(["gh", "api", "--paginate", path, "--jq", jq], check=True, capture_output=True, text=True).stdout
     return [json.loads(line) for line in out.splitlines() if line.strip()]
@@ -301,6 +333,19 @@ def selftest():
     check(not proof_ok({**green, "ipad-taps-gate": "skipped"})[0], "a skipped gate: the proof is red")
     check(not proof_ok({**green, "app": "cancelled"})[0], "a cancelled check: the proof is red")
     check(not proof_ok({k: v for k, v in green.items() if k != "core"})[0], "a missing check: the proof is red")
+    # Unit tests' retry: fires only on a launch the machine failed before any test started, and a passed retry passes
+    # the gate. Each break below must be caught.
+    check(unit_retry_problems(text) == [], f"Unit tests' retry is wired: {unit_retry_problems(text)}")
+    breaks = {
+        "a retry on any failure": text.replace(UNIT_RETRY_IF, "${{ !cancelled() && needs.unit.result == 'failure' }}"),
+        "a gate that ignores the retry": text.replace(UNIT_GATE, "UNIT: ${{ needs.unit.result }}"),
+        "launch on any failure": text.replace('if why=$(python3 -I scripts/ci-bootstrap.py why "$RUNNER_TEMP/unit.log"); then\n            echo "launch=true" >> "$GITHUB_OUTPUT"',
+                                              'echo "launch=true" >> "$GITHUB_OUTPUT"\n          if why=$(python3 -I scripts/ci-bootstrap.py why "$RUNNER_TEMP/unit.log"); then'),
+        "a retry with steps of its own": text.replace("    steps: *unit-steps", "    steps:\n      - run: true"),
+        "no retry at all": re.sub(r"^  unit-retry:\n(?:(?:    .*|\s*)\n)+?(?=^  \S)", "", text, flags=re.M),
+    }
+    for what, broken in breaks.items():
+        check(broken != text and unit_retry_problems(broken), f"{what} is caught")
     cond, needs, runs = proof_job(text)
     check(cond.startswith("${{ always() && ") and "success()" not in cond and "cancelled()" not in cond,
           f"the proof job runs on always(), so a cancelled job under a gate can't skip it: {cond}")
