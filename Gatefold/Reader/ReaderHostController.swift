@@ -2544,7 +2544,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let t0 = ContinuousClock.now
         let size = navigator.view.bounds.size
         // The page a tap's turn reaches, read before the turn moves, while the page is pictured.
-        let turnedTo = committed ? Task { await pageTurnedTo(forward: forward, width: size.width) } : nil
+        let turnedTo = committed ? Task {
+            if let hold = LaunchOptions.holdTurnedToRead { try? await Task.sleep(for: .seconds(hold)) }
+            return await pageTurnedTo(forward: forward, width: size.width)
+        } : nil
         // The page on screen now; a black or bare capture (seen in spreads) is retried.
         let top = await renderedSnapshot(afterChange: false)
         readerLog.notice("turn: \(forward ? "forward" : "back", privacy: .public) page pictured at \(ReaderModel.ms(since: t0), privacy: .public) ms")
