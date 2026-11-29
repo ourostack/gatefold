@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""CI only: retry a shard (or Real unfold place) that GitHub cancelled, in the same run (gatefold#404).
+"""CI only: retry a shard (or Real unfold place) that GitHub cancelled, or that a starved runner failed, in the same run
+(gatefold#404, #363).
 
     python3 -I scripts/ci-retry.py plan      # GH_TOKEN, GH_REPO, RUN_ID set; writes matrix= and count= to $GITHUB_OUTPUT
-                                             # GROUP=<job id> plans only that group's cancelled shards
+                                             # GROUP=<job id> plans only that group's shards
     python3 -I scripts/ci-retry.py verdict   # writes <job id>=ok|bad for each UI shard job to $GITHUB_OUTPUT
     python3 -I scripts/ci-retry.py proof     # RESULTS = toJSON(needs) of App's proof job; fails unless each passed
 
@@ -15,9 +16,17 @@ canceled", no test ran). A run with a cancelled job ends "cancelled" however the
 only rerun it after the whole run has ended, so each cancel cost an hour. This runs only the cancelled shards again as
 soon as its own group of shards has ended (`retry-plan-<group>`, `retry-<group>`; a group is one `uses:` job of
 app.yml), still in the same run, on fresh runners (app.yml's `retry` job); `verdict` then
-reports each shard job's group as ok when every shard passed, or was cancelled and passed on its retry. Only a cancelled
-shard is retried: a failed one, a test failure above all, stays failed and keeps its gate red. Nothing is retried in a
-run someone cancelled (the jobs say `!cancelled()`), and a retry that is cancelled too is left to rerun-runner.yml.
+reports each shard job's group as ok when every shard passed, or was retried and passed on its retry.
+
+A failed shard is retried too when a starved runner failed it: its job's annotations carry scripts/ci-failures.py's
+warning (scripts/ci-runner-faults.py's STARVED_TITLE: every failure in its result bundle was #363's "Failed to
+terminate" or an XCUITest query that timed out) and no error but those and the step's exit code (`starved` below).
+Main's App run 46191591093 failed ipad-place-loading that way at load 354 to 406 with the app healthy throughout, and
+nothing ran it again, so TestFlight waited hours. Any other failure, an assertion above all, is not retried and keeps
+its gate red. A shard runs at most twice in a run: a retry is never retried. rerun-runner.yml reruns a run's failed jobs
+once, on its first attempt, only when every failure was the runner's (no app code ran, a lost runner, a cancel), so a
+starved shard whose retry failed too has had its 2 runs, and any shard has 3 at most. Nothing is retried in a run
+someone cancelled (the jobs say `!cancelled()`), and a retry that is cancelled too is left to rerun-runner.yml.
 
 The retry's inputs come from the workflow's own matrix (scripts/ci-shards.py reads App's), so a shard or place has one
 definition.
@@ -38,6 +47,25 @@ RETRY = re.compile(r"^Retry \((?P<shard>[^)]+)\) / (?P<inner>.+)$")
 # "Retry (0.12) / Place". Its one group is judged as a whole.
 FIRST_PLACE = re.compile(r"^(?P<prefix>Unfold) at (?P<shard>[^/]+?) / (?P<inner>Place)$")
 PASSED = {"success", "skipped"}
+
+
+def _faults():
+    spec = importlib.util.spec_from_file_location("ci_runner_faults", os.path.join(HERE, "ci-runner-faults.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+FAULTS = _faults()
+
+
+def starved(annotations):
+    """`annotations`: [{annotation_level, title, message}] of one failed job. True when ci-failures.py marked it as a
+    starved runner's and every error it shows is a starved runner's or a step's exit code: a crash, a memory kill, an
+    assertion or a job out of time keeps it failed."""
+    marked = any(a.get("annotation_level") == "warning" and a.get("title") == FAULTS.STARVED_TITLE for a in annotations)
+    errors = [a.get("message", "") for a in annotations if a.get("annotation_level") == "failure"]
+    return marked and all(FAULTS.EXIT_CODE.search(m) or FAULTS.fault(m, FAULTS.STARVED) for m in errors)
 
 
 def _shards():
@@ -81,13 +109,15 @@ def real_places(text):
 
 
 def classify(jobs, prefixes, group=None):
-    """`jobs`: [{name, conclusion}] of one run. Returns ({job id: "ok" | "bad"}, [shards to retry]); with `group` (a
-    job id of `prefixes`), only that group's cancelled shards are listed to retry."""
+    """`jobs`: [{name, conclusion, starved?}] of one run (`starved`: a failed job's annotations pass `starved`).
+    Returns ({job id: "ok" | "bad"}, [shards to retry]): a cancelled shard, or a failed one that is starved; with
+    `group` (a job id of `prefixes`), only that group's shards are listed to retry."""
     first, retried = {}, {}
     for j in jobs:
         m = FIRST.match(j["name"]) or FIRST_PLACE.match(j["name"])
         if m and m["inner"] in ("Tests", "Place"):
-            first[m["shard"]] = (m["prefix"], j["conclusion"])
+            again = j["conclusion"] == "cancelled" or (j["conclusion"] == "failure" and j.get("starved") is True)
+            first[m["shard"]] = (m["prefix"], "retry" if again else j["conclusion"])
             continue
         m = RETRY.match(j["name"])
         if m and m["inner"] in ("Tests", "Place"):
@@ -95,11 +125,11 @@ def classify(jobs, prefixes, group=None):
     out = {job: "ok" for job in prefixes}
     byprefix = {prefix: job for job, prefix in prefixes.items()}
     for shard, (prefix, conclusion) in first.items():
-        if conclusion in PASSED or (conclusion == "cancelled" and retried.get(shard) == "success"):
+        if conclusion in PASSED or (conclusion == "retry" and retried.get(shard) == "success"):
             continue
         if prefix in byprefix:
             out[byprefix[prefix]] = "bad"
-    return out, sorted(s for s, (p, c) in first.items() if c == "cancelled" and (group is None or p == prefixes.get(group)))
+    return out, sorted(s for s, (p, c) in first.items() if c == "retry" and (group is None or p == prefixes.get(group)))
 
 
 # App's proof job ("Full suite passed on tree <tree>") needs exactly the required checks, which judge the shards after
@@ -124,10 +154,19 @@ def proof_job(text):
             "python3 -I scripts/ci-retry.py proof" in block)
 
 
-def gh_jobs(run_id):
-    out = subprocess.run(["gh", "api", "--paginate", f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/jobs?filter=latest",
-                          "--jq", ".jobs[]|{name, conclusion}|tojson"], check=True, capture_output=True, text=True).stdout
+def gh_lines(path, jq):
+    out = subprocess.run(["gh", "api", "--paginate", path, "--jq", jq], check=True, capture_output=True, text=True).stdout
     return [json.loads(line) for line in out.splitlines() if line.strip()]
+
+
+def gh_jobs(run_id):
+    """The run's latest jobs; a first try that failed also gets `starved`, from its annotations (needs checks: read)."""
+    jobs = gh_lines(f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/jobs?filter=latest", ".jobs[]|{id, name, conclusion}|tojson")
+    for j in jobs:
+        m = FIRST.match(j["name"])  # App's shards only: Real unfold's places have no ci-failures.py mark
+        if j["conclusion"] == "failure" and m and m["inner"] == "Tests":
+            j["starved"] = starved(gh_lines(f"repos/{{owner}}/{{repo}}/check-runs/{j['id']}/annotations", ".[]|tojson"))
+    return jobs
 
 
 def emit(**kv):
@@ -152,10 +191,16 @@ def main(mode):
     key = "place" if real else "shard"
     jobs = gh_jobs(os.environ["RUN_ID"])
     group = os.environ.get("GROUP") or None
-    verdict, cancelled = classify(jobs, prefixes, group)
+    verdict, again = classify(jobs, prefixes, group)
     if mode == "plan":
-        todo = [e for e in entries if e[key] in cancelled]
-        print(f"Cancelled shards to retry{f' in {group}' if group else ''}: {', '.join(cancelled) or 'none'}")
+        todo = [e for e in entries if e[key] in again]
+        why = {}
+        for j in jobs:
+            m = FIRST.match(j["name"]) or FIRST_PLACE.match(j["name"])
+            if m and m["shard"] in again:
+                why[m["shard"]] = "cancelled" if j["conclusion"] == "cancelled" else "a starved runner failed it"
+        print(f"Shards to retry{f' in {group}' if group else ''}: "
+              f"{', '.join(f'{s} ({why.get(s)})' for s in again) or 'none'}")
         emit(matrix=json.dumps({"include": todo}, separators=(",", ":")), count=len(todo))
     else:
         print("\n".join(f"{job}: {v}" for job, v in verdict.items()))
@@ -197,6 +242,41 @@ def selftest():
     check(r[1] == [] and r[0]["ipad-taps"] == "bad", "a failed shard is not planned for retry in its group")
     r = classify([t("iPad taps", "a", "failure"), j("Retry (a) / Tests", "success")], prefixes)
     check(r[0]["ipad-taps"] == "bad" and r[1] == [], "a failed shard is never retried or excused")
+    # A starved runner's failure (gatefold#363): main's run 46191591093, ipad-place-loading (job 141138175635), whose
+    # annotations these are, as GitHub gave them.
+    loading = [
+        {"annotation_level": "warning", "title": "", "message": "Node.js 20 is deprecated. The following actions ..."},
+        {"annotation_level": "failure", "title": "NavigationPlaceUITests/testAJumpFromAPageStillLoadingStartsAtOnce()",
+         "message": "Failed to terminate bot.ouro.gatefold:11653: Failed to terminate bot.ouro.gatefold:0"},
+        {"annotation_level": "failure", "title": "CountingPlaceholderUITests/testAFreshOpenOnItsSideNeverLeavesTheNumbersSlotBlank()",
+         "message": "Failed to get matching snapshots: Timed out while evaluating UI query."},
+        {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 65."},
+    ]
+    mark = {"annotation_level": "warning", "title": FAULTS.STARVED_TITLE, "message": "Every one of the 2 failure(s) ..."}
+    check(starved(loading + [mark]), "the starved run's annotations, with ci-failures.py's mark: starved")
+    check(not starved(loading), "the same without the mark (the bundle had more, or was unread): not starved")
+    assertion = {"annotation_level": "failure", "title": "PlaceUndoUITests/testATap()", "message": "XCTAssertEqual failed (text withheld)"}
+    check(not starved(loading + [mark, assertion]), "a real assertion next to them: not starved")
+    crash = {"annotation_level": "failure", "title": "", "message": "The app crashed during the tests: Gatefold.ips"}
+    check(not starved(loading + [mark, crash]), "an app crash next to them: not starved")
+    late = {"annotation_level": "failure", "title": "", "message": "The job has exceeded the maximum execution time of 1h17m0s"}
+    check(not starved(loading + [mark, late]), "a job out of time: not starved")
+    s = lambda p, n, st: {**t(p, n, "failure"), "starved": st}
+    r = classify([s("iPad place", "ipad-place-loading", True), t("iPad place", "b", "success")], prefixes, "ipad-place")
+    check(r == ({**{k: "ok" for k in prefixes}, "ipad-place": "bad"}, ["ipad-place-loading"]),
+          f"a starved shard is planned for retry, and is bad until it passes: {r}")
+    r = classify([s("iPad place", "ipad-place-loading", True), j("Retry (ipad-place-loading) / Tests", "success")], prefixes)
+    check(r == ({k: "ok" for k in prefixes}, ["ipad-place-loading"]), f"a starved shard that passed its retry is ok: {r}")
+    r = classify([s("iPad place", "ipad-place-loading", True), j("Retry (ipad-place-loading) / Tests", "failure")], prefixes)
+    check(r[0]["ipad-place"] == "bad", "a starved shard whose retry failed too is bad, and its retry is never retried")
+    r = classify([s("iPad place", "a", False), j("Retry (a) / Tests", "success")], prefixes, "ipad-place")
+    check(r[0]["ipad-place"] == "bad" and r[1] == [], "a failure with an assertion is never retried or excused")
+    r = classify([{**t("iPad place", "a", "success"), "starved": True}], prefixes, "ipad-place")
+    check(r == ({k: "ok" for k in prefixes}, []), "only a failed job is ever starved")
+    for job in re.findall(r"^  (retry-(?:plan|verdict)-[\w-]+):", text, re.M):
+        block = "\n".join(_shards().jobs(text)[job])
+        check(re.search(r"^    permissions:\n(?:      \w+: \w+\n)*      checks: read$", block, re.M),
+              f"{job} may read a failed shard's annotations (checks: read)")
     r = classify([t("Duo", "d", "success"), t("iPad taps", "a", "cancelled"), j("Retry (a) / Tests", "success")], prefixes)
     check(r[0]["duo"] == "ok" and r[0]["ipad-taps"] == "ok", "groups are judged apart")
     r = classify([j("iPad place shard (a) / Main only", "success"), j("Build for testing", "success")], prefixes)

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The one list of what a runner fault looks like in this repository's CI: a job that failed for a reason in the
 machine, not in the app. Read by scripts/ci-bootstrap.py (a UI test log), scripts/ci-rerun-runner.py (a failed App
-run's jobs) and scripts/ci-requeue.py (a failed merge-queue entry). Each keeps its own policy; only the words live here.
+run's jobs) and scripts/ci-requeue.py (a failed merge-queue entry); STARVED by scripts/ci-failures.py and
+scripts/ci-retry.py. Each keeps its own policy; only the words live here.
 
     python3 -I scripts/ci-runner-faults.py --selftest
 
@@ -29,6 +30,8 @@ MARKS = [
     ("the hosted runner lost contact with GitHub", re.compile(r"The hosted runner lost communication with the server")),
     ("the runner's disk failed", re.compile(r"The runner's disk failed")),
     ("the simulator's runtime disk disappeared", re.compile(r"The simulator's runtime disk disappeared")),
+    # gatefold#695: ci-crashes.sh's line for a crash in Apple's AXBinaryMonitor on its own queue, with no app frame.
+    ("Apple's accessibility code crashed", re.compile(r"Apple's accessibility code crashed, not the app")),
     ("the iOS simulator runtime was missing", re.compile(r"simulator runtime is not available\. runtime path not found")),
 ]
 
@@ -42,6 +45,31 @@ MORE = [
 ]
 
 FAULTS = XCODEBUILD + MARKS + MORE
+
+# What XCUITest says when a test fails on a starved runner with no assertion (gatefold#363): main's App run
+# 46191591093 failed ipad-place-loading (job 141138175635) on these two alone, at load 354 to 406, while the app's own
+# log showed it healthy throughout. They are not runner faults above, so no rerun or requeue reads them:
+# scripts/ci-failures.py marks a shard whose every failure is one of these (STARVED_TITLE), and scripts/ci-retry.py
+# runs that shard once more in the same run, as it does a cancelled one.
+STARVED = [
+    ("#363's Failed to terminate", re.compile(r"Failed to terminate \S+:\d+")),
+    ("an XCUITest query timed out", re.compile(r"Timed out while evaluating UI query")),
+]
+STARVED_TITLE = "The runner was starved, not the app"
+# The error GitHub adds to any step that exits non-zero; it says nothing of its own.
+EXIT_CODE = re.compile(r"^Process completed with exit code \d+\.?$")
+
+
+def starved(messages):
+    """The STARVED names that `messages` (each failure's text) show, when every one shows one; else None. An empty
+    list, or any message that is an assertion or anything else, is None: only a starved runner's words excuse a test."""
+    names = []
+    for message in messages:
+        name = fault(message, STARVED)
+        if name is None:
+            return None
+        names.append(name)
+    return sorted(set(names)) or None
 
 # A test of the app that ran and failed: XCTest's case line or an assertion's error line.
 TEST_FAILED = re.compile(r"Test Case '-\[\S+ \S+\]' failed|: error: -\[\S+ \S+\] : (XCT\w+|failed)")
@@ -82,6 +110,10 @@ def selftest():
         ("xcodebuild: error: Unable to find a device matching the provided destination specifier:",
          "the simulator was gone from xcodebuild's devices"),
         ("##[error]boot-sim.sh did not finish within 1200 s. No app code ran.", "no app code ran"),
+        ("##[error]Gatefold-2026-11-28-190032.ips: Apple's accessibility code (AXBinaryMonitor) crashed on its own "
+         "queue, with no app frame. Apple's accessibility code crashed, not the app; rerun it (gatefold#695).",
+         "Apple's accessibility code crashed"),
+        ("##[error]The app crashed during the tests: Gatefold-2026-11-15-233401.ips", None),
         ("##[error]Process completed with exit code 65.", None),
         ("", None),
     ]
@@ -108,7 +140,27 @@ def selftest():
         if summary(name) != want:
             bad += 1
             print(f"FAIL: summary({name!r}) is not {want}")
-    total = len(cases) + len(tests) + len(names)
+    # Main's run 46191591093, ipad-place-loading: both failures a starved runner's, no assertion.
+    loading = ["Failed to get matching snapshots: Timed out while evaluating UI query.",
+               "Failed to terminate bot.ouro.gatefold:11653: Failed to terminate bot.ouro.gatefold:0"]
+    starving = [
+        (loading, ["#363's Failed to terminate", "an XCUITest query timed out"]),
+        (loading[1:], ["#363's Failed to terminate"]),
+        (loading + ["XCTAssertEqual failed (text withheld)"], None),
+        (["(no failure message recorded)"], None),
+        ([], None),
+    ]
+    for messages, want in starving:
+        if starved(messages) != want:
+            bad += 1
+            print(f"FAIL: starved({messages!r}) is {starved(messages)!r}, want {want!r}")
+    exits = [("Process completed with exit code 65.", True), ("Process completed with exit code 1", True),
+             ("The app crashed during the tests: Process completed with exit code 65.", False)]
+    for text, want in exits:
+        if bool(EXIT_CODE.search(text)) != want:
+            bad += 1
+            print(f"FAIL: EXIT_CODE on {text!r} is not {want}")
+    total = len(cases) + len(tests) + len(names) + len(starving) + len(exits)
     print(f"{total - bad} of {total} passed")
     return 1 if bad else 0
 

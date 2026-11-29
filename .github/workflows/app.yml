@@ -188,9 +188,17 @@ jobs:
             git diff --name-only $range > compile.txt || : > compile.txt
             # A pull request that edits what orchestrates the macOS jobs (this workflow, the shards' workflow, the CI
             # scripts and actions) runs them: they would otherwise first run on main (scripts/ci-orchestration.py).
-            if [ "$EVENT" = pull_request ] && [ "$(python3 -I scripts/ci-orchestration.py compile.txt)" = yes ]; then
-              echo "::notice::This change edits what orchestrates the macOS jobs: they run on this pull request."
-              echo "native=true" >> "$GITHUB_OUTPUT"
+            # A change to the UI shard lists alone (a test class added to a shard, its files in scripts/ci-shards/)
+            # is a test change: `CI scripts, offline` checks the lists here and the class runs in its shard on
+            # main (gatefold#639: such pull requests ran every shard, 9,928 macOS min in one day).
+            if [ "$EVENT" = pull_request ]; then
+              # Anything but "no" (a crash prints nothing) runs them: it fails closed.
+              if [ "$(python3 -I scripts/ci-orchestration.py compile.txt --base "$BASE" --head "$HEAD" || true)" != no ]; then
+                echo "::notice::This change edits what orchestrates the macOS jobs: they run on this pull request."
+                echo "native=true" >> "$GITHUB_OUTPUT"
+              elif [ "$(python3 -I scripts/ci-orchestration.py compile.txt)" = yes ]; then
+                echo "::notice::Only the UI shard lists changed: CI scripts, offline checks them, and their tests run in their shards on main."
+              fi
             fi
             nobuild='^([^/]+\.md|(docs|changelog\.d|distribution|screenshots|tools|GatefoldListingShots|scripts|\.github/scripts)/.+|\.github/workflows/[^/]+|\.github/[^/]+)$'
             if [ -s compile.txt ] && ! grep -qvE "$nobuild" compile.txt && ! grep -qxF .github/workflows/app.yml compile.txt; then
@@ -252,8 +260,9 @@ jobs:
       # know counts 10 min). It records them as the annotation "Shard limits", which the stuck-run watchdog reads, so a
       # smoke shard past App's longest usual limit isn't taken for a lost runner (scripts/ci-stuck.py). A hand-kept
       # `timeout:` per shard made two pull requests that each changed a shard's tests conflict on its line (#660 and
-      # #667 after #639, and this one after #687); now they each add a store file. If it fails, this job fails and no
-      # shard runs: there is no limit to give them.
+      # #667 after #639, and this one after #687); now they each add a store file. The `timeout:` lines stay, as part of
+      # the store's overlay, until `ci-shards.py write --fold` retires them: each must read the derived limit, and the
+      # job uses the derived one. If it fails, this job fails and no shard runs: there is no limit to give them.
       - id: timeouts
         name: Each UI shard's limit, from its tests' slowest passes
         env:
@@ -413,11 +422,12 @@ jobs:
           python3 -I scripts/ci-runner-priority.py --selftest
           bash scripts/test-ci-simulator.sh
           sh scripts/ci-app-log.sh --selftest
-      - name: A shard whose test runner never started is told from one whose test failed (gatefold#135)
+      - name: A shard whose test runner never started, or a starved runner failed, is told from one whose test failed (gatefold#135, #363)
         run: |
           python3 -I scripts/ci-bootstrap.py --selftest
           python3 -I scripts/ci-rerun-runner.py --selftest
           python3 -I scripts/ci-retry.py --selftest
+          python3 -I scripts/ci-failures.py --selftest
           python3 -I scripts/ci-orchestration.py --selftest
           python3 -I scripts/ci-runner-faults.py --selftest
           python3 -I scripts/ci-requeue.py --selftest
@@ -459,15 +469,16 @@ jobs:
   # Each shard's limit is 30 min of setup (the simulator wait step's own limit; gatefold#198), plus twice the sum of its
   # tests' slowest passes (the tests' budget), plus 5 for the test run's start and its stop's grace, plus 12 for the
   # logs after the tests (gatefold#141). The slowest passes are in scripts/ci-shards/, and the sum is over the
-  # shard's main or PR list, whichever runs longer (gatefold#260). `changes` derives it (step `timeouts`), so no
-  # shard keeps a `timeout:` here. The test step gets that whole budget whenever setup
-  # ends within 30 min of the job's start (.github/actions/time-left); the 9 to 14 min boots in gatefold#198 leave
+  # shard's main or PR list, whichever runs longer (gatefold#260). `changes` derives it (step `timeouts`); a shard's
+  # `timeout:` line here is the overlay's copy until `write --fold`, and must equal it. The test step gets that whole
+  # budget whenever setup ends within 30 min of the job's start (.github/actions/time-left); the 9 to 14 min boots in
+  # gatefold#198 leave
   # room to spare, and a green run takes no longer. Twice, because on these overloaded runners a test that passes can
   # run 2-3x its usual time; a shard that still hits its limit is a red to fix at its cause, not a limit to raise. The
   # rotation shards (`cold`) run on the job's new iPad, before anything warms it.
   # scripts/ci-shards.py (in `CI scripts, offline`, which `GatefoldCore tests` stands for) fails when a listed test does
   # not exist, runs in two shards, or differs from scripts/ci-shards/, when a test it runs has no slowest pass there,
-  # and when a shard sets its own `timeout:`; each error names the test or the line to write, and the fix.
+  # and when a shard's `timeout:` line differs from its derived limit; each error names the test or the line to write.
   ipad-place:
     name: iPad place shard (${{ matrix.shard }})
     needs: changes
@@ -488,6 +499,7 @@ jobs:
               RotationRepro/testRotateThenLeaveWhileTheRestoreWaitsOnHisKeptPlaceWithoutItsWords
             pr_tests: none
             cold: true
+            timeout: 97 # 30 + 2 x 24.9 + 5 + 12
             lane: 7
           - shard: ipad-rotate-midturn
             # Rotation: 182 + 160, then on main the rotate-then-leave repro, 545, after the mid-turn tests as #167 runs
@@ -504,6 +516,7 @@ jobs:
             # On a pull request: Place kept through a jump and a rotation (#130), on place changes (359 s).
             pr_when: place-jumps
             cold: true
+            timeout: 112 # 30 + 2 x 32.1 + 5 + 12
             lane: 6
           - shard: ipad-rotate-chapter-start
             # Main only, like ipad-rotate-stalled (gatefold#250), and the two leaves whose span is read late
@@ -515,6 +528,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: true
+            timeout: 98 # 30 + 2 x 25.3 + 5 + 12
             lane: 17
           - shard: ipad-rotate-contents
             # Rotation, on this job's new iPad: 237, and the frames of a turn and back (gatefold#537), 150 estimated
@@ -525,6 +539,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: true
+            timeout: 60 # 30 + 2 x 6.5 + 5 + 12
             lane: 11
           - shard: ipad-place-portrait
             # 299 s median
@@ -533,6 +548,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 64 # 30 + 2 x 8.1 + 5 + 12
             lane: 16
           - shard: ipad-place-numbers
             # 303
@@ -541,6 +557,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 64 # 30 + 2 x 8.1 + 5 + 12
             lane: 15
           - shard: ipad-place-loading
             # 264 + 68
@@ -549,6 +566,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 68 # 30 + 2 x 10.1 + 5 + 12
             lane: 18
           - shard: ipad-place-jumps
             # 180 + 165
@@ -557,6 +575,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 69 # 30 + 2 x 10.9 + 5 + 12
             lane: 14
           - shard: ipad-place-scroll-stalled
             # The switch to Scroll under a stalled reflow (gatefold#342): 265-280 s on CI, its own job so place-rest keeps its budget
@@ -565,6 +584,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 57 # 30 + 2 x 4.7 + 5 + 12
             lane: 1
           - shard: ipad-place-shelf
             # 155 + 155
@@ -573,15 +593,18 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 70 # 30 + 2 x 11.5 + 5 + 12
             lane: 16
           - shard: ipad-place-counting
-            # The catch-all for new placeholder tests: 85 + 40
+            # The catch-all for new placeholder tests: 85 + 40; and a change of posture plays a leaf only as the book
+            # opens or shuts, never half open to flat or scrolling (2026-11-27, estimates until CI has run them)
             tests: >-
-              CountingPlaceholderUITests NavigationPlaceUITests/testTheOpeningCoverLetsTheControlsThrough
+              CountingPlaceholderUITests NavigationPlaceUITests/testTheOpeningCoverLetsTheControlsThrough PostureLeafUITests
             skip: >-
               CountingPlaceholderUITests/testAFreshOpenOnItsSideNeverLeavesTheNumbersSlotBlank
             pr_tests: none
             cold: false
+            timeout: 72 # 30 + 2 x 12.3 + 5 + 12
             lane: 10
           - shard: ipad-place-rest
             # The catch-all for new place tests: 200 + 200 + 244 + 224. The quick leave (gatefold#301) runs in ipad-place-late.
@@ -591,6 +614,7 @@ jobs:
               NavigationPlaceUITests/testReadInPortraitRotatedThenLeftKeepsHisFirstWords NavigationPlaceUITests/testWithPageNumbersOnReadInPortraitRotatedThenLeftKeepsHisFirstWords NavigationPlaceUITests/testAJumpFromAPageStillLoadingStartsAtOnce NavigationPlaceUITests/testAContentsJumpKeepsThePlace NavigationPlaceUITests/testScrolledAfterTheLaunchReflowThenLeftKeepsWhereHeScrolled NavigationPlaceUITests/testScrolledAfterAStalledSwitchToScrollKeepsWhereHeScrolled NavigationPlaceUITests/testOpenedFromTheShelfThenLeftTwiceWithoutATurnKeepsThePlace NavigationPlaceUITests/testTheOpeningCoverLetsTheControlsThrough NavigationPlaceUITests/testAScrubberJumpLeftWhileItsChapterLoadsKeepsItsTarget NavigationPlaceUITests/testNoWordsAreReadUnderTheOpeningCover NavigationPlaceUITests/testTheCloudsOfferOverTheOpeningCoverTakesHisTap
             pr_tests: none
             cold: false
+            timeout: 82 # 30 + 2 x 17.2 + 5 + 12
             lane: 15
           - shard: ipad-place-late
             # Main only: the other half of what ipad-place-rest ran, 239 + 150 + 175 + 200 + 117
@@ -599,6 +623,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 77 # 30 + 2 x 14.7 + 5 + 12
             lane: 16
           - shard: ipad-rotate-stalled
             # Main only: 470 (#266's probe 43110085155, the slowest of 3 passes)
@@ -614,6 +639,7 @@ jobs:
               RotationRepro/testRotateThenLeaveWhileTheRestoreWaitsWithItsSpanReadLate
             pr_tests: none
             cold: true
+            timeout: 66 # 30 + 2 x 9.4 + 5 + 12
             lane: 9
           - shard: ipad-place-justify
             # Main only: Justify on and off keeps the page he was reading (build 47), two of its four places. Estimates
@@ -623,6 +649,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 65 # 30 + 2 x 9.0 + 5 + 12
             lane: 2
           - shard: ipad-place-justify-more
             # Main only: the other two of Justify's places, and the catch-all for new Justify tests
@@ -632,6 +659,7 @@ jobs:
               JustifyPlaceUITests/testJustifyKeepsHisPageAtAnEighth JustifyPlaceUITests/testJustifyKeepsHisPageAtAThird
             pr_tests: none
             cold: false
+            timeout: 72 # 30 + 2 x 12.4 + 5 + 12
             lane: 9
           - shard: ipad-place-finetune
             # Main only: Fine-Tune's font and text size keep the page he was reading (FineTunePlaceUITests). Estimates
@@ -641,6 +669,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 65 # 30 + 2 x 9.0 + 5 + 12
             lane: 10
           - shard: ipad-place-finetune-more
             # Main only: line spacing and margins, and the catch-all for new Fine-Tune place tests
@@ -650,6 +679,7 @@ jobs:
               FineTunePlaceUITests/testAFontChangeKeepsHisPage FineTunePlaceUITests/testATextSizeChangeKeepsHisPage
             pr_tests: none
             cold: false
+            timeout: 65 # 30 + 2 x 9.0 + 5 + 12
             lane: 11
     permissions:
       contents: read
@@ -686,6 +716,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 64 # 30 + 2 x 8.2 + 5 + 12
             lane: 13
           - shard: ipad-undo-chapter
             # 173 + 127
@@ -694,6 +725,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 64 # 30 + 2 x 8.2 + 5 + 12
             lane: 14
           - shard: ipad-undo-edge
             # 128 + 110
@@ -707,6 +739,7 @@ jobs:
             # On a pull request: Place, no accidental jumps and one-tap undo, on place and launch changes (339 s; the undo test is noisy, #196).
             pr_when: place-undo
             cold: false
+            timeout: 67 # 30 + 2 x 9.9 + 5 + 12
             lane: 3
           - shard: ipad-undo-rest
             # The catch-all for new undo tests: 94, the spread's left edge, and the jumps whose veil lets go (9.8 min: the slowest passes, 190 s, 179 s, 124 s and 95 s)
@@ -716,6 +749,7 @@ jobs:
               PlaceUndoUITests/testATapWhileAJumpIsUnderWayLandsWhereHeChose PlaceUndoUITests/testATapAboveYourPageClosesItAndKeepsThePage PlaceUndoUITests/testAChaptersFirstPageTurnsBackByTapAndBySwipe PlaceUndoUITests/testAJumpIsOneTapToUndoWithTheControlsHidden PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptly PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptlyWithinAChapter
             pr_tests: none
             cold: false
+            timeout: 81 # 30 + 2 x 16.8 + 5 + 12
             lane: 15
     permissions:
       contents: read
@@ -757,6 +791,7 @@ jobs:
             # On a pull request: Page and taps: quick touches (#175), a row name, spread turns, on chrome, curl and settings changes (334 s).
             pr_when: taps
             cold: false
+            timeout: 66 # 30 + 2 x 9.1 + 5 + 12
             lane: 10
           - shard: ipad-taps-rest
             # The catch-all for new Fine-Tune tests: 183, margin taps on a fresh spread (gatefold#304), and taps after
@@ -768,6 +803,7 @@ jobs:
               FineTuneTapUITests/testAQuickTouchChangesEverySwitchOnce FineTuneTapUITests/testATapOnTheRowsNameChangesItsSwitch FineTuneTapUITests/testEveryTapFlipsJustifyPortrait FineTuneTapUITests/testEveryTapFlipsPageNumbersPortrait FineTuneTapUITests/testEveryTapFlipsPositionLabelPortrait FineTuneTapUITests/testEveryTapFlipsPagesLeftPortrait FineTuneTapUITests/testEveryTapFlipsJustifyLandscape FineTuneTapUITests/testEveryTapFlipsPageNumbersLandscape FineTuneTapUITests/testEveryTapFlipsPositionLabelLandscape FineTuneTapUITests/testEveryTapFlipsPagesLeftLandscape
             pr_tests: none
             cold: false
+            timeout: 80 # 30 + 2 x 16.1 + 5 + 12
             lane: 7
           - shard: ipad-taps-edges
             # Main only: a 20-pt brush turns nothing and taps at 3% and 97% of the window turn, both ways up
@@ -777,6 +813,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 69 # 30 + 2 x 11.0 + 5 + 12
             lane: 1
           - shard: ipad-taps-furniture
             # 130 + 129 + 86
@@ -785,6 +822,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 68 # 30 + 2 x 10.1 + 5 + 12
             lane: 18
           - shard: ipad-taps-portrait
             # Main only, every tap, one switch each (#200): 168 + 135
@@ -793,6 +831,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 64 # 30 + 2 x 8.1 + 5 + 12
             lane: 6
           - shard: ipad-taps-portrait-more
             # Main only, every tap (#200): 120 + 129 + 149
@@ -801,6 +840,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 74 # 30 + 2 x 13.3 + 5 + 12
             lane: 12
           - shard: ipad-taps-landscape
             # Main only, every tap (#200): 295
@@ -809,6 +849,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 59 # 30 + 2 x 5.7 + 5 + 12
             lane: 4
           - shard: ipad-taps-landscape-more
             # Main only, every tap (#200): 165 + 146
@@ -817,6 +858,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 68 # 30 + 2 x 10.4 + 5 + 12
             lane: 8
     permissions:
       contents: read
@@ -858,6 +900,7 @@ jobs:
             # On a pull request: iPad smoke, on every app change: open, leave and reopen on his page; a tap turns back (285 s).
             pr_when: smoke
             cold: false
+            timeout: 73 # 30 + 2 x 12.9 + 5 + 12
             lane: 17
           - shard: ipad-reviewer-controls
             # Main only: 900, the first two of five reopens (the other three are ipad-reviewer-controls-more)
@@ -867,6 +910,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 77 # 30 + 2 x 15.0 + 5 + 12
             lane: 1
           - shard: ipad-reviewer-controls-more
             # Main only: 1211, the other three reopens
@@ -877,6 +921,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 88 # 30 + 2 x 20.2 + 5 + 12
             lane: 13
           - shard: ipad-reviewer-numbers
             # Main only: 926
@@ -885,6 +930,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 84 # 30 + 2 x 18.5 + 5 + 12
             lane: 5
           - shard: ipad-reviewer-spread
             # Main only: 358 + 99
@@ -893,6 +939,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 68 # 30 + 2 x 10.4 + 5 + 12
             lane: 8
           - shard: ipad-reviewer-rest
             # Main only, the catch-all for new reviewer checks: 842 + 88, about 240 for one column on a portrait page (#303),
@@ -907,6 +954,7 @@ jobs:
               ReviewerChecksUITests/testTheLastPagesNumberIsTheCount ReviewerChecksUITests/testPageNumbersAreOnOrOffInEveryBook ReviewerChecksUITests/testEveryReopenReturnsTheSameWords
             pr_tests: none
             cold: false
+            timeout: 99 # 30 + 2 x 25.9 + 5 + 12
             lane: 2
           - shard: ipad-reviewer-contents
             # Main only: Contents closes on a swipe down from its header or its list's top, and on a pull past the list's
@@ -917,6 +965,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 88 # 30 + 2 x 20.5 + 5 + 12
             lane: 4
           - shard: ipad-reviewer-reopen
             # Main only: 994, out of ipad-reviewer-rest, as duo-reviewer-reopen is on the Duo
@@ -925,6 +974,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 81 # 30 + 2 x 16.6 + 5 + 12
             lane: 3
     permissions:
       contents: read
@@ -963,6 +1013,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 78 # 30 + 2 x 15.2 + 5 + 12
             lane: 11
           - shard: duo-taps-quick
             # 176 + 64
@@ -971,6 +1022,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 58 # 30 + 2 x 5.3 + 5 + 12
             lane: 9
           - shard: duo-taps-rest
             # The catch-all for new Fine-Tune tests: 133, and the landscape every-tap test, which skips on the Duo
@@ -980,14 +1032,17 @@ jobs:
               FineTuneTapUITests/testEveryTapFlipsJustifyPortrait FineTuneTapUITests/testEveryTapFlipsPageNumbersPortrait FineTuneTapUITests/testEveryTapFlipsPositionLabelPortrait FineTuneTapUITests/testEveryTapFlipsPagesLeftPortrait FineTuneTapUITests/testAQuickTouchChangesEverySwitchOnce FineTuneTapUITests/testATapOnTheRowsNameChangesItsSwitch
             pr_tests: none
             cold: false
+            timeout: 72 # 30 + 2 x 12.1 + 5 + 12
             lane: 7
           - shard: duo-position
-            # 151 + 137
+            # 151 + 137, and the tabletop deck floating over the page and going at a tap in every reading mode (estimates
+            # of 150 each until CI has run them: about 50, 40 and 40 s locally)
             tests: >-
-              PositionUITests/testTabletopDeckTurnsAndResizes PositionUITests/testFontChangeKeepsThePlace
+              PositionUITests/testTabletopDeckTurnsAndResizes PositionUITests/testFontChangeKeepsThePlace TabletopDeckUITests
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 77 # 30 + 2 x 15.0 + 5 + 12
             lane: 13
           - shard: duo-position-rest
             # The catch-all for new position tests: 66, rotation and posture, the quick leave (gatefold#301), and the
@@ -998,6 +1053,7 @@ jobs:
               PositionUITests/testTabletopDeckTurnsAndResizes PositionUITests/testFontChangeKeepsThePlace
             pr_tests: none
             cold: false
+            timeout: 110 # 30 + 2 x 31.1 + 5 + 12
             lane: 10
           - shard: duo-sheets
             # A sheet closed without choosing keeps his place (gatefold#535): Contents pulled away or closed after a
@@ -1007,6 +1063,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 70 # 30 + 2 x 11.5 + 5 + 12
             lane: 9
           - shard: duo-contents
             # Contents closes on a swipe down from its header or its list's top, and on a pull past the list's top, and
@@ -1016,14 +1073,21 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 97 # 30 + 2 x 25.0 + 5 + 12
             lane: 5
           - shard: duo-scroll
-            # Scroll mode keeps the place: a sideways swipe, a status-bar tap, a chapter's end and back (estimates until CI has run them)
+            # Scroll mode keeps the place: a sideways swipe, a status-bar tap, a chapter's end and back, and a turn after
+            # a scroll (gatefold#650); and the Back pill floats over every line, paged and scrolling (2026-11-27)
+            # (estimates until CI has run them)
             tests: >-
-              ScrollModeUITests
+              ScrollModeUITests BackPillFloatsUITests
             skip: ""
-            pr_tests: none
+            # On a pull request: the turn after a scroll, on place changes.
+            pr_tests: >-
+              ScrollModeUITests/testATurnAfterAScrollKeepsTheScrolledPlace
+            pr_when: place-jumps
             cold: false
+            timeout: 79 # 30 + 2 x 15.7 + 5 + 12
             lane: 2
           - shard: duo-pagenumber
             # A page a turn, and a reopen keeps the numbers: 295
@@ -1036,6 +1100,7 @@ jobs:
             # On a pull request: Duo smoke, on every app change: turns, a reopen keeps the numbers, a tap turns back (358 s).
             pr_when: smoke
             cold: false
+            timeout: 63 # 30 + 2 x 7.8 + 5 + 12
             lane: 12
           - shard: duo-turnback
             # The folded Duo's turn checks (#61): within 12 reads and 24 looks, a TURNWAIT line each: 120 + 99
@@ -1044,6 +1109,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 58 # 30 + 2 x 5.2 + 5 + 12
             lane: 5
           - shard: duo-reviewer-reopen
             # Main only: 791
@@ -1052,6 +1118,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 77 # 30 + 2 x 15.0 + 5 + 12
             lane: 4
           - shard: duo-reviewer-rest
             # Main only, the catch-all for new reviewer checks: 964 + 204 (the default spread skips on the Duo), about
@@ -1063,6 +1130,7 @@ jobs:
               ReviewerChecksUITests/testEveryReopenReturnsTheSameWords ReviewerChecksUITests/testPageNumbersAreOnOrOffInEveryBook
             pr_tests: none
             cold: false
+            timeout: 81 # 30 + 2 x 17.0 + 5 + 12
             lane: 3
           - shard: duo-reviewer-numbers
             # Main only: 1075, out of duo-reviewer-rest
@@ -1071,6 +1139,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 83 # 30 + 2 x 18.0 + 5 + 12
             lane: 12
           - shard: duo-justify
             # Main only: Justify on and off keeps the page he was reading on the cover screen, where every new look
@@ -1081,15 +1150,17 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 81 # 30 + 2 x 16.7 + 5 + 12
             lane: 8
           - shard: duo-feel-closed
             # Main only: Ouro Feel over the reader on the folded Duo, scroll and paged (FeelReaderUITests): an estimate
-            # of 300 each until CI has timed them
+            # of 300 each until CI has timed them, and an estimated 180 for a page that never comes up
             tests: >-
-              FeelReaderUITests/testClosedScroll FeelReaderUITests/testClosedPaged
+              FeelReaderUITests/testClosedScroll FeelReaderUITests/testClosedPaged FeelReaderUITests/testAPageThatNeverComesUpFailsAsThat
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 73 # 30 + 2 x 13.0 + 5 + 12
             lane: 1
           - shard: duo-feel-open
             # Main only, the catch-all for new Feel reader tests: the open Duo in portrait and on its side, its hinge
@@ -1097,10 +1168,11 @@ jobs:
             tests: >-
               FeelReaderUITests
             skip: >-
-              FeelReaderUITests/testClosedScroll FeelReaderUITests/testClosedPaged
+              FeelReaderUITests/testClosedScroll FeelReaderUITests/testClosedPaged FeelReaderUITests/testAPageThatNeverComesUpFailsAsThat
             pr_tests: none
             cold: false
             hinge: true
+            timeout: 95 # 30 + 2 x 24.0 + 5 + 12
             lane: 18
           - shard: duo-place-finetune
             # Main only: Fine-Tune's font and text size keep the page he was reading on the cover screen
@@ -1110,6 +1182,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
+            timeout: 61 # 30 + 2 x 6.7 + 5 + 12
             lane: 12
           - shard: duo-place-finetune-more
             # Main only: line spacing and margins, and the catch-all for new Fine-Tune place tests
@@ -1119,6 +1192,7 @@ jobs:
               FineTunePlaceUITests/testAFontChangeKeepsHisPage FineTunePlaceUITests/testATextSizeChangeKeepsHisPage
             pr_tests: none
             cold: false
+            timeout: 61 # 30 + 2 x 6.7 + 5 + 12
             lane: 13
     permissions:
       contents: read
@@ -1149,13 +1223,20 @@ jobs:
   # (gatefold#630). rerun-runner.yml could only rerun it after the whole run ended, an hour later. A run with a
   # cancelled job still ends "cancelled" whatever else passes (probe run 44714274715), so the run's own conclusion says
   # nothing here: each gate reads its group's `retry-verdict-*`, green when every shard of the group passed, or was
-  # cancelled and passed on its retry. A shard that failed is never retried (scripts/ci-retry.py has the rule and its
-  # self-test), and each plan logs the shards it retries.
+  # cancelled and passed on its retry. A shard that failed is retried only when a starved runner failed it: every
+  # failure #363's "Failed to terminate" or an XCUITest query that timed out, no assertion (main's run 46191591093, whose
+  # ipad-place-loading nothing ran again; gatefold#363). Any other failure is never retried (scripts/ci-retry.py has the
+  # rule and its self-test), and each plan logs the shards it retries and why.
   retry-plan-ipad-place:
-    name: Which ipad-place shards were cancelled
+    name: Which ipad-place shards to retry
     needs: [changes, ipad-place]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -1200,6 +1281,11 @@ jobs:
     needs: [changes, retry-plan-ipad-place, retry-ipad-place]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       ipad-place: ${{ steps.verdict.outputs.ipad-place }}
@@ -1213,10 +1299,15 @@ jobs:
         run: python3 -I scripts/ci-retry.py verdict
 
   retry-plan-ipad-undo:
-    name: Which ipad-undo shards were cancelled
+    name: Which ipad-undo shards to retry
     needs: [changes, ipad-undo]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -1261,6 +1352,11 @@ jobs:
     needs: [changes, retry-plan-ipad-undo, retry-ipad-undo]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       ipad-undo: ${{ steps.verdict.outputs.ipad-undo }}
@@ -1274,10 +1370,15 @@ jobs:
         run: python3 -I scripts/ci-retry.py verdict
 
   retry-plan-ipad-taps:
-    name: Which ipad-taps shards were cancelled
+    name: Which ipad-taps shards to retry
     needs: [changes, ipad-taps]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -1322,6 +1423,11 @@ jobs:
     needs: [changes, retry-plan-ipad-taps, retry-ipad-taps]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       ipad-taps: ${{ steps.verdict.outputs.ipad-taps }}
@@ -1335,10 +1441,15 @@ jobs:
         run: python3 -I scripts/ci-retry.py verdict
 
   retry-plan-ipad-reviewer:
-    name: Which ipad-reviewer shards were cancelled
+    name: Which ipad-reviewer shards to retry
     needs: [changes, ipad-reviewer]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -1383,6 +1494,11 @@ jobs:
     needs: [changes, retry-plan-ipad-reviewer, retry-ipad-reviewer]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       ipad-reviewer: ${{ steps.verdict.outputs.ipad-reviewer }}
@@ -1396,10 +1512,15 @@ jobs:
         run: python3 -I scripts/ci-retry.py verdict
 
   retry-plan-duo:
-    name: Which duo shards were cancelled
+    name: Which duo shards to retry
     needs: [changes, duo]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -1444,6 +1565,11 @@ jobs:
     needs: [changes, retry-plan-duo, retry-duo]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       duo: ${{ steps.verdict.outputs.duo }}
@@ -1476,8 +1602,9 @@ jobs:
           if [ "$NATIVE" = false ]; then echo "The macOS checks run on main after the merge, not on a pull request or in the merge queue."; exit 0; fi
           if [ "$APP" = false ]; then echo "Only Markdown changed; nothing to test."; exit 0; fi
           if [ "$PROVEN" = true ]; then echo "::notice::Passed by proof: every shard passed on this tree in $PROOF"; exit 0; fi
-          echo "Shards: $SHARDS; after retrying the cancelled ones: ${RETRIED:-not judged}"
-          # A shard GitHub cancelled and its `retry-*` job ran again counts as passed; a failed shard never does.
+          echo "Shards: $SHARDS; after retrying the cancelled and starved ones: ${RETRIED:-not judged}"
+          # A shard GitHub cancelled, or a starved runner failed (gatefold#363), that passed its `retry-*` job counts
+          # as passed; any other failed shard never does.
           [ "$SHARDS" = success ] || { [ "$RETRIED" = ok ] && [ "$SHARDS" != skipped ]; }
 
   ipad-undo-gate:
@@ -1500,8 +1627,9 @@ jobs:
           if [ "$NATIVE" = false ]; then echo "The macOS checks run on main after the merge, not on a pull request or in the merge queue."; exit 0; fi
           if [ "$APP" = false ]; then echo "Only Markdown changed; nothing to test."; exit 0; fi
           if [ "$PROVEN" = true ]; then echo "::notice::Passed by proof: every shard passed on this tree in $PROOF"; exit 0; fi
-          echo "Shards: $SHARDS; after retrying the cancelled ones: ${RETRIED:-not judged}"
-          # A shard GitHub cancelled and its `retry-*` job ran again counts as passed; a failed shard never does.
+          echo "Shards: $SHARDS; after retrying the cancelled and starved ones: ${RETRIED:-not judged}"
+          # A shard GitHub cancelled, or a starved runner failed (gatefold#363), that passed its `retry-*` job counts
+          # as passed; any other failed shard never does.
           [ "$SHARDS" = success ] || { [ "$RETRIED" = ok ] && [ "$SHARDS" != skipped ]; }
 
   ipad-taps-gate:
@@ -1524,8 +1652,9 @@ jobs:
           if [ "$NATIVE" = false ]; then echo "The macOS checks run on main after the merge, not on a pull request or in the merge queue."; exit 0; fi
           if [ "$APP" = false ]; then echo "Only Markdown changed; nothing to test."; exit 0; fi
           if [ "$PROVEN" = true ]; then echo "::notice::Passed by proof: every shard passed on this tree in $PROOF"; exit 0; fi
-          echo "Shards: $SHARDS; after retrying the cancelled ones: ${RETRIED:-not judged}"
-          # A shard GitHub cancelled and its `retry-*` job ran again counts as passed; a failed shard never does.
+          echo "Shards: $SHARDS; after retrying the cancelled and starved ones: ${RETRIED:-not judged}"
+          # A shard GitHub cancelled, or a starved runner failed (gatefold#363), that passed its `retry-*` job counts
+          # as passed; any other failed shard never does.
           [ "$SHARDS" = success ] || { [ "$RETRIED" = ok ] && [ "$SHARDS" != skipped ]; }
 
   ipad-reviewer-gate:
@@ -1549,8 +1678,9 @@ jobs:
           if [ "$NATIVE" = false ]; then echo "The macOS checks run on main after the merge, not on a pull request or in the merge queue."; exit 0; fi
           if [ "$APP" = false ]; then echo "Only Markdown changed; nothing to test."; exit 0; fi
           if [ "$PROVEN" = true ]; then echo "::notice::Passed by proof: every shard passed on this tree in $PROOF"; exit 0; fi
-          echo "Shards: $SHARDS; after retrying the cancelled ones: ${RETRIED:-not judged}"
-          # A shard GitHub cancelled and its `retry-*` job ran again counts as passed; a failed shard never does.
+          echo "Shards: $SHARDS; after retrying the cancelled and starved ones: ${RETRIED:-not judged}"
+          # A shard GitHub cancelled, or a starved runner failed (gatefold#363), that passed its `retry-*` job counts
+          # as passed; any other failed shard never does.
           [ "$SHARDS" = success ] || { [ "$RETRIED" = ok ] && [ "$SHARDS" != skipped ]; }
 
   duo-gate:
@@ -1573,8 +1703,9 @@ jobs:
           if [ "$NATIVE" = false ]; then echo "The macOS checks run on main after the merge, not on a pull request or in the merge queue."; exit 0; fi
           if [ "$APP" = false ]; then echo "Only Markdown changed; nothing to test."; exit 0; fi
           if [ "$PROVEN" = true ]; then echo "::notice::Passed by proof: every shard passed on this tree in $PROOF"; exit 0; fi
-          echo "Shards: $SHARDS; after retrying the cancelled ones: ${RETRIED:-not judged}"
-          # A shard GitHub cancelled and its `retry-*` job ran again counts as passed; a failed shard never does.
+          echo "Shards: $SHARDS; after retrying the cancelled and starved ones: ${RETRIED:-not judged}"
+          # A shard GitHub cancelled, or a starved runner failed (gatefold#363), that passed its `retry-*` job counts
+          # as passed; any other failed shard never does.
           [ "$SHARDS" = success ] || { [ "$RETRIED" = ok ] && [ "$SHARDS" != skipped ]; }
 
   # xcode-27 is the only hosted image with Xcode 27.1: the first SDK with the iPhone Duo fold APIs, the iOS 27
