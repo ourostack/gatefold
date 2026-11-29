@@ -185,6 +185,14 @@ enum LaunchOptions {
     /// position), as on a device that suspends or ends Gatefold a moment after he leaves, before the write it
     /// had under way lands (gatefold#301). Other writes (the launch jump's) land as ever.
     static var holdTurnWrites: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldTurnWrites") }
+    /// UI tests only: once his first turn has landed, every chapter that loads lays its page out this many seconds
+    /// after it has loaded (`BookStyle.layingOutLate`), as on CI's starved iPad, where a turn back into the chapter
+    /// before went to its end while its columns were not laid out yet and landed on its first page (main's run
+    /// 46211919223, gatefold#586). The open's own chapter lays out as ever.
+    static var lateLayout: Double? {
+        guard isUITest, defaults.object(forKey: "GatefoldLateLayout") != nil else { return nil }
+        return defaults.double(forKey: "GatefoldLateLayout")
+    }
     /// UI tests only: a tap's turn holds this many seconds once Readium is on the page beneath, before its leaf
     /// falls and it lands, so a turn of the iPad straight after the tap always begins under the turn (gatefold#534).
     static var holdTapTurnLanding: Double? {
