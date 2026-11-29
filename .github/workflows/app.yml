@@ -823,13 +823,14 @@ jobs:
             timeout: 74 # 30 + 2 x 13.3 + 5 + 12
             lane: 12
           - shard: ipad-taps-landscape
-            # Main only, every tap (#200): 295
+            # Main only, every tap (#200): 295; and the controls settle each time they come up, 160 estimated
             tests: >-
               FineTuneTapUITests/testEveryTapFlipsJustifyLandscape
+              ControlsSettleUITests
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 59 # 30 + 2 x 5.7 + 5 + 12
+            timeout: 64 # 30 + 2 x 8.4 + 5 + 12
             lane: 4
           - shard: ipad-taps-landscape-more
             # Main only, every tap (#200): 165 + 146

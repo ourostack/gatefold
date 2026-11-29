@@ -10,6 +10,7 @@ main|iPad Pro 13-inch|ContentsCloseUITests/testAPullPastTheTopOfTheListClosesCon
 main|iPad Pro 13-inch|ContentsCloseUITests/testEveryPanelClosesTheSameWay
 main|iPad Pro 13-inch|ContentsCloseUITests/testFlickingThroughTheListKeepsContentsUp
 main|iPad Pro 13-inch|ControlsOverPageUITests/testShowingTheControlsLeavesEveryLineTurningPages
+main|iPad Pro 13-inch|ControlsSettleUITests/testTheControlsSettleEveryTimeTheyComeUp
 main|iPad Pro 13-inch|ControlsTapUITests/testContentsOpensWhenTappedAsTheControlsComeUp
 main|iPad Pro 13-inch|CountingPlaceholderUITests/testAFreshOpenNeverLeavesTheNumbersSlotBlank
 main|iPad Pro 13-inch|CountingPlaceholderUITests/testAFreshOpenOnItsSideNeverLeavesTheNumbersSlotBlank

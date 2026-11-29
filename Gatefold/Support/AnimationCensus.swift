@@ -17,6 +17,27 @@ enum ViewAnimationLedger {
     /// The class XCTest counts by, if UIKit still has it.
     nonisolated(unsafe) static let stateClass: AnyClass? = NSClassFromString("UIViewAnimationState")
 
+    /// In every UI test, census or not: keeps the ledger, and every 5 s logs any animation open 10 s or more, with the
+    /// view it is on ("xctest hold:"), so a shard whose taps start waiting 60 s says what they wait on.
+    static func startIfUITest() {
+        guard LaunchOptions.isUITest else { return }
+        install()
+        Task { @MainActor in
+            var last = ""
+            var lastAt = CACurrentMediaTime()
+            while true {
+                try? await Task.sleep(for: .seconds(5))
+                guard let held = AnimationCensus.heldLong(over: 10) else { last = ""; continue }
+                // Again when what is held changes, else once a minute.
+                let key = held.replacing(/\d+\.\d s/, with: "")
+                guard key != last || CACurrentMediaTime() - lastAt >= 60 else { continue }
+                last = key
+                lastAt = CACurrentMediaTime()
+                readerLog.notice("xctest hold: \(held, privacy: .public)")
+            }
+        }
+    }
+
     static func install() {
         lock.lock()
         defer { lock.unlock() }
@@ -75,6 +96,9 @@ enum AnimationCensus {
     /// open book's. An animation under one says whose it is.
     private static let roles = NSMapTable<UIView, NSString>.weakToStrongObjects()
 
+    /// The open UIKit animations' ages, as `running` found them, for its walk.
+    private static var openAges: [ObjectIdentifier: CFTimeInterval] = [:]
+
     static func tag(_ view: UIView, _ role: String) { roles.setObject(role as NSString, forKey: view) }
 
     static func note(_ name: String, running: Bool) {
@@ -88,6 +112,7 @@ enum AnimationCensus {
     /// under one), "ended" when it is over but kept on its layer, otherwise "moving".
     static func running() -> [String] {
         var found = repeating.sorted { $0.key < $1.key }.map { "SwiftUI \($0.key) x\($0.value) repeating" }
+        openAges = Dictionary(ViewAnimationLedger.opened().map { (ObjectIdentifier($0.animation), $0.age) }) { a, _ in a }
         for scene in UIApplication.shared.connectedScenes {
             guard let windows = (scene as? UIWindowScene)?.windows else { continue }
             for window in windows {
@@ -118,6 +143,31 @@ enum AnimationCensus {
         }
         return "XCTest waits on \(open.count), oldest \(String(format: "%.1f", oldest.age)) s"
             + (lost.isEmpty ? "" : ", \(lost.count) on no layer: " + lost.joined(separator: ", "))
+    }
+
+    /// The UIKit animations open `over` seconds or more, each with the view it is on (or "on no layer"), else nil.
+    static func heldLong(over seconds: CFTimeInterval) -> String? {
+        let held = ViewAnimationLedger.opened().filter { $0.age >= seconds }
+        guard !held.isEmpty else { return nil }
+        var places: [ObjectIdentifier: String] = [:]
+        for scene in UIApplication.shared.connectedScenes {
+            for window in (scene as? UIWindowScene)?.windows ?? [] { place(window.layer, in: window, into: &places) }
+        }
+        return "\(held.count) open \(Int(seconds)) s or more: " + held.map { entry in
+            "\(describe(entry.animation)) open \(String(format: "%.1f", entry.age)) s "
+                + (places[ObjectIdentifier(entry.animation)] ?? "on no layer")
+        }.joined(separator: "; ")
+    }
+
+    private static func place(_ layer: CALayer, in window: UIWindow, into places: inout [ObjectIdentifier: String]) {
+        for key in layer.animationKeys() ?? [] {
+            guard let animation = layer.animation(forKey: key) else { continue }
+            let frame = layer.convert(layer.bounds, to: window.layer)
+            places[ObjectIdentifier(animation)] = "on \(owner(of: layer))\(role(of: layer)) (\(whose(layer))) at "
+                + "\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height))"
+        }
+        for sublayer in layer.sublayers ?? [] { place(sublayer, in: window, into: &places) }
+        if let mask = layer.mask { place(mask, in: window, into: &places) }
     }
 
     private static func collect(_ layer: CALayer, into ids: inout Set<ObjectIdentifier>) {
@@ -153,7 +203,7 @@ enum AnimationCensus {
                 ? " at \(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height))" : ""
             // One a UIKit animation block added: XCTest waits for it to stop (`ViewAnimationLedger`), with its age.
             let holds = ViewAnimationLedger.stateClass.map { animation.delegate?.isKind(of: $0) ?? false } ?? false
-            let age = ViewAnimationLedger.opened().first { $0.animation === animation }.map { " \(String(format: "%.1f", $0.age)) s" } ?? ""
+            let age = openAges[ObjectIdentifier(animation)].map { " \(String(format: "%.1f", $0)) s" } ?? ""
             let hold = holds ? " holds XCTest\(age)" : ""
             found.append("\(owner(of: layer))\(role(of: layer)) (\(whose(layer)))\(place) \(key) \(String(format: "%.2f", animation.duration)) s \(repeats)\(hold) \(visible ? "seen" : "unseen") \(moves)")
         }

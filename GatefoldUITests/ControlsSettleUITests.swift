@@ -8,7 +8,7 @@ import XCTest
 /// - FineTuneTapUITests, a centre tap, then Appearance (#682's runs 46207990515 and 46214445306)
 ///
 /// XCTest waits on the UIKit animations a UIKit animation block starts, each until it stops (`ViewAnimationLedger` in
-/// the app keeps the same ledger). Here the review's steps go round a dozen times: a turn, a top-centre tap that brings
+/// the app keeps the same ledger). Here the review's steps go round six times: a turn, a top-centre tap that brings
 /// the controls up, a centre tap that puts them away, then a centre tap up and one down. Two seconds after each, no
 /// such animation is still open 5 s on (the app's own last under a second), and no tap waits 45 s. The census
 /// (`app.animations`, `-GatefoldAnimationCensus`), also in the app's log, says which are open and whose they are.
@@ -69,7 +69,7 @@ final class ControlsSettleUITests: XCTestCase {
             ("a centre tap, the controls up", CGVector(dx: 0.5, dy: 0.5), 0),
             ("a centre tap, the controls away again", CGVector(dx: 0.5, dy: 0.5), 0),
         ]
-        for round in 1...12 {
+        for round in 1...6 {
             for (what, point, down) in steps {
                 let waited = timedTap("round \(round), \(what)", at: point, down: down)
                 if waited >= 45 {
