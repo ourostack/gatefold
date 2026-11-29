@@ -2465,6 +2465,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     func navigator(_ navigator: Navigator, locationDidChange locator: Locator) {
         guard let model = weakModel else { return }
+        if let until = losingReportsUntil, ContinuousClock.now < until {
+            readerLog.notice("UI test: Readium's report of \(ReaderModel.placeTag(locator), privacy: .public) lost as the leaf lays back")
+            return
+        }
         if model.location == nil { readerLog.notice("open: navigator reports a place after \(Date().timeIntervalSince(model.openedAt), privacy: .public) s") }
         disablePanningIfNeeded()
         publishTextBand()
@@ -2593,6 +2597,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private func prepareTurn(forward: Bool, startingAt point: CGPoint, committed: Bool = false) async -> Bool {
         guard !isTurning, weakModel != nil else { return false }
         isTurning = true
+        turnsBegun += 1
+        liftedFrom = weakModel?.lastReport ?? navigator.currentLocation
         let t0 = ContinuousClock.now
         let size = navigator.view.bounds.size
         // The page a tap's turn reaches: read as this page sat still (`neighbours`), else now, before the turn moves,
@@ -2705,10 +2711,22 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         if !complete {
             weakModel?.dragDidNotTurn()
-            // Put the navigator back where it was before lifting the overlay.
-            _ = curl.mirrored
-                ? await navigator.goForward(options: .init(animated: false))
-                : await navigator.goBackward(options: .init(animated: false))
+            if LaunchOptions.loseLayBackReport {
+                try? await Task.sleep(for: .seconds(1))
+                losingReportsUntil = .now + .seconds(1)
+            }
+            // Put the navigator back where it was before lifting the overlay. Readium refuses a move while it is still
+            // on another (`EPUBNavigatorViewController.State`); left there, the overlay lifts on the page beneath and
+            // the brush has turned it. It is asked again until it goes back.
+            var laidBack = false
+            for attempt in 1...Self.layBackTries {
+                laidBack = curl.mirrored
+                    ? await navigator.goForward(options: .init(animated: false))
+                    : await navigator.goBackward(options: .init(animated: false))
+                if laidBack { break }
+                readerLog.notice("turn: the leaf laid back but Readium stayed on the page beneath (try \(attempt, privacy: .public) of \(Self.layBackTries, privacy: .public))")
+                try? await Task.sleep(for: .milliseconds(150))
+            }
             try? await Task.sleep(for: .milliseconds(120))
         }
         let uncovered = curl.beneath
@@ -2722,8 +2740,49 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             weakModel?.userTurnedPage()
         } else if let model = weakModel {
             Task { await model.captureAnchor() }
+            let from = liftedFrom, turn = turnsBegun
+            Task { await placeLaidBack(from: from, turn: turn) }
         }
     }
+
+    /// How many times a brush's lay-back asks Readium to go back before it gives up.
+    private static let layBackTries = 4
+    /// Readium reports a page 0.3 s after its scroll ends (`EPUBReflowableSpreadView.setNeedsNotifyPagesDidChange`);
+    /// the place laid back on is judged after that.
+    private static let layBackReportWait: Duration = .milliseconds(700)
+    /// Turns begun, so a judgement of a lay-back made after another turn began is dropped.
+    private var turnsBegun = 0
+    /// The place reported as the turn began: the page a brush's leaf lays back on.
+    private var liftedFrom: Locator?
+    /// UI tests only (`LaunchOptions.loseLayBackReport`): Readium's reports until then are lost.
+    private var losingReportsUntil: ContinuousClock.Instant?
+
+    /// Once a brush's leaf has laid back and Readium has had time to report the page, the place is judged against the
+    /// page the web view shows. Readium's report of the page put back can be lost on a starved main thread: main's iPad
+    /// (run 46302878010) put the page back at 0.111 of the chapter, and the place stayed at 0.222, the page beneath,
+    /// a page ahead of his words. Off the page, the place goes back to the page the leaf lifted from, when that page
+    /// is the one shown.
+    private func placeLaidBack(from lifted: Locator?, turn: Int) async {
+        try? await Task.sleep(for: Self.layBackReportWait)
+        guard let model = weakModel, !isTurning, turnsBegun == turn, veil == nil, model.keeper.reflowing == nil,
+              let json = try? await navigator.answer(ReaderJS.geometry) as? String, let data = json.data(using: .utf8),
+              let shown = try? JSONDecoder().decode(ShownScreen.self, from: data),
+              !isTurning, turnsBegun == turn else { return }
+        func shows(_ place: Locator?) -> Bool {
+            guard let place, let progression = place.locations.progression,
+                  ScreenPageGeometry.document(shown.doc, isChapter: place.href.string) else { return false }
+            return ScreenPageGeometry.shows(progression: progression, scrollWidth: shown.w, scrollLeft: shown.l, viewportWidth: shown.v)
+        }
+        let reported = model.lastReport
+        guard !shows(reported) else { return }
+        let readium = navigator.currentLocation
+        func tag(_ l: Locator?) -> String { l.map(ReaderModel.placeTag) ?? "none" }
+        let putBack = shows(lifted)
+        readerLog.notice("turn: the leaf laid back on a page the place is not on (place \(tag(reported), privacy: .public), Readium's own \(tag(readium), privacy: .public)\(shows(readium) ? " on the page" : " off it", privacy: .public), lifted from \(tag(lifted), privacy: .public)); \(putBack ? "the place goes back to the page lifted from" : "no known place is this page, left as it is", privacy: .public)")
+        if putBack, let lifted { await model.pageLaidBack(on: lifted) }
+    }
+
+    private struct ShownScreen: Decodable { var w: Double; var l: Double; var v: Double; var doc: String }
 
     /// Lands a turn whose leaf was lifted on the reopen picture: the live page moves on beneath the
     /// picture, the leaf's underside becomes that page, and the leaf turns away over it. Returns false

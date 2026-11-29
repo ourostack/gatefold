@@ -158,6 +158,14 @@ public struct ScreenPageGeometry: Equatable, Sendable {
         return readingOrder[i + 1]
     }
 
+    /// Whether a place's progression in the chapter (Readium's: the screen's left edge over the chapter's width) is the
+    /// screen the web view shows: it starts within half a screen of the screen's left edge. A screen not laid out shows
+    /// no place. WebKit's scrollLeft is negative right to left, where Readium counts from the right.
+    public static func shows(progression: Double, scrollWidth: Double, scrollLeft: Double, viewportWidth: Double) -> Bool {
+        guard scrollWidth > 0, viewportWidth > 0 else { return false }
+        return abs(progression * scrollWidth - abs(scrollLeft)) < viewportWidth / 2
+    }
+
     /// Laid out as any reader would see the chapter, so its columns are the chapter's count.
     public var isClean: Bool { !verso && !pinned }
 }
