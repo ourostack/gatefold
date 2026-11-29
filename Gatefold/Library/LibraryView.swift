@@ -63,203 +63,201 @@ struct LibraryView: View {
 
     var body: some View {
         let library = app.library
-        NavigationStack {
-            // The screen's safe area, measured outside the scroll view: its size is the safe size and its
-            // insets the system's own, however the hardware reports them.
-            GeometryReader { outer in
-            // Scrolls the shelf back to its top when a note comes, so it's seen.
-            ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    header
-                        .id(Self.topID)
-                    arrivalNote
-                    if let greeting {
-                        Text(greeting)
-                            .font(.subheadline)
-                            .foregroundStyle(Color.ink.opacity(0.85))
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, metrics.gutter)
-                            .padding(.bottom, 4)
-                            .transition(.opacity)
-                            .accessibilityIdentifier("library.greeting")
-                    }
-                    if !library.books.isEmpty {
-                        SyncStatusLine()
-                            .padding(.horizontal, metrics.gutter)
-                    }
-                    switch shelfState {
-                    case .books:
-                        shelves
-                    case .waiting:
-                        Color.clear.frame(height: 200)
-                    case .dusting:
-                        DustingShelf(metrics: metrics)
-                            .transition(.opacity)
-                    case let .empty(signedIn):
-                        EmptyShelf(signedIn: signedIn, onImport: { importing = true }, onAppleBooks: { appleBooksGuide = true },
-                                   onConnect: { app.hasOnboarded = false },
-                                   addingSamples: addingSamples,
-                                   onSamples: {
-                                       guard !addingSamples else { return }
-                                       addingSamples = true
-                                       Task {
-                                           if await !library.addSampleShelf().added.isEmpty { importedCount += 1 }
-                                           addingSamples = false
-                                       }
-                                   })
-                            .padding(.top, 48)
-                            .transition(.opacity)
-                    case let .unreachable(problem):
-                        UnreachableShelf(problem: problem, onRetry: { Task { await app.refresh() } }, onImport: { importing = true })
-                            .padding(.top, 48)
-                            .transition(.opacity)
-                    }
+        // No NavigationStack: the shelf pushes nothing (Catalogs and sign-in bring their own), and a stack's hidden
+        // bar stayed laid out under the reader, where a slide UIKit gave it held XCTest's count open (ShelfStackTests).
+        // The title and buttons live in the page, so nothing floats over the covers in any posture.
+        // The screen's safe area, measured outside the scroll view: its size is the safe size and its
+        // insets the system's own, however the hardware reports them.
+        GeometryReader { outer in
+        // Scrolls the shelf back to its top when a note comes, so it's seen.
+        ScrollViewReader { proxy in
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                header
+                    .id(Self.topID)
+                arrivalNote
+                if let greeting {
+                    Text(greeting)
+                        .font(.subheadline)
+                        .foregroundStyle(Color.ink.opacity(0.85))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, metrics.gutter)
+                        .padding(.bottom, 4)
+                        .transition(.opacity)
+                        .accessibilityIdentifier("library.greeting")
                 }
-                // Exactly the safe width, placed by the shelf itself from `outer`: on the folded
-                // Duo the hardware reports its status column differently from the simulator, and a frame
-                // taken from the scroll view's container ran wider than the safe area, shoving the shelf
-                // off the left edge (build 13, on Ari's device). Placing it from the measured insets holds
-                // whatever the system reports.
-                .frame(width: outer.size.width > 0 ? outer.size.width : nil, alignment: .leading)
-                .padding(.leading, outer.safeAreaInsets.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                // Nothing shows until the shelf knows its width, so the header never flies in from a zero-wide layout.
-                .opacity(width > 0 ? 1 : 0)
-                .animation(.easeOut(duration: 0.3), value: shelfState)
+                if !library.books.isEmpty {
+                    SyncStatusLine()
+                        .padding(.horizontal, metrics.gutter)
+                }
+                switch shelfState {
+                case .books:
+                    shelves
+                case .waiting:
+                    Color.clear.frame(height: 200)
+                case .dusting:
+                    DustingShelf(metrics: metrics)
+                        .transition(.opacity)
+                case let .empty(signedIn):
+                    EmptyShelf(signedIn: signedIn, onImport: { importing = true }, onAppleBooks: { appleBooksGuide = true },
+                               onConnect: { app.hasOnboarded = false },
+                               addingSamples: addingSamples,
+                               onSamples: {
+                                   guard !addingSamples else { return }
+                                   addingSamples = true
+                                   Task {
+                                       if await !library.addSampleShelf().added.isEmpty { importedCount += 1 }
+                                       addingSamples = false
+                                   }
+                               })
+                        .padding(.top, 48)
+                        .transition(.opacity)
+                case let .unreachable(problem):
+                    UnreachableShelf(problem: problem, onRetry: { Task { await app.refresh() } }, onImport: { importing = true })
+                        .padding(.top, 48)
+                        .transition(.opacity)
+                }
             }
-            // The scroll view spans the whole width and adds no horizontal margins of its own; the shelf
-            // places itself inside the safe area, and the scroll bar keeps clear of a side column.
-            .contentMargins(.horizontal, 0, for: .scrollContent)
-            .contentMargins(.leading, outer.safeAreaInsets.leading, for: .scrollIndicators)
-            .contentMargins(.trailing, outer.safeAreaInsets.trailing, for: .scrollIndicators)
-            .ignoresSafeArea(.container, edges: .horizontal)
-            .background(Color.paper)
+            // Exactly the safe width, placed by the shelf itself from `outer`: on the folded
+            // Duo the hardware reports its status column differently from the simulator, and a frame
+            // taken from the scroll view's container ran wider than the safe area, shoving the shelf
+            // off the left edge (build 13, on Ari's device). Placing it from the measured insets holds
+            // whatever the system reports.
+            .frame(width: outer.size.width > 0 ? outer.size.width : nil, alignment: .leading)
+            .padding(.leading, outer.safeAreaInsets.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // Nothing shows until the shelf knows its width, so the header never flies in from a zero-wide layout.
+            .opacity(width > 0 ? 1 : 0)
+            .animation(.easeOut(duration: 0.3), value: shelfState)
+        }
+        // The scroll view spans the whole width and adds no horizontal margins of its own; the shelf
+        // places itself inside the safe area, and the scroll bar keeps clear of a side column.
+        .contentMargins(.horizontal, 0, for: .scrollContent)
+        .contentMargins(.leading, outer.safeAreaInsets.leading, for: .scrollIndicators)
+        .contentMargins(.trailing, outer.safeAreaInsets.trailing, for: .scrollIndicators)
+        .ignoresSafeArea(.container, edges: .horizontal)
+        .background(Color.paper)
+        #if DEBUG
+        // UI tests: the side insets the shelf keeps clear of, as it measured them (verbatim, so an
+        // iPad's 1032 isn't grouped as "1,032").
+        .overlay(alignment: .topLeading) {
+            if LaunchOptions.isUITest {
+                Text("shelf insets")
+                    .font(.system(size: 1))
+                    .opacity(0.01)
+                    .accessibilityIdentifier("library.safeInsets")
+                    .accessibilityLabel(Text(verbatim: "leading \(Int(outer.safeAreaInsets.leading)) trailing \(Int(outer.safeAreaInsets.trailing)) width \(Int(outer.size.width))"))
+                    .allowsHitTesting(false)
+                // How many books the shelf holds, however many of them are scrolled into view.
+                Text("shelf count")
+                    .font(.system(size: 1))
+                    .opacity(0.01)
+                    .accessibilityIdentifier("library.bookCount")
+                    .accessibilityLabel(Text(verbatim: "\(library.books.count)"))
+                    .allowsHitTesting(false)
+            }
+        }
+        #endif
+        .onGeometryChange(for: [CGFloat].self) { _ in
+            // The header's band: the camera at the cover screen's top corner, in the safe area's own
+            // space, where the header row runs from 0 to the safe width. A status column beside the
+            // safe area isn't in the row and doesn't move it.
+            let occlusions = FoldReader.occlusions(in: outer)
+            return [ChromeClearance.headerDrop(occlusions: occlusions, band: 60, width: outer.size.width),
+                    outer.size.width, outer.safeAreaInsets.trailing, CGFloat(occlusions.count)]
+        } action: { values in
+            // Measurements arrive after the first layout (the camera band later still): apply them
+            // without animation, and until the system has reported its regions, start from the band
+            // this screen width had last time. (Versioned: build 13 measured some bands too low.)
+            let key = "GatefoldHeaderDrop2-\(Int(values[1]))"
+            var drop = values[0]
+            if values[3] > 0 { UserDefaults.standard.set(Double(drop), forKey: key) }
+            else { drop = CGFloat(UserDefaults.standard.double(forKey: key)) }
             #if DEBUG
-            // UI tests: the side insets the shelf keeps clear of, as it measured them (verbatim, so an
-            // iPad's 1032 isn't grouped as "1,032").
-            .overlay(alignment: .topLeading) {
-                if LaunchOptions.isUITest {
-                    Text("shelf insets")
-                        .font(.system(size: 1))
-                        .opacity(0.01)
-                        .accessibilityIdentifier("library.safeInsets")
-                        .accessibilityLabel(Text(verbatim: "leading \(Int(outer.safeAreaInsets.leading)) trailing \(Int(outer.safeAreaInsets.trailing)) width \(Int(outer.size.width))"))
-                        .allowsHitTesting(false)
-                    // How many books the shelf holds, however many of them are scrolled into view.
-                    Text("shelf count")
-                        .font(.system(size: 1))
-                        .opacity(0.01)
-                        .accessibilityIdentifier("library.bookCount")
-                        .accessibilityLabel(Text(verbatim: "\(library.books.count)"))
-                        .allowsHitTesting(false)
-                }
-            }
+            readerLog.notice("shelf header: drop \(drop, privacy: .public) from \(Int(values[3]), privacy: .public) occlusions")
             #endif
-            .onGeometryChange(for: [CGFloat].self) { _ in
-                // The header's band: the camera at the cover screen's top corner, in the safe area's own
-                // space, where the header row runs from 0 to the safe width. A status column beside the
-                // safe area isn't in the row and doesn't move it.
-                let occlusions = FoldReader.occlusions(in: outer)
-                return [ChromeClearance.headerDrop(occlusions: occlusions, band: 60, width: outer.size.width),
-                        outer.size.width, outer.safeAreaInsets.trailing, CGFloat(occlusions.count)]
-            } action: { values in
-                // Measurements arrive after the first layout (the camera band later still): apply them
-                // without animation, and until the system has reported its regions, start from the band
-                // this screen width had last time. (Versioned: build 13 measured some bands too low.)
-                let key = "GatefoldHeaderDrop2-\(Int(values[1]))"
-                var drop = values[0]
-                if values[3] > 0 { UserDefaults.standard.set(Double(drop), forKey: key) }
-                else { drop = CGFloat(UserDefaults.standard.double(forKey: key)) }
-                #if DEBUG
-                readerLog.notice("shelf header: drop \(drop, privacy: .public) from \(Int(values[3]), privacy: .public) occlusions")
-                #endif
-                var quiet = Transaction()
-                quiet.disablesAnimations = true
-                withTransaction(quiet) {
-                    headerDrop = drop
-                    width = values[1]
-                    trailingReserved = values[2] > 0
-                }
+            var quiet = Transaction()
+            quiet.disablesAnimations = true
+            withTransaction(quiet) {
+                headerDrop = drop
+                width = values[1]
+                trailingReserved = values[2] > 0
             }
-            .sensoryFeedback(.impact(weight: .light, intensity: 0.4), trigger: arrivalTaps)
-            .onChange(of: library.books.count, initial: true) { _, _ in dropIn() }
-            .onChange(of: library.isRefreshing) { _, _ in dropIn() }
-            // The title and buttons live in the page, so nothing floats over the covers in any posture
-            // (on the Duo's cover screen the system would move bar buttons to the side edge, over the shelf).
-            .toolbar(.hidden, for: .navigationBar)
-            .refreshable { await app.refresh() }
-            .confirmationDialog("Sign out of PocketBook Cloud?", isPresented: $confirmSignOut, titleVisibility: .visible) {
-                Button("Sign Out", role: .destructive) { Task { await app.signOut() } }
-            } message: {
-                Text("Books you've downloaded, and your place in each, stay right here.")
+        }
+        .sensoryFeedback(.impact(weight: .light, intensity: 0.4), trigger: arrivalTaps)
+        .onChange(of: library.books.count, initial: true) { _, _ in dropIn() }
+        .onChange(of: library.isRefreshing) { _, _ in dropIn() }
+        .refreshable { await app.refresh() }
+        .confirmationDialog("Sign out of PocketBook Cloud?", isPresented: $confirmSignOut, titleVisibility: .visible) {
+            Button("Sign Out", role: .destructive) { Task { await app.signOut() } }
+        } message: {
+            Text("Books you've downloaded, and your place in each, stay right here.")
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: pickingFolder ? [.folder] : UTType.bookTypes,
+                      allowsMultipleSelection: !pickingFolder) { result in
+            let watch = pickingFolder
+            pickingFolder = false
+            guard case let .success(urls) = result else { return }
+            if watch, let folder = urls.first {
+                Task { await app.watchFolder(folder) }
+            } else {
+                Task { await app.receive(urls, source: .files) }
             }
-            .fileImporter(isPresented: $importing, allowedContentTypes: pickingFolder ? [.folder] : UTType.bookTypes,
-                          allowsMultipleSelection: !pickingFolder) { result in
-                let watch = pickingFolder
-                pickingFolder = false
-                guard case let .success(urls) = result else { return }
-                if watch, let folder = urls.first {
-                    Task { await app.watchFolder(folder) }
-                } else {
-                    Task { await app.receive(urls, source: .files) }
-                }
+        }
+        // Books dragged in from Files or another app (iPad, and a Mac).
+        .dropDestination(for: IncomingBook.self) { items, _ in
+            Task { await app.receive(items.map(\.url), source: .dropped) }
+            return !items.isEmpty
+        } isTargeted: { dropTargeted = $0 }
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .strokeBorder(Color.ribbon, style: StrokeStyle(lineWidth: 3, dash: [10, 8]))
+                    .padding(8)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
-            // Books dragged in from Files or another app (iPad, and a Mac).
-            .dropDestination(for: IncomingBook.self) { items, _ in
-                Task { await app.receive(items.map(\.url), source: .dropped) }
-                return !items.isEmpty
-            } isTargeted: { dropTargeted = $0 }
-            .overlay {
-                if dropTargeted {
-                    RoundedRectangle(cornerRadius: 28, style: .continuous)
-                        .strokeBorder(Color.ribbon, style: StrokeStyle(lineWidth: 3, dash: [10, 8]))
-                        .padding(8)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-            }
-            .onChange(of: app.readerShowing) { _, showing in if !showing, noteWaitsForShelf { noteIsSeen() } }
-            .onChange(of: app.lastArrival) { _, arrival in announce(arrival) }
-            // A book opened in Gatefold at launch can arrive before the shelf is up to hear of it.
-            .onAppear { announce(app.lastArrival) }
-            .sensoryFeedback(.success, trigger: importedCount)
-            .sheet(isPresented: $browsingCatalogs, onDismiss: {
-                if let book = readAfterCatalogs { readAfterCatalogs = nil; onOpen(book) }
-            }) {
-                CatalogsView(shelf: app.catalogs, onRead: { book in
-                    readAfterCatalogs = book
-                    browsingCatalogs = false
-                }, onDone: { browsingCatalogs = false })
-                .ouroTheme(.gatefold)
-            }
-            .ouroSheet(isPresented: $appleBooksGuide, title: "Books from Apple Books", detents: [.large]) {
-                AppleBooksGuide()
-            } footer: {
-                OuroButton("Choose from Files", systemImage: "folder", size: .lg, fullWidth: true) { appleBooksGuide = false; importing = true }
-                    .accessibilityIdentifier("appleBooks.chooseFiles")
-            }
-            .alert("Couldn't Add That", isPresented: .constant(library.lastError != nil)) {
-                Button("OK") { library.lastError = nil }
-            } message: {
-                Text(library.lastError ?? "")
-            }
-            .sheet(isPresented: $reconnecting) {
-                NavigationStack { SignInFlow(prefilledEmail: app.needsReconnect, onDone: { reconnecting = false }) }
-            }
-            // Gone to something else: a book downloading lands Ready instead of opening over it.
-            .onChange(of: importing || confirmSignOut || reconnecting) { _, away in if away { library.leftShelf() } }
-            .onDisappear { library.leftShelf() }
-            #if DEBUG
-            .onGeometryChange(for: [CGFloat].self) { _ in [outer.size.width, outer.safeAreaInsets.leading, outer.safeAreaInsets.trailing] } action: { v in
-                readerLog.notice("shelf placement: safe width \(v[0], privacy: .public) leading \(v[1], privacy: .public) trailing \(v[2], privacy: .public)")
-            }
-            #endif
-            .onChange(of: scrollToTop) {
-                withOuroAnimation(.layout, reduceMotion: reduceMotion) { proxy.scrollTo(Self.topID, anchor: .top) }
-            }
-            }
-            }
+        }
+        .onChange(of: app.readerShowing) { _, showing in if !showing, noteWaitsForShelf { noteIsSeen() } }
+        .onChange(of: app.lastArrival) { _, arrival in announce(arrival) }
+        // A book opened in Gatefold at launch can arrive before the shelf is up to hear of it.
+        .onAppear { announce(app.lastArrival) }
+        .sensoryFeedback(.success, trigger: importedCount)
+        .sheet(isPresented: $browsingCatalogs, onDismiss: {
+            if let book = readAfterCatalogs { readAfterCatalogs = nil; onOpen(book) }
+        }) {
+            CatalogsView(shelf: app.catalogs, onRead: { book in
+                readAfterCatalogs = book
+                browsingCatalogs = false
+            }, onDone: { browsingCatalogs = false })
+            .ouroTheme(.gatefold)
+        }
+        .ouroSheet(isPresented: $appleBooksGuide, title: "Books from Apple Books", detents: [.large]) {
+            AppleBooksGuide()
+        } footer: {
+            OuroButton("Choose from Files", systemImage: "folder", size: .lg, fullWidth: true) { appleBooksGuide = false; importing = true }
+                .accessibilityIdentifier("appleBooks.chooseFiles")
+        }
+        .alert("Couldn't Add That", isPresented: .constant(library.lastError != nil)) {
+            Button("OK") { library.lastError = nil }
+        } message: {
+            Text(library.lastError ?? "")
+        }
+        .sheet(isPresented: $reconnecting) {
+            NavigationStack { SignInFlow(prefilledEmail: app.needsReconnect, onDone: { reconnecting = false }) }
+        }
+        // Gone to something else: a book downloading lands Ready instead of opening over it.
+        .onChange(of: importing || confirmSignOut || reconnecting) { _, away in if away { library.leftShelf() } }
+        .onDisappear { library.leftShelf() }
+        #if DEBUG
+        .onGeometryChange(for: [CGFloat].self) { _ in [outer.size.width, outer.safeAreaInsets.leading, outer.safeAreaInsets.trailing] } action: { v in
+            readerLog.notice("shelf placement: safe width \(v[0], privacy: .public) leading \(v[1], privacy: .public) trailing \(v[2], privacy: .public)")
+        }
+        #endif
+        .onChange(of: scrollToTop) {
+            withOuroAnimation(.layout, reduceMotion: reduceMotion) { proxy.scrollTo(Self.topID, anchor: .top) }
+        }
+        }
         }
     }
 
