@@ -7,8 +7,8 @@
     python3 -I scripts/ci-retry.py verdict   # writes <job id>=ok|bad for each UI shard job to $GITHUB_OUTPUT
     python3 -I scripts/ci-retry.py proof     # RESULTS = toJSON(needs) of App's proof job; fails unless each passed
 
-WORKFLOW names the workflow whose run is judged: app.yml (the default; its UI shards) or real-unfold.yml (its places,
-which real-unfold-place.yml runs; the one job `unfold` is judged as a group).
+GROUP=unfold judges Real unfold's places instead (App's job `unfold`, which calls real-unfold-place.yml once per place;
+the one job is judged as a group).
     python3 -I scripts/ci-retry.py --selftest
 
 A hosted macOS runner whose simulator is booting is cancelled from outside about 1 shard in 12 ("The operation was
@@ -40,10 +40,9 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.join(HERE, "..", ".github", "workflows", "app.yml")
-REAL = os.path.join(HERE, "..", ".github", "workflows", "real-unfold.yml")
 FIRST = re.compile(r"^(?P<prefix>.+) shard \((?P<shard>[^)]+)\) / (?P<inner>.+)$")
 RETRY = re.compile(r"^Retry \((?P<shard>[^)]+)\) / (?P<inner>.+)$")
-# Real unfold's job `unfold` calls real-unfold-place.yml once per place: "Unfold at 0.12 / Place", retried as
+# App's job `unfold` (Real unfold) calls real-unfold-place.yml once per place: "Unfold at 0.12 / Place", retried as
 # "Retry (0.12) / Place". Its one group is judged as a whole.
 FIRST_PLACE = re.compile(r"^(?P<prefix>Unfold) at (?P<shard>[^/]+?) / (?P<inner>Place)$")
 PASSED = {"success", "skipped"}
@@ -291,9 +290,10 @@ def build_uploads(text, changes, event):
     return bool(tests and upload and packs and evaluate(tests.group(1), ctx) is True and evaluate(upload.group(1), ctx) is True)
 
 
-def app_gate(text, results, changes, event):
-    """The gate's exit code and output, from its env and script as app.yml writes them."""
-    block = _shards().jobs(text)["app"]
+def app_gate(text, results, changes, event, job="app", outputs=None):
+    """A gate's exit code and output, from its env and script as app.yml writes them (`job`: `app`, the required
+    `Build and unit-test the app`, or `real-unfold`; `outputs`: other jobs' outputs, {"needs.<job>.outputs.<name>": v})."""
+    block = _shards().jobs(text)[job]
     env, script, where = {}, [], None
     for line in block:
         if re.match(r"^      - env:$", line):
@@ -309,7 +309,7 @@ def app_gate(text, results, changes, event):
             continue
         elif where == "env" and not line.startswith("          "):
             where = None
-    ctx = _ctx(results, changes, event)
+    ctx = {**_ctx(results, changes, event), **(outputs or {})}
     vals = {}
     for k, v in env.items():
         m = re.fullmatch(r"\$\{\{\s*(.*?)\s*\}\}", v)
@@ -352,8 +352,8 @@ def main(mode):
         if not ok:
             print("::error::Not every required check passed, so this run proves nothing about its tree.")
         sys.exit(0 if ok else 1)
-    real = os.environ.get("WORKFLOW") == "real-unfold.yml"
-    entries, prefixes = (real_places if real else app_shards)(open(REAL if real else APP).read())
+    real = os.environ.get("GROUP") == "unfold"
+    entries, prefixes = (real_places if real else app_shards)(open(APP).read())
     key = "place" if real else "shard"
     jobs = gh_jobs(os.environ["RUN_ID"])
     group = os.environ.get("GROUP") or None
@@ -388,7 +388,7 @@ def selftest():
     check(set(prefixes.values()) >= {"iPad place", "iPad taps", "Duo"}, f"job names: {prefixes}")
     check(all(e["device"] and e["sim"] and e["tests"] or e["skip"] for e in entries), "each shard has its inputs")
     check(any(e["cold"] for e in entries) and any(not e["cold"] for e in entries), "cold is read as a boolean")
-    places, groups = real_places(open(REAL).read())
+    places, groups = real_places(text)
     check([p["place"] for p in places] == ["0.12", "0.31", "0.47", "0.66", "0.83"] and groups == {"unfold": "Unfold"}, f"places: {places}")
     check(all(p["early"] and p["timeout"] == 77 and 1 <= p["lane"] <= 2 and 1 <= p["main_lane"] <= 3 for p in places), f"each place has its inputs: {places}")
     j = lambda name, c: {"name": name, "conclusion": c}
@@ -533,6 +533,43 @@ def selftest():
     check(job_runs(text, "unit", {}, main, "push"), "main runs the unit tests")
     code, out, env = app_gate(text, {"build": "success", "release": "success", "unit": "skipped", "unit-retry": "skipped"}, main, "push")
     check(code != 0, f"main with its unit tests skipped: the gate is red: {out.strip()}")
+    # Real unfold, App's own since 32ca994a's Real unfold run was replaced while it waited and TestFlight never published
+    # it: it unfolds on main pushes that touch the reader and on demand, never on a pull request or in the merge queue,
+    # and its gate is red unless every place passed (or passed its retry). A failed `changes` (no `reader`) unfolds.
+    reader = {**main, "reader": "true"}
+    for event in ("pull_request", "merge_group"):
+        check(not job_runs(text, "unfold", {}, {**RUN_733_CHANGES, "reader": ""}, event), f"no unfold on {event}")
+        code, out, env = app_gate(text, {"build": "success", "unfold": "skipped"}, RUN_733_CHANGES, event, "real-unfold")
+        check(code == 0 and "run on main" in out, f"Real unfold reports green on {event} by saying so: {out.strip()}")
+    for event in ("push", "workflow_dispatch"):
+        check(job_runs(text, "unfold", {}, reader, event) and job_runs(text, "build", {}, reader, event), f"{event} unfolds")
+    check(not job_runs(text, "unfold", {}, {**main, "reader": "false"}, "push"), "a main push off the reader doesn't unfold")
+    check(job_runs(text, "unfold", {}, {}, "push") and job_runs(text, "build", {}, {}, "push"), "a failed `changes` unfolds")
+    proven = {**reader, "proven": "true"}
+    check(job_runs(text, "build", {}, proven, "push") and job_runs(text, "unfold", {}, proven, "push")
+          and not job_runs(text, "unit", {}, proven, "push"),
+          "a main push the proof passed still builds and unfolds when it touches the reader (nobody else unfolds)")
+    check(not job_runs(text, "build", {}, {**proven, "reader": "false"}, "push"), "a proven push off the reader builds nothing")
+    only = {"app": "false", "native": "true", "reader": "true"}
+    check(job_runs(text, "build", {}, only, "workflow_dispatch") and not job_runs(text, "core", {}, only, "workflow_dispatch"),
+          "an unfold-only dispatch builds and unfolds, and runs nothing else")
+    check(build_uploads(text, proven, "push") and build_uploads(text, only, "workflow_dispatch"), "a proven main push and an unfold-only dispatch upload the build the places install")
+    verdict = lambda v: {"needs.retry-verdict-unfold.outputs.unfold": v}
+    for results, out_, want, what in (
+        ({"build": "success", "unfold": "success"}, "", 0, "every place passed"),
+        ({"build": "success", "unfold": "failure"}, "ok", 0, "a cancelled place passed its retry"),
+        ({"build": "success", "unfold": "failure"}, "bad", 1, "a place failed"),
+        ({"build": "success", "unfold": "failure"}, "", 1, "no verdict"),
+        ({"build": "failure", "unfold": "failure"}, "", 1, "the build failed"),
+        ({"build": "success", "unfold": "skipped"}, "ok", 1, "the places skipped"),
+        ({"build": "skipped", "unfold": "skipped"}, "", 1, "nothing ran on a push that touches the reader"),
+    ):
+        code, out, env = app_gate(text, results, reader, "push", "real-unfold", verdict(out_))
+        check((code == 0) == (want == 0), f"Real unfold on main, {what}: exit {code}, {out.strip()}")
+    code, out, env = app_gate(text, {"build": "skipped", "unfold": "skipped"}, {**main, "reader": "false"}, "push", "real-unfold")
+    check(code == 0 and "doesn't touch the reader" in out, f"a main push off the reader: green, by saying so: {out.strip()}")
+    code, out, env = app_gate(text, {"build": "skipped", "unfold": "skipped"}, {}, "push", "real-unfold")
+    check(code != 0, f"a failed `changes` on main never passes Real unfold: {out.strip()}")
     check(evaluate("a == 'x' && b || 'y'", {"a": "x", "b": "z"}) == "z" and evaluate("!(a == 'x')", {"a": "x"}) is False
           and evaluate("a != 'false' && c", {"a": "", "c": ""}) == "", "the expression evaluator")
     cond, needs, runs = proof_job(text)

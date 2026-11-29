@@ -87,7 +87,7 @@ def starved(messages):
 # A test of the app that ran and failed: XCTest's case line or an assertion's error line.
 TEST_FAILED = re.compile(r"Test Case '-\[\S+ \S+\]' failed|: error: -\[\S+ \S+\] : (XCT\w+|failed)")
 
-# Jobs that only gather others (app.yml's gates, real-unfold.yml's summary and both proofs): they fail only because a job
+# Jobs that only gather others (app.yml's gates, Real unfold's among them, and both proofs): they fail only because a job
 # they wait for did, so their failure says nothing of its own.
 SUMMARIES = {"iPad (place)", "iPad (reviewer)", "iPad (taps)", "iPad (undo)", "Duo (the reviewers' checks)",
              "Build and unit-test the app", "Real unfold"}

@@ -6,7 +6,7 @@ name: Re-enqueue what the runner failed
 # request's timeline; it checks out this repository's default branch, never the entry's code.
 on:
   workflow_run:
-    workflows: [App, Real unfold]
+    workflows: [App]
     types: [completed]
 
 permissions:
@@ -14,8 +14,8 @@ permissions:
   contents: read
   pull-requests: write
 
-# App and Real unfold end at different times; the one that ends last decides, and a second one for the same commit
-# waits here, then finds the first one's comment.
+# One run per commit (App; Real unfold is part of it), so one decides; a rerun's end for the same commit waits here,
+# then finds the first one's comment.
 concurrency:
   group: requeue-${{ github.event.workflow_run.head_sha }}
   cancel-in-progress: false
@@ -23,7 +23,7 @@ concurrency:
 jobs:
   requeue:
     name: Re-enqueue a merge-queue entry the runner failed
-    # Every conclusion: when App fails first and Real unfold passes last, the passing one's end is what decides.
+    # Every conclusion: a failed run is what it reads, and a passing one may end a rerun after a runner fault.
     if: github.event.workflow_run.event == 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -10,7 +10,7 @@ final class MarginTapUITests: XCTestCase {
     override func tearDown() { XCUIDevice.shared.orientation = .portrait }
 
     func testEveryMarginTapOnAFreshSpreadTurns() throws {
-        // The Duo's spread needs a hinge the UI test can't move (real-unfold.yml); its 951 pt spread's zone is in
+        // The Duo's spread needs a hinge the UI test can't move (Real unfold, in app.yml); its 951 pt spread's zone is in
         // GatefoldCore's TapZonesTests.
         guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("The landscape spread runs on the iPad") }
         XCUIDevice.shared.orientation = .landscapeLeft

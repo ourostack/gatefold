@@ -2,15 +2,17 @@ name: TestFlight
 
 # Every green commit on main goes to Gatefold Internal on TestFlight, with no Mac at home involved.
 # Only green: a commit publishes once every required check on it passed (.github/required-checks.txt,
-# judged by scripts/ci-green-gate.py). This workflow starts each time App or Real unfold finishes on a
-# main push and asks whether that commit is now green; the second of the two to finish publishes it.
-# A red commit never publishes. Main's pushes share one App and one Real unfold group: one runs, one
-# waits, and a newer push replaces the waiting one, whose cancelled runs leave its commit "superseded",
-# never published; the newer commit publishes when it turns green. An older commit that turns green after
+# judged by scripts/ci-green-gate.py). This workflow starts each time App finishes on a main push and
+# asks whether that commit is now green. App's run holds every required check a main push needs (Real
+# unfold too, since 2026-11-29: as a workflow of its own its main group dropped commits App passed, and
+# none could publish), with Ouro actions and X-ray alongside, which never waits in a group.
+# A red commit never publishes. Main's pushes share one App group: one runs, one waits, and a newer
+# push replaces the waiting one, whose cancelled run leaves its commit "superseded", never published;
+# the newer commit publishes when it turns green. An older commit that turns green after
 # a newer one did is covered by that newer commit's publish. A Markdown-only push runs no App, so it stays "not green yet" and never publishes by itself.
 on:
   workflow_run:
-    workflows: [App, Real unfold]
+    workflows: [App]
     types: [completed]
     branches: [main]
   workflow_dispatch:
@@ -97,7 +99,7 @@ jobs:
             superseded) say "A required check on ${SHA:0:7} was cancelled (replaced by a newer push to main, or stopped): not published."
                      [[ "$EVENT" == workflow_dispatch ]] && exit 1
                      echo "publish=false" >> "$GITHUB_OUTPUT"; exit 0 ;;
-            # Red: App or Real unfold already reports it; this run only says it held the build back.
+            # Red: App already reports it; this run only says it held the build back.
             *) echo "::warning::${SHA:0:7} is red on main, so it does not go to TestFlight. Fix main; the next green commit publishes."
                echo "${SHA:0:7} is red on main: not published." >> "$GITHUB_STEP_SUMMARY"
                [[ "$EVENT" == workflow_dispatch ]] && exit 1
