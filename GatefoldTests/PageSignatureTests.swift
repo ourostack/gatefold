@@ -30,4 +30,12 @@ struct PageSignatureTests {
         let page = PageSignature(image(.white, lines: true))!
         #expect(!page.isBare(paper: vellum))
     }
+
+    /// A jump's look is pictured off the main thread: the same pixels as the signature drawn in place.
+    @Test func aSignatureDrawnOffMainIsTheSameAsOneDrawnInPlace() async {
+        let page = image(.white, lines: true)
+        let drawn = await PageSignature.of(page)
+        #expect(drawn?.pixels == PageSignature(page)?.pixels)
+        #expect(drawn != nil)
+    }
 }
