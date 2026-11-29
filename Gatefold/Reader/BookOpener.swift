@@ -14,6 +14,7 @@ final class BookOpener {
     /// out late. Read on Readium's thread as each chapter is served.
     nonisolated static let lateLayoutArmed = OSAllocatedUnfairLock(initialState: false)
     private let lateLayout = LaunchOptions.lateLayout
+    private let lateParagraphs = LaunchOptions.lateParagraphs
 
     private let httpClient = DefaultHTTPClient()
     private lazy var assetRetriever = AssetRetriever(httpClient: httpClient)
@@ -23,13 +24,15 @@ final class BookOpener {
             assetRetriever: assetRetriever,
             pdfFactory: DefaultPDFDocumentFactory()
         ),
-        onCreatePublication: { [lateLayout] _, container, _ in
+        onCreatePublication: { [lateLayout, lateParagraphs] _, container, _ in
             // Gatefold's own few lines of CSS in every chapter (see `BookStyle`).
             container = container.map { href, resource in
                 guard BookStyle.applies(toPath: href.string) else { return resource }
                 return resource.mapAsString { html in
                     let styled = BookStyle.inject(into: html)
-                    guard let lateLayout, BookOpener.lateLayoutArmed.withLock({ $0 }) else { return styled }
+                    guard BookOpener.lateLayoutArmed.withLock({ $0 }) else { return styled }
+                    if let lateParagraphs { return BookStyle.layingOutParagraphsLate(styled, seconds: lateParagraphs) }
+                    guard let lateLayout else { return styled }
                     return BookStyle.layingOutLate(styled, seconds: lateLayout)
                 }
             }

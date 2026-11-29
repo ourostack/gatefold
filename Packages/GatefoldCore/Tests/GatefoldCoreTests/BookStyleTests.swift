@@ -37,6 +37,17 @@ import Testing
         #expect(!script.contains("&") && !script.contains("<"))
     }
 
+    @Test func lateParagraphsKeepTheFirstHalfAndShowTheRestAfterTheirTime() {
+        let out = BookStyle.layingOutParagraphsLate("<html><head></head><body><p>Hi</p></body></html>", seconds: 6)
+        #expect(out.range(of: "gatefold-late-paragraphs")!.lowerBound < out.range(of: "</head>")!.lowerBound)
+        #expect(out.contains("for (var i = Math.ceil(ps.length / 2); ps.length > i; i++)"))
+        #expect(out.contains("}, 6000); });"))
+        #expect(out.hasSuffix("<body><p>Hi</p></body></html>"))
+        let script = out[out.range(of: "<script>")!.upperBound ..< out.range(of: "</script>")!.lowerBound]
+        #expect(!script.contains("&") && !script.contains("<"))
+        #expect(BookStyle.layingOutParagraphsLate(out, seconds: 6) == out)
+    }
+
     @Test func aLateLayoutOnlyOnceAndNeverWithoutAHead() {
         let once = BookStyle.layingOutLate("<head></head>", seconds: 1)
         #expect(BookStyle.layingOutLate(once, seconds: 1) == once)

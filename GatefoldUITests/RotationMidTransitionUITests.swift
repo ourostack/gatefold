@@ -423,8 +423,24 @@ final class RotationMidTransitionUITests: XCTestCase {
     /// name; no book text is printed.
     func testATurnBackIntoAChapterThatLaysOutLateLandsOnItsLastSpread() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "a spread across chapters is an iPad path")
+        try turnBackIntoALateChapter(["-GatefoldLateLayout", "2"])
+    }
+
+    /// As above, but the chapter's paragraphs come late rather than its whole page: it lays out the first half of its
+    /// paragraphs as it loads and the rest 2 s later (`-GatefoldLateParagraphs`). Its end as it loads is a page with
+    /// words halfway in, so the scroll Readium sends there moves the page; the fork's end hold heard that scroll arrive a moment
+    /// later and took it for someone else's move, and stopped (every hold in probe run 46282960241 stopped 100 to
+    /// 333 ms after it started), so a chapter that then grew left him a page short of its end (gatefold#586).
+    func testATurnBackIntoAChapterWhoseParagraphsComeLateLandsOnItsLastSpread() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "a spread across chapters is an iPad path")
+        try turnBackIntoALateChapter(["-GatefoldLateParagraphs", "2"])
+    }
+
+    /// Opens a few pages before chapter VIII's file ends with `arguments`, turns forward a spread at a time into the
+    /// next file, then back once: he is on the chapter before's last spread. Judged by hash and file name.
+    private func turnBackIntoALateChapter(_ arguments: [String]) throws {
         // 0.477 is a few pages before chapter VIII's file ends (it ends at 0.4799 of the book).
-        launch(["-GatefoldLateLayout", "2"], at: "0.477")
+        launch(arguments, at: "0.477")
         XCUIDevice.shared.orientation = .landscapeLeft
         _ = readsUntil(reads: 100) { el("reader.posture").label == "spread" }
         _ = settle(30)
