@@ -78,9 +78,13 @@ final class PostureLeafUITests: XCTestCase {
         XCTAssertTrue(shown.ok, "a posture switch tapped under the opening cover changes the posture (\(el("reader.posture").label))")
 
         // Kept, not dropped, once the book opens: the cover lifts, the page settles, and it is a spread.
-        // The held load lets go only after the test has read its marker 10 times over the words beneath, then 600 looks.
+        // The held load lets go only after the test has read its marker's value 10 times over the words beneath, then
+        // 600 looks. Read through a query on its value, which matches nothing and can't fail: `held.value` failed the
+        // test when the marker went between the look and the read (probe run 46229139889).
+        let heldReads = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@ AND value == %@", "reader.loadingHeld", "never"))
         let opened = readsUntil(reads: 1200) {
-            _ = held.exists ? held.value : nil
+            _ = heldReads.count
             return !cover.exists && (ready.value as? String) == "1"
         }
         XCTAssertTrue(opened.ok, "the opening cover lifted within \(opened.reads) reads")
