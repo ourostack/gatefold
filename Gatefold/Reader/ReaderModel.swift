@@ -3886,12 +3886,15 @@ final class ReaderModel {
         }
         if owed {
             // The way back comes up as the jump lands, as for every jump whose veil let go (#704); the look for the
-            // match waits for the page to stand still, so a slip at any point before then is gone back from.
+            // match waits for the page to stand still, so a slip at any point before then is gone back from. Gone back,
+            // the page is let stand still and looked at again: the layout can still be moving under the move back
+            // (probe 46224913087: the page moved on again after one, the mark off screen 10 s later).
             publishBack(back, match: marked)
             backUp = true
-            if let wait = landedPageStandsStill { await wait() } else { _ = await host?.waitForStillPage() }
-            guard moves == move, !isClosed else { return }
-            if await goBackToSlippedMatch(match, move: move, his: hisAtStart) {
+            for _ in 0..<Self.slippedMatchLooks {
+                if let wait = landedPageStandsStill { await wait() } else { _ = await host?.waitForStillPage() }
+                guard moves == move, !isClosed else { return }
+                guard await goBackToSlippedMatch(match, move: move, his: hisAtStart) else { break }
                 if let frame = await markedMatch() { marked = frame }
                 showMatchProbe(marked)
             }
@@ -3921,6 +3924,10 @@ final class ReaderModel {
         await settle(on: match, move: move, his: his, loaded: true)
         return true
     }
+
+    /// How many times a search whose veil let go looks for its match on a page that has stood still (`go(to:)`), going
+    /// back to it each time it slipped off: the hard limit on the moves back.
+    static let slippedMatchLooks = 3
 
     /// For UI tests: where the search match's mark stands, "x,y,w,h" in window points.
     private(set) var matchProbe = ""
