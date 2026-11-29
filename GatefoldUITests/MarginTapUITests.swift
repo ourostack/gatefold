@@ -240,3 +240,12 @@ final class MarginTapUITests: XCTestCase {
         return (false, reads)
     }
 }
+
+// Probe only: the portrait brush six times over, to tell a regression from a flake.
+extension MarginTapUITests {
+    func testABrushNeverTurnsInPortraitAgain1() throws { try testABrushNeverTurnsInPortrait() }
+    func testABrushNeverTurnsInPortraitAgain2() throws { try testABrushNeverTurnsInPortrait() }
+    func testABrushNeverTurnsInPortraitAgain3() throws { try testABrushNeverTurnsInPortrait() }
+    func testABrushNeverTurnsInPortraitAgain4() throws { try testABrushNeverTurnsInPortrait() }
+    func testABrushNeverTurnsInPortraitAgain5() throws { try testABrushNeverTurnsInPortrait() }
+}
