@@ -277,6 +277,13 @@ jobs:
           # Every thread of the app and its busiest neighbours while main is held past 30 s (gatefold#357): the app's
           # own watch names main's work only, and nothing when main waits on another thread or the process starves.
           nohup sh scripts/ci-hang-sample.sh "$RUNNER_TEMP/reader.log" "$RUNNER_TEMP/hangs" >> "$RUNNER_TEMP/hangs.log" 2>&1 &
+      - name: Record the inner screen (probe only)
+        if: contains(inputs.shard, 'video')
+        run: |
+          mkdir -p "$RUNNER_TEMP/duo/shots"
+          date -u +%Y-%m-%dT%H:%M:%S.%N > "$RUNNER_TEMP/duo/shots/record-start.txt"
+          nohup xcrun simctl io "$UDID" recordVideo --display=3 --codec=h264 --force "$RUNNER_TEMP/duo/shots/inner.mp4" > "$RUNNER_TEMP/duo/shots/record.log" 2>&1 &
+          sleep 2; cat "$RUNNER_TEMP/duo/shots/record.log" || true
       - id: left
         uses: ./.github/actions/time-left
         with:
@@ -375,6 +382,7 @@ jobs:
           pkill -f "ci-load-sample.sh" || true
           pkill -f "ci-hang-sample.sh" || true
           pkill -f "ouro-devicehub serve" || true
+          pkill -INT -f "recordVideo" && sleep 8 || true
           wc -l < "$RUNNER_TEMP/place.log" || true
       - uses: actions/upload-artifact@v4
         # Every run, so a green run can be audited too (gatefold#127): kept 3 days unless the job failed.
