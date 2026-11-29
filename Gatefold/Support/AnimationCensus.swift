@@ -4,15 +4,28 @@ import SwiftUI
 import UIKit
 
 /// UI tests only: the UIKit animations XCTest's idle wait is waiting on. XCTest swizzles `UIViewAnimationState`, the
-/// delegate of every animation a UIKit animation block adds: each `animationDidStart:` opens one, its
-/// `animationDidStop:finished:` closes it, and a tap waits until none is open (60 s at most, then "App animations
-/// complete notification not received"). Core Animation's own and SwiftUI's own animations never open one, which is
-/// why a spinner that repeats for ever doesn't hold a tap. This keeps the same ledger, so the census can say which
-/// animations are open and for how long; one that never closes holds every tap after it.
+/// delegate of every animation a UIKit animation block adds: each `animationDidStart:` adds one to a single count
+/// (`+[XCTAnimationsIdleNotifier animationDidStart]`), each `animationDidStop:finished:` takes one away, never below
+/// none, and a tap waits until the count is none (60 s at most, then "App animations complete notification not
+/// received"). Core Animation's own and SwiftUI's own animations never count, which is why a spinner that repeats for
+/// ever doesn't hold a tap. This keeps the same count, by animation, so the census can say which animations are open
+/// and for how long; one that never stops, or starts more times than it stops, holds every tap after it.
 enum ViewAnimationLedger {
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var open: [ObjectIdentifier: (animation: CAAnimation, since: CFTimeInterval)] = [:]
+    /// Each open animation: when it first started, and its starts and stops so far (open while it has more starts).
+    nonisolated(unsafe) private static var open:
+        [ObjectIdentifier: (animation: CAAnimation, since: CFTimeInterval, starts: Int, stops: Int)] = [:]
+    /// XCTest's own count: one for each start, less one for each stop, never below none.
+    nonisolated(unsafe) private static var counted = 0
     nonisolated(unsafe) private static var installed = false
+    /// The layer each UIKit block's animation was added to, and under which key, so one held on a layer that has left
+    /// every window can still say which it is.
+    nonisolated(unsafe) private static var addedTo: [ObjectIdentifier: (layer: WeakLayer, key: String)] = [:]
+
+    private final class WeakLayer {
+        weak var layer: CALayer?
+        init(_ layer: CALayer) { self.layer = layer }
+    }
 
     /// The class XCTest counts by, if UIKit still has it.
     nonisolated(unsafe) static let stateClass: AnyClass? = NSClassFromString("UIViewAnimationState")
@@ -53,6 +66,19 @@ enum ViewAnimationLedger {
             }
             method_setImplementation(method, imp_implementationWithBlock(start))
         }
+        let addSelector = NSSelectorFromString("addAnimation:forKey:")
+        if let method = class_getInstanceMethod(CALayer.self, addSelector) {
+            typealias Add = @convention(c) (CALayer, Selector, CAAnimation, NSString?) -> Void
+            let original = unsafeBitCast(method_getImplementation(method), to: Add.self)
+            let add: @convention(block) (CALayer, CAAnimation, NSString?) -> Void = { layer, animation, key in
+                original(layer, addSelector, animation, key)
+                // The layer keeps a copy; the copy is the one that starts and stops.
+                guard let key, animation.delegate?.isKind(of: state) ?? false,
+                      let added = layer.animation(forKey: key as String) else { return }
+                noteAdded(added, to: layer, key: key as String)
+            }
+            method_setImplementation(method, imp_implementationWithBlock(add))
+        }
         let stopSelector = NSSelectorFromString("animationDidStop:finished:")
         if let method = class_getInstanceMethod(state, stopSelector) {
             typealias Stop = @convention(c) (AnyObject, Selector, CAAnimation, Bool) -> Void
@@ -68,8 +94,54 @@ enum ViewAnimationLedger {
     private static func note(_ animation: CAAnimation, open isOpen: Bool) {
         lock.lock()
         defer { lock.unlock() }
-        if isOpen { open[ObjectIdentifier(animation)] = (animation, CACurrentMediaTime()) }
-        else { open[ObjectIdentifier(animation)] = nil }
+        let id = ObjectIdentifier(animation)
+        if isOpen {
+            counted += 1
+            var entry = open[id] ?? (animation, CACurrentMediaTime(), 0, 0)
+            entry.starts += 1
+            open[id] = entry
+            return
+        }
+        counted = max(0, counted - 1)
+        guard var entry = open[id] else { return }
+        entry.stops += 1
+        if entry.stops >= entry.starts {
+            open[id] = nil
+            addedTo[id] = nil
+        } else {
+            open[id] = entry
+        }
+    }
+
+    private static func noteAdded(_ animation: CAAnimation, to layer: CALayer, key: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        // One replaced before it starts never stops; drop those whose layer is gone, now and then.
+        if addedTo.count > 4000 { addedTo = addedTo.filter { $0.value.layer.layer != nil } }
+        addedTo[ObjectIdentifier(animation)] = (WeakLayer(layer), key)
+    }
+
+    /// The layer an open animation was added to (nil once it is gone) and its key, if a UIKit block added it.
+    static func layer(of animation: CAAnimation) -> (layer: CALayer?, key: String)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return addedTo[ObjectIdentifier(animation)].map { ($0.layer.layer, $0.key) }
+    }
+
+    /// XCTest's count of open animations, as the ledger keeps it.
+    static var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return counted
+    }
+
+    /// Drops an animation from the ledger (a unit test's own, after it looks).
+    static func forget(_ animation: CAAnimation) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let entry = open[ObjectIdentifier(animation)] { counted = max(0, counted - (entry.starts - entry.stops)) }
+        open[ObjectIdentifier(animation)] = nil
+        addedTo[ObjectIdentifier(animation)] = nil
     }
 
     /// The open ones, oldest first, each with how long it has been open.
@@ -78,6 +150,14 @@ enum ViewAnimationLedger {
         defer { lock.unlock() }
         let now = CACurrentMediaTime()
         return open.values.sorted { $0.since < $1.since }.map { ($0.animation, now - $0.since) }
+    }
+
+    /// " started N times, stopped M" for an open animation that has started more than once, else nothing.
+    static func restarts(of animation: CAAnimation) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = open[ObjectIdentifier(animation)], entry.starts > 1 else { return "" }
+        return " started \(entry.starts) times, stopped \(entry.stops)"
     }
 }
 
@@ -131,7 +211,7 @@ enum AnimationCensus {
     /// one's age, and each open one on no layer in any window (removed without a stop, so nothing in the walk shows it).
     static func xctestWaits() -> String {
         let open = ViewAnimationLedger.opened()
-        guard let oldest = open.first else { return "XCTest waits on 0" }
+        guard let oldest = open.first else { return "XCTest waits on \(ViewAnimationLedger.count)" }
         var seenInWindows = Set<ObjectIdentifier>()
         for scene in UIApplication.shared.connectedScenes {
             for window in (scene as? UIWindowScene)?.windows ?? [] {
@@ -141,7 +221,7 @@ enum AnimationCensus {
         let lost = open.filter { !seenInWindows.contains(ObjectIdentifier($0.animation)) }.map { entry in
             "\(describe(entry.animation)) open \(String(format: "%.1f", entry.age)) s"
         }
-        return "XCTest waits on \(open.count), oldest \(String(format: "%.1f", oldest.age)) s"
+        return "XCTest waits on \(ViewAnimationLedger.count), oldest \(String(format: "%.1f", oldest.age)) s"
             + (lost.isEmpty ? "" : ", \(lost.count) on no layer: " + lost.joined(separator: ", "))
     }
 
@@ -154,9 +234,27 @@ enum AnimationCensus {
             for window in (scene as? UIWindowScene)?.windows ?? [] { place(window.layer, in: window, into: &places) }
         }
         return "\(held.count) open \(Int(seconds)) s or more: " + held.map { entry in
-            "\(describe(entry.animation)) open \(String(format: "%.1f", entry.age)) s "
-                + (places[ObjectIdentifier(entry.animation)] ?? "on no layer")
+            "\(describe(entry.animation))\(ViewAnimationLedger.restarts(of: entry.animation)) open "
+                + "\(String(format: "%.1f", entry.age)) s "
+                + (places[ObjectIdentifier(entry.animation)] ?? outside(entry.animation))
         }.joined(separator: "; ")
+    }
+
+    /// Where an open animation is that no window shows: the layer it was added to, and how that layer left the
+    /// windows (taken off its superlayer, or in a tree no scene window holds), else "on no layer".
+    private static func outside(_ animation: CAAnimation) -> String {
+        guard let (layer, key) = ViewAnimationLedger.layer(of: animation) else { return "on no layer" }
+        guard let layer else { return "on no layer (its layer, key \(key), is gone)" }
+        var root = layer
+        var depth = 0
+        while let up = root.superlayer { root = up; depth += 1 }
+        let still = layer.animation(forKey: key) === animation ? "still on it" : "no longer on it"
+        let tree = root === layer ? "off any superlayer"
+            : (root.delegate as? UIWindow).map { "in \(type(of: $0))\($0.windowScene == nil ? " of no scene" : "")" }
+            ?? "in a tree \(depth) up whose top is \(owner(of: root)) (\(nearestView(root).map { $0.window == nil ? "no window" : "window \(type(of: $0.window!))" } ?? "no view"))"
+        let frame = layer.frame
+        return "on \(owner(of: layer)) (\(whose(layer))), key \(key), \(still), \(tree), "
+            + "\(layer.isHidden ? "hidden, " : "")frame \(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height))"
     }
 
     private static func place(_ layer: CALayer, in window: UIWindow, into places: inout [ObjectIdentifier: String]) {
@@ -180,7 +278,13 @@ enum AnimationCensus {
 
     private static func describe(_ animation: CAAnimation) -> String {
         let key = (animation as? CAPropertyAnimation)?.keyPath ?? String(describing: type(of: animation))
-        return "\(key) \(String(format: "%.2f", animation.duration)) s"
+        var values = ""
+        if let basic = animation as? CABasicAnimation {
+            let from = basic.fromValue.map { "\($0)" } ?? "nil"
+            let to = basic.toValue.map { "\($0)" } ?? "nil"
+            values = " from \(from) to \(to)\(basic.isAdditive ? " additive" : "")"
+        }
+        return "\(key) \(String(format: "%.2f", animation.duration)) s\(values)"
     }
 
     private static func walk(_ layer: CALayer, in window: UIWindow, seen: Bool, speed: Float, into found: inout [String]) {

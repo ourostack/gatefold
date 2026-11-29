@@ -39,6 +39,57 @@ final class ViewAnimationLedgerTests: XCTestCase {
         XCTAssertEqual(open("opacity", 0.6), 0, "and closed when it stopped")
     }
 
+    /// One open on a layer that leaves every window (its view taken out mid-animation) still says which layer it is.
+    func testOneOpenOnALayerThatLeftTheWindowsSaysWhichItIs() throws {
+        ViewAnimationLedger.install()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = try XCTUnwrap(scene.windows.first)
+        let holder = UIView(frame: CGRect(x: 0, y: 0, width: 50, height: 50))
+        let view = UIScrollView(frame: CGRect(x: 1, y: 2, width: 3, height: 4))
+        holder.addSubview(view)
+        window.addSubview(holder)
+        defer { holder.removeFromSuperview() }
+
+        UIView.animate(withDuration: 0.7, animations: { view.alpha = 0.3 })
+        spin(until: { open("opacity", 0.7) > 0 })
+        XCTAssertEqual(open("opacity", 0.7), 1, "the block's animation is open while it runs")
+        holder.layer.removeFromSuperlayer()
+        let held = AnimationCensus.heldLong(over: 0) ?? ""
+        XCTAssertTrue(held.contains("opacity 0.70 s from 1 to nil"), held)
+        XCTAssertTrue(held.contains("on UIScrollView<UIView (UIKit's), key opacity, still on it, in a tree 1 up"), held)
+        XCTAssertTrue(held.contains("frame 1,2 3x4"), held)
+    }
+
+    /// XCTest keeps one count, not a set (`+[XCTAnimationsIdleNotifier animationDidStart]` adds one, its
+    /// `animationDidStop` takes one away, never below none), so an animation that starts twice and stops once holds
+    /// every tap after it. The ledger counts the same way, and says which one it was.
+    func testOneThatStartsTwiceAndStopsOnceStaysOpenLikeXCTestsCount() throws {
+        ViewAnimationLedger.install()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = try XCTUnwrap(scene.windows.first)
+        let view = UIView(frame: CGRect(x: 5, y: 6, width: 7, height: 8))
+        window.addSubview(view)
+        defer { view.removeFromSuperview() }
+
+        let before = ViewAnimationLedger.count
+        UIView.animate(withDuration: 0.4, animations: { view.alpha = 0.4 })
+        spin(until: { open("opacity", 0.4) > 0 })
+        let animation = try XCTUnwrap(view.layer.animation(forKey: "opacity"))
+        let state = try XCTUnwrap(animation.delegate as? NSObject)
+        // A second start for the same animation, as Core Animation sends one when it starts it again.
+        state.perform(NSSelectorFromString("animationDidStart:"), with: animation)
+        XCTAssertEqual(ViewAnimationLedger.count, before + 2, "two starts, counted as XCTest counts them")
+
+        spin(until: { view.layer.animation(forKey: "opacity") == nil })
+        spin(until: { false }, seconds: 0.2)
+        XCTAssertEqual(ViewAnimationLedger.count, before + 1, "one stop takes one away, and one is left")
+        XCTAssertEqual(open("opacity", 0.4), 1, "so the ledger still has it open")
+        let held = AnimationCensus.heldLong(over: 0) ?? ""
+        XCTAssertTrue(held.contains("opacity 0.40 s from 1 to nil started 2 times, stopped 1"), held)
+        XCTAssertTrue(held.contains("on UIView<UIWindow"), held)
+        ViewAnimationLedger.forget(animation)
+    }
+
     func testACoreAnimationOfItsOwnOpensNothing() throws {
         ViewAnimationLedger.install()
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)

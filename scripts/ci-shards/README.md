@@ -18,7 +18,7 @@ below, the `timeout:` line app.yml keeps for it must be changed to match). "Slow
 main from 42938568336 to 43280151381 (2026-11-08 to 11-12, 176 runs, runner load up to 800), so one freak run doesn't
 set it; the slowest single pass is noted after it.
 
-Until `python3 -I scripts/ci-shards.py write --fold` retires them, scripts/ci-shards.expect, scripts/ci-shards.times
-and each shard's `timeout:` line in app.yml stay as an overlay: a pull request made before this store adds its test's
-lines there, as it always did, and merges cleanly. check reads them in, and fails on any line that disagrees with the
-files here or with a shard's derived limit; `write` keeps both in step.
+`python3 -I scripts/ci-shards.py write --fold` retired the old one-file lists (scripts/ci-shards.expect and
+scripts/ci-shards.times) and each shard's `timeout:` line in app.yml on 2026-11-29, when no open pull request added a
+test that way. A pull request made before this store that still adds lines there brings the overlay back; check reads
+it in and fails on any line that disagrees with the files here, and `write --fold` retires it again.

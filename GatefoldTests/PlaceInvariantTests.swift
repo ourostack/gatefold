@@ -187,12 +187,14 @@ import Testing
     /// at 0.00000; 2 of 112 such landings in five runs' logs). `reportCatchesUp`: Readium's report names the page
     /// a few beats on (that run's came 270 ms after the page), and nothing is sent; otherwise the report never
     /// comes, and the jump is sent to the chapter's place, where Readium names it.
+    /// The beats are counted from Readium's report of the file's start, as that run's were: other jumps' beats
+    /// (the veil's watch) run while the jump is held, and a catch-up counted from them came before the file's
+    /// start, which then stood as the last report (unit run 46255968926).
     @Test(arguments: [true, false]) func aContentsJumpAlreadyOnItsPageKeepsThatPageNotTheReportedFileStart(reportCatchesUp: Bool) async throws {
-        nonisolated(unsafe) var beats = 0
-        nonisolated(unsafe) var catchUp: (() -> Void)?
+        // Called on each beat; true once Readium's report has caught up.
+        nonisolated(unsafe) var catchUp: (() -> Bool)?
         let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05, jumpBeat: { @MainActor in
-            beats += 1
-            if beats == 3 { catchUp?() }
+            if let caught = catchUp, caught() { catchUp = nil }
             await Task.yield()
         })
         await f.model.load()
@@ -214,12 +216,16 @@ import Testing
         let shown = fileStart.copy(locations: { $0.progression = 0.6 })
         f.page.shownLocation = shown
         if reportCatchesUp {
+            nonisolated(unsafe) var beatsSinceFileStart = 0
             catchUp = { [page = f.page, model = f.model] in
+                guard let now = page.currentLocation, now.href == fileStart.href, now.locations.progression == 0 else { return false }
+                beatsSinceFileStart += 1
+                guard beatsSinceFileStart == 3 else { return false }
                 page.currentLocation = shown
                 Task { await model.locationDidChange(shown) }
+                return true
             }
         }
-        beats = 0
         let sentBefore = f.page.jumps.count
         f.page.holdsLinkJumps = false
         f.page.releaseJumps()
