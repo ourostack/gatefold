@@ -737,6 +737,12 @@ final class NavigationPlaceUITests: XCTestCase {
         scrollAfterTheLaunchReflowThenLeave(["-GatefoldStallReflow", "YES"])
     }
 
+    /// The switch to Scroll whose first script never came back, so the watchdog started its reflow again: his swipes
+    /// still scroll the page. Main's starved iPad (run 46300269134) scrolled nothing in six swipes after that restart.
+    func testScrolledAfterASwitchToScrollWhoseScriptStalledKeepsWhereHeScrolled() {
+        scrollAfterTheLaunchReflowThenLeave(["-GatefoldStallFirstScript", "YES"])
+    }
+
     private func scrollAfterTheLaunchReflowThenLeave(_ extra: [String] = []) {
         var first = openFresh(extra)
         // A fresh install offers the Cloud's place and never lands on it (#46): the book opens on its
