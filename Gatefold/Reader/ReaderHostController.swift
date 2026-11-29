@@ -1466,6 +1466,36 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var reflowRetries = 0
     /// `LaunchOptions.stallFirstScript` has held its one script.
     private var firstScriptStalled = false
+    /// Tests only (`LaunchOptions.holdFirstLayout`): each held web view, the constraints that sized it and the ones
+    /// holding it at no size.
+    private var heldLayouts: [(web: WKWebView, sized: [NSLayoutConstraint], held: [NSLayoutConstraint])] = []
+
+    private func holdWebLayouts() {
+        func walk(_ v: UIView) {
+            guard let web = v as? WKWebView else { return v.subviews.forEach(walk) }
+            guard let spread = web.superview else { return }
+            let sized = spread.constraints.filter { $0.isActive && ($0.firstItem === web || $0.secondItem === web) }
+            NSLayoutConstraint.deactivate(sized)
+            let held = [web.widthAnchor.constraint(equalToConstant: 0), web.heightAnchor.constraint(equalToConstant: 0),
+                        web.leadingAnchor.constraint(equalTo: spread.leadingAnchor), web.topAnchor.constraint(equalTo: spread.topAnchor)]
+            NSLayoutConstraint.activate(held)
+            spread.layoutIfNeeded()
+            heldLayouts.append((web, sized, held))
+        }
+        walk(navigator.view)
+        readerLog.notice("reflow: \(self.heldLayouts.count, privacy: .public) web views held at no size until the restart, for the test (GatefoldHoldFirstLayout): \(self.heldLayouts.map { "\($0.web.frame.size.width)x\($0.web.frame.size.height) content \($0.web.scrollView.contentSize.width)x\($0.web.scrollView.contentSize.height)" }.joined(separator: ", "), privacy: .public)")
+    }
+
+    private func releaseWebLayouts() {
+        guard !heldLayouts.isEmpty else { return }
+        for h in heldLayouts {
+            NSLayoutConstraint.deactivate(h.held)
+            NSLayoutConstraint.activate(h.sized)
+            h.web.superview?.setNeedsLayout()
+        }
+        readerLog.notice("reflow: \(self.heldLayouts.count, privacy: .public) web views let go to their size at the restart (GatefoldHoldFirstLayout)")
+        heldLayouts = []
+    }
 
     private func restoreAnchor(generation: Int) async {
         // A newer reflow may begin during any await below; it owns the restore from then on.
@@ -1486,7 +1516,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if LaunchOptions.stallFirstScript, !firstScriptStalled, newLookUnsettled {
             firstScriptStalled = true
             readerLog.notice("reflow: its first script held until the watchdog starts it again, for the test (GatefoldStallFirstScript)")
+            if LaunchOptions.holdFirstLayout { holdWebLayouts() }
             while current(), !Task.isCancelled { try? await Task.sleep(for: .milliseconds(250)) }
+            releaseWebLayouts()
             return
         }
         // Tests only: the page doesn't answer yet, as a spread whose chapter is still loading.

@@ -4,7 +4,7 @@ name: Probe the switch to Scroll whose first script stalled
 # red), on two iPad runners.
 on:
   push:
-    branches: [probe/scroll-stalled-script]
+    branches: [probe/scroll-layout-held]
 
 concurrency:
   group: probe-scroll-stalled-${{ github.sha }}
@@ -117,7 +117,7 @@ jobs:
       device: "iPad Pro 13-inch"
       sim: gatefold-ipad
       shard: ${{ matrix.shard }}
-      tests: NavigationPlaceUITests/testScrolledAfterASwitchToScrollWhoseScriptStalledKeepsWhereHeScrolled
+      tests: NavigationPlaceUITests/testScrolledAfterASwitchToScrollLaidOutOnlyAfterItsRestartKeepsWhereHeScrolled
       skip: ""
       pr_tests: none
       full: "true"

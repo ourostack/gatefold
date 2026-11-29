@@ -743,6 +743,11 @@ final class NavigationPlaceUITests: XCTestCase {
         scrollAfterTheLaunchReflowThenLeave(["-GatefoldStallFirstScript", "YES"])
     }
 
+    /// Probe only: as above, with the Scroll page first laid out after the watchdog's restart.
+    func testScrolledAfterASwitchToScrollLaidOutOnlyAfterItsRestartKeepsWhereHeScrolled() {
+        scrollAfterTheLaunchReflowThenLeave(["-GatefoldStallFirstScript", "YES", "-GatefoldHoldFirstLayout", "YES"])
+    }
+
     private func scrollAfterTheLaunchReflowThenLeave(_ extra: [String] = []) {
         var first = openFresh(extra)
         // A fresh install offers the Cloud's place and never lands on it (#46): the book opens on its

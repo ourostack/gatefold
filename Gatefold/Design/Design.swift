@@ -143,6 +143,9 @@ enum LaunchOptions {
     /// watchdog shows the page and starts the reflow again; the restart's script answers. As on main's starved iPad
     /// (run 46300269134), where six swipes after that restart moved nothing.
     static var stallFirstScript: Bool { isUITest && defaults.bool(forKey: "GatefoldStallFirstScript") }
+    /// Tests only, with `stallFirstScript`: the page's web views are held at no size until the watchdog starts the
+    /// reflow again, so the Scroll page is first laid out only after that restart (main run 46300269134: "content 0.0 wide").
+    static var holdFirstLayout: Bool { stallFirstScript && defaults.bool(forKey: "GatefoldHoldFirstLayout") }
     /// Tests only: the first reflow after his first move waits 120 s for its page to answer its first script, as
     /// CI's landscape spread did while its chapter loaded (gatefold#94, #133); every restore of it waits.
     static var slowRestorePage: Bool { isUITest && defaults.bool(forKey: "GatefoldSlowRestorePage") }
