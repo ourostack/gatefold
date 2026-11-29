@@ -244,7 +244,7 @@ final class MainThreadWatch: @unchecked Sendable {
             (0..<depth).map { name(store[sample * Self.maxFrames + $0], isReturn: $0 > 0) }
         }
         profileDepths = []
-        return StackProfile(samples: stacks, every: Self.profileEvery).text(top: 80)
+        return StackProfile(samples: stacks, every: Self.profileEvery).text(top: 80, ours: "(Gatefold", holds: 3)
     }
 
     private static func describe(_ address: UInt, isReturn: Bool) -> String {

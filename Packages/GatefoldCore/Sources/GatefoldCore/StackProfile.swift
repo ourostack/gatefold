@@ -16,15 +16,37 @@ public struct StackProfile: Equatable, Sendable {
     public var every: Double
     public var inclusive: [Row]
     public var selfTime: [Row]
+    /// The longest unbroken runs of busy samples, longest first (at most `holdCount`): what held main for a long
+    /// frame, apart from the rest of the log.
+    public var holds: [Hold]
 
-    /// Frames that mean main is waiting for work in its run loop, not doing any.
-    static let idleMarks = ["__CFRunLoopServiceMachPort", "mach_msg2_trap"]
+    /// A run of busy samples from sample `start`, with the profile of those samples alone.
+    public struct Hold: Equatable, Sendable {
+        public var start: Int
+        public var samples: Int
+        public var profile: StackProfile
+    }
+
+    static let holdCount = 5
+
+    /// The frame that means main is waiting for work in its run loop, not doing any. A wait anywhere else (a
+    /// synchronous call to another process, such as a snapshot asking the render server) holds main and is busy.
+    static let idleMark = "__CFRunLoopServiceMachPort"
+    /// How deep the run loop's wait sits under the trap: the trap, mach_msg's own frames and `lr`'s repeat.
+    static let idleDepth = 8
 
     public init(samples stacks: [[String]], every: Double) {
+        self.init(stacks, every: every, findsHolds: true)
+    }
+
+    private static func isIdle(_ stack: [String]) -> Bool {
+        stack.isEmpty || stack.prefix(idleDepth).contains { $0.contains(idleMark) }
+    }
+
+    private init(_ stacks: [[String]], every: Double, findsHolds: Bool) {
         var inclusive: [String: Int] = [:], innermost: [String: Int] = [:], busy = 0
         for stack in stacks {
-            guard let top = stack.first else { continue }
-            if stack.prefix(4).contains(where: { frame in Self.idleMarks.contains { frame.contains($0) } }) { continue }
+            guard let top = stack.first, !Self.isIdle(stack) else { continue }
             busy += 1
             innermost[top, default: 0] += 1
             for name in Set(stack) { inclusive[name, default: 0] += 1 }
@@ -38,14 +60,44 @@ public struct StackProfile: Equatable, Sendable {
         self.every = every
         self.inclusive = rows(inclusive)
         selfTime = rows(innermost)
+        var runs: [Range<Int>] = [], start: Int?
+        for (i, stack) in stacks.enumerated() {
+            if Self.isIdle(stack) {
+                if let s = start { runs.append(s..<i) }
+                start = nil
+            } else if start == nil {
+                start = i
+            }
+        }
+        if let s = start { runs.append(s..<stacks.count) }
+        holds = findsHolds
+            ? runs.sorted { $0.count != $1.count ? $0.count > $1.count : $0.lowerBound < $1.lowerBound }
+                .prefix(Self.holdCount)
+                .map { Hold(start: $0.lowerBound, samples: $0.count,
+                            profile: StackProfile(Array(stacks[$0]), every: every, findsHolds: false)) }
+            : []
     }
 
-    /// `samples N busy M every X ms`, then the top `top` rows of each list as `  <samples> <ms> ms <name>`.
-    public func text(top: Int = 60) -> String {
-        func lines(_ rows: [Row]) -> [String] {
+    /// `samples N busy M every X ms`, then the top `top` rows of each list as `  <samples> <ms> ms <name>`; with
+    /// `ours` (a mark in the names of our own functions, such as their image), a list of those alone by inclusive
+    /// time, so the app's work isn't lost under the system's frames.
+    /// Then the `holds` longest holds, each as `hold <n>: <ms> ms from <ms> ms` (from the log's start) and its own
+    /// rows, ours first, a third as many as the whole log's.
+    public func text(top: Int = 60, ours: String? = nil, holds holdCount: Int = 0) -> String {
+        func lines(_ rows: [Row], _ top: Int) -> [String] {
             rows.prefix(top).map { "  \($0.samples) \(Int($0.ms.rounded())) ms \($0.name)" }
         }
+        func mine(_ p: StackProfile, _ top: Int) -> [String] {
+            ours.map { mark in ["ours"] + lines(p.inclusive.filter { $0.name.contains(mark) }, top) } ?? []
+        }
         let header = String(format: "samples %d busy %d every %.1f ms", samples, busy, every * 1000)
-        return ([header, "inclusive"] + lines(inclusive) + ["self"] + lines(selfTime)).joined(separator: "\n") + "\n"
+        var out = [header] + mine(self, top) + ["inclusive"] + lines(inclusive, top) + ["self"] + lines(selfTime, top)
+        let few = max(1, top / 3)
+        for (n, hold) in holds.prefix(holdCount).enumerated() {
+            let ms = { (count: Int) in Int((Double(count) * every * 1000).rounded()) }
+            out.append("hold \(n + 1): \(ms(hold.samples)) ms from \(ms(hold.start)) ms")
+            out += mine(hold.profile, few) + ["inclusive"] + lines(hold.profile.inclusive, few)
+        }
+        return out.joined(separator: "\n") + "\n"
     }
 }
