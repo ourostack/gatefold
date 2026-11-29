@@ -21,10 +21,11 @@ packages:
     # ourostack/swift-toolkit#1 and #2), and a load sent to a chapter's end staying there through a late layout
     # (ourostack/swift-toolkit#3), and a spread loading out of sight keeping its spinner paused
     # (ourostack/swift-toolkit#4, #717), and a spread still loading keeping its spinner until it is shown
-    # (ourostack/swift-toolkit#5). Keep
+    # (ourostack/swift-toolkit#5), and a chapter laid out again before it is placed (ourostack/swift-toolkit#6),
+    # and the end hold logging when it starts and why it stops (ourostack/swift-toolkit#7). Keep
     # Packages/GatefoldCloud/Package.swift on the same revision: both are the package `swift-toolkit`.
     url: https://github.com/ourostack/swift-toolkit
-    revision: c1db612a380154a0aa54ca282157176c7efdc649
+    revision: 31be00538c6422932b9ff799f747eb0d7505629a
   # Ouro UI for Apple: the shelf's empty states, the sync banner, Fine-Tune's rows and their buttons are its OuroHX;
   # the UI tests' Ouro Feel checks are its OuroFeel (Feel's reader checks shipped in 0.11.0,
   # ourostack/ouro-ui-apple#200).

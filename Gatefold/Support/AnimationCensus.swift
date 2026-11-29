@@ -61,7 +61,7 @@ enum ViewAnimationLedger {
             typealias Start = @convention(c) (AnyObject, Selector, CAAnimation) -> Void
             let original = unsafeBitCast(method_getImplementation(method), to: Start.self)
             let start: @convention(block) (AnyObject, CAAnimation) -> Void = { me, animation in
-                note(animation, open: true)
+                started(animation)
                 original(me, startSelector, animation)
             }
             method_setImplementation(method, imp_implementationWithBlock(start))
@@ -84,12 +84,16 @@ enum ViewAnimationLedger {
             typealias Stop = @convention(c) (AnyObject, Selector, CAAnimation, Bool) -> Void
             let original = unsafeBitCast(method_getImplementation(method), to: Stop.self)
             let stop: @convention(block) (AnyObject, CAAnimation, Bool) -> Void = { me, animation, finished in
-                note(animation, open: false)
+                stopped(animation)
                 original(me, stopSelector, animation, finished)
             }
             method_setImplementation(method, imp_implementationWithBlock(stop))
         }
     }
+
+    /// What the swizzles call for each start and stop; a unit test calls them itself.
+    static func started(_ animation: CAAnimation) { note(animation, open: true) }
+    static func stopped(_ animation: CAAnimation) { note(animation, open: false) }
 
     private static func note(_ animation: CAAnimation, open isOpen: Bool) {
         lock.lock()
