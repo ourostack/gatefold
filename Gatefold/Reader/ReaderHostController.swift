@@ -7,6 +7,9 @@ import WebKit
 import os
 
 let readerLog = Logger(subsystem: "bot.ouro.gatefold", category: "reader")
+/// Points of Interest for a page turn's stages (picturing the page, moving the navigator beneath it, picturing the
+/// page beneath, the leaf landing), so an Instruments trace lays main's work against them.
+let turnSignposts = OSSignposter(subsystem: "bot.ouro.gatefold", category: .pointsOfInterest)
 
 /// Hosts Readium's EPUB navigator. Owns page turns (curl, slide, fade, scroll), tap zones and the
 /// reading anchor's restore after every reflow. Everything else in the reader is SwiftUI.
@@ -2587,7 +2590,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return await pageTurnedTo(forward: forward, width: size.width)
         } : nil
         // The page on screen now; a black or bare capture (seen in spreads) is retried.
+        let turnPost = turnSignposts.makeSignpostID()
+        let pictureTop = turnSignposts.beginInterval("turn: picture the page", id: turnPost)
         let top = await renderedSnapshot(afterChange: false)
+        turnSignposts.endInterval("turn: picture the page", pictureTop)
         readerLog.notice("turn: \(forward ? "forward" : "back", privacy: .public) page pictured at \(ReaderModel.ms(since: t0), privacy: .public) ms")
         curl.size = size
         curl.style = model.pageTurn == .fade ? .fade : .curl
@@ -2612,9 +2618,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if committed {
             readerLog.notice("turn: the page it reaches read before it moves: \(reached == nil ? "none" : reached?.text.highlight != nil ? "its words" : "the next chapter's start", privacy: .public)\(known != nil ? " (read as the page sat still)" : "", privacy: .public)")
         }
+        let moveBeneath = turnSignposts.beginInterval("turn: move beneath", id: turnPost)
         let moved = forward
             ? await navigator.goForward(options: .init(animated: false))
             : await navigator.goBackward(options: .init(animated: false))
+        turnSignposts.endInterval("turn: move beneath", moveBeneath)
         readerLog.notice("turn moved=\(moved, privacy: .public) at \(ReaderModel.ms(since: t0), privacy: .public) ms")
         guard moved, weakModel != nil else {
             curl.reset()
@@ -2632,7 +2640,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if committed, let hold = LaunchOptions.holdTapTurnLanding { try? await Task.sleep(for: .seconds(hold)) }
         // Wait until the destination has painted and stopped changing (a spread lays out two
         // columns; caught halfway it ghosts).
+        let pictureBeneath = turnSignposts.beginInterval("turn: picture the page beneath", id: turnPost)
         curl.beneath = await renderedSnapshot(afterChange: true)
+        turnSignposts.endInterval("turn: picture the page beneath", pictureBeneath)
         beneathFrames = lastSnapshotFrames
         // Counted from the tap, not after it: a test's tap waits for the app to go idle, which hides the wait.
         // Judged once the page beneath has painted, when the navigator reports the chapter it shows.
@@ -2656,6 +2666,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let landing = CurlTiming.landing(isSpread: curl.isSpread)
         let duration = complete ? landing.duration : 0.3
         let settle = complete && curl.isSpread && curl.style == .curl && Self.probesLanding ? watchSettle(forward: !curl.mirrored) : nil
+        let landState = turnSignposts.beginInterval("turn: land", id: turnSignposts.makeSignpostID())
+        defer { turnSignposts.endInterval("turn: land", landState) }
         if curl.style == .fade {
             withAnimation(.easeInOut(duration: 0.22)) { curl.fade = complete ? 1 : 0 }
             try? await Task.sleep(for: .milliseconds(240))

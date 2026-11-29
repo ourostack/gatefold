@@ -1,6 +1,7 @@
 #if DEBUG
 import Darwin
 import Foundation
+import GatefoldCore
 
 /// Tests only: logs each time the main thread goes a second or more without running a queued block,
 /// and what it was running, so a UI query that times out (gatefold#28) can be laid against what the
@@ -179,6 +180,71 @@ final class MainThreadWatch: @unchecked Sendable {
         #else
         return (0, true)
         #endif
+    }
+
+    // MARK: Profile (UI tests only)
+
+    /// Tests only: main's stack every 2 ms between `profileStart` and `profileStop` (the hitch census's frame log,
+    /// `FrameLog`, when the test asks for a profile), named by function and summed as a `StackProfile`: what main
+    /// spends a turn doing. Each sample suspends main for tens of microseconds, so a profiled move is not measured
+    /// for hitches at the same time.
+    static func profileStart() { shared.queue.async { shared.beginProfile() } }
+
+    /// Ends the profile and hands its text (`StackProfile.text`) to `done`, on the watch's queue.
+    static func profileStop(_ done: @escaping @Sendable (String) -> Void) {
+        shared.queue.async { done(shared.endProfile()) }
+    }
+
+    private static let profileEvery = 0.002
+    /// 60 s of samples at 2 ms; a profile that runs longer keeps its first minute.
+    private static let profileCapacity = 30_000
+    private var profileTimer: DispatchSourceTimer?
+    private var profileFrames: UnsafeMutablePointer<UInt>?
+    private var profileDepths: [Int] = []
+
+    private func beginProfile() {
+        profileTimer?.cancel()
+        if profileFrames == nil { profileFrames = .allocate(capacity: Self.profileCapacity * Self.maxFrames) }
+        profileDepths = []
+        profileDepths.reserveCapacity(Self.profileCapacity)
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now(), repeating: .microseconds(Int(Self.profileEvery * 1_000_000)), leeway: .microseconds(200))
+        timer.setEventHandler { [unowned self] in profileTick() }
+        profileTimer = timer
+        timer.resume()
+    }
+
+    private func profileTick() {
+        guard let store = profileFrames, profileDepths.count < Self.profileCapacity else { return }
+        let (count, _) = sampleMain()
+        let base = store + profileDepths.count * Self.maxFrames
+        for i in 0..<count { base[i] = frames[i] }
+        profileDepths.append(count)
+    }
+
+    private func endProfile() -> String {
+        profileTimer?.cancel()
+        profileTimer = nil
+        guard let store = profileFrames else { return StackProfile(samples: [], every: Self.profileEvery).text() }
+        var names: [UInt: String] = [:]
+        func name(_ address: UInt, isReturn: Bool) -> String {
+            let lookup = isReturn && address > 0 ? address - 1 : address
+            if let known = names[lookup] { return known }
+            var info = Dl_info()
+            var found = "0x" + String(address, radix: 16)
+            if dladdr(UnsafeRawPointer(bitPattern: lookup), &info) != 0 {
+                let image = info.dli_fname.map { (String(cString: $0) as NSString).lastPathComponent } ?? "?"
+                found = info.dli_sname.map { "\(String(cString: $0)) (\(image))" }
+                    ?? "\(image)+0x" + String(lookup &- UInt(bitPattern: info.dli_fbase), radix: 16)
+            }
+            names[lookup] = found
+            return found
+        }
+        let stacks = profileDepths.enumerated().map { sample, depth in
+            (0..<depth).map { name(store[sample * Self.maxFrames + $0], isReturn: $0 > 0) }
+        }
+        profileDepths = []
+        return StackProfile(samples: stacks, every: Self.profileEvery).text(top: 80, ours: "(Gatefold", holds: 3)
     }
 
     private static func describe(_ address: UInt, isReturn: Bool) -> String {

@@ -1,0 +1,80 @@
+import Testing
+@testable import GatefoldCore
+
+/// Made-up stacks, innermost frame first, as the app's main-thread profiler symbolizes them.
+struct StackProfileTests {
+    /// Main waiting in its run loop, as sampled: the trap, then mach_msg's own frames, then the run loop's wait.
+    let idle = ["mach_msg2_trap", "mach_msg2_internal", "mach_msg_overwrite", "mach_msg", "__CFRunLoopServiceMachPort",
+                "__CFRunLoopRun", "UIApplicationMain"]
+    let turn = ["memcpy", "ReaderHostController.renderedSnapshot", "ReaderHostController.prepareTurn", "UIApplicationMain"]
+    let layout = ["CALayer.layoutSublayers", "ReaderHostController.prepareTurn", "UIApplicationMain"]
+
+    /// Main waiting on another process for an answer (the render server for a snapshot) is held, not idle: only a
+    /// wait in the run loop is idle.
+    @Test func aWaitOutsideTheRunLoopIsBusy() {
+        let snapshot = ["mach_msg2_trap", "mach_msg2_internal", "mach_msg_overwrite", "mach_msg",
+                        "CARenderServerCaptureDisplayLayerWithTransformTimeOffsetAndFlags_", "CARenderServerSnapshot",
+                        "ReaderHostController.beginReflow", "UIApplicationMain"]
+        let p = StackProfile(samples: [snapshot, idle], every: 0.002)
+        #expect(p.busy == 1)
+        #expect(p.inclusive.first { $0.name == "ReaderHostController.beginReflow" }?.samples == 1)
+    }
+
+    @Test func idleSamplesAreCountedButNotRanked() {
+        let p = StackProfile(samples: [idle, idle, turn], every: 0.002)
+        #expect(p.samples == 3)
+        #expect(p.busy == 1)
+        #expect(p.inclusive.first { $0.name == "mach_msg2_trap" } == nil)
+    }
+
+    /// A function counts once a sample however often it recurs in the stack, and its time is samples times the gap.
+    @Test func inclusiveCountsEachFunctionOncePerSample() {
+        let recursive = ["f", "f", "f", "UIApplicationMain"]
+        let p = StackProfile(samples: [turn, layout, recursive], every: 0.002)
+        let prepare = p.inclusive.first { $0.name == "ReaderHostController.prepareTurn" }
+        #expect(prepare?.samples == 2)
+        #expect(prepare?.ms == 4)
+        #expect(p.inclusive.first { $0.name == "f" }?.samples == 1)
+        #expect(p.inclusive.first?.name == "UIApplicationMain")
+    }
+
+    @Test func selfIsTheInnermostFrame() {
+        let p = StackProfile(samples: [turn, turn, layout], every: 0.002)
+        #expect(p.selfTime.first?.name == "memcpy")
+        #expect(p.selfTime.first?.samples == 2)
+    }
+
+    /// The text the app writes: a header, then the top inclusive and self rows.
+    @Test func theTextLeadsWithItsCounts() {
+        let text = StackProfile(samples: [idle, turn], every: 0.002).text(top: 2)
+        let lines = text.split(separator: "\n").map(String.init)
+        #expect(lines.first == "samples 2 busy 1 every 2.0 ms")
+        #expect(lines.contains("inclusive"))
+        #expect(lines.contains("self"))
+        #expect(lines.contains("  1 2 ms memcpy"))
+    }
+
+    /// A list of our own functions alone, by inclusive time, so the app's work isn't lost under the system's frames.
+    @Test func oursListsOnlyTheAppsFunctions() {
+        let ours = ["memcpy (libsystem_platform.dylib)", "ReaderHostController.renderedSnapshot (Gatefold.debug.dylib)",
+                    "ReaderHostController.prepareTurn (Gatefold.debug.dylib)", "UIApplicationMain (UIKitCore)"]
+        let text = StackProfile(samples: [ours, ours, idle], every: 0.002).text(top: 5, ours: "(Gatefold")
+        let lines = text.split(separator: "\n").map(String.init)
+        let start = try! #require(lines.firstIndex(of: "ours"))
+        let section = lines[(start + 1)...].prefix { $0.hasPrefix("  ") }
+        #expect(section.count == 2)
+        #expect(section.allSatisfy { $0.contains("(Gatefold") })
+        #expect(section.first == "  2 4 ms ReaderHostController.prepareTurn (Gatefold.debug.dylib)")
+    }
+
+    /// The longest unbroken runs of busy samples (main held), longest first, each with where it starts and its own
+    /// rows: what held main for the long frame, not the whole log's sum.
+    @Test func holdsAreTheLongestBusyRuns() {
+        let p = StackProfile(samples: [turn, idle, layout, layout, layout, idle, turn, turn], every: 0.002)
+        #expect(p.holds.map(\.samples) == [3, 2, 1])
+        #expect(p.holds.first?.start == 2)
+        #expect(p.holds.first?.profile.inclusive.first { $0.name == "CALayer.layoutSublayers" }?.samples == 3)
+        let text = p.text(top: 3, holds: 1)
+        #expect(text.contains("hold 1: 6 ms from 4 ms"))
+    }
+}
