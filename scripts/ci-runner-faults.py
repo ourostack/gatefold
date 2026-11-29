@@ -29,6 +29,8 @@ MARKS = [
     ("the hosted runner lost contact with GitHub", re.compile(r"The hosted runner lost communication with the server")),
     ("the runner's disk failed", re.compile(r"The runner's disk failed")),
     ("the simulator's runtime disk disappeared", re.compile(r"The simulator's runtime disk disappeared")),
+    # gatefold#695: ci-crashes.sh's line for a crash in Apple's AXBinaryMonitor on its own queue, with no app frame.
+    ("Apple's accessibility code crashed", re.compile(r"Apple's accessibility code crashed, not the app")),
     ("the iOS simulator runtime was missing", re.compile(r"simulator runtime is not available\. runtime path not found")),
 ]
 
@@ -82,6 +84,10 @@ def selftest():
         ("xcodebuild: error: Unable to find a device matching the provided destination specifier:",
          "the simulator was gone from xcodebuild's devices"),
         ("##[error]boot-sim.sh did not finish within 1200 s. No app code ran.", "no app code ran"),
+        ("##[error]Gatefold-2026-11-28-190032.ips: Apple's accessibility code (AXBinaryMonitor) crashed on its own "
+         "queue, with no app frame. Apple's accessibility code crashed, not the app; rerun it (gatefold#695).",
+         "Apple's accessibility code crashed"),
+        ("##[error]The app crashed during the tests: Gatefold-2026-11-15-233401.ips", None),
         ("##[error]Process completed with exit code 65.", None),
         ("", None),
     ]

@@ -2951,18 +2951,24 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // loading, and the jump's way back waited with it (main run 46206398808: a tap let the veil go, the
         // jump landed, and Back wasn't up 10 s later). The chapter's load is still waited on, with its pages
         // shown as they are placed, without holding the jump.
-        guard veil === cover else {
-            if let recheck { _ = await recheck() }
-            readerLog.notice("veil: jump \(jump, privacy: .public) back past its let-go veil; nothing to picture")
+        func letGo(_ when: String, rechecked: Bool = false) async {
+            if !rechecked, let recheck { _ = await recheck() }
+            readerLog.notice("veil: jump \(jump, privacy: .public) back past its let-go veil (\(when, privacy: .public)); nothing to picture")
             GatefoldTelemetry.shared.capture("gatefold_jump", properties: GatefoldTelemetry.jumpProperties(
                 riffled: false, msToArrive: arrivedMs, msToLift: arrivedMs))
             Task { @MainActor [weak self] in await self?.waitWhileLoading() }
-            return
         }
-        _ = await renderedSnapshot(afterChange: true)
+        guard veil === cover else { return await letGo("let go on its way") }
+        // The picture waits on a chapter still loading; the veil can still let go meanwhile (his tap, or its limit:
+        // the model's watch runs until the veil lifts). Once it has, the picture is for nothing, and the jump's
+        // caller (its way back) would wait on it: it stops there (Back's trip held its pill on a let-go veil).
+        let stillCovered = { [weak self] in self?.veil === cover }
+        _ = await renderedSnapshot(afterChange: true, stillWanted: stillCovered)
+        guard veil === cover else { return await letGo("let go as its page was pictured") }
         readerLog.notice("veil: jump \(jump, privacy: .public) pictured its page \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms after it began, \(self.lastSnapshotLooks, privacy: .public) looks")
         if let recheck, await recheck() {
-            _ = await renderedSnapshot(afterChange: true)
+            _ = await renderedSnapshot(afterChange: true, stillWanted: stillCovered)
+            guard veil === cover else { return await letGo("let go as its page was pictured again", rechecked: true) }
             readerLog.notice("veil: jump \(jump, privacy: .public) pictured its page again \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms after it began, \(self.lastSnapshotLooks, privacy: .public) looks")
         }
         // The head changes chapter with the page, cross-fading as the veil lifts.
@@ -3641,7 +3647,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// With `waitsForLoad` false the page is pictured as it is, a few tries at most, however long
     /// Readium's spinner stays up: a jump's old page.
-    func renderedSnapshot(afterChange: Bool, waitsForLoad: Bool = true) async -> UIImage {
+    /// `stillWanted`: looked at before each look; once false, the picture as it is now is returned at once (a veil
+    /// let go while its page was pictured has nothing left to show it on).
+    func renderedSnapshot(afterChange: Bool, waitsForLoad: Bool = true, stillWanted: () -> Bool = { true }) async -> UIImage {
         let paper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
         var last: (UIImage, PageSignature)?
         // A turn or a jump into a chapter still loading holds the old page until it has: as long as
@@ -3656,6 +3664,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let attempts = waitsForLoad ? 40 : OldPagePicture.tries(stillLoading: !afterChange && (heldLoadLooks > 0 || readiumSpinner != nil))
         while attempt < attempts {
             if afterChange || attempt > 0 || loadingLooks > 0 { try? await Task.sleep(for: .milliseconds(attempt == 0 && loadingLooks == 0 ? 60 : 50)) }
+            guard stillWanted() else { break }
             if attempt == 0, loadingLooks == 0, heldLoadLooks == 0, readiumSpinner != nil {
                 readerLog.notice("snapshot: Readium's spinner is up \(afterChange ? "on the page beneath" : "on the page in view", privacy: .public): \(self.spinnerReport(), privacy: .public)")
             }
