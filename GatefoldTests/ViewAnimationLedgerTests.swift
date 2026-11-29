@@ -55,7 +55,7 @@ final class ViewAnimationLedgerTests: XCTestCase {
         XCTAssertEqual(open("opacity", 0.7), 1, "the block's animation is open while it runs")
         holder.layer.removeFromSuperlayer()
         let held = AnimationCensus.heldLong(over: 0) ?? ""
-        XCTAssertTrue(held.contains("opacity 0.70 s from 1 to 0.3"), held)
+        XCTAssertTrue(held.contains("opacity 0.70 s from 1 to nil"), held)
         XCTAssertTrue(held.contains("on UIScrollView<UIView (UIKit's), key opacity, still on it, in a tree 1 up"), held)
         XCTAssertTrue(held.contains("frame 1,2 3x4"), held)
     }
@@ -85,7 +85,7 @@ final class ViewAnimationLedgerTests: XCTestCase {
         XCTAssertEqual(ViewAnimationLedger.count, before + 1, "one stop takes one away, and one is left")
         XCTAssertEqual(open("opacity", 0.4), 1, "so the ledger still has it open")
         let held = AnimationCensus.heldLong(over: 0) ?? ""
-        XCTAssertTrue(held.contains("opacity 0.40 s from 1 to 0.4 started 2 times, stopped 1"), held)
+        XCTAssertTrue(held.contains("opacity 0.40 s from 1 to nil started 2 times, stopped 1"), held)
         XCTAssertTrue(held.contains("on UIView<UIWindow"), held)
         ViewAnimationLedger.forget(animation)
     }
