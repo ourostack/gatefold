@@ -2909,7 +2909,15 @@ final class ReaderModel {
         if recordingOwed {
             readerLog.notice("location of a move a reflow held; anchor just taken (reported \(Self.placeTag(locator), privacy: .public))")
         } else if let settled = reflowSettledAt, Date().timeIntervalSince(settled) < 1.2 {
-            readerLog.notice("location after reflow; anchor kept (reported \(Self.placeTag(locator), privacy: .public))")
+            // A reflow that ended with no words held (it gave up waiting for a book still loading) left nothing to
+            // keep: the words on screen are his, or nothing takes any until he moves, and a change of posture then
+            // has no place to keep (main's run 46206398808: 3 minutes on, still "no-anchor 1").
+            if keeper.anchor == nil {
+                await captureAnchor()
+                readerLog.notice("location after reflow; no anchor to keep, \(self.keeper.anchor == nil ? "none taken" : "his words taken", privacy: .public) (reported \(Self.placeTag(locator), privacy: .public))")
+            } else {
+                readerLog.notice("location after reflow; anchor kept (reported \(Self.placeTag(locator), privacy: .public))")
+            }
             recheckLanding(afterRestore: isLayoutAfterRestore(hisMove: hisMove, duringTurn: duringTurn))
         } else if !readerMoved, keeper.anchor != nil {
             let afterRestore = isLayoutAfterRestore(hisMove: hisMove, duringTurn: duringTurn)
