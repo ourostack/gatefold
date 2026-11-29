@@ -1,6 +1,85 @@
 #if DEBUG
+import ObjectiveC
 import SwiftUI
 import UIKit
+
+/// UI tests only: the UIKit animations XCTest's idle wait is waiting on. XCTest swizzles `UIViewAnimationState`, the
+/// delegate of every animation a UIKit animation block adds: each `animationDidStart:` opens one, its
+/// `animationDidStop:finished:` closes it, and a tap waits until none is open (60 s at most, then "App animations
+/// complete notification not received"). Core Animation's own and SwiftUI's own animations never open one, which is
+/// why a spinner that repeats for ever doesn't hold a tap. This keeps the same ledger, so the census can say which
+/// animations are open and for how long; one that never closes holds every tap after it.
+enum ViewAnimationLedger {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var open: [ObjectIdentifier: (animation: CAAnimation, since: CFTimeInterval)] = [:]
+    nonisolated(unsafe) private static var installed = false
+
+    /// The class XCTest counts by, if UIKit still has it.
+    nonisolated(unsafe) static let stateClass: AnyClass? = NSClassFromString("UIViewAnimationState")
+
+    /// In every UI test, census or not: keeps the ledger, and every 5 s logs any animation open 10 s or more, with the
+    /// view it is on ("xctest hold:"), so a shard whose taps start waiting 60 s says what they wait on.
+    static func startIfUITest() {
+        guard LaunchOptions.isUITest else { return }
+        install()
+        Task { @MainActor in
+            var last = ""
+            var lastAt = CACurrentMediaTime()
+            while true {
+                try? await Task.sleep(for: .seconds(5))
+                guard let held = AnimationCensus.heldLong(over: 10) else { last = ""; continue }
+                // Again when what is held changes, else once a minute.
+                let key = held.replacing(/\d+\.\d s/, with: "")
+                guard key != last || CACurrentMediaTime() - lastAt >= 60 else { continue }
+                last = key
+                lastAt = CACurrentMediaTime()
+                readerLog.notice("xctest hold: \(held, privacy: .public)")
+            }
+        }
+    }
+
+    static func install() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !installed, let state = stateClass else { return }
+        installed = true
+        let startSelector = NSSelectorFromString("animationDidStart:")
+        if let method = class_getInstanceMethod(state, startSelector) {
+            typealias Start = @convention(c) (AnyObject, Selector, CAAnimation) -> Void
+            let original = unsafeBitCast(method_getImplementation(method), to: Start.self)
+            let start: @convention(block) (AnyObject, CAAnimation) -> Void = { me, animation in
+                note(animation, open: true)
+                original(me, startSelector, animation)
+            }
+            method_setImplementation(method, imp_implementationWithBlock(start))
+        }
+        let stopSelector = NSSelectorFromString("animationDidStop:finished:")
+        if let method = class_getInstanceMethod(state, stopSelector) {
+            typealias Stop = @convention(c) (AnyObject, Selector, CAAnimation, Bool) -> Void
+            let original = unsafeBitCast(method_getImplementation(method), to: Stop.self)
+            let stop: @convention(block) (AnyObject, CAAnimation, Bool) -> Void = { me, animation, finished in
+                note(animation, open: false)
+                original(me, stopSelector, animation, finished)
+            }
+            method_setImplementation(method, imp_implementationWithBlock(stop))
+        }
+    }
+
+    private static func note(_ animation: CAAnimation, open isOpen: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        if isOpen { open[ObjectIdentifier(animation)] = (animation, CACurrentMediaTime()) }
+        else { open[ObjectIdentifier(animation)] = nil }
+    }
+
+    /// The open ones, oldest first, each with how long it has been open.
+    static func opened() -> [(animation: CAAnimation, age: CFTimeInterval)] {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = CACurrentMediaTime()
+        return open.values.sorted { $0.since < $1.since }.map { ($0.animation, now - $0.since) }
+    }
+}
 
 /// UI tests only: every Core Animation animation on a layer in the app's windows, and the app's own repeating SwiftUI
 /// ones, so a test can say what still moves when nothing should.
@@ -17,6 +96,9 @@ enum AnimationCensus {
     /// open book's. An animation under one says whose it is.
     private static let roles = NSMapTable<UIView, NSString>.weakToStrongObjects()
 
+    /// The open UIKit animations' ages, as `running` found them, for its walk.
+    private static var openAges: [ObjectIdentifier: CFTimeInterval] = [:]
+
     static func tag(_ view: UIView, _ role: String) { roles.setObject(role as NSString, forKey: view) }
 
     static func note(_ name: String, running: Bool) {
@@ -30,15 +112,75 @@ enum AnimationCensus {
     /// under one), "ended" when it is over but kept on its layer, otherwise "moving".
     static func running() -> [String] {
         var found = repeating.sorted { $0.key < $1.key }.map { "SwiftUI \($0.key) x\($0.value) repeating" }
+        openAges = Dictionary(ViewAnimationLedger.opened().map { (ObjectIdentifier($0.animation), $0.age) }) { a, _ in a }
         for scene in UIApplication.shared.connectedScenes {
             guard let windows = (scene as? UIWindowScene)?.windows else { continue }
-            for window in windows where !window.isHidden {
-                walk(window.layer, in: window, seen: true, speed: 1, into: &found)
+            for window in windows {
+                walk(window.layer, in: window, seen: !window.isHidden, speed: 1, into: &found)
             }
         }
-        // Those that move first: the census is cut at 4000 characters, so the cut drops still ones before moving ones.
-        return found.filter { !$0.hasSuffix(" paused") && !$0.hasSuffix(" ended") }
-            + found.filter { $0.hasSuffix(" paused") || $0.hasSuffix(" ended") }
+        // Those XCTest waits on first, then those that move: the census is cut at 4000 characters, so the cut drops
+        // still ones first.
+        let holds = found.filter { $0.contains(" holds XCTest") }
+        let rest = found.filter { !$0.contains(" holds XCTest") }
+        return holds + rest.filter { !$0.hasSuffix(" paused") && !$0.hasSuffix(" ended") }
+            + rest.filter { $0.hasSuffix(" paused") || $0.hasSuffix(" ended") }
+    }
+
+    /// What XCTest's idle wait waits on now (`ViewAnimationLedger`): how many UIKit animations are open, the oldest
+    /// one's age, and each open one on no layer in any window (removed without a stop, so nothing in the walk shows it).
+    static func xctestWaits() -> String {
+        let open = ViewAnimationLedger.opened()
+        guard let oldest = open.first else { return "XCTest waits on 0" }
+        var seenInWindows = Set<ObjectIdentifier>()
+        for scene in UIApplication.shared.connectedScenes {
+            for window in (scene as? UIWindowScene)?.windows ?? [] {
+                collect(window.layer, into: &seenInWindows)
+            }
+        }
+        let lost = open.filter { !seenInWindows.contains(ObjectIdentifier($0.animation)) }.map { entry in
+            "\(describe(entry.animation)) open \(String(format: "%.1f", entry.age)) s"
+        }
+        return "XCTest waits on \(open.count), oldest \(String(format: "%.1f", oldest.age)) s"
+            + (lost.isEmpty ? "" : ", \(lost.count) on no layer: " + lost.joined(separator: ", "))
+    }
+
+    /// The UIKit animations open `over` seconds or more, each with the view it is on (or "on no layer"), else nil.
+    static func heldLong(over seconds: CFTimeInterval) -> String? {
+        let held = ViewAnimationLedger.opened().filter { $0.age >= seconds }
+        guard !held.isEmpty else { return nil }
+        var places: [ObjectIdentifier: String] = [:]
+        for scene in UIApplication.shared.connectedScenes {
+            for window in (scene as? UIWindowScene)?.windows ?? [] { place(window.layer, in: window, into: &places) }
+        }
+        return "\(held.count) open \(Int(seconds)) s or more: " + held.map { entry in
+            "\(describe(entry.animation)) open \(String(format: "%.1f", entry.age)) s "
+                + (places[ObjectIdentifier(entry.animation)] ?? "on no layer")
+        }.joined(separator: "; ")
+    }
+
+    private static func place(_ layer: CALayer, in window: UIWindow, into places: inout [ObjectIdentifier: String]) {
+        for key in layer.animationKeys() ?? [] {
+            guard let animation = layer.animation(forKey: key) else { continue }
+            let frame = layer.convert(layer.bounds, to: window.layer)
+            places[ObjectIdentifier(animation)] = "on \(owner(of: layer))\(role(of: layer)) (\(whose(layer))) at "
+                + "\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height))"
+        }
+        for sublayer in layer.sublayers ?? [] { place(sublayer, in: window, into: &places) }
+        if let mask = layer.mask { place(mask, in: window, into: &places) }
+    }
+
+    private static func collect(_ layer: CALayer, into ids: inout Set<ObjectIdentifier>) {
+        for key in layer.animationKeys() ?? [] {
+            if let animation = layer.animation(forKey: key) { ids.insert(ObjectIdentifier(animation)) }
+        }
+        for sublayer in layer.sublayers ?? [] { collect(sublayer, into: &ids) }
+        if let mask = layer.mask { collect(mask, into: &ids) }
+    }
+
+    private static func describe(_ animation: CAAnimation) -> String {
+        let key = (animation as? CAPropertyAnimation)?.keyPath ?? String(describing: type(of: animation))
+        return "\(key) \(String(format: "%.2f", animation.duration)) s"
     }
 
     private static func walk(_ layer: CALayer, in window: UIWindow, seen: Bool, speed: Float, into found: inout [String]) {
@@ -56,14 +198,49 @@ enum AnimationCensus {
             let ended = !animation.isRemovedOnCompletion && animation.beginTime > 0
                 && now > animation.beginTime + total / Double(max(animation.speed, 0.001))
             let moves = speed == 0 || animation.speed == 0 ? "paused" : ended ? "ended" : "moving"
-            found.append("\(owner(of: layer))\(role(of: layer)) \(key) \(String(format: "%.2f", animation.duration)) s \(repeats) \(visible ? "seen" : "unseen") \(moves)")
+            // One that never ends by its own clock (infinite duration) says where it is, to tell which view it is on.
+            let place = animation.duration.isInfinite
+                ? " at \(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height))" : ""
+            // One a UIKit animation block added: XCTest waits for it to stop (`ViewAnimationLedger`), with its age.
+            let holds = ViewAnimationLedger.stateClass.map { animation.delegate?.isKind(of: $0) ?? false } ?? false
+            let age = openAges[ObjectIdentifier(animation)].map { " \(String(format: "%.1f", $0)) s" } ?? ""
+            let hold = holds ? " holds XCTest\(age)" : ""
+            found.append("\(owner(of: layer))\(role(of: layer)) (\(whose(layer)))\(place) \(key) \(String(format: "%.2f", animation.duration)) s \(repeats)\(hold) \(visible ? "seen" : "unseen") \(moves)")
         }
         for sublayer in layer.sublayers ?? [] { walk(sublayer, in: window, seen: seen, speed: speed, into: &found) }
+        if let mask = layer.mask { walk(mask, in: window, seen: seen, speed: speed, into: &found) }
+    }
+
+    /// Whose an animation is, from the nearest view above it that says: "UIKit's <control>" under a UIKit control, even
+    /// one a SwiftUI view of ours puts up (a segmented Picker's UISegmentedControl, whose lens is the control's own);
+    /// "Readium's" under a Readium view (its spinners); "ours" under one of our own UIKit classes or our SwiftUI views
+    /// (a hosting view, so the glass a `glassEffect` of ours draws); else "UIKit's" (a window's transition, a
+    /// presentation's dimming).
+    private static func whose(_ layer: CALayer) -> String {
+        var view = nearestView(layer)
+        while let v = view {
+            if v is UIControl { return "UIKit's \(String(describing: type(of: v)).components(separatedBy: "<").first ?? "?")" }
+            let name = NSStringFromClass(type(of: v))
+            if name.hasPrefix("Readium") { return "Readium's" }
+            if name.contains("HostingView") || name.hasPrefix("Gatefold.") { return "ours" }
+            view = v.superview
+        }
+        return "UIKit's"
+    }
+
+    /// The view a layer draws for, or the nearest one above it.
+    private static func nearestView(_ layer: CALayer) -> UIView? {
+        var layer: CALayer? = layer
+        while let l = layer {
+            if let v = l.delegate as? UIView { return v }
+            layer = l.superlayer
+        }
+        return nil
     }
 
     /// " in <role>" for a layer under a tagged reader view, else nothing.
     private static func role(of layer: CALayer) -> String {
-        var view = layer.delegate as? UIView
+        var view = nearestView(layer)
         while let v = view {
             if let role = roles.object(forKey: v) { return " in \(role)" }
             view = v.superview
@@ -130,9 +307,11 @@ struct AnimationCensusProbe: UIViewRepresentable {
         override var accessibilityValue: String? {
             get {
                 let running = AnimationCensus.running()
-                let line = "counted \(AnimationCensus.countsFinished); \(running.count) running" + (running.isEmpty ? "" : ": " + running.joined(separator: "; "))
-                // Every query of the screen reads every element's value: logged only when it changes.
-                if line != Self.logged { Self.logged = line; readerLog.notice("animations: \(line, privacy: .public)") }
+                let line = "counted \(AnimationCensus.countsFinished); \(AnimationCensus.xctestWaits()); \(running.count) running" + (running.isEmpty ? "" : ": " + running.joined(separator: "; "))
+                // Every query of the screen reads every element's value: logged only when it changes, ages aside
+                // (an open animation's age, "12.3 s", changes on every read).
+                let key = line.replacing(/\d+\.\d s/, with: "")
+                if key != Self.logged { Self.logged = key; readerLog.notice("animations: \(line, privacy: .public)") }
                 return String(line.prefix(4000))
             }
             set {}
