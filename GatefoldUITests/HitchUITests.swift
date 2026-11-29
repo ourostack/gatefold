@@ -139,6 +139,14 @@ final class HitchUITests: XCTestCase {
                 RunLoop.current.run(until: Date().addingTimeInterval(1.5))
             }
         }
+        // The controls, to see whether the shelf under the book re-lays out each time ("shelf header: drop").
+        settle("turns")
+        profile("controls up and down, three times (profiled)") {
+            for _ in 0..<6 {
+                tap(at: Self.onThePage)
+                RunLoop.current.run(until: Date().addingTimeInterval(1.2))
+            }
+        }
     }
 
     /// What main spends the first open from the shelf doing (the census's 4.7 s hold), then a warm open.
