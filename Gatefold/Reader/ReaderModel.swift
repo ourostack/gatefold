@@ -4099,6 +4099,8 @@ final class ReaderModel {
     /// Tests: the host's picture of a jump's landed page under its veil (`veiledJump` waits on a chapter still
     /// loading before the veil lifts), which runs after the jump is back; there is no host in a test.
     @ObservationIgnored var landedPageBeingPictured: () async -> Void = {}
+    /// Waits until the landed page stands still (the host's settle signal, with a hard limit). Tests hold it.
+    @ObservationIgnored var landedPageStandsStill: () async -> Void = {}
     /// The last Back trip gave up (its chapter never came): the pill says so until he taps it again,
     /// jumps somewhere else, or reads on until the pill goes.
     private(set) var backGaveUp = false
