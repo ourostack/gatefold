@@ -200,6 +200,13 @@ enum LaunchOptions {
         guard isUITest, defaults.object(forKey: "GatefoldLateLayout") != nil else { return nil }
         return defaults.double(forKey: "GatefoldLateLayout")
     }
+    /// UI tests only: as `lateLayout`, but each chapter lays out the first half of its paragraphs as it loads and the rest
+    /// this many seconds after (`BookStyle.layingOutParagraphsLate`): the page is never bare, and a load sent to the
+    /// chapter's end finds its first page there (gatefold#586).
+    static var lateParagraphs: Double? {
+        guard isUITest, defaults.object(forKey: "GatefoldLateParagraphs") != nil else { return nil }
+        return defaults.double(forKey: "GatefoldLateParagraphs")
+    }
     /// UI tests only: a tap's turn holds this many seconds once Readium is on the page beneath, before its leaf
     /// falls and it lands, so a turn of the iPad straight after the tap always begins under the turn (gatefold#534).
     static var holdTapTurnLanding: Double? {
