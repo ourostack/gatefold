@@ -16,6 +16,9 @@ public struct StackProfile: Equatable, Sendable {
     public var every: Double
     public var inclusive: [Row]
     public var selfTime: [Row]
+    /// Busy samples taken in XCTest's own look at the app (its accessibility snapshot, which a tap or a query takes):
+    /// no work of his, so a hold or a log says how much of it is XCTest's.
+    public var xcTest: Int
     /// The longest unbroken runs of busy samples, longest first (at most `holdCount`): what held main for a long
     /// frame, apart from the rest of the log.
     public var holds: [Hold]
@@ -25,6 +28,9 @@ public struct StackProfile: Equatable, Sendable {
         public var start: Int
         public var samples: Int
         public var profile: StackProfile
+        /// Where it starts, from the log's first sample, and how long it held main, in ms.
+        public var startMs: Double
+        public var ms: Double
     }
 
     static let holdCount = 5
@@ -44,7 +50,7 @@ public struct StackProfile: Equatable, Sendable {
     /// How deep the run loop's wait sits under the trap: the trap, mach_msg's own frames and `lr`'s repeat.
     static let idleDepth = 8
 
-    public init(samples stacks: [[String]], every: Double) {
+    public init(samples stacks: [[String]], every: Double, times: [Double]? = nil) {
         self.init(stacks, every: every, findsHolds: true)
     }
 
@@ -69,6 +75,7 @@ public struct StackProfile: Equatable, Sendable {
         self.every = every
         self.inclusive = rows(inclusive)
         selfTime = rows(innermost)
+        xcTest = 0
         self.stacks = findsHolds ? stacks.filter { !Self.isIdle($0) } : []
         var runs: [Range<Int>] = [], start: Int?
         for (i, stack) in stacks.enumerated() {
@@ -84,7 +91,8 @@ public struct StackProfile: Equatable, Sendable {
             ? runs.sorted { $0.count != $1.count ? $0.count > $1.count : $0.lowerBound < $1.lowerBound }
                 .prefix(Self.holdCount)
                 .map { Hold(start: $0.lowerBound, samples: $0.count,
-                            profile: StackProfile(Array(stacks[$0]), every: every, findsHolds: false)) }
+                            profile: StackProfile(Array(stacks[$0]), every: every, findsHolds: false),
+                            startMs: Double($0.lowerBound) * every * 1000, ms: Double($0.count) * every * 1000) }
             : []
     }
 

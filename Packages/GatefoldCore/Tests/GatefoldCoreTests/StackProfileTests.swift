@@ -91,4 +91,36 @@ struct StackProfileTests {
         #expect(text.contains("paths through becomeFirstResponder"))
         #expect(text.contains("  2 4 ms becomeFirstResponder < tapped < UIApplicationMain"))
     }
+
+    /// With each sample's time, a hold is as long as the clock says: when the whole process isn't run (a loaded
+    /// machine), the sampler isn't either, and the samples on either side of that stall are one hold, as long as it.
+    @Test func aHoldWithTimesIsAsLongAsTheClockSays() {
+        let times = [0.000, 0.002, 0.004, 0.504, 0.506, 0.508]
+        let p = StackProfile(samples: [idle, layout, layout, layout, idle, turn], every: 0.002, times: times)
+        #expect(p.holds.first?.samples == 3)
+        #expect(p.holds.first?.ms == 504)
+        #expect(p.holds.first?.startMs == 2)
+        #expect(p.text(top: 3, holds: 1).contains("hold 1: 504 ms from 2 ms"))
+    }
+
+    /// Ranked by time, a stalled hold of few samples comes before a longer run of samples that took less time.
+    @Test func holdsWithTimesAreRankedByTime() {
+        let times = [0.000, 0.300, 0.302, 0.304, 0.306, 0.308, 0.310]
+        let p = StackProfile(samples: [turn, turn, idle, layout, layout, layout, layout], every: 0.002, times: times)
+        #expect(p.holds.map(\.samples) == [2, 4])
+    }
+
+    /// XCTest's own look at the app (its accessibility snapshot, which a tap or a query takes) is no work of his:
+    /// each hold says how much of it is XCTest's, and so does the log.
+    @Test func xcTestsSnapshotIsCountedApart() {
+        let snapshot = ["AccessibilityNode.resolvedAttributedTexts (SwiftUI)",
+                        "-[NSObject(UIAccessibilityAutomation) _accessibilityUserTestingSnapshotWithOptions:] (UIAccessibility)",
+                        "-[XCTElementSnapshotRequest loadSnapshotAndReturnError:] (XCTAutomationSupport)", "UIApplicationMain"]
+        let p = StackProfile(samples: [snapshot, snapshot, layout, idle, turn], every: 0.002)
+        #expect(p.xcTest == 2)
+        #expect(p.holds.first?.profile.xcTest == 2)
+        let text = p.text(top: 3, holds: 1)
+        #expect(text.contains("xctest 2 of 4 busy samples are XCTest's snapshot"))
+        #expect(text.contains("hold 1: 6 ms from 0 ms, 2 samples XCTest's"))
+    }
 }
