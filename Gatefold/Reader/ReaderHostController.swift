@@ -2862,7 +2862,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let hit = page.hitTest(point, with: nil)
         var reached = hit
         while let v = reached, !(v is WKWebView) { reached = v.superview }
-        guard reached == nil else { return }
+        if let web = reached as? WKWebView {
+            // In Scroll, a page with no more content than it shows, or whose scrolling or pan is off, can't move under
+            // his swipe.
+            let scroll = web.scrollView
+            let stuck = scroll.contentSize.height <= scroll.bounds.height + 1 || !scroll.isScrollEnabled
+                || !scroll.panGestureRecognizer.isEnabled
+            guard preferences.scroll == true, stuck else { return }
+            readerLog.notice("touch: the page under his finger can't scroll: content \(Int(scroll.contentSize.width), privacy: .public)x\(Int(scroll.contentSize.height), privacy: .public) in \(Int(scroll.bounds.width), privacy: .public)x\(Int(scroll.bounds.height), privacy: .public), scroll on \(scroll.isScrollEnabled, privacy: .public), pan on \(scroll.panGestureRecognizer.isEnabled, privacy: .public)")
+            return
+        }
         var blockers: [String] = []
         func walk(_ v: UIView) {
             let inside = v.convert(point, from: page)
