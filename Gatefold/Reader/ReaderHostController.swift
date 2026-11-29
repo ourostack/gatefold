@@ -2886,6 +2886,19 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         await body()
         let arrivedMs = ReaderModel.ms(since: jumpTapped)
         readerLog.notice("veil: jump \(jump, privacy: .public) arrived \(arrivedMs, privacy: .public) ms after it began")
+        // Let go of on its way (his tap, or its limit: `abandonVeil`), it has no cover left to picture the page
+        // for or fade. The jump is back, so the caller gets it now: picturing the page waited on a chapter still
+        // loading, and the jump's way back waited with it (main run 46206398808: a tap let the veil go, the
+        // jump landed, and Back wasn't up 10 s later). The chapter's load is still waited on, with its pages
+        // shown as they are placed, without holding the jump.
+        guard veil === cover else {
+            if let recheck { _ = await recheck() }
+            readerLog.notice("veil: jump \(jump, privacy: .public) back past its let-go veil; nothing to picture")
+            GatefoldTelemetry.shared.capture("gatefold_jump", properties: GatefoldTelemetry.jumpProperties(
+                riffled: false, msToArrive: arrivedMs, msToLift: arrivedMs))
+            Task { @MainActor [weak self] in await self?.waitWhileLoading() }
+            return
+        }
         _ = await renderedSnapshot(afterChange: true)
         readerLog.notice("veil: jump \(jump, privacy: .public) pictured its page \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms after it began, \(self.lastSnapshotLooks, privacy: .public) looks")
         if let recheck, await recheck() {
