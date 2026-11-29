@@ -192,3 +192,4 @@ iPad Pro 13-inch|PostureLeafUITests/testTurningTheDevicePlaysNoLeaf	130	# estima
 iPhone Duo|DuoLayoutUITests/testASearchLandsOnItsMatchInOneMove	80	# estimate until CI has run it (gatefold#653)
 iPhone Duo|DuoLayoutUITests/testASearchHitStandsClearOfEveryButton	80	# estimate until CI has run it (gatefold#652)
 iPhone Duo|ScrollModeUITests/testATurnAfterAScrollKeepsTheScrolledPlace	100	# estimate until CI has run it: 59 s on a local iPad (2026-11-27)
+iPad Pro 13-inch|NavigationPlaceUITests/testAVeilLetGoMidLoadLeavesWordsOrTheLoadingSign	160
