@@ -3823,7 +3823,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         landedTurns += 1
         func list(_ r: [CGRect]) -> String { r.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" }.joined(separator: "; ") }
         let line = "landed \(landedTurns) overlay \(Int(overlay.minX)) page \(Int(page.minX)) drawn [\(list(drawn))] lift [\(list(atLift))] rest [\(list(rest))] words \(sameWords ? "same" : "differ") " + (inPlace ? "in place" : "moved")
-        let responder = Self.firstResponderName()
+        // Every key the page itself hears, logged through Readium's error channel (its only one at info level): which
+        // key, whether WebKit calls it a repeat (Readium drops those), and what has the page's focus.
+        _ = await navigator.evaluateJavaScript("""
+        if (!window.__gatefoldKeys) { window.__gatefoldKeys = true; ["keydown", "keyup"].forEach(function (type) {
+          window.addEventListener(type, function (e) { webkit.messageHandlers.logError.postMessage({ message: "page key " + type + " " + e.code + (e.repeat ? " repeat" : "") + " prevented " + e.defaultPrevented + " focus " + (document.activeElement ? document.activeElement.tagName : "none") }); }, true);
+        }); }
+        """)
+        // The page's focused element too: Readium's keyboard.js passes no key on while a link or control has focus.
+        let focused = ((try? await navigator.evaluateJavaScript("document.activeElement ? document.activeElement.tagName : 'none'").get()) as? String) ?? "unread"
+        let responder = "\(Self.firstResponderName()), page focus \(focused)"
         readerLog.notice("turn: \(line, privacy: .public); first responder \(responder, privacy: .public)")
         weakModel?.firstResponder = responder
         weakModel?.turnPlacement = line

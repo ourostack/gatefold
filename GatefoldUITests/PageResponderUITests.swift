@@ -54,11 +54,12 @@ final class PageResponderUITests: XCTestCase {
         app.launchArguments = [
             "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldReset", "YES", "-GatefoldSkipWelcome", "YES",
             "-GatefoldSignedIn", "YES", "-GatefoldDownloadAll", "YES",
-            "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldForcePosture", "single",
+            "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31", "-GatefoldForcePosture", "single",
         ]
         app.launch()
         XCTAssertTrue(readsUntil(reads: 600) { (el("reader.pageReady").value as? String) == "1" }, "the page came up")
-        // A first open lands on the cover picture: turn on to words, so there is text to select and read.
+        // A third of the way in, in a chapter's prose: the front matter is mostly links, and Readium passes no key on
+        // while a link has the page's focus. A page with no words yet (a picture) is turned past.
         var turns = 0
         while app.readerVisibleText.isEmpty, turns < 4 {
             turns += 1
