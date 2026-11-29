@@ -109,24 +109,61 @@ struct CurlOverlay: View {
         page(top)
             .scaleEffect(x: mirror, y: 1)
             .layerEffect(
-                ShaderLibrary.pageCurl(
-                    .float(size.width),
-                    .float4(leafMinX, 0, size.width, size.height),
-                    .float2(corner),
-                    .float2(finger),
-                    .float(model.radius),
-                    .color(model.paper),
-                    .color(model.ink),
-                    .float(model.isSpread && beneath != nil ? 1 : 0),
-                    .float(model.isDark ? 1 : 0),
-                    .image(back),
-                    .float(model.mirrored ? 1 : 0)
+                CurlShader.pageCurl(
+                    width: size.width, leaf: CGRect(x: leafMinX, y: 0, width: size.width - leafMinX, height: size.height),
+                    corner: corner, finger: finger, radius: model.radius, paper: model.paper, ink: model.ink,
+                    showsBack: model.isSpread && beneath != nil, dark: model.isDark, back: back, mirrored: model.mirrored
                 ),
                 maxSampleOffset: CGSize(width: size.width, height: size.height)
             )
             .frame(width: size.width, height: size.height)
             .clipped()
             .scaleEffect(x: mirror, y: 1)
+    }
+}
+
+/// The page curl's shader (`PageCurl.metal`), made in one place so the warm-up compiles the very one a turn draws.
+enum CurlShader {
+    static func pageCurl(width: CGFloat, leaf: CGRect, corner: CGPoint, finger: CGPoint, radius: CGFloat, paper: Color,
+                         ink: Color, showsBack: Bool, dark: Bool, back: Image, mirrored: Bool) -> Shader {
+        ShaderLibrary.pageCurl(
+            .float(width),
+            .float4(leaf.minX, leaf.minY, leaf.maxX, leaf.maxY),
+            .float2(corner),
+            .float2(finger),
+            .float(radius),
+            .color(paper),
+            .color(ink),
+            .float(showsBack ? 1 : 0),
+            .float(dark ? 1 : 0),
+            .image(back),
+            .float(mirrored ? 1 : 0)
+        )
+    }
+}
+
+/// Compiles the curl's shader while the app opens, off the main thread. Uncompiled, the first turn of every launch
+/// compiled it in its first frame on main: that turn's longest frame ran 403 to 917 ms on CI against 134 to 353 ms
+/// for the turns after it (`FirstTurnUITests`). SwiftUI keeps what `compile(as:)` builds for the draws that follow.
+enum CurlWarmup {
+    @MainActor private static var started = false
+
+    @MainActor static func start() {
+        guard !started else { return }
+        started = true
+        // Stand-in arguments of the very types a turn passes: the compiled shader is the function and its signature.
+        let shader = CurlShader.pageCurl(width: 1, leaf: CGRect(x: 0, y: 0, width: 1, height: 1), corner: .zero,
+                                         finger: .zero, radius: 1, paper: .white, ink: .black, showsBack: false,
+                                         dark: false, back: Image(uiImage: UIImage()), mirrored: false)
+        Task.detached(priority: .utility) {
+            let began = Date()
+            do {
+                try await shader.compile(as: .layerEffect)
+                readerLog.notice("launch: curl shader compiled in \(Int(Date().timeIntervalSince(began) * 1000), privacy: .public) ms, off the main thread")
+            } catch {
+                readerLog.error("launch: curl shader didn't compile ahead (\(error.localizedDescription, privacy: .public)); the first turn will")
+            }
+        }
     }
 }
 
