@@ -75,19 +75,22 @@ final class NothingAnimatesUnseenUITests: XCTestCase {
         app.launchArguments = common
         app.launch()
         XCTAssertTrue(el("library.grid").waitForExistence(timeout: 60), "the shelf")
-        // Every book on the device and the books behind the shelf warm: nothing left to load.
-        var reads = 0
-        func atRest() -> Bool {
-            let warm = (el("library.warmReady").value as? String) ?? ""
+        // Every book behind the shelf warm, and no more coming, on 40 reads in a row (10 s): nothing left to load.
+        // The books join one by one, so "1 of 1" comes and goes before "3 of 3" (probe run 46239271021).
+        var reads = 0, still = 0, last = ""
+        func ready(_ warm: String) -> Bool {
             let parts = warm.components(separatedBy: " of ")
             return parts.count == 2 && parts[0] == parts[1]
         }
-        while reads < 600, !atRest() {
+        while reads < 1200, still < 40 {
+            let warm = (el("library.warmReady").value as? String) ?? ""
+            still = ready(warm) && warm == last ? still + 1 : 0
+            last = warm
             reads += 1
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
-        print("ANIMATIONS shelf at rest after \(reads) reads: \((el("library.warmReady").value as? String) ?? "?")")
-        XCTAssertTrue(atRest(), "the shelf came to rest within \(reads) reads")
+        print("ANIMATIONS shelf at rest after \(reads) reads: \(last)")
+        XCTAssertGreaterThanOrEqual(still, 40, "the shelf came to rest within \(reads) reads (\(last))")
         let left = lasting("on the shelf")
         print("ANIMATIONS on the shelf, on every read: \(left)")
         XCTAssertEqual(moving(left), [], "nothing keeps moving on the shelf at rest")
