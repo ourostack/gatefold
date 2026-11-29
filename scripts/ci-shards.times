@@ -5,6 +5,7 @@
 # requests and main from 42938568336 to 43280151381 (2026-11-08 to 11-12, 176 runs, runner load up to 800), so one
 # freak run doesn't set it; the slowest single pass is noted after it. A new test needs a line: its slowest pass so
 # far, or an estimate until CI has run it. Notes after the seconds are ignored.
+iPad Pro 13-inch|ControlsSettleUITests/testTheControlsSettleEveryTimeTheyComeUp	160	# probe runs 46247195998 and 46250263747 ran 12 rounds in 260 to 295 s, so 6 in about 140; an estimate until main has run it (2026-11-29)
 iPad Pro 13-inch|CountingPlaceholderUITests/testAFreshOpenNeverLeavesTheNumbersSlotBlank	144	# p95 of 109, slowest 215
 iPad Pro 13-inch|CountingPlaceholderUITests/testAFreshOpenOnItsSideNeverLeavesTheNumbersSlotBlank	169	# p95 of 108, slowest 206
 iPad Pro 13-inch|FineTuneTapUITests/testAQuickTouchChangesEverySwitchOnce	219	# p95 of 134, slowest 265
@@ -71,6 +72,7 @@ iPad Pro 13-inch|ReviewerChecksUITests/testTheDefaultSpreadIsAsFullAsAppleBooks	
 iPad Pro 13-inch|ReviewerChecksUITests/testTheLastPagesNumberIsTheCount	314	# p95 of 114, slowest 362
 iPad Pro 13-inch|RotationMidTransitionUITests/testARestoreThatNeverSettlesStillShowsTheSpread	206	# p95 of 111, slowest 253
 iPad Pro 13-inch|RotationFrameUITests/testATurnOnItsSideAndBackShowsOnlyWholePages	150	# estimated: 44 locally (gatefold#537)
+iPad Pro 13-inch|RotationMidTransitionUITests/testATurnOfThePageThenOnItsSideAtOnceKeepsThePageHeTurnedToWhenItsPageAnswersLate	250	# estimate, as its twin testATurnOfThePageThenOnItsSideAtOnceKeepsThePageHeTurnedTo; replace once CI has timed it (2026-11-29)
 iPad Pro 13-inch|RotationMidTransitionUITests/testTurningDuringAContentsJump	237	# p95 of 112, slowest 291
 iPad Pro 13-inch|RotationMidTransitionUITests/testTurningDuringAPageTurn	250	# p95 of 132, slowest 305
 iPad Pro 13-inch|RotationMidTransitionUITests/testTurnedOnItsSideAndBackHeIsOnHisPage	250	# estimate (new in #324), as its slowest sibling; replace once CI has timed it
