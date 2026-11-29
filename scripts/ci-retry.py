@@ -186,6 +186,139 @@ def unit_retry_problems(text):
     return problems
 
 
+# The required check `Build and unit-test the app` (app.yml's job `app`), run as written: its env's expressions are
+# evaluated (a small GitHub expression evaluator, below) against a run's job results and `changes` outputs, and its
+# script runs under bash. gatefold#733's pull request run 46262271049 changed Gatefold/Support/AnimationCensus.swift and
+# GatefoldTests/ViewAnimationLedgerTests.swift with a failing unit test, the unit tests were skipped (`native` false, #531)
+# and the gate passed on Build for testing alone, so the failing test merged and main went red.
+RUN_733 = {  # run 46262271049's jobs that the gate reads, as GitHub reported them
+    "build": "success", "release": "skipped", "unit": "skipped", "unit-retry": "skipped",
+}
+RUN_733_CHANGES = {"app": "true", "native": "false", "compile": "true", "proven": "", "proof": ""}
+
+
+def _tokens(expr):
+    return re.findall(r"\s*(\|\||&&|==|!=|!|\(|\)|'[^']*'|[A-Za-z_][\w.-]*(?:\(\))?)", expr)
+
+
+def evaluate(expr, ctx):
+    """A GitHub Actions expression (`${{ }}` stripped): ||, &&, ==, !=, !, parentheses, 'strings', property paths,
+    always(), cancelled(), success(). `&&` and `||` return an operand, as GitHub's do; a missing value is ''."""
+    toks, i = _tokens(expr), 0
+    if "".join(toks) != re.sub(r"\s+", "", expr):
+        raise ValueError(f"can't read {expr!r}")
+
+    def peek():
+        return toks[i].strip() if i < len(toks) else None
+
+    def take():
+        nonlocal i
+        i += 1
+        return toks[i - 1].strip()
+
+    def truthy(v):
+        return v not in ("", False, None, "false", 0)
+
+    def atom():
+        t = take()
+        if t == "!":
+            return not truthy(atom())
+        if t == "(":
+            v = either()
+            take()
+            return v
+        if t.startswith("'"):
+            return t[1:-1]
+        if t in ("always()", "success()", "cancelled()", "failure()"):
+            return ctx.get(t[:-2], t != "cancelled()" and t != "failure()")
+        if t in ("true", "false"):
+            return t == "true"
+        return ctx.get(t, "")
+
+    def compare():
+        v = atom()
+        while peek() in ("==", "!="):
+            op, w = take(), atom()
+            v = (str(v).lower() == str(w).lower()) == (op == "==")
+        return v
+
+    def both():
+        v = compare()
+        while peek() == "&&":
+            take()
+            w = compare()
+            v = w if truthy(v) else v
+        return v
+
+    def either():
+        v = both()
+        while peek() == "||":
+            take()
+            w = both()
+            v = v if truthy(v) else w
+        return v
+
+    v = either()
+    if i != len(toks):
+        raise ValueError(f"can't read {expr!r} past {toks[i]!r}")
+    return v
+
+
+def _ctx(results, changes, event):
+    ctx = {f"needs.{j}.result": r for j, r in results.items()}
+    ctx.update({f"needs.changes.outputs.{k}": v for k, v in changes.items()})
+    ctx["github.event_name"] = event
+    return ctx
+
+
+def job_runs(text, job, results, changes, event):
+    """Whether app.yml's `job` runs, by its `if:`, given the results of the jobs it needs and `changes`' outputs."""
+    block = "\n".join(_shards().jobs(text).get(job, []))
+    cond = re.search(r"^    if: (?:>-\n((?:      .*\n?)+)|(.*)$)", block, re.M)  # one line, or folded (>-)
+    expr = " ".join((cond.group(1) or cond.group(2)).split()) if cond else "success()"
+    expr = re.sub(r"^\$\{\{\s*|\s*\}\}$", "", expr)
+    return bool(evaluate(expr, _ctx(results, changes, event)) not in ("", False, "false"))
+
+
+def build_uploads(text, changes, event):
+    """Whether Build for testing packs (env TESTS) and uploads (its upload step's `if`) the build the unit tests download."""
+    block = "\n".join(_shards().jobs(text)["build"])
+    tests = re.search(r"^          TESTS: \$\{\{\s*(.*?)\s*\}\}$", block, re.M)
+    upload = re.search(r"^      - uses: actions/upload-artifact@v4\n        if: (.*)\n        with:\n          name: \$\{\{ steps\.name\.outputs\.artifact \}\}", block, re.M)
+    packs = 'if [ "$TESTS" = true ]; then tar' in block
+    ctx = _ctx({}, changes, event)
+    return bool(tests and upload and packs and evaluate(tests.group(1), ctx) is True and evaluate(upload.group(1), ctx) is True)
+
+
+def app_gate(text, results, changes, event):
+    """The gate's exit code and output, from its env and script as app.yml writes them."""
+    block = _shards().jobs(text)["app"]
+    env, script, where = {}, [], None
+    for line in block:
+        if re.match(r"^      - env:$", line):
+            where = "env"
+        elif where == "env" and re.match(r"^          [A-Z_]+: ", line):
+            k, v = line.strip().split(": ", 1)
+            env[k] = v
+        elif re.match(r"^        run: \|$", line):
+            where = "run"
+        elif where == "run" and (line.startswith("          ") or not line.strip()):
+            script.append(line[10:])
+        elif where == "env" and re.match(r"^          #", line):
+            continue
+        elif where == "env" and not line.startswith("          "):
+            where = None
+    ctx = _ctx(results, changes, event)
+    vals = {}
+    for k, v in env.items():
+        m = re.fullmatch(r"\$\{\{\s*(.*?)\s*\}\}", v)
+        out = evaluate(m.group(1), ctx) if m else v
+        vals[k] = "true" if out is True else "false" if out is False else str(out)
+    run = subprocess.run(["bash", "-e", "-c", "\n".join(script)], env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), **vals},
+                         capture_output=True, text=True)
+    return run.returncode, run.stdout + run.stderr, vals
+
+
 def gh_lines(path, jq):
     out = subprocess.run(["gh", "api", "--paginate", path, "--jq", jq], check=True, capture_output=True, text=True).stdout
     return [json.loads(line) for line in out.splitlines() if line.strip()]
@@ -364,6 +497,43 @@ def selftest():
     }
     for what, broken in breaks.items():
         check(broken != text and unit_retry_problems(broken), f"{what} is caught")
+    # The required check `Build and unit-test the app`, run as written on #733's pull request run 46262271049: it changed
+    # app and unit-test code, the unit tests were skipped, and the gate must not pass.
+    code, out, env = app_gate(text, RUN_733, RUN_733_CHANGES, "pull_request")
+    check(code != 0, f"#733's run: unit tests skipped on a pull request that changes app code, the gate is red: {env} {out.strip()}")
+    check(job_runs(text, "unit", {}, RUN_733_CHANGES, "pull_request"), "#733's run: the unit tests run on a pull request that changes app code")
+    check(build_uploads(text, RUN_733_CHANGES, "pull_request"), "#733's run: Build for testing uploads the build its unit tests download")
+    check(not build_uploads(text, RUN_733_CHANGES, "merge_group"), "the merge queue's build uploads nothing")
+    check(build_uploads(text, {"app": "true", "native": "true"}, "push"), "main's build uploads the build")
+    green = {"build": "success", "release": "skipped", "unit": "success", "unit-retry": "skipped"}
+    code, out, env = app_gate(text, green, RUN_733_CHANGES, "pull_request")
+    check(code == 0, f"a pull request whose app compiled and unit tests passed: the gate is green: {env} {out.strip()}")
+    fails = {"unit": "failure", "unit-retry": "skipped"}, {"unit": "failure", "unit-retry": "failure"}, {"unit": "cancelled"}
+    for r in fails:
+        code, out, env = app_gate(text, green | r, RUN_733_CHANGES, "pull_request")
+        check(code != 0, f"a pull request whose unit tests didn't pass ({r}): the gate is red: {out.strip()}")
+    code, out, env = app_gate(text, green | {"unit": "failure", "unit-retry": "success"}, RUN_733_CHANGES, "pull_request")
+    check(code == 0, f"a pull request whose unit tests passed on their one retry: the gate is green: {out.strip()}")
+    code, out, env = app_gate(text, green | {"build": "failure"}, RUN_733_CHANGES, "pull_request")
+    check(code != 0, "a pull request that doesn't compile: the gate is red")
+    docs = {"app": "true", "native": "false", "compile": "false", "proven": ""}
+    skipped = {"build": "skipped", "release": "skipped", "unit": "skipped", "unit-retry": "skipped"}
+    code, out, env = app_gate(text, skipped, docs, "pull_request")
+    check(code == 0, f"a pull request the build never reads (scripts, docs): the gate is green: {out.strip()}")
+    check(not job_runs(text, "unit", {}, docs, "pull_request"), "...and runs no unit tests")
+    md = {"app": "false", "native": "false", "compile": "true", "proven": ""}  # e.g. Gatefold/Notes.md alone
+    code, out, env = app_gate(text, skipped, md, "pull_request")
+    check(code == 0 and not job_runs(text, "unit", {}, md, "pull_request"), f"a Markdown-only pull request: green, no tests: {out.strip()}")
+    # The merge queue only compiles: the pull request's own run tested its merge with main, and main tests it again.
+    check(not job_runs(text, "unit", {}, RUN_733_CHANGES, "merge_group"), "the merge queue runs no unit tests")
+    code, out, env = app_gate(text, RUN_733 | {"unit": "skipped"}, RUN_733_CHANGES, "merge_group")
+    check(code == 0, f"the merge queue's gate is green when the build compiled: {out.strip()}")
+    main = {"app": "true", "native": "true", "compile": "", "proven": ""}
+    check(job_runs(text, "unit", {}, main, "push"), "main runs the unit tests")
+    code, out, env = app_gate(text, {"build": "success", "release": "success", "unit": "skipped", "unit-retry": "skipped"}, main, "push")
+    check(code != 0, f"main with its unit tests skipped: the gate is red: {out.strip()}")
+    check(evaluate("a == 'x' && b || 'y'", {"a": "x", "b": "z"}) == "z" and evaluate("!(a == 'x')", {"a": "x"}) is False
+          and evaluate("a != 'false' && c", {"a": "", "c": ""}) == "", "the expression evaluator")
     cond, needs, runs = proof_job(text)
     check(cond.startswith("${{ always() && ") and "success()" not in cond and "cancelled()" not in cond,
           f"the proof job runs on always(), so a cancelled job under a gate can't skip it: {cond}")
