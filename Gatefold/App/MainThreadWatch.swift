@@ -1,6 +1,7 @@
 #if DEBUG
 import Darwin
 import Foundation
+import QuartzCore
 import GatefoldCore
 
 /// Tests only: logs each time the main thread goes a second or more without running a queued block,
@@ -149,7 +150,9 @@ final class MainThreadWatch: @unchecked Sendable {
     /// `maxFrames`), and resumes it. Between suspend and resume it only reads memory into buffers made
     /// beforehand: no allocation, no lock, no runtime metadata. Frame 1 is `lr`: the caller when main is in
     /// a leaf (a kernel trap, as when it waits), otherwise a stale address inside frame 0's function.
-    private func sampleMain() -> (frames: Int, resumed: Bool) {
+    private func sampleMain() -> (frames: Int, resumed: Bool) { sampleMain(into: frames, limit: Self.maxFrames) }
+
+    private func sampleMain(into frames: UnsafeMutablePointer<UInt>, limit: Int) -> (frames: Int, resumed: Bool) {
         #if arch(arm64)
         let flavor = thread_state_flavor_t(ARM_THREAD_STATE64)
         var stateCount = Self.stateCount
@@ -165,7 +168,7 @@ final class MainThreadWatch: @unchecked Sendable {
             count = 2
             var fp = fp0
             let low = max(stackLow, sp)
-            while count < Self.maxFrames, fp >= low, fp <= stackHigh &- 16, fp % 16 == 0,
+            while count < limit, fp >= low, fp <= stackHigh &- 16, fp % 16 == 0,
                   let pair = UnsafePointer<UInt>(bitPattern: fp) {
                 let next = pair[0], back = pair[1]
                 guard back != 0 else { break }
@@ -205,12 +208,22 @@ final class MainThreadWatch: @unchecked Sendable {
     private var profileTimer: DispatchSourceTimer?
     private var profileFrames: UnsafeMutablePointer<UInt>?
     private var profileDepths: [Int] = []
+    /// Each sample's time (`CACurrentMediaTime`), so a hold the whole process stalled in is as long as the clock says.
+    private var profileTimes: [Double] = []
+    /// One profile sample's frames, as `frames` is the watch's own: filled while main is suspended.
+    private var profileSample: UnsafeMutablePointer<UInt>?
+    /// Deeper than the watch's own samples: SwiftUI's and Core Animation's frames sit above ours, and a profile's
+    /// `ours` list reads only the frames it kept.
+    private static let profileMaxFrames = 128
 
     private func beginProfile() {
         profileTimer?.cancel()
-        if profileFrames == nil { profileFrames = .allocate(capacity: Self.profileCapacity * Self.maxFrames) }
+        if profileFrames == nil { profileFrames = .allocate(capacity: Self.profileCapacity * Self.profileMaxFrames) }
+        if profileSample == nil { profileSample = .allocate(capacity: Self.profileMaxFrames) }
         profileDepths = []
         profileDepths.reserveCapacity(Self.profileCapacity)
+        profileTimes = []
+        profileTimes.reserveCapacity(Self.profileCapacity)
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now(), repeating: .microseconds(Int(Self.profileEvery * 1_000_000)), leeway: .microseconds(200))
         timer.setEventHandler { [unowned self] in profileTick() }
@@ -219,11 +232,12 @@ final class MainThreadWatch: @unchecked Sendable {
     }
 
     private func profileTick() {
-        guard let store = profileFrames, profileDepths.count < Self.profileCapacity else { return }
-        let (count, _) = sampleMain()
-        let base = store + profileDepths.count * Self.maxFrames
-        for i in 0..<count { base[i] = frames[i] }
+        guard let store = profileFrames, let sample = profileSample, profileDepths.count < Self.profileCapacity else { return }
+        let (count, _) = sampleMain(into: sample, limit: Self.profileMaxFrames)
+        let base = store + profileDepths.count * Self.profileMaxFrames
+        for i in 0..<count { base[i] = sample[i] }
         profileDepths.append(count)
+        profileTimes.append(CACurrentMediaTime())
     }
 
     private func endProfile() -> String {
@@ -245,10 +259,12 @@ final class MainThreadWatch: @unchecked Sendable {
             return found
         }
         let stacks = profileDepths.enumerated().map { sample, depth in
-            (0..<depth).map { name(store[sample * Self.maxFrames + $0], isReturn: $0 > 0) }
+            (0..<depth).map { name(store[sample * Self.profileMaxFrames + $0], isReturn: $0 > 0) }
         }
+        let times = profileTimes
         profileDepths = []
-        return StackProfile(samples: stacks, every: Self.profileEvery).text(top: 80, ours: "(Gatefold", holds: 3, paths: Self.profilePaths)
+        profileTimes = []
+        return StackProfile(samples: stacks, every: Self.profileEvery, times: times).text(top: 80, ours: "(Gatefold", holds: 3, paths: Self.profilePaths)
     }
 
     private static func describe(_ address: UInt, isReturn: Bool) -> String {

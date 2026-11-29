@@ -19,7 +19,7 @@ public struct StackProfile: Equatable, Sendable {
     /// Busy samples taken in XCTest's own look at the app (its accessibility snapshot, which a tap or a query takes):
     /// no work of his, so a hold or a log says how much of it is XCTest's.
     public var xcTest: Int
-    /// The longest unbroken runs of busy samples, longest first (at most `holdCount`): what held main for a long
+    /// The longest unbroken runs of busy samples, longest first by time (at most `holdCount`): what held main for a long
     /// frame, apart from the rest of the log.
     public var holds: [Hold]
 
@@ -50,19 +50,30 @@ public struct StackProfile: Equatable, Sendable {
     /// How deep the run loop's wait sits under the trap: the trap, mach_msg's own frames and `lr`'s repeat.
     static let idleDepth = 8
 
+    /// `times`, when given, is each sample's time in seconds (one a stack). A hold is then as long as the clock says
+    /// from its first sample to its last plus one gap: when the whole process isn't run, the sampler isn't either, and
+    /// that stall shows as a gap between two samples, not as samples.
     public init(samples stacks: [[String]], every: Double, times: [Double]? = nil) {
-        self.init(stacks, every: every, findsHolds: true)
+        self.init(stacks, every: every, times: times?.count == stacks.count ? times : nil, findsHolds: true)
+    }
+
+    /// Frames of XCTest's own look at the app.
+    static let xcTestMarks = ["(XCTAutomationSupport)", "_accessibilityUserTestingSnapshot"]
+
+    private static func isXCTest(_ stack: [String]) -> Bool {
+        stack.contains { frame in xcTestMarks.contains { frame.contains($0) } }
     }
 
     private static func isIdle(_ stack: [String]) -> Bool {
         stack.isEmpty || stack.prefix(idleDepth).contains { $0.contains(idleMark) }
     }
 
-    private init(_ stacks: [[String]], every: Double, findsHolds: Bool) {
-        var inclusive: [String: Int] = [:], innermost: [String: Int] = [:], busy = 0
+    private init(_ stacks: [[String]], every: Double, times: [Double]? = nil, findsHolds: Bool) {
+        var inclusive: [String: Int] = [:], innermost: [String: Int] = [:], busy = 0, xcTest = 0
         for stack in stacks {
             guard let top = stack.first, !Self.isIdle(stack) else { continue }
             busy += 1
+            if Self.isXCTest(stack) { xcTest += 1 }
             innermost[top, default: 0] += 1
             for name in Set(stack) { inclusive[name, default: 0] += 1 }
         }
@@ -75,7 +86,7 @@ public struct StackProfile: Equatable, Sendable {
         self.every = every
         self.inclusive = rows(inclusive)
         selfTime = rows(innermost)
-        xcTest = 0
+        self.xcTest = xcTest
         self.stacks = findsHolds ? stacks.filter { !Self.isIdle($0) } : []
         var runs: [Range<Int>] = [], start: Int?
         for (i, stack) in stacks.enumerated() {
@@ -87,12 +98,20 @@ public struct StackProfile: Equatable, Sendable {
             }
         }
         if let s = start { runs.append(s..<stacks.count) }
+        func hold(_ run: Range<Int>) -> Hold {
+            let profile = StackProfile(Array(stacks[run]), every: every, findsHolds: false)
+            guard let times, let first = times.first else {
+                return Hold(start: run.lowerBound, samples: run.count, profile: profile,
+                            startMs: Double(run.lowerBound) * every * 1000, ms: Double(run.count) * every * 1000)
+            }
+            return Hold(start: run.lowerBound, samples: run.count, profile: profile,
+                        startMs: (times[run.lowerBound] - first) * 1000,
+                        ms: (times[run.upperBound - 1] - times[run.lowerBound] + every) * 1000)
+        }
         holds = findsHolds
-            ? runs.sorted { $0.count != $1.count ? $0.count > $1.count : $0.lowerBound < $1.lowerBound }
-                .prefix(Self.holdCount)
-                .map { Hold(start: $0.lowerBound, samples: $0.count,
-                            profile: StackProfile(Array(stacks[$0]), every: every, findsHolds: false),
-                            startMs: Double($0.lowerBound) * every * 1000, ms: Double($0.count) * every * 1000) }
+            ? runs.map(hold)
+                .sorted { $0.ms != $1.ms ? $0.ms > $1.ms : $0.start < $1.start }
+                .prefix(Self.holdCount).map { $0 }
             : []
     }
 
@@ -111,7 +130,9 @@ public struct StackProfile: Equatable, Sendable {
     /// `samples N busy M every X ms`, then the top `top` rows of each list as `  <samples> <ms> ms <name>`; with
     /// `ours` (a mark in the names of our own functions, such as their image), a list of those alone by inclusive
     /// time, so the app's work isn't lost under the system's frames.
-    /// Then the `holds` longest holds, each as `hold <n>: <ms> ms from <ms> ms` (from the log's start) and its own
+    /// The second line says how many busy samples are XCTest's own snapshot of the app (`xctest`).
+    /// Then the `holds` longest holds, each as `hold <n>: <ms> ms from <ms> ms, <k> samples XCTest's` (from the log's
+    /// start) and its own
     /// rows, ours first, a third as many as the whole log's.
     /// Then, for each of `paths`, its 5 commonest paths as `  <samples> <ms> ms <frame> < <caller> < …`, 30 frames at most.
     public func text(top: Int = 60, ours: String? = nil, holds holdCount: Int = 0, paths marks: [String] = []) -> String {
@@ -122,11 +143,11 @@ public struct StackProfile: Equatable, Sendable {
             ours.map { mark in ["ours"] + lines(p.inclusive.filter { $0.name.contains(mark) }, top) } ?? []
         }
         let header = String(format: "samples %d busy %d every %.1f ms", samples, busy, every * 1000)
-        var out = [header] + mine(self, top) + ["inclusive"] + lines(inclusive, top) + ["self"] + lines(selfTime, top)
+        let tests = "xctest \(xcTest) of \(busy) busy samples are XCTest's snapshot"
+        var out = [header, tests] + mine(self, top) + ["inclusive"] + lines(inclusive, top) + ["self"] + lines(selfTime, top)
         let few = max(1, top / 3)
         for (n, hold) in holds.prefix(holdCount).enumerated() {
-            let ms = { (count: Int) in Int((Double(count) * every * 1000).rounded()) }
-            out.append("hold \(n + 1): \(ms(hold.samples)) ms from \(ms(hold.start)) ms")
+            out.append("hold \(n + 1): \(Int(hold.ms.rounded())) ms from \(Int(hold.startMs.rounded())) ms, \(hold.profile.xcTest) samples XCTest's")
             out += mine(hold.profile, few) + ["inclusive"] + lines(hold.profile.inclusive, few)
         }
         for mark in marks {
