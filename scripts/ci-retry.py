@@ -98,13 +98,14 @@ def app_shards(text):
 
 
 def real_places(text):
-    """([{place, early, timeout, lane}], {"unfold": "Unfold"}) for Real unfold's `unfold` matrix."""
+    """([{place, early, timeout, lane, main_lane}], {"unfold": "Unfold"}) for Real unfold's `unfold` matrix."""
     block = "\n".join(_shards().jobs(text)["unfold"])
     block = block.split("\n    permissions:")[0]
     entries = []
     for part in re.split(r"^ {10}- ", block, flags=re.M)[1:]:
-        e = dict(re.findall(r"^\s*(place|early|timeout|lane):\s*\"?([^\"\n#]+?)\"?\s*(?:#.*)?$", part, re.M))
-        entries.append({"place": e["place"], "early": e["early"], "timeout": int(e["timeout"]), "lane": int(e["lane"])})
+        e = dict(re.findall(r"^\s*(place|early|timeout|lane|main_lane):\s*\"?([^\"\n#]+?)\"?\s*(?:#.*)?$", part, re.M))
+        entries.append({"place": e["place"], "early": e["early"], "timeout": int(e["timeout"]), "lane": int(e["lane"]),
+                        "main_lane": int(e["main_lane"])})
     return entries, {"unfold": "Unfold"}
 
 
@@ -224,7 +225,7 @@ def selftest():
     check(any(e["cold"] for e in entries) and any(not e["cold"] for e in entries), "cold is read as a boolean")
     places, groups = real_places(open(REAL).read())
     check([p["place"] for p in places] == ["0.12", "0.31", "0.47", "0.66", "0.83"] and groups == {"unfold": "Unfold"}, f"places: {places}")
-    check(all(p["early"] and p["timeout"] == 77 and 1 <= p["lane"] <= 5 for p in places), f"each place has its inputs: {places}")
+    check(all(p["early"] and p["timeout"] == 77 and 1 <= p["lane"] <= 2 and 1 <= p["main_lane"] <= 3 for p in places), f"each place has its inputs: {places}")
     j = lambda name, c: {"name": name, "conclusion": c}
     t = lambda p, s, c: j(f"{p} shard ({s}) / Tests", c)
     check(classify([t("iPad place", "a", "success"), j("iPad (place)", "success")], prefixes)[0]["ipad-place"] == "ok", "a passed shard")
