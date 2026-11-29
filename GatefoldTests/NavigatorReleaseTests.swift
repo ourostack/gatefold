@@ -262,17 +262,29 @@ import WebKit
                 // Until the page has drawn and holds still (two shots in a row agree, so no fade is caught
                 // midway); 2 min on the clock is only a hang guard.
                 var last: CGImage?
+                // What the shots saw, for a failure: none rendered, rendered blank, or inked but never still.
+                var shots = 0, blank = 0, inked = 0, slowest: Duration = .zero, leastChange = 1.0
                 let still = HangGuard()
                 while !still.hasPassed {
-                    if let shot = Self.render(host.view), Self.ink(shot) > 0.005 {
-                        if let last, Self.change(last, shot) < 0.01 { before = shot; break }
+                    let t = ContinuousClock.now
+                    let shot = Self.render(host.view)
+                    slowest = max(slowest, ContinuousClock.now - t)
+                    shots += 1
+                    if let shot, Self.ink(shot) > 0.005 {
+                        inked += 1
+                        if let last {
+                            let change = Self.change(last, shot)
+                            leastChange = min(leastChange, change)
+                            if change < 0.01 { before = shot; break }
+                        }
                         last = shot
                     } else {
+                        if shot != nil { blank += 1 }
                         last = nil
                     }
                     try await Task.sleep(for: .milliseconds(100))
                 }
-                try #require(before != nil, "the reader drew its page, and it held still, before the close\(starved)")
+                try #require(before != nil, "the reader drew its page, and it held still, before the close: \(shots) shots, \(shots - blank - inked) not rendered, \(blank) blank, \(inked) inked, least change \(String(format: "%.3f", leastChange)), slowest render \(slowest)\(starved)")
             }
             // As the app closes it: the model first, then SwiftUI takes the reader off screen.
             model?.close()
