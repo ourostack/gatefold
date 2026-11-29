@@ -207,6 +207,27 @@ final class MainThreadWatch: @unchecked Sendable {
     private static let profileBeneath = ["-[UIView(CALayerDelegate) layoutSublayersOfLayer:]",
                                          "-[UIKeyboardSceneDelegate _restoreInputViewsWithId:animated:]",
                                          "-[NSNotificationCenter postNotificationName:object:userInfo:]"]
+    /// The parts a hold's time is split into (`StackProfile.parts`), the first that a sample's frames match: XCTest's
+    /// own look, then the system's work a move sets off, then ours, then rendering by whose view. In this order a
+    /// sample in our snapshot under a layout pass counts for the snapshot.
+    private static let profilePhases: [StackProfile.Phase] = [
+        .init("XCTest's snapshot", ["(XCTAutomationSupport)", "_accessibilityUserTestingSnapshot"]),
+        .init("keyboard restore", ["_restoreInputViewsWithId", "_reloadInputViewsForResponder", "-[UIResponder becomeFirstResponder]"]),
+        .init("sheet close", ["SheetBridge", "UISheetPresentationController", "-[UIPresentationController",
+                              "dismissViewControllerWithTransition"]),
+        .init("page picture (ours)", ["ReaderHostControllerC8snapshot", "ReaderHostControllerC16renderedSnapshot",
+                                      "PageSignatureV", "takeSnapshotWithConfiguration", "CARenderServerSnapshot"]),
+        .init("Readium move", ["EPUBNavigatorViewController", "PaginationView", "EPUBSpreadView", "EPUBReflowableSpreadView"]),
+        .init("WebKit", ["(WebKit)", "(WebCore)", "(JavaScriptCore)"]),
+        .init("library render", ["LibraryViewV"]),
+        .init("search sheet render", ["SearchSheetV"]),
+        .init("contents sheet render", ["ContentsSheetV"]),
+        .init("reader screen render", ["ReaderScreenV"]),
+        .init("SwiftUI render (system views)", ["ViewGraphRootValueUpdater", "AG5Graph"]),
+        .init("drawing", ["-[RBLayer display]", "(RenderBox)"]),
+        .init("ours (other)", ["(Gatefold"]),
+        .init("Core Animation commit", ["CA11Transaction6commit"]),
+    ]
     /// 60 s of samples at 2 ms; a profile that runs longer keeps its first minute.
     private static let profileCapacity = 30_000
     private var profileTimer: DispatchSourceTimer?
@@ -214,6 +235,8 @@ final class MainThreadWatch: @unchecked Sendable {
     private var profileDepths: [Int] = []
     /// Each sample's time (`CACurrentMediaTime`), so a hold the whole process stalled in is as long as the clock says.
     private var profileTimes: [Double] = []
+    /// When the profile began, so its holds (timed from its start) can be laid against reader.log's lines.
+    private var profileStarted = Date()
     /// One profile sample's frames, as `frames` is the watch's own: filled while main is suspended.
     private var profileSample: UnsafeMutablePointer<UInt>?
     /// Deeper than the watch's own samples: SwiftUI's and Core Animation's frames sit above ours, and a profile's
@@ -222,6 +245,7 @@ final class MainThreadWatch: @unchecked Sendable {
 
     private func beginProfile() {
         profileTimer?.cancel()
+        profileStarted = Date()
         if profileFrames == nil { profileFrames = .allocate(capacity: Self.profileCapacity * Self.profileMaxFrames) }
         if profileSample == nil { profileSample = .allocate(capacity: Self.profileMaxFrames) }
         profileDepths = []
@@ -268,8 +292,10 @@ final class MainThreadWatch: @unchecked Sendable {
         let times = profileTimes
         profileDepths = []
         profileTimes = []
-        return StackProfile(samples: stacks, every: Self.profileEvery, times: times)
-            .text(top: 80, ours: "(Gatefold", holds: 3, paths: Self.profilePaths, beneath: Self.profileBeneath)
+        let started = profileStarted.formatted(.iso8601.time(includingFractionalSeconds: true).timeZone(separator: .omitted))
+        return "started \(started) UTC\n" + StackProfile(samples: stacks, every: Self.profileEvery, times: times)
+            .text(top: 80, ours: "(Gatefold", holds: 3, paths: Self.profilePaths, beneath: Self.profileBeneath,
+                  phases: Self.profilePhases)
     }
 
     private static func describe(_ address: UInt, isReturn: Bool) -> String {
