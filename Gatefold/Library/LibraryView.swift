@@ -762,7 +762,7 @@ private struct PendingCover: View {
         }
         .clipped()
         .accessibilityHidden(true)
-        // Only while the shelf is in view: under the reader a repeating animation draws nothing and never ends.
+        // Only while the shelf is in view (`shelfInView`).
         .onChange(of: !reduceMotion && inView, initial: true) { _, moving in
             if moving {
                 withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: false)) { lit = true }
@@ -818,7 +818,7 @@ private struct DustingShelf: View {
     @State private var breathe = false
     @State private var patient = false
 
-    /// Only while the shelf is in view: under the reader a repeating animation draws nothing and never ends.
+    /// Only while the shelf is in view (`shelfInView`).
     private var moving: Bool { !reduceMotion && inView }
 
     var body: some View {
@@ -1041,7 +1041,7 @@ private struct SyncStatusLine: View {
         switch health {
         case .checking:
             Image(systemName: "arrow.triangle.2.circlepath")
-                // Only while the shelf is in view: under the reader a repeating animation draws nothing and never ends.
+                // Only while the shelf is in view (`shelfInView`).
                 .symbolEffect(.rotate, options: .repeating, isActive: !reduceMotion && inView)
                 .censusNote("sync line's turning arrows", running: !reduceMotion && inView)
         case .upToDate:
@@ -1131,8 +1131,7 @@ struct FinishedColophon: View {
 
 extension EnvironmentValues {
     /// The shelf is what he sees: no reader over it, and the app in the foreground. Its repeating animations (a
-    /// cover's light, the dusting shelf's breath, the sync line's arrows) run only then. Under the reader's
-    /// full-screen cover one drew nothing and never ended, and XCTest's wait for the app's animations to end before
-    /// each tap never ended either (#667's run 46221294840).
+    /// cover's light, the dusting shelf's breath, the sync line's arrows) run only then: under the reader's
+    /// full-screen cover the sync line's arrows went on turning for good (`NothingAnimatesUnseenUITests`).
     @Entry var shelfInView = true
 }

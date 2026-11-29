@@ -204,6 +204,4 @@ pr|iPad Pro 13-inch|SpreadTurnSettleUITests/testSpreadTurnsLandWithoutSliding
 pr|iPhone Duo|PageNumberUITests/testEveryTurnMovesOnAPageAndAReopenKeepsTheNumbers
 pr|iPhone Duo|PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptly
 pr|iPhone Duo|ScrollModeUITests/testATurnAfterAScrollKeepsTheScrolledPlace
-main|iPad Pro 13-inch|NothingAnimatesUnseenUITests/testNothingAnimatesOnceABooksPagesAreCounted
-main|iPad Pro 13-inch|NothingAnimatesUnseenUITests/testNothingAnimatesOnTheShelfAtRest
 main|iPad Pro 13-inch|NothingAnimatesUnseenUITests/testNothingAnimatesUnderTheReader

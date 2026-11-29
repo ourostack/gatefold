@@ -2,18 +2,15 @@
 import SwiftUI
 import UIKit
 
-/// UI tests only: every Core Animation animation on a layer in the app's windows, so a test can say what still moves
-/// when nothing should. XCTest waits for the app's animations to finish before each tap; one that never finishes
-/// (one repeating for good, under the reader where nobody sees it) held every tap for 60 s and timed out whole shards
-/// from the moment a book's pages were counted (#667's run 46221294840, #682's runs 46207990515 and 46214445306).
+/// UI tests only: every Core Animation animation on a layer in the app's windows, and the app's own repeating SwiftUI
+/// ones, so a test can say what still moves when nothing should.
 @MainActor
 enum AnimationCensus {
     /// Page counts finished since launch, so a test can wait for the count's end before it looks.
     static var countsFinished = 0
 
-    /// The app's own repeating SwiftUI animations, by name, with how many views run each now. SwiftUI draws these
-    /// itself, so they are on no layer; under a full-screen cover a repeating one stops drawing but never ends, and
-    /// XCTest's wait for the app's animations to end before a tap never ends either.
+    /// The app's own repeating SwiftUI animations, by name, with how many views run each now (`View.censusNote`).
+    /// SwiftUI draws these itself, so the layer walk below can miss them.
     static var repeating: [String: Int] = [:]
 
     static func note(_ name: String, running: Bool) {
