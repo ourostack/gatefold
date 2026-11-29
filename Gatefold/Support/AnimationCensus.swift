@@ -56,14 +56,44 @@ enum AnimationCensus {
             let ended = !animation.isRemovedOnCompletion && animation.beginTime > 0
                 && now > animation.beginTime + total / Double(max(animation.speed, 0.001))
             let moves = speed == 0 || animation.speed == 0 ? "paused" : ended ? "ended" : "moving"
-            found.append("\(owner(of: layer))\(role(of: layer)) \(key) \(String(format: "%.2f", animation.duration)) s \(repeats) \(visible ? "seen" : "unseen") \(moves)")
+            // One that never ends by its own clock (infinite duration) says where it is, to tell which view it is on.
+            let place = animation.duration.isInfinite
+                ? " at \(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height))" : ""
+            found.append("\(owner(of: layer))\(role(of: layer)) (\(whose(layer)))\(place) \(key) \(String(format: "%.2f", animation.duration)) s \(repeats) \(visible ? "seen" : "unseen") \(moves)")
         }
         for sublayer in layer.sublayers ?? [] { walk(sublayer, in: window, seen: seen, speed: speed, into: &found) }
     }
 
+    /// Whose an animation is, from the nearest view above it that says: "UIKit's <control>" under a UIKit control, even
+    /// one a SwiftUI view of ours puts up (a segmented Picker's UISegmentedControl, whose lens is the control's own);
+    /// "Readium's" under a Readium view (its spinners); "ours" under one of our own UIKit classes or our SwiftUI views
+    /// (a hosting view, so the glass a `glassEffect` of ours draws); else "UIKit's" (a window's transition, a
+    /// presentation's dimming).
+    private static func whose(_ layer: CALayer) -> String {
+        var view = nearestView(layer)
+        while let v = view {
+            if v is UIControl { return "UIKit's \(String(describing: type(of: v)).components(separatedBy: "<").first ?? "?")" }
+            let name = NSStringFromClass(type(of: v))
+            if name.hasPrefix("Readium") { return "Readium's" }
+            if name.contains("HostingView") || name.hasPrefix("Gatefold.") { return "ours" }
+            view = v.superview
+        }
+        return "UIKit's"
+    }
+
+    /// The view a layer draws for, or the nearest one above it.
+    private static func nearestView(_ layer: CALayer) -> UIView? {
+        var layer: CALayer? = layer
+        while let l = layer {
+            if let v = l.delegate as? UIView { return v }
+            layer = l.superlayer
+        }
+        return nil
+    }
+
     /// " in <role>" for a layer under a tagged reader view, else nothing.
     private static func role(of layer: CALayer) -> String {
-        var view = layer.delegate as? UIView
+        var view = nearestView(layer)
         while let v = view {
             if let role = roles.object(forKey: v) { return " in \(role)" }
             view = v.superview
