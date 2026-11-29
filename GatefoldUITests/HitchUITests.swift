@@ -162,6 +162,33 @@ final class HitchUITests: XCTestCase {
         }
     }
 
+    /// What main spends the Duo's unfold to flat and fold back doing (the census's 3 s and 1.7 s frames), and three
+    /// turns folded and three open, set against each other (a folded turn cost about 8 times an open one).
+    func testProfileFoldAndUnfold() throws {
+        guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else {
+            throw XCTSkip("The fold needs the Duo's hinge: run in a hinge shard (TEST_RUNNER_OURO_DUO_POSTURE_DIR)")
+        }
+        let hinge = try OuroDuoHinge()
+        self.hinge = hinge
+        guard launch(profiles: true) else { return }
+        let threeTurns = {
+            for _ in 0..<3 {
+                self.tap(at: CGVector(dx: 0.93, dy: 0.5))
+                RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+            }
+        }
+        profile("three turns folded (tap, profiled)", threeTurns)
+        settle("folded turns")
+        for _ in 0..<2 {
+            profile("unfold (Duo hinge, profiled)", tail: 4) { try? hinge.set(.open) }
+            settle("unfolded")
+            profile("three turns open (tap, profiled)", threeTurns)
+            settle("open turns")
+            profile("fold (Duo hinge, profiled)", tail: 4) { try? hinge.set(.closed) }
+            settle("folded")
+        }
+    }
+
     /// Logs and profiles `action`, printing its frames as a `HITCH` line and its profile as `HITCH-PROFILE` lines,
     /// and attaching the profile.
     private func profile(_ name: String, tail: TimeInterval = HitchUITests.tail, _ action: () -> Void) {
