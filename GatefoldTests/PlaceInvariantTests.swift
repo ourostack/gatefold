@@ -1091,6 +1091,37 @@ import Testing
         f.model.close()
     }
 
+    /// A jump already back, its page still being pictured under the veil (the host waits on a chapter still loading
+    /// before it lifts the veil: up to 1200 looks), still lets the veil go on his tap: the veil's watch runs until the
+    /// veil lifts, not only until the jump is back. Ended at the jump's return, his taps did nothing and the 5 s limit
+    /// stopped counting, so the screen stayed dimmed for as long as the chapter loaded (gatefold jank audit, after #704).
+    @Test func aTapOnAVeilWhoseJumpIsBackLetsItGo() async throws {
+        let clock = StretchedBeats()
+        let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05, jumpBeat: { @MainActor in
+            clock.beats += 1
+            await Task.yield()
+        })
+        await f.model.load()
+        await f.model.locationDidChange(try #require(f.page.currentLocation))
+        let picturing = PictureGate()
+        f.model.landedPageBeingPictured = { await picturing.wait() }
+        let jump = Task { await f.model.go(toProgression: 0.7, rememberBack: true) }
+        for _ in 0..<(JumpLanding.reads * 4) where !picturing.waiting { await Task.yield() }
+        try #require(picturing.waiting, "the jump never came back to have its page pictured")
+        #expect(abs((f.page.currentLocation?.locations.totalProgression ?? -1) - 0.7) < 0.03, "the jump isn't back")
+        let tapped = clock.beats
+        f.model.veilTapped()
+        for _ in 0..<(JumpLanding.reads * 20) where f.model.veilsLetGoWithTheirJumpBack < 1 { await Task.yield() }
+        #expect(f.model.veilsLetGoWithTheirJumpBack == 1, "his tap didn't let go of a veil whose jump was back")
+        #expect(clock.beats - tapped < 20, "the veil held the screen \(clock.beats - tapped) beats after his tap")
+        #expect(f.model.jumpsPastTheVeil == 0, "a jump already back was counted as still on its way")
+        picturing.open()
+        await jump.value
+        await Self.settle { abs((Self.kept(f) ?? -1) - 0.7) < 0.03 }
+        #expect(abs((Self.kept(f) ?? -1) - 0.7) < 0.03, "the place kept isn't where the jump landed")
+        f.model.close()
+    }
+
     /// The same for a Contents jump into a chapter's fragment, parked before its own reads begin (the chapter's file
     /// never opens): its veil watch lets go on a tap within a beat or two, and the jump still lands on the chapter
     /// he chose.
@@ -1970,6 +2001,18 @@ import Testing
         for _ in 0..<200 where !done() { try? await Task.sleep(for: .milliseconds(10)) }
         try? await Task.sleep(for: .milliseconds(100))
     }
+}
+
+/// Holds whoever waits on it until it is opened, and says whether anyone is waiting.
+@MainActor private final class PictureGate {
+    private(set) var waiting = false
+    private var opened = false
+    func wait() async {
+        waiting = true
+        while !opened { await Task.yield() }
+        waiting = false
+    }
+    func open() { opened = true }
 }
 
 /// Beats a second long on a clock of their own: what a device under load does to a 200 ms sleep, stretched

@@ -2,7 +2,8 @@
 """CI only: did a UI test run fail before any test started, for a reason in the machine, not the app?
 
     python3 -I scripts/ci-bootstrap.py why <ui.log>   # prints the reason and exits 0 if so; exits 1 if not
-    python3 -I scripts/ci-bootstrap.py crash <.ips>   # exits 0 if the crash is the runner's disk (below); 1 if not
+    python3 -I scripts/ci-bootstrap.py crash <.ips>   # exits 0 if the crash is the runner's disk or Apple's
+                                                      # accessibility monitor (below); 1 if not
     python3 -I scripts/ci-bootstrap.py lost <simdiskimaged.log> <.ips>   # exits 0 if the iOS runtime's disk went
                                                                          # away as the app crashed (below); 1 if not
     python3 -I scripts/ci-bootstrap.py --selftest
@@ -64,6 +65,38 @@ def disk_fault(report):
     if not re.match(r"\s*--->\s+mapped file\s", region):
         return None
     return f"{exc['subtype']} in a mapped file: the runner could not read it back"
+
+
+# The queue Apple's accessibility runtime scans the process's loaded images on, and its code.
+MONITOR_QUEUE = "AXBinaryMonitorQueue"
+MONITOR = "AXBinaryMonitor"
+
+
+def accessibility_fault(report):
+    """The reason, when a crash report is Apple's accessibility image monitor crashing on its own queue: the crashing
+    thread is on AXBinaryMonitorQueue, runs AXBinaryMonitor's code, and neither it nor the exception it threw has a frame
+    in the app (gatefold#695). It reads dyld's image paths without copying them and scans them on that queue, and the
+    images changed under it: an NSRangeException from characterAtIndex: (run 46175055588) or a wild pointer in CFRetain
+    (run 43737992755). It runs only with accessibility on, as XCUITest keeps it. Any other crash is None: it stays the
+    app's."""
+    try:
+        d = json.loads(report.split("\n", 1)[1])
+        images = d.get("usedImages") or []
+        thread = next(t for t in d.get("threads") or [] if t.get("triggered"))
+    except (IndexError, ValueError, StopIteration, AttributeError):
+        return None
+    if thread.get("queue") != MONITOR_QUEUE:
+        return None
+    frames = (thread.get("frames") or []) + (d.get("lastExceptionBacktrace") or [])
+
+    def image(frame):
+        i = frame.get("imageIndex")
+        return (images[i].get("name") or "") if isinstance(i, int) and 0 <= i < len(images) else ""
+    if any(image(f).startswith("Gatefold") for f in frames):
+        return None
+    if not any(MONITOR in (f.get("symbol") or "") for f in frames):
+        return None
+    return f"Apple's accessibility code ({MONITOR}) crashed on its own queue, with no app frame"
 
 
 # simdiskimaged's line when a mounted runtime image goes away without being asked to (an unmount it was asked for
@@ -181,7 +214,45 @@ def selftest():
         if bool(runtime_lost(log, report)) != want:
             bad += 1
             print(f"FAIL: lost {report[-60:]!r} with {log[-90:]!r}: want {want}")
-    total = len(cases) + len(crashes) + len(losses)
+    # gatefold#695: Apple's accessibility image monitor crashing on its own queue, trimmed to what is read.
+    def monitor(queue, frames, thrown=()):
+        images = [{"name": "CoreFoundation"}, {"name": "Foundation"}, {"name": "AXCoreUtilities"},
+                  {"name": "libdispatch.dylib"}, {"name": "Gatefold.debug.dylib"}, {}]
+        index = {i.get("name"): n for n, i in enumerate(images)}
+        def stack(names):
+            return [{"imageIndex": index.get(image, 5), "symbol": symbol} if symbol else {"imageIndex": index.get(image, 5)}
+                    for image, symbol in names]
+        body = {"exception": {"type": "EXC_CRASH", "signal": "SIGABRT"}, "usedImages": images,
+                "threads": [{"queue": "com.apple.main-thread", "frames": stack([("Gatefold.debug.dylib", "main")])},
+                            {"triggered": True, "queue": queue, "frames": stack(frames)}]}
+        if thrown:
+            body["lastExceptionBacktrace"] = stack(thrown)
+        return '{"app_name":"Gatefold"}\n' + json.dumps(body)
+    block = ("AXCoreUtilities", "__52-[AXBinaryMonitor _processLoadedImagesMatchingName:]_block_invoke")
+    drain = ("libdispatch.dylib", "_dispatch_lane_serial_drain")
+    # Gatefold-2026-11-28-190032.ips, run 46175055588: an NSRangeException thrown out of the scan.
+    ranged = [("CoreFoundation", "-[__NSCFString characterAtIndex:]"),
+              ("AXCoreUtilities", "-[AXBinaryMonitor _loadedImagePathsMatchingName:]"), block, drain]
+    # Gatefold-2026-11-15-173605.ips, run 43737992755: a wild pointer in the same block.
+    wild = [("CoreFoundation", "CFRetain"), ("CoreFoundation", "CFStringCreateMutableWithExternalCharactersNoCopy"),
+            ("Foundation", "-[NSString commonPrefixWithString:options:]"), block, drain]
+    monitors = [
+        (monitor("AXBinaryMonitorQueue", [("libc++abi.dylib", "__cxa_throw")] + ranged, thrown=ranged), True),
+        (monitor("AXBinaryMonitorQueue", wild), True),
+        (monitor("AXBinaryMonitorQueue", [(None, None)] + wild), True),  # an unsymbolicated Apple frame
+        # Any app frame on the crashing thread, or in what it threw, keeps it the app's.
+        (monitor("AXBinaryMonitorQueue", wild[:3] + [("Gatefold.debug.dylib", "ReaderModel.captureAnchor()")] + wild[3:]), False),
+        (monitor("AXBinaryMonitorQueue", ranged, thrown=[("Gatefold.debug.dylib", "closure #1 in ReaderModel.load()")] + ranged), False),
+        (monitor("com.apple.main-thread", wild), False),  # the monitor's code, but not on its queue
+        (monitor("AXBinaryMonitorQueue", [("CoreFoundation", "CFRetain"), drain]), False),  # its queue, not its code
+        (ips(bus, mapped), False),
+        ("not a report", False),
+    ]
+    for report, want in monitors:
+        if bool(accessibility_fault(report)) != want:
+            bad += 1
+            print(f"FAIL: accessibility {report[-120:]!r}: want {want}")
+    total = len(cases) + len(crashes) + len(losses) + len(monitors)
     print(f"{total - bad} of {total} passed")
     return 1 if bad else 0
 
@@ -203,7 +274,8 @@ def main(argv):
     if len(argv) == 2 and argv[0] == "crash":
         try:
             with open(argv[1], errors="replace") as f:
-                reason = disk_fault(f.read())
+                report = f.read()
+                reason = disk_fault(report) or accessibility_fault(report)
         except OSError:
             return 1
         if reason:
