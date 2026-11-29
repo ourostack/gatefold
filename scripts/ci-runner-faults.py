@@ -60,6 +60,19 @@ STARVED_TITLE = "The runner was starved, not the app"
 EXIT_CODE = re.compile(r"^Process completed with exit code \d+\.?$")
 
 
+def stored_title(command):
+    """The title GitHub stores for a `::warning title=...::` command: its properties end at the first `,` or `::`, and
+    %2C, %3A, %0A, %0D and %25 are read back. ci-failures.py's and ci-retry.py's selftests read their marks back with it."""
+    props = command.split("::", 2)[1].split(" ", 1)[1] if " " in command.split("::", 2)[1] else ""
+    for prop in props.split(","):
+        key, _, value = prop.partition("=")
+        if key == "title":
+            for code, char in (("%2C", ","), ("%3A", ":"), ("%0A", "\n"), ("%0D", "\r"), ("%25", "%")):
+                value = value.replace(code, char)
+            return value
+    return None
+
+
 def starved(messages):
     """The STARVED names that `messages` (each failure's text) show, when every one shows one; else None. An empty
     list, or any message that is an assertion or anything else, is None: only a starved runner's words excuse a test."""

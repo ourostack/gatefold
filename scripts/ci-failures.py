@@ -52,19 +52,6 @@ def escape(text, title=False):
     return text.replace(":", "%3A").replace(",", "%2C") if title else text
 
 
-def stored_title(command):
-    """The title GitHub stores for a `::warning title=...::` command: its properties end at the first `,` or `::`, and
-    %2C, %3A, %0A, %0D and %25 are read back. Only for the selftest."""
-    props = command.split("::", 2)[1].split(" ", 1)[1] if " " in command.split("::", 2)[1] else ""
-    for prop in props.split(","):
-        key, _, value = prop.partition("=")
-        if key == "title":
-            for code, char in (("%2C", ","), ("%3A", ":"), ("%0A", "\n"), ("%0D", "\r"), ("%25", "%")):
-                value = value.replace(code, char)
-            return value
-    return None
-
-
 def failures(node, path=()):
     """Yields (test, message) for every failure message under a failed test case, and for every one outside any
     test case (a runner that crashed or lost its connection records its failure on the bundle or the plan)."""
@@ -147,7 +134,7 @@ def selftest():
     # The title GitHub stores, which is what ci-retry.py compares: a comma or colon in it ends the property, so
     # unescaped, "The runner was starved, not the app" was stored as "The runner was starved" and no starved shard was
     # retried (gatefold#667's run 46235938225, job 141261903952).
-    stored = stored_title(line) if line else None
+    stored = FAULTS.stored_title(line) if line else None
     check(stored == FAULTS.STARVED_TITLE, f"GitHub stores the mark's title whole: {stored!r}")
     assertion = ("PlaceUndoUITests/testATap()", "XCTAssertEqual failed: (\"3\") is not equal to (\"4\")")
     check(starved_line(loading + [assertion], False) is None, "an assertion next to them: no mark")
