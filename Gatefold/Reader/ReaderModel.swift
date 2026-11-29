@@ -1618,9 +1618,11 @@ final class ReaderModel {
                                       recheck: recheck, tracked)
             } else {
                 await tracked()
+                await landedPageBeingPictured()
             }
         }
         watch.back = true
+        watch.lifted = true
         if strayJump?.jump == jump { strayJump = nil }
         if let target = watch.backOnLateLanding {
             let range = await page?.pageRange()
@@ -1676,10 +1678,13 @@ final class ReaderModel {
         guard a.href == b.href, let pa = a.locations.progression, let pb = b.locations.progression else { return false }
         return abs(pa - pb) < 0.000_1
     }
-    /// A veiled jump's watch: whether it is back, and whether its veil let go first.
+    /// A veiled jump's watch: whether it is back, whether its veil let go first, and whether the veil is up.
     @MainActor private final class VeilWatch {
         var back = false
         var letGo = false
+        /// The veil is off the page. A jump is back before its veil lifts: the host still pictures the landed
+        /// page under it, which waits on a chapter still loading, so the watch runs until then.
+        var lifted = false
         /// The newest jump came back onto a page an overtaken jump landed on meanwhile: its own target,
         /// sent again once the jump is out of its veil.
         var backOnLateLanding: Locator?
@@ -1709,11 +1714,19 @@ final class ReaderModel {
         Task { [weak self] in
             var beats = 0
             while !limit.reached(beats: beats) {
-                guard let self, !watch.back, !self.isClosed else { return }
+                guard let self, !watch.lifted, !self.isClosed else { return }
                 await self.jumpBeat()
                 beats += 1
             }
-            guard let self, !watch.back, !self.isClosed else { return }
+            guard let self, !watch.lifted, !self.isClosed else { return }
+            if watch.back {
+                // Back, its page still being pictured under the veil (a chapter still loading): the veil lets go
+                // and the page shows its own loading. The jump has landed, so nothing is still on its way.
+                self.veilsLetGoWithTheirJumpBack += 1
+                readerLog.notice("veil: jump \(jump, privacy: .public) back but its page not yet pictured after \(beats, privacy: .public) beats (\(limit.heldSeconds, privacy: .public) s\(limit.byTap ? ", his tap" : "", privacy: .public)); the veil lets go")
+                self.host?.abandonVeil(jump: jump, after: limit.letGo)
+                return
+            }
             watch.letGo = true
             self.strayJump = (jump, toward)
             self.jumpsPastTheVeil += 1
@@ -4066,6 +4079,11 @@ final class ReaderModel {
     /// Jumps (not Back's trips) whose veil let go at its limit while they were still on their way
     /// (gatefold#173).
     @ObservationIgnored private(set) var jumpsPastTheVeil = 0
+    /// Veils let go (his tap, or their limit) after their jump was back, while its page was still being pictured.
+    @ObservationIgnored private(set) var veilsLetGoWithTheirJumpBack = 0
+    /// Tests: the host's picture of a jump's landed page under its veil (`veiledJump` waits on a chapter still
+    /// loading before the veil lifts), which runs after the jump is back; there is no host in a test.
+    @ObservationIgnored var landedPageBeingPictured: () async -> Void = {}
     /// The last Back trip gave up (its chapter never came): the pill says so until he taps it again,
     /// jumps somewhere else, or reads on until the pill goes.
     private(set) var backGaveUp = false
