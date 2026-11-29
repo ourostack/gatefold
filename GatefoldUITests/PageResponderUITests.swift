@@ -40,6 +40,16 @@ final class PageResponderUITests: XCTestCase {
         _ = ReaderReads.settle(app, what, say: { print("RESPONDER \($0)") })
     }
 
+    /// The first responder's class as the last turn landed (`reader.firstResponder`).
+    private var firstResponder: String { el("reader.firstResponder").label }
+
+    /// A tap at the page's right edge turns forward.
+    private func tapTurn(_ what: String) {
+        let before = landed()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        lands(after: before, what)
+    }
+
     private func openBook() {
         app.launchArguments = [
             "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldReset", "YES", "-GatefoldSkipWelcome", "YES",
@@ -51,50 +61,55 @@ final class PageResponderUITests: XCTestCase {
         // A first open lands on the cover picture: turn on to words, so there is text to select and read.
         var turns = 0
         while app.readerVisibleText.isEmpty, turns < 4 {
-            let before = landed()
-            app.typeKey(.rightArrow, modifierFlags: [])
             turns += 1
-            lands(after: before, "past the cover, turn \(turns)")
+            tapTurn("past the cover, turn \(turns)")
         }
         XCTAssertFalse(app.readerVisibleText.isEmpty, "words on the page after \(turns) turns")
     }
 
     func testThePageAnswersKeysSelectionAndVoiceOverThroughTurns() throws {
+        // Each check reports on its own: a key that never arrives shouldn't hide whether selection works.
+        continueAfterFailure = true
         openBook()
-
-        // Keys before a move: the arrow turns.
-        var before = landed()
-        app.typeKey(.rightArrow, modifierFlags: [])
-        lands(after: before, "an arrow on a still page")
-
-        // Keys during a move: a second arrow pressed as the first turn moves. Whether it turns again is the turn
-        // gate's call; what matters is that the keys still turn once the move has ended.
-        before = landed()
-        app.typeKey(.rightArrow, modifierFlags: [])
-        app.typeKey(.rightArrow, modifierFlags: [])
-        lands(after: before, "two arrows, the second during the move")
-
-        // Keys after a move: space turns, then an arrow turns back.
-        before = landed()
-        app.typeKey(.space, modifierFlags: [])
-        lands(after: before, "space after a move")
-        before = landed()
-        app.typeKey(.leftArrow, modifierFlags: [])
-        lands(after: before, "an arrow back after a move")
+        print("RESPONDER first responder after the opening turns: \(firstResponder)")
 
         // VoiceOver after a turn: the page's words are in the accessibility tree.
-        before = landed()
-        app.typeKey(.rightArrow, modifierFlags: [])
-        lands(after: before, "a turn before VoiceOver looks")
+        tapTurn("a turn before VoiceOver looks")
         let words = app.webViews.staticTexts.matching(NSPredicate(format: "label != ''"))
         XCTAssertTrue(readsUntil(reads: 100) { words.count > 0 }, "VoiceOver reaches words on the page after a turn")
 
         // A long press right after a turn selects a word and offers Highlight.
-        before = landed()
-        app.typeKey(.rightArrow, modifierFlags: [])
+        let before = landed()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         XCTAssertTrue(readsUntil(reads: 300) { landed() > before && !isTurning() }, "the turn before the long press lands")
         el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5)).press(forDuration: 1.2)
         let offered = readsUntil(reads: 100) { app.menuItems["Highlight"].exists || app.buttons["Highlight"].exists }
         XCTAssertTrue(offered, "a long press right after a turn offers Highlight")
+        // Let the selection go: a tap on the page's middle clears it (and brings the controls, which a second takes down).
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        _ = ReaderReads.settle(app, "after the selection", say: { print("RESPONDER \($0)") })
+        print("RESPONDER first responder after the long press: \(firstResponder)")
+
+        // Keys before a move: the arrow turns.
+        func key(_ key: XCUIKeyboardKey, _ what: String) {
+            let before = landed()
+            app.typeKey(key, modifierFlags: [])
+            lands(after: before, what)
+            print("RESPONDER \(what): first responder \(firstResponder)")
+        }
+        key(.rightArrow, "an arrow on a still page")
+
+        // Keys during a move: a second arrow pressed as the first turn moves. Whether it turns again is the turn
+        // gate's call; what matters is that the keys still turn once the move has ended.
+        var turnsBefore = landed()
+        app.typeKey(.rightArrow, modifierFlags: [])
+        app.typeKey(.rightArrow, modifierFlags: [])
+        lands(after: turnsBefore, "two arrows, the second during the move")
+
+        // Keys after a move: space turns, then an arrow turns back.
+        key(.space, "space after a move")
+        key(.leftArrow, "an arrow back after a move")
+        turnsBefore = landed()
+        print("RESPONDER \(turnsBefore) turns landed in all")
     }
 }

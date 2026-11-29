@@ -211,9 +211,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if let noticer { navigator.view.addGestureRecognizer(noticer) }
         observers = [
             navigator.addObserver(pageTaps),
-            navigator.addObserver(.key(.arrowRight) { [weak self] in self?.turn(forward: true) ?? false }),
-            navigator.addObserver(.key(.arrowLeft) { [weak self] in self?.turn(forward: false) ?? false }),
-            navigator.addObserver(.key(.space) { [weak self] in self?.turn(forward: true) ?? false }),
+            navigator.addObserver(.key(.arrowRight) { [weak self] in self?.keyTurn("right arrow", forward: true) ?? false }),
+            navigator.addObserver(.key(.arrowLeft) { [weak self] in self?.keyTurn("left arrow", forward: false) ?? false }),
+            navigator.addObserver(.key(.space) { [weak self] in self?.keyTurn("space", forward: true) ?? false }),
         ]
     }
 
@@ -2536,6 +2536,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     // MARK: Turning
 
     @discardableResult
+    /// A key's turn, logged so a test can tell a key never heard from a turn refused.
+    private func keyTurn(_ key: String, forward: Bool) -> Bool {
+        readerLog.notice("key: \(key, privacy: .public) turns \(forward ? "forward" : "back", privacy: .public)")
+        return turn(forward: forward)
+    }
+
     func turn(forward: Bool) -> Bool {
         guard TurnGate.starts(turning: isTurning, veiled: veil != nil, jumpStarting: jumpStarting) else { return true }
         switch model.pageTurn {
@@ -3696,6 +3702,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
     }
 
+    /// The first responder's class, found by sending an action down the responder chain.
+    private static func firstResponderName() -> String {
+        FirstResponderFinder.found = nil
+        UIApplication.shared.sendAction(#selector(UIResponder.gatefoldFindFirstResponder(_:)), to: nil, from: nil, for: nil)
+        return FirstResponderFinder.found.map { String(describing: type(of: $0)) } ?? "none"
+    }
+
     /// The landing probe only runs in debug builds and UI tests: it costs a snapshot per turn.
     private static let probesLanding: Bool = {
         #if DEBUG
@@ -3810,7 +3823,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         landedTurns += 1
         func list(_ r: [CGRect]) -> String { r.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" }.joined(separator: "; ") }
         let line = "landed \(landedTurns) overlay \(Int(overlay.minX)) page \(Int(page.minX)) drawn [\(list(drawn))] lift [\(list(atLift))] rest [\(list(rest))] words \(sameWords ? "same" : "differ") " + (inPlace ? "in place" : "moved")
-        readerLog.notice("turn: \(line, privacy: .public)")
+        let responder = Self.firstResponderName()
+        readerLog.notice("turn: \(line, privacy: .public); first responder \(responder, privacy: .public)")
+        weakModel?.firstResponder = responder
         weakModel?.turnPlacement = line
     }
 
@@ -4341,5 +4356,17 @@ private final class ScriptAnswer {
     func wait() async -> String? {
         if let given { return given }
         return await withCheckedContinuation { waiting = $0 }
+    }
+}
+
+/// Holds what `gatefoldFindFirstResponder(_:)` found (`ReaderHostController.firstResponderName`).
+@MainActor private enum FirstResponderFinder {
+    static weak var found: UIResponder?
+}
+
+extension UIResponder {
+    /// Sent to nil, it reaches the first responder, which notes itself.
+    @MainActor @objc func gatefoldFindFirstResponder(_ sender: Any?) {
+        FirstResponderFinder.found = self
     }
 }
