@@ -294,7 +294,9 @@ final class DuoLayoutUITests: XCTestCase {
     /// took 5.4 to 12 s to arrive, past the veil's 5 s, and the page then moved on by one as the chapter finished its
     /// layout; the match was looked for again at the jump's return, racing that slip, and three searches on #682's
     /// run 46214445306 lost it, the mark off screen. Here the veil always lets go first (its limit at 1 s), and the
-    /// match must be on the page once it stands still.
+    /// match must be on the page once it stands still. It must also be there from the start: with the veil gone he sees
+    /// every move, and the page went back one to its match on 18 of 20 such searches (probe run 46259759145) as Readium's
+    /// first mark made the chapter lay out again, a title-page table row one line shorter.
     func testASearchWhoseVeilLetGoLandsOnItsMarkedMatch() {
         open(["-GatefoldSheet", "search", "-GatefoldVeilLimitSeconds", "1"])
         let field = app.searchFields.firstMatch
@@ -309,7 +311,7 @@ final class DuoLayoutUITests: XCTestCase {
         shot("search-let-go-landed")
         XCTAssertTrue(landed.ok, "the search jump landed (\(landed.reads) reads)")
         XCTAssertTrue(el("reader.veilLetGo").exists, "the search's veil never let go, so this checked nothing")
-        XCTAssertEqual(landing.value as? String, "search: lifted on its page", "the page he was left on isn't the match's")
+        XCTAssertEqual(landing.value as? String, "search: lifted on its page", "the page he was left on isn't the match's, or it moved back to it in front of him")
         let underline = el("reader.underline").value as? String ?? ""
         XCTAssertGreaterThan(Int(underline.split(separator: " ").last ?? "") ?? 0, 0, "the match isn't marked on the page (\(underline))")
         XCTAssertFalse((el("reader.matchFrame").value as? String ?? "").isEmpty, "the match's mark isn't on screen")
