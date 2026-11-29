@@ -149,8 +149,14 @@ final class PostureLeafUITests: XCTestCase {
         let size = app.windows.firstMatch.frame.size
         try XCTSkipIf(size.width < 700 || size.width <= size.height,
                       "a \(Int(size.width)) x \(Int(size.height)) pt screen can't show a spread; the Real unfold workflow moves the Duo's hinge")
-        let ready = readsUntil(reads: 360) { anchor.hasPrefix("ready ") || anchor.hasPrefix("anchor-visible ") }
-        XCTAssertTrue(ready.ok, "the book opened in \(start) (\(ready.reads) reads, \(anchor))")
+        // Open means the first page is up as well as his words held: the anchor can read ready while the opening
+        // cover still stands, and a turn made under it judged the cover's frames, not the page's (probe run 46220032328:
+        // "17 broken of 18" on a turn begun 12 s into a load).
+        let pageReady = el("reader.pageReady")
+        let ready = readsUntil(reads: 360) {
+            (anchor.hasPrefix("ready ") || anchor.hasPrefix("anchor-visible ")) && (pageReady.value as? String) == "1"
+        }
+        XCTAssertTrue(ready.ok, "the book opened in \(start) (\(ready.reads) reads, \(anchor), page ready \((pageReady.value as? String) ?? "?"))")
         let before = leaves
         XCTAssertEqual(before, 0, "the book opened with no leaf played (\(pageTurn))")
         var from = start
