@@ -85,6 +85,24 @@ public enum SpreadSettler {
         await wait(s, current: current, reads: reads).reads
     }
 
+    /// Waits until the page stands still, as every settle here judges it: two reads of `stillness` in a row agree, a
+    /// read with no answer (a page still loading) never counting as still. At most `reads` reads, the hard limit: true
+    /// when the page stood still within them, false when it ran out of reads or `current` went false.
+    @MainActor
+    public static func waitUntilStill(stillness: @MainActor () async -> String?, beat: @MainActor () async -> Void,
+                                      current: () -> Bool, reads: Int) async -> Bool {
+        guard reads > 1, current() else { return false }
+        var last = await stillness()
+        for _ in 1..<reads {
+            await beat()
+            guard current() else { return false }
+            let now = await stillness()
+            if let now, now == last { return true }
+            last = now
+        }
+        return false
+    }
+
     /// The wait, and whether the page answered its last two reads. A read with no answer (a spread still
     /// loading, where a script never runs) never agrees with another: two of them are not a still page, and a
     /// wait that ends on one, or on a first answer after them, has not seen the page loaded (gatefold#29).

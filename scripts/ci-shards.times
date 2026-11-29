@@ -164,6 +164,7 @@ iPhone Duo|JustifyPlaceUITests/testJustifyKeepsHisPageAtThreeQuarters	200	# esti
 iPad Pro 13-inch|JustifyPlaceUITests/testJustifyThenReopenKeepsHisPage	200	# estimate until CI has run it: 90 to 124 s locally (build 47 Duo reopen)
 iPhone Duo|JustifyPlaceUITests/testJustifyThenReopenKeepsHisPage	200	# estimate until CI has run it: 90 to 124 s on the iPad locally (build 47 Duo reopen)
 iPad Pro 13-inch|RotationMidTransitionUITests/testATurnIntoTheNextChapterThenUprightAtOnceKeepsTheChapterHeTurnedTo	150	# estimate (new, build 47 review): 74 s locally, twice that for a hosted runner; replace once CI has timed it
+iPad Pro 13-inch|RotationMidTransitionUITests/testATurnBackIntoAChapterThatLaysOutLateLandsOnItsLastSpread	240	# probe run 46230123095 passed it in 160 s and 199 s; an estimate until main has run it (2026-11-29)
 iPad Pro 13-inch|ControlsOverPageUITests/testShowingTheControlsLeavesEveryLineTurningPages	60	# estimate until CI has run it (build 53; about 50 s locally)
 iPad Pro 13-inch|SignInPromptUITests/testLaterPutsTheSlipAwayForThisOpen	45	# estimate until CI has run it (build 53)
 iPad Pro 13-inch|SignInPromptUITests/testTheReaderAsksToSignInAgainAndOneTapOpensSignIn	50	# estimate until CI has run it (build 53)
@@ -192,8 +193,10 @@ iPad Pro 13-inch|SignInPromptUITests/testTheAskNeverStandsOnALine	90	# estimate 
 iPad Pro 13-inch|PostureLeafUITests/testHalfOpenToFlatPlaysNoLeaf	150	# estimate until CI has run it (2026-11-27)
 iPad Pro 13-inch|PostureLeafUITests/testScrollModeChangesPostureWithNoLeaf	150	# estimate until CI has run it (2026-11-27)
 iPad Pro 13-inch|PostureLeafUITests/testOpeningAndShuttingTheBookPlaysItsLeaves	90	# estimate until CI has run it (2026-11-27)
+iPad Pro 13-inch|PostureLeafUITests/testAChangeOfPostureUnderTheOpeningCoverIsKept	130	# probe run 46229139889 passed it in 101 s; an estimate until main has run it (2026-11-29)
 iPad Pro 13-inch|PostureLeafUITests/testTurningTheDevicePlaysNoLeaf	130	# estimate until CI has run it (2026-11-27)
 iPhone Duo|DuoLayoutUITests/testASearchLandsOnItsMatchInOneMove	80	# estimate until CI has run it (gatefold#653)
 iPhone Duo|DuoLayoutUITests/testASearchHitStandsClearOfEveryButton	80	# estimate until CI has run it (gatefold#652)
+iPhone Duo|DuoLayoutUITests/testASearchWhoseVeilLetGoLandsOnItsMarkedMatch	120	# estimate: #682's Duo searches ran 96 to 195 s
 iPhone Duo|ScrollModeUITests/testATurnAfterAScrollKeepsTheScrolledPlace	100	# estimate until CI has run it: 59 s on a local iPad (2026-11-27)
 iPad Pro 13-inch|NavigationPlaceUITests/testAVeilLetGoMidLoadLeavesWordsOrTheLoadingSign	160

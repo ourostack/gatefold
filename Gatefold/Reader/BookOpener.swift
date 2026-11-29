@@ -1,4 +1,5 @@
 import Foundation
+import os
 import GatefoldCore
 import ReadiumShared
 import ReadiumStreamer
@@ -9,6 +10,11 @@ import UIKit
 final class BookOpener {
     static let shared = BookOpener()
 
+    /// UI tests only (`LaunchOptions.lateLayout`): set once his first turn has landed; chapters served after it lay
+    /// out late. Read on Readium's thread as each chapter is served.
+    nonisolated static let lateLayoutArmed = OSAllocatedUnfairLock(initialState: false)
+    private let lateLayout = LaunchOptions.lateLayout
+
     private let httpClient = DefaultHTTPClient()
     private lazy var assetRetriever = AssetRetriever(httpClient: httpClient)
     private lazy var opener = PublicationOpener(
@@ -17,11 +23,15 @@ final class BookOpener {
             assetRetriever: assetRetriever,
             pdfFactory: DefaultPDFDocumentFactory()
         ),
-        onCreatePublication: { _, container, _ in
+        onCreatePublication: { [lateLayout] _, container, _ in
             // Gatefold's own few lines of CSS in every chapter (see `BookStyle`).
             container = container.map { href, resource in
                 guard BookStyle.applies(toPath: href.string) else { return resource }
-                return resource.mapAsString { BookStyle.inject(into: $0) }
+                return resource.mapAsString { html in
+                    let styled = BookStyle.inject(into: html)
+                    guard let lateLayout, BookOpener.lateLayoutArmed.withLock({ $0 }) else { return styled }
+                    return BookStyle.layingOutLate(styled, seconds: lateLayout)
+                }
             }
         }
     )

@@ -46,6 +46,64 @@ final class PostureLeafUITests: XCTestCase {
         try walk(pageTurn: "curl", from: "spread", through: ["turn:portrait", "turn:landscapeLeft"], leaves: 0)
     }
 
+    /// A change of posture made while the opening cover is still up takes, and the book opens in it. The posture
+    /// switches stand in for the hinge, and a hinge isn't held by the cover. Main's run 46217287486
+    /// (`testOpeningAndShuttingTheBookPlaysItsLeaves`): the anchor read "ready" before the first page was, the test
+    /// tapped "spread" as the cover faded, and the cover (above the switches) took the tap. The app never logged the
+    /// switch, and the reader stayed one page. Here the cover is held up (`-GatefoldHoldOpeningLoad`), so the tap
+    /// always lands on it; judged in reads, never seconds.
+    func testAChangeOfPostureUnderTheOpeningCoverIsKept() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launchArguments = [
+            "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldReset", "YES", "-GatefoldSkipWelcome", "YES",
+            "-GatefoldSignedIn", "YES", "-GatefoldDownloadAll", "YES", "-GatefoldNoLatency", "YES",
+            "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31", "-GatefoldTheme", "daylight",
+            "-GatefoldPageTurn", "curl", "-GatefoldForcePosture", "single", "-GatefoldPostureSwitches", "YES",
+            "-GatefoldHoldOpeningLoad", "600",
+        ]
+        app.launch()
+        let size = app.windows.firstMatch.frame.size
+        try XCTSkipIf(size.width < 700 || size.width <= size.height,
+                      "a \(Int(size.width)) x \(Int(size.height)) pt screen can't show a spread; the Real unfold workflow moves the Duo's hinge")
+        let held = el("reader.loadingHeld"), cover = el("reader.opening"), ready = el("reader.pageReady")
+        XCTAssertTrue(held.waitForExistence(timeout: 60), "the first page's load is held open")
+        XCTAssertTrue(cover.waitForExistence(timeout: 10), "the opening cover is up")
+        XCTAssertEqual(el("reader.posture").label, "single", "the book opens in the posture it was given")
+
+        app.buttons["debug.posture.spread"].firstMatch.tap()
+        let shown = readsUntil(reads: 80) { el("reader.posture").label == "spread" }
+        let underCover = cover.exists && (ready.value as? String) == "0"
+        print("POSTURECOVER switch \(shown.ok ? "taken" : "lost") after \(shown.reads) reads; cover still up \(underCover); controls \(app.buttons["reader.close"].firstMatch.exists ? "up" : "down")")
+        XCTAssertTrue(underCover, "the cover was still up when the switch was judged; this test no longer taps under it")
+        XCTAssertTrue(shown.ok, "a posture switch tapped under the opening cover changes the posture (\(el("reader.posture").label))")
+
+        // Kept, not dropped, once the book opens: the cover lifts, the page settles, and it is a spread.
+        // The held load lets go only after the test has read its marker's value 10 times over the words beneath, then
+        // 600 looks. Read through a query on its value, which matches nothing and can't fail: `held.value` failed the
+        // test when the marker went between the look and the read (probe run 46229139889).
+        let heldReads = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@ AND value == %@", "reader.loadingHeld", "never"))
+        let opened = readsUntil(reads: 1200) {
+            _ = heldReads.count
+            return !cover.exists && (ready.value as? String) == "1"
+        }
+        XCTAssertTrue(opened.ok, "the opening cover lifted within \(opened.reads) reads")
+        var last = "", same = 0
+        let settled = readsUntil(reads: 240) {
+            let now = anchor
+            same = now == last && (now.hasPrefix("ready ") || now.hasPrefix("anchor-visible ")) ? same + 1 : 0
+            last = now
+            return same >= 5
+        }
+        print("POSTURECOVER opened after \(opened.reads) reads; settled \(settled.ok) (\(last)); posture \(el("reader.posture").label)")
+        XCTAssertTrue(settled.ok, "the opened page settled within \(settled.reads) reads (\(last))")
+        XCTAssertEqual(el("reader.posture").label, "spread", "the change of posture made under the cover was kept once the book opened")
+        let shot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        shot.name = "\(name)-opened"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
     private func el(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
 
     private var hung = false
@@ -91,8 +149,14 @@ final class PostureLeafUITests: XCTestCase {
         let size = app.windows.firstMatch.frame.size
         try XCTSkipIf(size.width < 700 || size.width <= size.height,
                       "a \(Int(size.width)) x \(Int(size.height)) pt screen can't show a spread; the Real unfold workflow moves the Duo's hinge")
-        let ready = readsUntil(reads: 360) { anchor.hasPrefix("ready ") || anchor.hasPrefix("anchor-visible ") }
-        XCTAssertTrue(ready.ok, "the book opened in \(start) (\(ready.reads) reads, \(anchor))")
+        // Open means the first page is up as well as his words held: the anchor can read ready while the opening
+        // cover still stands, and a turn made under it judged the cover's frames, not the page's (probe run 46220032328:
+        // "17 broken of 18" on a turn begun 12 s into a load).
+        let pageReady = el("reader.pageReady")
+        let ready = readsUntil(reads: 360) {
+            (anchor.hasPrefix("ready ") || anchor.hasPrefix("anchor-visible ")) && (pageReady.value as? String) == "1"
+        }
+        XCTAssertTrue(ready.ok, "the book opened in \(start) (\(ready.reads) reads, \(anchor), page ready \((pageReady.value as? String) ?? "?"))")
         let before = leaves
         XCTAssertEqual(before, 0, "the book opened with no leaf played (\(pageTurn))")
         var from = start

@@ -1624,6 +1624,9 @@ final class ReaderModel {
         watch.back = true
         watch.lifted = true
         if strayJump?.jump == jump { strayJump = nil }
+        // Let go before its page was pictured (his tap, or its limit), a search's look for its match never ran under
+        // the veil: `go(to:)` runs it once the page stands still.
+        if recheck != nil, watch.letGo || watch.letGoAfterBack { searchRecheckOwed = jump }
         if let target = watch.backOnLateLanding {
             let range = await page?.pageRange()
             guard hisSteps == his, moves == movesAtStart, steps == jump, !isClosed else { return jump }
@@ -1682,6 +1685,8 @@ final class ReaderModel {
     @MainActor private final class VeilWatch {
         var back = false
         var letGo = false
+        /// Let go after the jump was back, while its page was still being pictured.
+        var letGoAfterBack = false
         /// The veil is off the page. A jump is back before its veil lifts: the host still pictures the landed
         /// page under it, which waits on a chapter still loading, so the watch runs until then.
         var lifted = false
@@ -1696,6 +1701,8 @@ final class ReaderModel {
     @TaskLocal private static var outerVeil: Int?
     /// Late jumps put back where his newest move left the page (tests read it).
     @ObservationIgnored private(set) var jumpsPutBack = 0
+    /// The search jump whose veil let go before its page was pictured: its look for the match is still owed.
+    @ObservationIgnored private var searchRecheckOwed: Int?
     /// A jump past its veil's limit, still out: its step and the chapter it goes to (if known). A swipe
     /// meanwhile is a step of his; a report from that chapter may be the jump landing.
     @ObservationIgnored private var strayJump: (jump: Int, href: AnyURL?)?
@@ -1723,6 +1730,7 @@ final class ReaderModel {
                 // Back, its page still being pictured under the veil (a chapter still loading): the veil lets go
                 // and the page shows its own loading. The jump has landed, so nothing is still on its way.
                 self.veilsLetGoWithTheirJumpBack += 1
+                watch.letGoAfterBack = true
                 readerLog.notice("veil: jump \(jump, privacy: .public) back but its page not yet pictured after \(beats, privacy: .public) beats (\(limit.heldSeconds, privacy: .public) s\(limit.byTap ? ", his tap" : "", privacy: .public)); the veil lets go")
                 self.host?.abandonVeil(jump: jump, after: limit.letGo)
                 return
@@ -2929,7 +2937,15 @@ final class ReaderModel {
         if recordingOwed {
             readerLog.notice("location of a move a reflow held; anchor just taken (reported \(Self.placeTag(locator), privacy: .public))")
         } else if let settled = reflowSettledAt, Date().timeIntervalSince(settled) < 1.2 {
-            readerLog.notice("location after reflow; anchor kept (reported \(Self.placeTag(locator), privacy: .public))")
+            // A reflow that ended with no words held (it gave up waiting for a book still loading) left nothing to
+            // keep: the words on screen are his, or nothing takes any until he moves, and a change of posture then
+            // has no place to keep (main's run 46206398808: 3 minutes on, still "no-anchor 1").
+            if keeper.anchor == nil {
+                await captureAnchor()
+                readerLog.notice("location after reflow; no anchor to keep, \(self.keeper.anchor == nil ? "none taken" : "his words taken", privacy: .public) (reported \(Self.placeTag(locator), privacy: .public))")
+            } else {
+                readerLog.notice("location after reflow; anchor kept (reported \(Self.placeTag(locator), privacy: .public))")
+            }
             recheckLanding(afterRestore: isLayoutAfterRestore(hisMove: hisMove, duringTurn: duringTurn))
         } else if !readerMoved, keeper.anchor != nil {
             let afterRestore = isLayoutAfterRestore(hisMove: hisMove, duringTurn: duringTurn)
@@ -3183,6 +3199,7 @@ final class ReaderModel {
 
     /// A turn landed or sprang back: take the place from where the navigator is now.
     func userTurnedPage() {
+        if LaunchOptions.lateLayout != nil { BookOpener.lateLayoutArmed.withLock { $0 = true } }
         // The turn counts itself; its tap or swipe is no second move under a reflow.
         reflowTouches = 0
         hisMoves += 1
@@ -3823,7 +3840,8 @@ final class ReaderModel {
         let back = rememberBack ? rememberPlace() : nil
         // Where the match is marked, for the way back to stand clear of it (gatefold#652).
         var marked: CGRect?
-        defer { publishBack(back, match: marked) }
+        var backUp = false
+        defer { if !backUp { publishBack(back, match: marked) } }
         // He picked the words he wants to read: the controls go with the sheet, so neither the bar nor the way
         // back standing on it covers them (gatefold#652).
         if markingTheMatch {
@@ -3851,16 +3869,37 @@ final class ReaderModel {
             if markingTheMatch { await self.settle(on: match, move: move, his: hisAtStart) }
         }
         if endedQuietly(jump, back: back) { return }
+        // Its veil let go before its page was pictured (his tap, or its limit: every search on CI's Duo took 5.4 to 12 s
+        // to arrive), the look for a match that slipped off its page is still owed. On the folded Duo the page moves on
+        // by one once the jump is back, as the chapter finishes its layout; looked for at once, the look raced that slip
+        // (#682's run 46214445306: three searches lost their match, the mark off screen).
+        let owed = markingTheMatch && searchRecheckOwed == jump
+        if searchRecheckOwed == jump { searchRecheckOwed = nil }
         // UI tests: the words in view as the veil lifted, to tell a landing that moved after it (`jumpLandingProbe`).
-        let lifted = markingTheMatch && LaunchOptions.isUITest ? await page?.visibleRange()?.text : nil
+        // With no veil left to lift, the words on the page he was left on, once it stood still.
+        var lifted = markingTheMatch && LaunchOptions.isUITest && !owed ? await page?.visibleRange()?.text : nil
         if markingTheMatch {
             guard moves == move, !isClosed else { return }
             host?.underline(locator, color: theme.palette.accent, fades: false)
             watchUnderline()
             marked = await markedMatch()
-            if LaunchOptions.isUITest, let frame = marked {
-                matchProbe = [frame.minX, frame.minY, frame.width, frame.height].map { String(Int($0.rounded())) }.joined(separator: ",")
+            showMatchProbe(marked)
+        }
+        if owed {
+            // The way back comes up as the jump lands, as for every jump whose veil let go (#704); the look for the
+            // match waits for the page to stand still, so a slip at any point before then is gone back from. Gone back,
+            // the page is let stand still and looked at again: the layout can still be moving under the move back
+            // (probe 46224913087: the page moved on again after one, the mark off screen 10 s later).
+            publishBack(back, match: marked)
+            backUp = true
+            for _ in 0..<Self.slippedMatchLooks {
+                if let wait = landedPageStandsStill { await wait() } else { _ = await host?.waitForStillPage() }
+                guard moves == move, !isClosed else { return }
+                guard await goBackToSlippedMatch(match, move: move, his: hisAtStart) else { break }
+                if let frame = await markedMatch() { marked = frame }
+                showMatchProbe(marked)
             }
+            if LaunchOptions.isUITest { lifted = await page?.visibleRange()?.text }
         }
         await captureAnchor()
         // UI tests: the words in view half a second after the landing, against those as the veil lifted.
@@ -3887,8 +3926,16 @@ final class ReaderModel {
         return true
     }
 
+    /// How many times a search whose veil let go looks for its match on a page that has stood still (`go(to:)`), going
+    /// back to it each time it slipped off: the hard limit on the moves back.
+    static let slippedMatchLooks = 3
+
     /// For UI tests: where the search match's mark stands, "x,y,w,h" in window points.
     private(set) var matchProbe = ""
+    private func showMatchProbe(_ frame: CGRect?) {
+        guard LaunchOptions.isUITest, let frame else { return }
+        matchProbe = [frame.minX, frame.minY, frame.width, frame.height].map { String(Int($0.rounded())) }.joined(separator: ",")
+    }
 
     /// Where the match just marked stands on screen, once Readium has drawn its mark (a frame or two after `underline`).
     private func markedMatch() async -> CGRect? {
@@ -4091,6 +4138,8 @@ final class ReaderModel {
     /// Tests: the host's picture of a jump's landed page under its veil (`veiledJump` waits on a chapter still
     /// loading before the veil lifts), which runs after the jump is back; there is no host in a test.
     @ObservationIgnored var landedPageBeingPictured: () async -> Void = {}
+    /// Tests: in place of the host's wait for the landed page to stand still (`waitForStillPage`), which a test holds.
+    @ObservationIgnored var landedPageStandsStill: (() async -> Void)?
     /// The last Back trip gave up (its chapter never came): the pill says so until he taps it again,
     /// jumps somewhere else, or reads on until the pill goes.
     private(set) var backGaveUp = false
