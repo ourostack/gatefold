@@ -1618,6 +1618,7 @@ final class ReaderModel {
                                       recheck: recheck, tracked)
             } else {
                 await tracked()
+                await landedPageBeingPictured()
             }
         }
         watch.back = true
@@ -4066,6 +4067,11 @@ final class ReaderModel {
     /// Jumps (not Back's trips) whose veil let go at its limit while they were still on their way
     /// (gatefold#173).
     @ObservationIgnored private(set) var jumpsPastTheVeil = 0
+    /// Veils let go (his tap, or their limit) after their jump was back, while its page was still being pictured.
+    @ObservationIgnored private(set) var veilsLetGoWithTheirJumpBack = 0
+    /// Tests: the host's picture of a jump's landed page under its veil (`veiledJump` waits on a chapter still
+    /// loading before the veil lifts), which runs after the jump is back; there is no host in a test.
+    @ObservationIgnored var landedPageBeingPictured: () async -> Void = {}
     /// The last Back trip gave up (its chapter never came): the pill says so until he taps it again,
     /// jumps somewhere else, or reads on until the pill goes.
     private(set) var backGaveUp = false
