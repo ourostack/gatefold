@@ -561,6 +561,7 @@ def selftest():
         ({"build": "success", "unfold": "failure"}, "bad", 1, "a place failed"),
         ({"build": "success", "unfold": "failure"}, "", 1, "no verdict"),
         ({"build": "failure", "unfold": "failure"}, "", 1, "the build failed"),
+        ({"build": "failure", "unfold": "success"}, "", 1, "the build failed, whatever the places say"),
         ({"build": "success", "unfold": "skipped"}, "ok", 1, "the places skipped"),
         ({"build": "skipped", "unfold": "skipped"}, "", 1, "nothing ran on a push that touches the reader"),
     ):
