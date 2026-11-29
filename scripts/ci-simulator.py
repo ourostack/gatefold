@@ -458,6 +458,7 @@ def quiet(udid, labels=QUIET_LABELS):
     failed = {}  # why -> the jobs whose removal failed that way
     retried = []  # the jobs that got no answer once and were tried again
     again = []  # those of them the second try removed
+    gone = []  # those of them launchd no longer had on the second try: the unanswered first try removed them
 
     def worker():
         while True:
@@ -476,6 +477,13 @@ def quiet(udid, labels=QUIET_LABELS):
                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=bound)
                 said = (p.stderr or p.stdout).decode(errors="replace").strip().splitlines()
                 why = None if p.returncode == 0 else f"exit {p.returncode}" + (f" ({said[0][:100]})" if said else "")
+                # Exit 3 is launchd's "no such job". On a second try it means the first, unanswered one went through:
+                # all 24 jobs #706's run 46222142166 counted as left (11 of 56 shards) were these.
+                if p.returncode == 3 and name in retried:
+                    with lock:
+                        counts["removed"] += 1
+                        gone.append(name)
+                    continue
             except subprocess.TimeoutExpired:
                 if name not in retried:
                     with lock:
@@ -508,8 +516,8 @@ def quiet(udid, labels=QUIET_LABELS):
     print(f"quieted {udid}: removed {counts['removed']} of {len(names)} first-boot jobs in {took} s{memory} "
           "(gatefold#209)", file=sys.stderr)
     if retried:
-        print(f"retried on {udid} after no answer: {len(retried)}, removed {len(again)} ({', '.join(retried)})",
-              file=sys.stderr)
+        print(f"retried on {udid} after no answer: {len(retried)}, removed {len(again)} ({', '.join(retried)})"
+              + (f"; already gone {len(gone)} ({', '.join(gone)})" if gone else ""), file=sys.stderr)
     # Which removals failed and why, so a run's logs show whether those jobs were already gone or the simulator was
     # too slow to answer (#673's run: 22 of 56 shards lost 1 to 11 removals, and the log didn't say which).
     for why, jobs in sorted(failed.items()):
