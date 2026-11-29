@@ -196,6 +196,48 @@ final class HitchUITests: XCTestCase {
         }
     }
 
+    /// What main spends a Contents jump doing (the census's 230 to 410 ms/s, longest frame 1133 ms): the sheet is
+    /// opened outside the log, and each jump's log runs to 5 s past the tap.
+    func testProfileContentsJump() {
+        guard launch(profiles: true) else { return }
+        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'contents.entry.'"))
+        for i in 0..<3 {
+            guard let contents = controlsUp(then: "reader.contents") else { return }
+            tap(point: contents)
+            guard readsUntil(reads: 150, { rows.firstMatch.exists }) else { XCTFail("the Contents list is up"); return }
+            _ = readsUntil(reads: 10) { false }  // The sheet comes to rest.
+            guard let row = shownRow(of: rows, last: i % 2 == 0) else { XCTFail("a row is in view"); return }
+            profile("Contents jump (profiled)", tail: 5) { tap(point: row) }
+            _ = readsUntil(reads: 150) { !rows.firstMatch.exists }
+            settle("contents jump")
+        }
+    }
+
+    /// What main spends a search jump doing (the census's 315 to 443 ms/s, longest frame 1605 ms): the search is run
+    /// outside the log, and each jump's log runs to 5 s past the tap.
+    func testProfileSearchJump() {
+        guard launch(profiles: true) else { return }
+        let results = app.buttons.matching(identifier: "search.result")
+        for i in 0..<3 {
+            guard let search = controlsUp(then: "reader.search") else { return }
+            tap(point: search)
+            if !readsUntil(reads: 20, { results.firstMatch.exists }) {
+                let field = app.searchFields.firstMatch
+                guard field.waitForExistence(timeout: 30) else { XCTFail("the search field is up"); return }
+                field.tap()
+                field.typeText("Darcy")
+            }
+            guard readsUntil(reads: 300, { results.firstMatch.exists }) else { XCTFail("search found Darcy"); return }
+            _ = readsUntil(reads: 10) { false }  // The list comes to rest.
+            let shown = results.allElementsBoundByIndex.map(\.frame).filter { inWindow($0) }
+            guard !shown.isEmpty else { XCTFail("a result is in view"); return }
+            let pick = shown[min(i, shown.count - 1)]
+            profile("search jump (profiled)", tail: 5) { tap(point: CGPoint(x: pick.midX, y: pick.midY)) }
+            _ = readsUntil(reads: 150) { ((el("reader.jumpLanding").value as? String) ?? "").hasPrefix("search: ") }
+            settle("search jump")
+        }
+    }
+
     /// Logs and profiles `action`, printing its frames as a `HITCH` line and its profile as `HITCH-PROFILE` lines,
     /// and attaching the profile.
     private func profile(_ name: String, tail: TimeInterval = HitchUITests.tail, _ action: () -> Void) {
