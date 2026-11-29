@@ -1907,15 +1907,23 @@ final class ReaderModel {
     /// first words that begin with them (`captureLandingsWords`).
     private func recordLanding(_ here: Locator, target: ReadingPosition?, cloud: Double? = nil, retake: Bool = true,
                                wordsOnTop: String? = nil) async {
+        // The move this landing records. Mapping its position can outlast a turn of his: his page is the place
+        // then, and the landing's write kept its own page over it, with his move marked kept.
+        let move = moves, his = hisSteps
         location = here
         let fresh = anchorLocator.flatMap { a in
             a.href == here.href && a.locations.progression == here.locations.progression ? a : nil
         }
         let settledLocator = fresh ?? here
         let now = Date()
+        await landingWriteWait()
         let settled = await mapper?.position(for: BookLocation(settledLocator), at: now)
             .map { var p = $0; p.totalProgression = here.locations.totalProgression ?? p.totalProgression; return p }
         guard !isClosed else { return }
+        guard moves == move, hisSteps == his else {
+            readerLog.notice("place: a landing's record gave way to a move of his while it mapped its position; not written over it")
+            return
+        }
         let chosen = LandingPlace.choose(settled: settled, target: target, at: now)
         let landedAt = target?.totalProgression ?? here.locations.totalProgression
         let json = try? settledLocator.jsonString()
@@ -1956,7 +1964,6 @@ final class ReaderModel {
             // His first words weren't captured on this page (a reflow that wouldn't settle cut the
             // capture short): Readium's boundary reopens a page beside the one he sees. Keep it only for
             // now, and once the layout is still, take his first words and keep those instead.
-            let move = moves
             if isWarming {
                 pendingRecord = { [weak self] _ in
                     Task { [weak self] in await self?.retakeLanding(move: move, target: target, cloud: cloud, wordsOnTop: wordsOnTop, orKeep: record) }
@@ -2922,7 +2929,15 @@ final class ReaderModel {
         if recordingOwed {
             readerLog.notice("location of a move a reflow held; anchor just taken (reported \(Self.placeTag(locator), privacy: .public))")
         } else if let settled = reflowSettledAt, Date().timeIntervalSince(settled) < 1.2 {
-            readerLog.notice("location after reflow; anchor kept (reported \(Self.placeTag(locator), privacy: .public))")
+            // A reflow that ended with no words held (it gave up waiting for a book still loading) left nothing to
+            // keep: the words on screen are his, or nothing takes any until he moves, and a change of posture then
+            // has no place to keep (main's run 46206398808: 3 minutes on, still "no-anchor 1").
+            if keeper.anchor == nil {
+                await captureAnchor()
+                readerLog.notice("location after reflow; no anchor to keep, \(self.keeper.anchor == nil ? "none taken" : "his words taken", privacy: .public) (reported \(Self.placeTag(locator), privacy: .public))")
+            } else {
+                readerLog.notice("location after reflow; anchor kept (reported \(Self.placeTag(locator), privacy: .public))")
+            }
             recheckLanding(afterRestore: isLayoutAfterRestore(hisMove: hisMove, duringTurn: duringTurn))
         } else if !readerMoved, keeper.anchor != nil {
             let afterRestore = isLayoutAfterRestore(hisMove: hisMove, duringTurn: duringTurn)
@@ -4125,6 +4140,9 @@ final class ReaderModel {
     /// Tests: a wait inside a place write, before it maps its position (a busy runner's slow mapper), so
     /// a newer move can be kept while an older one's write is still on its way.
     @ObservationIgnored var placeWriteWait: () async -> Void = {}
+    /// Tests: a wait inside a landing's record, before it maps its position, so a turn of his can come while
+    /// the landing's write is still on its way.
+    @ObservationIgnored var landingWriteWait: () async -> Void = {}
 
     /// `place` is earlier in the chapter of `page` than the page's start: his words are the first on a
     /// page, never before its start, so words there were read on a page he has since left.

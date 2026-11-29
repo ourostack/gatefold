@@ -5,7 +5,8 @@ name: Stuck-run watchdog
 # it waits: merge-group run 44213268613 stalled the queue for about 2 h until it was force-cancelled by hand. Each
 # cancel is listed in the step summary, and a merge-group run's pull request gets a comment. Linux only, one page of
 # runs per quiet tick; HTTP 403 or 429 stops it. On a pull request that edits it or any workflow, only its selftest
-# runs: the selftest reads every workflow's limit, and #580's build timeout broke it on main unseen.
+# runs: the selftest reads every workflow's limit (App's shards' from scripts/ci-shards/), and #580's build timeout
+# broke it on main unseen.
 on:
   schedule:
     - cron: "*/5 * * * *"
@@ -13,6 +14,8 @@ on:
   pull_request:
     paths:
       - "scripts/ci-stuck.py"
+      - "scripts/ci-shards.py"
+      - "scripts/ci-shards/**"
       - ".github/workflows/*.yml"
 
 permissions:
@@ -29,13 +32,19 @@ jobs:
     permissions:
       contents: read
       actions: write
+      checks: read # each App run's recorded shard limits (an annotation on its `changes` job)
       pull-requests: write
       issues: write
     steps:
       - uses: actions/checkout@v5
         with:
+          # App's shard limits are derived from the store (scripts/ci-shards.py `timeouts`), which reads the
+          # shards' tests from the UI test sources.
           sparse-checkout: |
             scripts/ci-stuck.py
+            scripts/ci-shards.py
+            scripts/ci-shards
+            GatefoldUITests
             .github/workflows
       - name: The decision logic passes its selftest
         run: python3 -I scripts/ci-stuck.py --selftest
