@@ -1894,6 +1894,9 @@ final class ReaderModel {
     /// first words that begin with them (`captureLandingsWords`).
     private func recordLanding(_ here: Locator, target: ReadingPosition?, cloud: Double? = nil, retake: Bool = true,
                                wordsOnTop: String? = nil) async {
+        // The move this landing records. Mapping its position can outlast a turn of his: his page is the place
+        // then, and the landing's write kept its own page over it, with his move marked kept.
+        let move = moves, his = hisSteps
         location = here
         let fresh = anchorLocator.flatMap { a in
             a.href == here.href && a.locations.progression == here.locations.progression ? a : nil
@@ -1904,6 +1907,10 @@ final class ReaderModel {
         let settled = await mapper?.position(for: BookLocation(settledLocator), at: now)
             .map { var p = $0; p.totalProgression = here.locations.totalProgression ?? p.totalProgression; return p }
         guard !isClosed else { return }
+        guard moves == move, hisSteps == his else {
+            readerLog.notice("place: a landing's record gave way to a move of his while it mapped its position; not written over it")
+            return
+        }
         let chosen = LandingPlace.choose(settled: settled, target: target, at: now)
         let landedAt = target?.totalProgression ?? here.locations.totalProgression
         let json = try? settledLocator.jsonString()
@@ -1944,7 +1951,6 @@ final class ReaderModel {
             // His first words weren't captured on this page (a reflow that wouldn't settle cut the
             // capture short): Readium's boundary reopens a page beside the one he sees. Keep it only for
             // now, and once the layout is still, take his first words and keep those instead.
-            let move = moves
             if isWarming {
                 pendingRecord = { [weak self] _ in
                     Task { [weak self] in await self?.retakeLanding(move: move, target: target, cloud: cloud, wordsOnTop: wordsOnTop, orKeep: record) }
