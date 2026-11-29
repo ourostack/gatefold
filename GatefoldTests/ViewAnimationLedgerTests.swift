@@ -60,6 +60,36 @@ final class ViewAnimationLedgerTests: XCTestCase {
         XCTAssertTrue(held.contains("frame 1,2 3x4"), held)
     }
 
+    /// XCTest keeps one count, not a set (`+[XCTAnimationsIdleNotifier animationDidStart]` adds one, its
+    /// `animationDidStop` takes one away, never below none), so an animation that starts twice and stops once holds
+    /// every tap after it. The ledger counts the same way, and says which one it was.
+    func testOneThatStartsTwiceAndStopsOnceStaysOpenLikeXCTestsCount() throws {
+        ViewAnimationLedger.install()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = try XCTUnwrap(scene.windows.first)
+        let view = UIView(frame: CGRect(x: 5, y: 6, width: 7, height: 8))
+        window.addSubview(view)
+        defer { view.removeFromSuperview() }
+
+        let before = ViewAnimationLedger.count
+        UIView.animate(withDuration: 0.4, animations: { view.alpha = 0.4 })
+        spin(until: { open("opacity", 0.4) > 0 })
+        let animation = try XCTUnwrap(view.layer.animation(forKey: "opacity"))
+        let state = try XCTUnwrap(animation.delegate as? NSObject)
+        // A second start for the same animation, as Core Animation sends one when it starts it again.
+        state.perform(NSSelectorFromString("animationDidStart:"), with: animation)
+        XCTAssertEqual(ViewAnimationLedger.count, before + 2, "two starts, counted as XCTest counts them")
+
+        spin(until: { view.layer.animation(forKey: "opacity") == nil })
+        spin(until: { false }, seconds: 0.2)
+        XCTAssertEqual(ViewAnimationLedger.count, before + 1, "one stop takes one away, and one is left")
+        XCTAssertEqual(open("opacity", 0.4), 1, "so the ledger still has it open")
+        let held = AnimationCensus.heldLong(over: 0) ?? ""
+        XCTAssertTrue(held.contains("opacity 0.40 s from 1 to 0.4 started 2 times, stopped 1"), held)
+        XCTAssertTrue(held.contains("on UIView<UIWindow"), held)
+        ViewAnimationLedger.forget(animation)
+    }
+
     func testACoreAnimationOfItsOwnOpensNothing() throws {
         ViewAnimationLedger.install()
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)

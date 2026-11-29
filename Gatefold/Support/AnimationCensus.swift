@@ -111,6 +111,21 @@ enum ViewAnimationLedger {
         return addedTo[ObjectIdentifier(animation)].map { ($0.layer.layer, $0.key) }
     }
 
+    /// XCTest's count of open animations, as the ledger keeps it.
+    static var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return open.count
+    }
+
+    /// Drops an animation from the ledger (a unit test's own, after it looks).
+    static func forget(_ animation: CAAnimation) {
+        lock.lock()
+        defer { lock.unlock() }
+        open[ObjectIdentifier(animation)] = nil
+        addedTo[ObjectIdentifier(animation)] = nil
+    }
+
     /// The open ones, oldest first, each with how long it has been open.
     static func opened() -> [(animation: CAAnimation, age: CFTimeInterval)] {
         lock.lock()
