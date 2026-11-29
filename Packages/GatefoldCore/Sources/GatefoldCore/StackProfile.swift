@@ -129,8 +129,9 @@ public struct StackProfile: Equatable, Sendable {
 
     /// The distinct runs of frames inside the innermost call of the first function whose name contains `mark`, from
     /// it in `depth` frames at most, most common first: what it ran. The innermost call, so a layout pass nested in
-    /// another counts for the view whose own layout it was.
-    public func beneath(_ mark: String, depth: Int = 8) -> [Path] {
+    /// another counts for the view whose own layout it was. Sixteen frames by default: SwiftUI's render takes nine of
+    /// them before it reaches a view of ours (probe run 46311878517's census).
+    public func beneath(_ mark: String, depth: Int = 16) -> [Path] {
         var counts: [[String]: Int] = [:]
         for stack in stacks {
             guard let i = stack.firstIndex(where: { $0.contains(mark) }) else { continue }
