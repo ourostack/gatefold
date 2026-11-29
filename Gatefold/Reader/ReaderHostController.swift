@@ -2465,6 +2465,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     func navigator(_ navigator: Navigator, locationDidChange locator: Locator) {
         guard let model = weakModel else { return }
+        if let until = losingReportsUntil, ContinuousClock.now < until {
+            readerLog.notice("UI test: Readium's report of \(ReaderModel.placeTag(locator), privacy: .public) lost as the leaf lays back")
+            return
+        }
         if model.location == nil { readerLog.notice("open: navigator reports a place after \(Date().timeIntervalSince(model.openedAt), privacy: .public) s") }
         disablePanningIfNeeded()
         publishTextBand()
@@ -2705,6 +2709,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         if !complete {
             weakModel?.dragDidNotTurn()
+            if LaunchOptions.loseLayBackReport {
+                try? await Task.sleep(for: .seconds(1))
+                losingReportsUntil = .now + .seconds(1)
+            }
             // Put the navigator back where it was before lifting the overlay.
             _ = curl.mirrored
                 ? await navigator.goForward(options: .init(animated: false))
@@ -2724,6 +2732,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             Task { await model.captureAnchor() }
         }
     }
+
+    /// UI tests only (`LaunchOptions.loseLayBackReport`): Readium's reports until then are lost.
+    private var losingReportsUntil: ContinuousClock.Instant?
 
     /// Lands a turn whose leaf was lifted on the reopen picture: the live page moves on beneath the
     /// picture, the leaf's underside becomes that page, and the leaf turns away over it. Returns false
