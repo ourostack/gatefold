@@ -537,6 +537,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             guard !Task.isCancelled else { return }
             readerLog.notice("pages: counted \(counted, privacy: .public) of \(links.count, privacy: .public) chapters with \(made.count, privacy: .public) counters in \(ReaderModel.ms(since: started), privacy: .public) ms")
             if self?.counter?.counters === workers { self?.stopCounting() }
+            #if DEBUG
+            // Every UI test: the hung shards never asked for the census.
+            if LaunchOptions.isUITest {
+                AnimationCensus.countsFinished += 1
+                let running = AnimationCensus.running()
+                readerLog.notice("animations at the count's end: \(running.count, privacy: .public) running\(running.isEmpty ? "" : ": " + running.joined(separator: "; "), privacy: .public)")
+            }
+            #endif
             finished()
         }
         counter = (workers, task)
@@ -1559,7 +1567,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         reflowStage("placed", generation: generation)
         guard current() else { return }
         if let picture = restorePicture {
-            if settlePicture === picture { await releaseSettlePicture() }
+            if settlePicture === picture { await releaseSettlePicture(current: current) }
             restorePicture = nil
         }
         guard current() else { return }
@@ -1682,7 +1690,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             visible = landing.range
             reads += landing.reads
         }
-        if let picture, settlePicture === picture, current() { await releaseSettlePicture() }
+        if let picture, settlePicture === picture, current() { await releaseSettlePicture(current: current) }
         readerLog.notice("page: a column break at his words starts the page; page read \(reads, privacy: .public) times, his words \(visible?.contains(anchor) == true, privacy: .public)")
         return visible
     }
@@ -1743,7 +1751,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             arrived: { $0.contains(anchor) },
             current: { stillWanted() && !Task.isCancelled })
         if let picture, settlePicture === picture {
-            if stillWanted() { await releaseSettlePicture() } else { dropSettlePicture() }
+            if stillWanted() { await releaseSettlePicture(current: stillWanted) } else { dropSettlePicture() }
         }
         readerLog.notice("page: a late layout had moved his words off the page; jumped back \(landing.jumps, privacy: .public) times, page read \(landing.reads, privacy: .public) times, his words \(landing.range?.contains(anchor) == true, privacy: .public)")
         return landing.range
@@ -1877,10 +1885,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
         func hold() async -> Bool { host.holdSettlePicture() }
 
-        func release(landed: Bool) async {
+        func release(landed: Bool, current: () -> Bool) async {
             // Overtaken by his move, a reflow or the close: nothing may stand over his page.
             guard landed else { host.dropSettlePicture(); return }
-            await host.releaseSettlePicture()
+            await host.releaseSettlePicture(current: current)
         }
     }
 
@@ -1904,10 +1912,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     }
 
     /// Fades the held picture onto the page as the moves left it, once that has painted: one change.
-    fileprivate func releaseSettlePicture() async {
+    fileprivate func releaseSettlePicture(current: () -> Bool) async {
         guard let cover = settlePicture else { return }
-        _ = await renderedSnapshot(afterChange: true)
-        guard settlePicture === cover else { return }
+        let how = await SettlePicture.letGo(painted: { _ = await renderedSnapshot(afterChange: true, stillWanted: current) },
+                                            current: current, held: { settlePicture === cover })
+        guard how != .gone else { return }
+        if how == .drop {
+            readerLog.notice("spread: a move of his came as the page beneath the settle's picture painted; the picture goes at once")
+            dropSettlePicture()
+            return
+        }
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseInOut]) {
                 cover.alpha = 0
@@ -2938,6 +2952,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             var arrivedMs: Int?
             let travel = Task { @MainActor in
                 await body()
+                self.markJumpBack(jump)
                 arrived = true
                 arrivedMs = ReaderModel.ms(since: jumpTapped)
                 readerLog.notice("veil: jump \(jump, privacy: .public) arrived \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms after it began (riffle)")
@@ -2961,6 +2976,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let dim = UIViewPropertyAnimator(duration: 0.15, curve: .easeOut) { wash.alpha = 0.4 }
         dim.startAnimation()
         await body()
+        markJumpBack(jump)
         let arrivedMs = ReaderModel.ms(since: jumpTapped)
         readerLog.notice("veil: jump \(jump, privacy: .public) arrived \(arrivedMs, privacy: .public) ms after it began")
         // Let go of on its way (his tap, or its limit: `abandonVeil`), it has no cover left to picture the page
@@ -3013,16 +3029,17 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// returns, takes down only its own cover.
     /// Only `jump`'s own veil: a jump that ran unveiled under another's leaves that one alone.
     /// `after`: the seconds the veil was held, when it let go at its limit (`JumpLanding.VeilLimit`).
-    func abandonVeil(jump: Int, after held: String? = nil) {
+    /// `jumpBack`: it let go with its jump back, its page not yet pictured (the model's `watchVeil`).
+    func abandonVeil(jump: Int, after held: String? = nil, jumpBack: Bool = false) {
         guard veilJump == jump else { return }
         veilJump = nil
         guard let cover = veil else {
             readerLog.notice("veil: a jump that never came back puts up no cover")
-            if let held { markVeilLetGo("no cover after \(held) s") }
+            if let held { markVeilLetGo("no cover after \(held) s", jumpBack: jumpBack) }
             return
         }
         readerLog.notice("veil: a jump that never came back lets go of the page")
-        if let held { markVeilLetGo(held) }
+        if let held { markVeilLetGo(held, jumpBack: jumpBack) }
         veil = nil
         withAnimation(.easeInOut(duration: 0.2)) { weakModel?.heldRunningHead = nil }
         UIView.animate(withDuration: 0.2, animations: { cover.alpha = 0 }, completion: { _ in cover.removeFromSuperview() })
@@ -3031,9 +3048,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// UI tests: up once a veil has let go at its limit, kept after, its value the seconds it was held and
     /// the seconds at its look before (`JumpLanding.VeilLimit.letGo`, `reader.veilLetGo`). A test busy elsewhere while the veil was up (a starved runner's 60 s wait for
     /// the app to idle, main run 46165507672) still knows it went up and when it let go; the screen
-    /// itself says what was left.
+    /// itself says what was left. Its label says which branch let it go: "its jump back" (its page not yet
+    /// pictured) or "its jump on its way".
     private var veilLetGoMarker: UIView?
-    private func markVeilLetGo(_ value: String) {
+    private func markVeilLetGo(_ value: String, jumpBack: Bool) {
         guard LaunchOptions.isUITest else { return }
         if veilLetGoMarker == nil {
             let marker = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
@@ -3044,6 +3062,23 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             veilLetGoMarker = marker
         }
         veilLetGoMarker?.accessibilityValue = value
+        veilLetGoMarker?.accessibilityLabel = jumpBack ? "its jump back" : "its jump on its way"
+    }
+
+    /// UI tests: up once a veiled jump is back (Readium has gone to its page), kept after, its value the jump.
+    /// A test that must act between the jump's return and its page's picture waits on it.
+    private var jumpBackMarker: UIView?
+    private func markJumpBack(_ jump: Int) {
+        guard LaunchOptions.isUITest else { return }
+        if jumpBackMarker == nil {
+            let marker = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+            marker.isAccessibilityElement = true
+            marker.isUserInteractionEnabled = false
+            marker.accessibilityIdentifier = "reader.jumpBack"
+            view.addSubview(marker)
+            jumpBackMarker = marker
+        }
+        jumpBackMarker?.accessibilityValue = "\(jump)"
     }
 
     /// Fast leaves curl away, like a thumb riffling to a place: at least three, more while the far

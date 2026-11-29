@@ -45,6 +45,7 @@ main|iPad Pro 13-inch|NavigationPlaceUITests/testAReopenWhosePageAnswersLateShow
 main|iPad Pro 13-inch|NavigationPlaceUITests/testAScrubberJumpKeepsThePlace
 main|iPad Pro 13-inch|NavigationPlaceUITests/testAScrubberJumpLeftWhileItsChapterLoadsKeepsItsTarget
 main|iPad Pro 13-inch|NavigationPlaceUITests/testAVeilLetGoMidLoadLeavesWordsOrTheLoadingSign
+main|iPad Pro 13-inch|NavigationPlaceUITests/testAVeilLetGoWithItsJumpBackLeavesBackUp
 main|iPad Pro 13-inch|NavigationPlaceUITests/testNoWordsAreReadUnderTheOpeningCover
 main|iPad Pro 13-inch|NavigationPlaceUITests/testOpenedFromTheShelfThenLeftTwiceWithoutATurnKeepsThePlace
 main|iPad Pro 13-inch|NavigationPlaceUITests/testReadInPortraitRotatedThenLeftKeepsHisFirstWords
@@ -205,3 +206,4 @@ pr|iPad Pro 13-inch|SpreadTurnSettleUITests/testSpreadTurnsLandWithoutSliding
 pr|iPhone Duo|PageNumberUITests/testEveryTurnMovesOnAPageAndAReopenKeepsTheNumbers
 pr|iPhone Duo|PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptly
 pr|iPhone Duo|ScrollModeUITests/testATurnAfterAScrollKeepsTheScrolledPlace
+main|iPad Pro 13-inch|NothingAnimatesUnseenUITests/testNothingAnimatesUnderTheReader

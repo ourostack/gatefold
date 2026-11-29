@@ -196,3 +196,5 @@ iPhone Duo|DuoLayoutUITests/testASearchHitStandsClearOfEveryButton	80	# estimate
 iPhone Duo|DuoLayoutUITests/testASearchWhoseVeilLetGoLandsOnItsMarkedMatch	120	# estimate: #682's Duo searches ran 96 to 195 s
 iPhone Duo|ScrollModeUITests/testATurnAfterAScrollKeepsTheScrolledPlace	100	# estimate until CI has run it: 59 s on a local iPad (2026-11-27)
 iPad Pro 13-inch|NavigationPlaceUITests/testAVeilLetGoMidLoadLeavesWordsOrTheLoadingSign	160
+iPad Pro 13-inch|NothingAnimatesUnseenUITests/testNothingAnimatesUnderTheReader	240	# probe run 46233360495 ran it in 197 s; an estimate until main has run it (2026-11-29)
+iPad Pro 13-inch|NavigationPlaceUITests/testAVeilLetGoWithItsJumpBackLeavesBackUp	300	# slowest of 5 passes in probe run 46236031433 (123 to 300 s)

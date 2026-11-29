@@ -177,6 +177,43 @@ final class NavigationPlaceUITests: XCTestCase {
         XCTAssertEqual(bare, 0, "a veil let go mid-load left a page with no words and no loading sign")
     }
 
+    /// A veil let go once its jump is back, its page still loading beneath it, leaves the page his and the way
+    /// back up (gatefold#708: Back waited on the picture of a page the veil no longer covered). The model's watch
+    /// lets such a veil go from its own branch, the jump back (`watchVeil`), and the marker's label says so
+    /// (`reader.veilLetGo`: "its jump back", or "its jump on its way"). The scrubber's jump comes back at once
+    /// (207 ms on main run 46221213484), and the load of its page is held far longer (`-GatefoldHoldChapterLoad
+    /// 4000`, a minute and more), so the picture waits under the veil. The app says when the jump is back
+    /// (`reader.jumpBack`), and his tap then lets the veil go: on a starved runner the jump can take longer than
+    /// any short limit to come back, and a limit would then let go from the other branch. The limit itself is
+    /// set past this test's reach (`-GatefoldVeilLimitSeconds 600`); a tap and the limit take the same branch.
+    func testAVeilLetGoWithItsJumpBackLeavesBackUp() {
+        _ = openFresh(["-GatefoldHoldChapterLoad", "4000", "-GatefoldVeilLimitSeconds", "600"])
+        showChrome()
+        let scrubber = app.descendants(matching: .any)["reader.scrubber"]
+        XCTAssertTrue(scrubber.waitForExistence(timeout: 5))
+        let from = scrubber.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5))
+        from.press(forDuration: 0.1, thenDragTo: scrubber.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.5)))
+        let held = app.descendants(matching: .any)["reader.loadingHeld"]
+        let veil = app.descendants(matching: .any)["reader.veil"]
+        let jumpBack = app.descendants(matching: .any)["reader.jumpBack"]
+        let letGo = app.descendants(matching: .any)["reader.veilLetGo"]
+        let back = app.descendants(matching: .any)["reader.back"].firstMatch
+        XCTAssertTrue(held.waitForExistence(timeout: 30), "the jump's page load is held open")
+        XCTAssertTrue(jumpBack.waitForExistence(timeout: 120), "the scrubber's jump never came back")
+        XCTAssertTrue(veil.exists, "the veil was gone before the jump's page was pictured: no veil to let go")
+        XCTAssertFalse(back.exists, "Back was up under the veil")
+        app.descendants(matching: .any)["reader.page"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(letGo.waitForExistence(timeout: 60), "his tap on the veil didn't let it go")
+        let marker = try? letGo.snapshot()
+        let how = marker?.label ?? "?", after = marker?.value as? String ?? "?"
+        print("VEIL let go with its jump back: \(how), \(after) s, held \(held.exists)")
+        XCTAssertEqual(how, "its jump back", "the veil let go, but not from its jump-back branch")
+        XCTAssertTrue(after.hasPrefix("tap"), "the veil let go, but not by his tap: \(after)")
+        XCTAssertTrue(veil.waitForNonExistence(timeout: 30), "the veil is still on the screen after it let go")
+        XCTAssertTrue(back.waitForExistence(timeout: 30), "the jump is back and its veil let go, but Back isn't up")
+        XCTAssertTrue(held.exists, "the held load ended before the veil was gone and Back up: nothing judged mid-load")
+    }
+
     /// A Contents jump made while the page he leaves is still loading starts at once: the old page is
     /// pictured as it is, never waited on (the wait held the jump back about 60 s on CI's iPad, and the
     /// page never moved: gatefold#73). What the held load (1200 looks, about a minute) could hold back is
