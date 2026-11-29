@@ -127,6 +127,7 @@ struct StackProfileTests {
         #expect(text.contains("  parts: not run 98, Readium move 4, other 4, reader screen render 4 (110 ms)"))
         #expect(text.contains("  at 2 ms: not run 98, Readium move 4, other 2"))
         #expect(text.contains("  at 102 ms: reader screen render 4, other 2"))
+        #expect(text.contains("holds over 50 ms: 1, 110 ms: not run 98, Readium move 4, other 4, reader screen render 4"))
     }
 
     /// With each sample's time, a hold is as long as the clock says: when the whole process isn't run (a loaded
