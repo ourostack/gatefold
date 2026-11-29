@@ -1567,7 +1567,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         reflowStage("placed", generation: generation)
         guard current() else { return }
         if let picture = restorePicture {
-            if settlePicture === picture { await releaseSettlePicture() }
+            if settlePicture === picture { await releaseSettlePicture(current: current) }
             restorePicture = nil
         }
         guard current() else { return }
@@ -1690,7 +1690,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             visible = landing.range
             reads += landing.reads
         }
-        if let picture, settlePicture === picture, current() { await releaseSettlePicture() }
+        if let picture, settlePicture === picture, current() { await releaseSettlePicture(current: current) }
         readerLog.notice("page: a column break at his words starts the page; page read \(reads, privacy: .public) times, his words \(visible?.contains(anchor) == true, privacy: .public)")
         return visible
     }
@@ -1751,7 +1751,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             arrived: { $0.contains(anchor) },
             current: { stillWanted() && !Task.isCancelled })
         if let picture, settlePicture === picture {
-            if stillWanted() { await releaseSettlePicture() } else { dropSettlePicture() }
+            if stillWanted() { await releaseSettlePicture(current: stillWanted) } else { dropSettlePicture() }
         }
         readerLog.notice("page: a late layout had moved his words off the page; jumped back \(landing.jumps, privacy: .public) times, page read \(landing.reads, privacy: .public) times, his words \(landing.range?.contains(anchor) == true, privacy: .public)")
         return landing.range
@@ -1885,10 +1885,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
         func hold() async -> Bool { host.holdSettlePicture() }
 
-        func release(landed: Bool) async {
+        func release(landed: Bool, current: () -> Bool) async {
             // Overtaken by his move, a reflow or the close: nothing may stand over his page.
             guard landed else { host.dropSettlePicture(); return }
-            await host.releaseSettlePicture()
+            await host.releaseSettlePicture(current: current)
         }
     }
 
@@ -1912,10 +1912,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     }
 
     /// Fades the held picture onto the page as the moves left it, once that has painted: one change.
-    fileprivate func releaseSettlePicture() async {
+    fileprivate func releaseSettlePicture(current: () -> Bool) async {
         guard let cover = settlePicture else { return }
-        _ = await renderedSnapshot(afterChange: true)
-        guard settlePicture === cover else { return }
+        let how = await SettlePicture.letGo(painted: { _ = await renderedSnapshot(afterChange: true, stillWanted: current) },
+                                            current: current, held: { settlePicture === cover })
+        guard how != .gone else { return }
+        if how == .drop {
+            readerLog.notice("spread: a move of his came as the page beneath the settle's picture painted; the picture goes at once")
+            dropSettlePicture()
+            return
+        }
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseInOut]) {
                 cover.alpha = 0

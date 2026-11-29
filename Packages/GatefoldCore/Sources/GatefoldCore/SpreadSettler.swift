@@ -33,14 +33,15 @@ public protocol SpreadSurface: AnyObject {
     /// false when no picture could be taken.
     func hold() async -> Bool
     /// Takes the picture away. `landed`: onto the page as the moves left it, as one change; otherwise
-    /// (the settle was overtaken) at once, so the reader's own move is never hidden under it.
-    func release(landed: Bool) async
+    /// (the settle was overtaken) at once, so the reader's own move is never hidden under it. `current`: the settle
+    /// is still wanted, asked again while the page beneath paints (`SettlePicture.letGo`).
+    func release(landed: Bool, current: () -> Bool) async
 }
 
 public extension SpreadSurface {
     var isCovered: Bool { true }
     func hold() async -> Bool { true }
-    func release(landed: Bool) async {}
+    func release(landed: Bool, current: () -> Bool) async {}
 }
 
 /// Brings a spread opened on a place so the place's words start its left page. Every move is judged by
@@ -167,7 +168,7 @@ public enum SpreadSettler {
             guard !held, !s.isCovered else { return }
             held = await s.hold()
         }
-        if held { await s.release(landed: current()) }
+        if held { await s.release(landed: current(), current: current) }
         return result
     }
 
@@ -223,5 +224,28 @@ public enum SpreadSettler {
             confirmed = false
         }
         return Settled(moved: moved ? true : nil, wordsOnLeft: false)
+    }
+}
+
+/// The picture a settle holds over a spread he is reading (`SpreadSurface.hold`), let go once the page beneath it has
+/// painted as the moves left it.
+public enum SettlePicture {
+    public enum LetGo: Equatable {
+        /// Faded onto the page beneath: one change.
+        case fade
+        /// Taken away at once: a move of his came while the page painted, and nothing may stand over his page.
+        case drop
+        /// Already taken by something else (a reflow made it its cover, or a newer settle's replaced it).
+        case gone
+    }
+
+    /// How the picture is let go. `painted` waits for the page beneath to paint, ending early once `current` is
+    /// false; `current` says the settle is still wanted (no move or touch of his, no reflow, no close); `held` says
+    /// the picture is still the one up.
+    @MainActor
+    public static func letGo(painted: () async -> Void, current: () -> Bool, held: () -> Bool) async -> LetGo {
+        await painted()
+        guard held() else { return .gone }
+        return .fade
     }
 }
