@@ -26,12 +26,12 @@ struct ReaderChrome: View {
     @State private var area: CGRect = .zero
 
     var body: some View {
-        let up = model.chromeVisible && layout.deck == nil
+        let up = model.chromeVisible
         ZStack(alignment: .bottom) {
             // No dim and no paper under the controls: the page shows as it is, every line where it was (build 53).
             // After a Jump the way back stays up for a while without the controls, low on the page, or at its top
             // when the search match he jumped to lies under it there (gatefold#652).
-            if !model.chromeVisible, model.showJumpBack, model.backLocator != nil, layout.deck == nil {
+            if !model.chromeVisible, model.showJumpBack, model.backLocator != nil {
                 let atTop = model.backEdge == .top
                 backButton
                     .padding(atTop ? .top : .bottom, atTop ? backTopPad : backFootPad)
@@ -47,7 +47,14 @@ struct ReaderChrome: View {
                         bookmarkButton
                     }
                 } bottom: {
-                    if layout.deck == nil { bottomBar }
+                    // Half open, the bottom half lies on the table: its controls are one deck, floating over the
+                    // page as glass and going with the rest, never an opaque panel cutting the page off (Ari,
+                    // 2026-11-27).
+                    if layout.posture == .tabletop {
+                        TabletopDeck(model: model, showAppearance: $showAppearance, showContents: $showContents)
+                    } else {
+                        bottomBar
+                    }
                 }
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { area = $0 }
@@ -405,10 +412,9 @@ struct TabletopDeck: View {
             }
         }
         .padding(.horizontal, 24)
-        .padding(.top, 22)
-        .padding(.bottom, 30)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(model.theme.background.mix(with: model.theme.text, by: 0.04))
+        .padding(.vertical, 20)
+        .frame(maxWidth: 560)
+        .readerGlass(model.theme.background.opacity(0.7), in: .rect(cornerRadius: 34, style: .continuous))
         .foregroundStyle(model.theme.text)
         .tint(model.theme.text)
         .sensoryFeedback(.selection, trigger: model.preferences.fontScale)

@@ -73,7 +73,7 @@ struct ReaderScreen: View {
             let barTop = max(safeTop, clearance.top)
             // An open "ahead" offer gets its own band: the page slides down below it, its foot fading
             // at the screen's edge, and slides back when the offer folds. No line sits under the slip.
-            let aheadOpen = model.slip != nil && model.slipKind == .ahead && !model.slipFolded && !model.chromeVisible && layout.deck == nil
+            let aheadOpen = model.slip != nil && model.slipKind == .ahead && !model.slipFolded && !model.chromeVisible
             // A slip hangs below the camera as well as the status bar's room: with the status bar hidden,
             // a Dynamic Island leaves the safe area but stays among the occlusions (the 6.9" iPhone's
             // island sat on the catch-up offer). On an iPhone the island isn't an occlusion, so the slip
@@ -126,16 +126,10 @@ struct ReaderScreen: View {
                         }
                     }
 
-                runningHead(layout: layout, proxy: proxy, clearance: clearance, hidden: aheadOpen || (model.chromeVisible && layout.deck == nil))
-                    .task(id: headState(layout: layout, proxy: proxy, clearance: clearance, hidden: aheadOpen || (model.chromeVisible && layout.deck == nil))) {
-                        readerLog.notice("running head: \(headState(layout: layout, proxy: proxy, clearance: clearance, hidden: aheadOpen || (model.chromeVisible && layout.deck == nil)), privacy: .public)")
+                runningHead(layout: layout, proxy: proxy, clearance: clearance, hidden: aheadOpen || model.chromeVisible)
+                    .task(id: headState(layout: layout, proxy: proxy, clearance: clearance, hidden: aheadOpen || model.chromeVisible)) {
+                        readerLog.notice("running head: \(headState(layout: layout, proxy: proxy, clearance: clearance, hidden: aheadOpen || model.chromeVisible), privacy: .public)")
                     }
-
-                if let deck = layout.deck {
-                    TabletopDeck(model: model, showAppearance: $showAppearance, showContents: $showContents)
-                        .frame(width: deck.width, height: deck.height)
-                        .offset(x: deck.minX, y: deck.minY)
-                }
 
                 ReaderChrome(
                     model: model,
@@ -148,7 +142,7 @@ struct ReaderScreen: View {
                     showContents: $showContents,
                     showSearch: $showSearch
                 )
-                .frame(width: proxy.size.width, height: layout.deck == nil ? proxy.size.height : layout.pageFrame.height)
+                .frame(width: proxy.size.width, height: proxy.size.height)
                 // Above the opening cover while the first page loads: a tap on the cover brings them up,
                 // and Close works however long the load takes (#104; a stuck load took every tap for a minute).
                 // They stay above it through its fade, so controls already up don't blink under it.
@@ -451,7 +445,7 @@ struct ReaderScreen: View {
     /// scroll up clear of the pill: from the screen's foot to a gap above the pill (`ReaderChrome.backButton`).
     private func pillRoom(proxy: GeometryProxy, layout: ReaderLayout) -> CGFloat {
         // Not under a pill moved to the top, clear of a search match low on the page (gatefold#652).
-        let backAlone = model.showJumpBack && !model.chromeVisible && layout.deck == nil && model.backLocator != nil && model.backEdge == .foot
+        let backAlone = model.showJumpBack && !model.chromeVisible && model.backLocator != nil && model.backEdge == .foot
         guard backAlone, model.scrollsReflowable else { return 0 }
         return max(proxy.safeAreaInsets.bottom, 12) + 8 + 44 + 8
     }
@@ -714,7 +708,7 @@ struct ReaderScreen: View {
         let camera = occlusions(in: proxy).filter { $0.height <= 120 && $0.minY < 80 }.min { $0.minY < $1.minY }
         let textTop = layout.pageFrame.minY + pageTopClearance(layout, clearance: clearance)
         if model.pageTurn == .scroll { return "none (scrolling)" }
-        guard layout.deck == nil, let camera else { return "none (no camera band)" }
+        guard let camera else { return "none (no camera band)" }
         if textTop - camera.maxY < -camera.height / 2 || textTop < 40 { return "none (text top \(Int(textTop)), camera \(Int(camera.minY))-\(Int(camera.maxY)))" }
         if hidden { return "hidden (chrome or slip)" }
         if !model.pageReady { return "hidden (page not ready)" }
@@ -729,7 +723,7 @@ struct ReaderScreen: View {
         // Scrolling text runs up through the top band, so nothing is drawn over it there.
         if model.pageTurn == .scroll {
             EmptyView()
-        } else if layout.deck == nil, let camera, textTop - camera.maxY >= -camera.height / 2, textTop >= 40,
+        } else if let camera, textTop - camera.maxY >= -camera.height / 2, textTop >= 40,
            let words = model.runningHead ?? Optional(model.title) {
             // Clear of the folded "read on" tab, which hangs at the page's leading edge in this band.
             let tab: CGFloat = model.aheadTab != nil && model.slipFolded && model.slip != nil ? 16 + 112 : 0
@@ -753,7 +747,7 @@ struct ReaderScreen: View {
                 .accessibilityIdentifier("reader.runningHead")
                 .accessibilityLabel(words)
             pageNumbers(pages: [layout.pageFrame], hidden: hidden, shown: !hidden && model.pageReady)
-        } else if layout.deck == nil {
+        } else {
             pageFurniture(layout: layout, hidden: hidden)
         }
     }
@@ -862,31 +856,14 @@ struct ReaderScreen: View {
     /// The ask stands as a tab in the top margin: while he reads, with the controls down.
     private var signInTabShows: Bool { signInAsked && !model.chromeVisible }
 
-    /// Where the sign-in tab stands while he reads, and how it sits in that frame: in the running head's own place, which
-    /// it takes over until the ask goes (the head comes back then), so it is in the page's top margin, clear of the camera
-    /// and of every line (gatefold#654). Beside the camera, the head's side of it, at the leading edge; else in the last
-    /// page's head band, centred. Only where neither band holds it whole (a scrolling page, the tabletop deck, a margin
-    /// set too small) does it float at the top centre, over text he can scroll or turn out from under it, or put away
-    /// with its cross.
+    /// Where the sign-in tab stands while he reads (`SignInTabPlace`).
     private func signInTabPlace(layout: ReaderLayout, proxy: GeometryProxy, clearance: ChromeClearance, slipTop: CGFloat) -> (frame: CGRect, alignment: Alignment) {
         let camera = occlusions(in: proxy).filter { $0.height <= 120 && $0.minY < 80 }.min { $0.minY < $1.minY }
-        let textTop = layout.pageFrame.minY + pageTopClearance(layout, clearance: clearance)
-        let side: CGFloat = 24, gap: CGFloat = 2
-        let frame = layout.pageFrame
-        let paged = model.pageTurn != .scroll && layout.deck == nil
-        // Centred in the camera's band, the glass ends half its height below the band's middle.
-        if paged, let camera, camera.midY + SignInTab.height / 2 + gap <= textTop {
-            let left = (frame.minX + side, min(frame.maxX - side, camera.minX - 14))
-            let right = (max(frame.minX + side, camera.maxX + 14), frame.maxX - side)
-            let (start, end) = left.1 - left.0 >= right.1 - right.0 ? left : right
-            return (CGRect(x: start, y: camera.minY, width: max(0, end - start), height: camera.height), .leading)
-        }
-        if paged, model.textBand.top >= SignInTab.height + 2 * gap {
-            let last = layout.gutter.map { g in CGRect(x: g.midX, y: frame.minY, width: frame.maxX - g.midX, height: frame.height) } ?? frame
-            return (CGRect(x: last.minX + 48, y: last.minY, width: max(0, last.width - 96), height: model.textBand.top), .center)
-        }
-        let width = min(proxy.size.width - 32, 160)
-        return (CGRect(x: (proxy.size.width - width) / 2, y: slipTop, width: width, height: 44), .center)
+        let at = SignInTabPlace.place(
+            layout: layout, camera: camera, textTop: layout.pageFrame.minY + pageTopClearance(layout, clearance: clearance),
+            headBand: model.textBand.top, scrolling: model.pageTurn == .scroll, screenWidth: proxy.size.width,
+            slipTop: slipTop, tabHeight: SignInTab.height)
+        return (at.frame, at.alignment == .leading ? .leading : .center)
     }
     private var statusBarHidden: Bool { !model.chromeVisible || coverScreen || catchUpTabShowing }
 
@@ -901,7 +878,6 @@ struct ReaderScreen: View {
     /// so the text runs up to the top as it scrolls (`PageSafeArea.placing`).
     static func placed(_ input: LayoutInput, fontScale: Double, proxy: GeometryProxy, occlusions: [CGRect], bare: Bool, scrolling: Bool) -> ReaderLayout {
         let layout = measured(ReaderLayoutResolver.resolve(input), fontScale: fontScale)
-        guard layout.deck == nil else { return layout }
         // The status column's taller report belongs to the status bar, which a bare page hides.
         let occlusions = occlusions.filter { $0.height <= 120 }
         let fresh = PageSafeArea.clearingTop(layout, safeTop: proxy.safeAreaInsets.top, occlusions: occlusions).pageFrame.minY - layout.pageFrame.minY
