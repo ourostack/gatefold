@@ -116,6 +116,7 @@ final class HitchUITests: XCTestCase {
             let place = cell.frame
             measure(i == 0 ? "open from shelf (first, cold)" : "open from shelf") { tap(point: CGPoint(x: place.midX, y: place.midY)) }
             guard ReaderReads.opened(app, "open \(i)", say: { print("HITCH \($0)") }) != nil else { return }
+            lookAtThePage("open \(i)")
             settle("opened")
             tap(at: Self.onThePage)
             let close = el("reader.close")
@@ -182,6 +183,49 @@ final class HitchUITests: XCTestCase {
             measure("fold (Duo hinge)") { try? hinge.set(.closed) }
             settle("folded")
         }
+    }
+
+    /// What he sees once the reader is up after a shelf open, in screenshots, beside what the reader's probes say:
+    /// whether the page shows ink (words), and whether the words probe has them. Six looks, 2 s apart, the first and
+    /// last attached. A page with no ink while the probe is empty is a blank page; ink with an empty probe is a probe.
+    private func lookAtThePage(_ what: String) {
+        let window = app.windows.firstMatch.frame
+        for look in 0..<6 {
+            let shot = XCUIScreen.main.screenshot()
+            let ink = Self.inkShare(of: shot, in: CGRect(x: window.width * 0.1, y: window.height * 0.15,
+                                                          width: window.width * 0.8, height: window.height * 0.7), window: window)
+            let words = app.readerVisibleText.count
+            let ready = (el("reader.pageReady").value as? String) ?? "none"
+            print(String(format: "HITCH-LOOK %@ | %@ look %d | ink %.2f%% | words %d | ready %@ | veil %@ | picture %@",
+                         device, what, look, ink * 100, words, ready, el("reader.veil").exists ? "up" : "no",
+                         el("reader.reopenPicture").exists ? "up" : "no"))
+            if look == 0 || look == 5 {
+                let a = XCTAttachment(screenshot: shot)
+                a.name = "\(what) look \(look)"
+                a.lifetime = .keepAlways
+                add(a)
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(2))
+        }
+    }
+
+    /// The share of dark pixels (ink on a light theme) inside `rect`, in window points.
+    private static func inkShare(of shot: XCUIScreenshot, in rect: CGRect, window: CGRect) -> Double {
+        guard let image = shot.image.cgImage, let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else { return 0 }
+        let scale = CGFloat(image.width) / window.width
+        let perRow = image.bytesPerRow, perPixel = image.bitsPerPixel / 8
+        let x0 = max(0, Int(rect.minX * scale)), x1 = min(image.width, Int(rect.maxX * scale))
+        let y0 = max(0, Int(rect.minY * scale)), y1 = min(image.height, Int(rect.maxY * scale))
+        guard x1 > x0, y1 > y0 else { return 0 }
+        var dark = 0, all = 0
+        for y in stride(from: y0, to: y1, by: 2) {
+            for x in stride(from: x0, to: x1, by: 2) {
+                let p = bytes + y * perRow + x * perPixel
+                if Int(p[0]) + Int(p[1]) + Int(p[2]) < 3 * 110 { dark += 1 }
+                all += 1
+            }
+        }
+        return all > 0 ? Double(dark) / Double(all) : 0
     }
 
     // MARK: Measuring
