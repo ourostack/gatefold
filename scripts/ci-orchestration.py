@@ -13,10 +13,11 @@ own pull request (fast-honest-ci 2.5: shared files run everything). An empty or 
 With the pull request's base and head, a change to the UI shard lists alone is a test change, not orchestration
 (gatefold#639): adding a test class to a shard's `tests`, `skip` or `pr_tests` in app.yml, its `pr_when` (one of the
 changes job's groups), its `timeout`, the comments
-among the matrix entries, and the data files scripts/ci-shards.expect, .times and .unrun. Such a pull
+among the matrix entries, the store scripts/ci-shards/ (one file per test) and scripts/ci-shards.unrun. Such a pull
 request runs no macOS shard, like any app change: `CI scripts, offline` runs scripts/ci-shards.py check on it (every
 listed test exists, each runs in one shard per device, every UI test runs on main or is in scripts/ci-shards.unrun,
-and the timeouts follow the times file), and the class runs in its shard on main. Anything else in app.yml is
+and every test has a slowest pass in the store, from which `changes` derives the timeouts), and the class runs in its
+shard on main. Anything else in app.yml is
 orchestration: a step, a job, a shard added, removed or renamed, a lane, `cold`, the caller's inputs, a list, group or
 timeout that isn't plain names, a known group or digits. app.yml is read at the merge base of base and head (the diff's own
 range) and at head; a side git can't read fails closed.
@@ -26,13 +27,16 @@ import subprocess
 import sys
 
 ORCHESTRATION = re.compile(
-    r"^(\.github/(workflows/(app|ui-tests)\.yml|actions/.+|scripts/.+)|scripts/ci-[^/]+)$"
+    r"^(\.github/(workflows/(app|ui-tests)\.yml|actions/.+|scripts/.+)|scripts/ci-[^/]+|scripts/ci-shards/.+)$"
 )
 
 
 APP = ".github/workflows/app.yml"
-# Data, not orchestration: scripts/ci-shards.py check judges both on the pull request.
+# Data, not orchestration: scripts/ci-shards.py check judges them on the pull request. The store's files, its README
+# and the unrun file; the one-file lists the store replaced stay data too, for a branch from before it (check fails on
+# them and says to run `write`).
 DATA = {"scripts/ci-shards.expect", "scripts/ci-shards.times", "scripts/ci-shards.unrun"}
+DATA_DIR = "scripts/ci-shards/"
 LISTS = {"tests", "skip", "pr_tests"}
 # The groups the changes job writes to `fired`; a shard's `pr_when` names one. A new group is a step change, so
 # orchestration.
@@ -152,7 +156,7 @@ def touches(paths, read=None):
     for p in paths:
         if not ORCHESTRATION.match(p):
             continue
-        if read is not None and p in DATA:
+        if read is not None and (p in DATA or p.startswith(DATA_DIR)):
             continue
         if read is not None and p == APP and lists_only(read(p, "base"), read(p, "head")):
             continue
@@ -191,7 +195,7 @@ def selftest():
     check(touches([".github/workflows/ui-tests.yml"]), "ui-tests.yml")
     check(touches(["README.md", "scripts/ci-retry.py"]), "a CI script among others")
     check(touches([".github/actions/await-build/action.yml"]), "a composite action")
-    check(touches(["scripts/ci-shards.expect"]), "the shard lists")
+    check(touches(["scripts/ci-shards/AUITests/testOne"]), "the shard lists, one file per test")
     check(touches([]), "an empty list fails closed")
     check(not touches(["README.md", "docs/a.md", "Gatefold/Reader/ReaderPage.swift"]), "app code and docs")
     check(not touches([".github/workflows/panel.yml", "scripts/changelog.py"]), "other workflows and scripts")
@@ -238,7 +242,7 @@ jobs:
       timeout: ${{ matrix.timeout }}
 """
     app = ".github/workflows/app.yml"
-    data = ["scripts/ci-shards.expect", "scripts/ci-shards.times"]
+    data = ["scripts/ci-shards/NewUITests/testOne", "scripts/ci-shards/BUITests/testTwo"]
 
     def sides(head, before=base):
         return lambda path, side: {"base": before, "head": head}[side] if path == app else ""
@@ -249,8 +253,11 @@ jobs:
         "          # Slowest first\n", "")
     check(lists_only(base, added), "a class added to a list, its timeout and comments: lists only")
     check(not touches([app] + data + ["GatefoldUITests/NewUITests.swift"], sides(added)),
-          "a new class in a shard's list with the two data files runs no macOS shard")
-    check(not touches(data, sides(base)), "the expect and times files alone are data")
+          "a new class in a shard's list with its store files runs no macOS shard")
+    check(not touches(data, sides(base)), "the store's files alone are data")
+    check(not touches(["scripts/ci-shards/README.md"], sides(base)), "the store's README is data")
+    check(not touches(["scripts/ci-shards.expect", "scripts/ci-shards.times"], sides(base)),
+          "the one-file lists the store replaced are data too (a branch from before it)")
     check(not touches(["scripts/ci-shards.unrun"], sides(base)), "the tests CI doesn't run, and why, are data")
     moved = base.replace("              BUITests\n", "").replace("tests: CUITests", "tests: CUITests BUITests")
     check(lists_only(base, moved), "a class moved between shards: lists only (ci-shards.py check judges it)")
@@ -285,7 +292,8 @@ jobs:
         check(touches([app], sides(changed)), f"{what} runs the macOS jobs")
     check(touches([app] + data, sides(added, None)), "an unreadable base fails closed")
     check(touches([app], lambda path, side: None), "an unreadable app.yml fails closed")
-    check(touches(["scripts/ci-shards.times", "scripts/ci-shards.py"], sides(base)), "the shard script is orchestration")
+    check(touches(["scripts/ci-shards/AUITests/testOne", "scripts/ci-shards.py"], sides(base)),
+          "the shard script is orchestration")
     check(touches([app, ".github/workflows/ui-tests.yml"], sides(added)), "the shard workflow beside a list change")
     check(touches([], sides(base)), "an empty list still fails closed")
     # Trailing spaces outside the lists are behaviour: after a `\` in a run block, the space ends the line continuation.

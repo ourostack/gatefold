@@ -10,7 +10,10 @@ after a wait.
     python3 -I scripts/ci-stuck.py --selftest
 
 A job's limit is its workflow's: the largest `timeout-minutes:` (and matrix `timeout:`, for a reusable workflow's
-callers) in that workflow file, or GitHub's default 360 min when a job there sets none. Never a guess: a job of
+callers) in that workflow file, or GitHub's default 360 min when a job there sets none; App's UI shard jobs count
+the longest limit scripts/ci-shards.py derives from scripts/ci-shards/ for them. An App shard past that runs to its
+own limit, the one its run's `changes` job recorded (annotation "Shard limits"): a pull request's smoke shard counts
+the UI test classes it edits, and can run well past the usual longest. Never a guess: a job of
 .github/workflows/real-unfold.yml is over at 75 min, one of app.yml at its slowest shard's 118. A job is stuck when
 it has been in_progress for that limit plus GRACE minutes, counted from its own `started_at` (a job waiting in a
 lane is queued, not in_progress, so its wait never counts). Merge-group runs go first, then pull requests, then the
@@ -18,6 +21,7 @@ rest. A run younger than its workflow's limit plus GRACE can't have a stuck job,
 quiet tick reads one page of runs. HTTP 403 or 429 stops it at once, with a warning, and it acts no further.
 """
 import datetime
+import importlib.util
 import json
 import os
 import re
@@ -30,6 +34,11 @@ from pathlib import Path
 GRACE = 5  # minutes past the limit before a job counts as stuck
 DEFAULT = 360  # GitHub's job timeout when a job sets none
 FORCE_AFTER = 120  # seconds between the cancel and the force-cancel
+DERIVED = "fromJSON(needs.changes.outputs.timeouts)[matrix.shard]"  # what App's shard jobs pass as `timeout`
+LIMITS_TITLE = "Shard limits"  # the annotation App's `changes` job records each shard's limit in, for this run
+CHANGES = "What this change touches"  # that job's name
+APP_PATH = ".github/workflows/app.yml"
+SHARD_JOB = re.compile(r"^(?:.+ shard|Retry) \((?P<shard>[^)]+)\) / ")
 ORDER = {"merge_group": 0, "pull_request": 1}
 WORKFLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
 
@@ -50,11 +59,17 @@ def choice(value):
     return max(int(g.group(1)) for g in got) if picks and all(got) else None
 
 
-def limit(text):
+def limit(text, derived=None):
     """A workflow file's longest job timeout in minutes: the largest literal `timeout-minutes:` or matrix `timeout:`
     (or the larger literal of a job's `cond && N || M`), or DEFAULT when a job that runs on a runner sets none (any
-    other expression counts as none: it can't be read here)."""
+    other expression counts as none: it can't be read here). App's UI shard jobs pass the limits `changes` derives from
+    scripts/ci-shards/ (DERIVED), so a file that passes them counts `derived`, the longest of those, or DEFAULT when
+    that can't be read."""
     nums = [int(n) for n in re.findall(r"^\s*(?:-\s+)?timeout(?:-minutes)?:\s*(\d+)\s*(?:#.*)?$", text, re.M)]
+    if DERIVED in text:
+        if derived is None:
+            return DEFAULT
+        nums.append(derived)
     body = text.split("\njobs:\n", 1)[1] if "\njobs:\n" in text else ""
     for block in re.split(r"\n(?=  [A-Za-z0-9_-]+:[ \t]*\n)", "\n" + body):
         if not re.search(r"^    runs-on:", block, re.M):
@@ -75,23 +90,57 @@ def minutes(since, now):
     return (now - began).total_seconds() / 60
 
 
-def stuck(runs, limits, jobs_of, now):
+def stuck(runs, limits, jobs_of, now, recorded=lambda run, jobs: None):
     """[(run, job, minutes in progress, limit)] for each in-progress run with a job past its limit + GRACE, merge
-    groups first. `limits` maps a workflow path to its limit; `jobs_of(run id)` reads a run's jobs."""
+    groups first. `limits` maps a workflow path to its limit; `jobs_of(run id)` reads a run's jobs. An App UI shard
+    past it runs to its own limit instead when that is longer, the one its run recorded (`recorded(run, jobs)`, {shard: minutes} or None;
+    a pull request's smoke shard counts the UI test classes it edits, which can run past App's usual longest)."""
     found = []
     for run in sorted(runs, key=lambda r: (ORDER.get(r.get("event"), 2), r["id"])):
         if run.get("status") != "in_progress":
             continue
-        lim = limits.get(run.get("path", "").split("@")[0], DEFAULT)
+        path = run.get("path", "").split("@")[0]
+        lim = limits.get(path, DEFAULT)
         if minutes(run.get("run_started_at") or run["created_at"], now) < lim + GRACE:
             continue  # no job of it can be over yet: don't read its jobs
-        late = [(j, minutes(j["started_at"], now)) for j in jobs_of(run["id"])
+        jobs = jobs_of(run["id"])
+        late = [(j, minutes(j["started_at"], now), lim) for j in jobs
                 if j.get("status") == "in_progress" and j.get("started_at")]
-        late = [(j, m) for j, m in late if m >= lim + GRACE]
+        late = [(j, m, own) for j, m, own in late if m >= own + GRACE]
+        if late and path == APP_PATH and any(SHARD_JOB.match(j.get("name", "")) for j, _, _ in late):
+            own = recorded(run, jobs)
+            late = [(j, m, shard_limit(j, own, run, lim)) for j, m, _ in late]
+            late = [(j, m, o) for j, m, o in late if m >= o + GRACE]
         if late:
-            j, m = max(late, key=lambda x: x[1])
-            found.append((run, j, m, lim))
+            j, m, own = max(late, key=lambda x: x[1])
+            found.append((run, j, m, own))
     return found
+
+
+def shard_limit(job, own, run, lim):
+    """An App job's limit: its shard's as its run recorded it, when that is longer than the workflow's (a job is only
+    read once past the workflow's); the workflow's for a job that's no shard or that the record doesn't name. With no
+    record, a pull request's shard counts DEFAULT (its smoke shard may run past `lim`,
+    and a lost runner is still caught then), and any other run's `lim` (nothing there sizes a shard past it)."""
+    m = SHARD_JOB.match(job.get("name", ""))
+    if not m:
+        return lim
+    if own is None:
+        return DEFAULT if run.get("event") == "pull_request" else lim
+    return max(own.get(m.group("shard"), lim), lim)
+
+
+def recorded_limits(annotations):
+    """The {shard: minutes} a run's `changes` job recorded (annotation LIMITS_TITLE), or None."""
+    for a in annotations or []:
+        if a.get("title") == LIMITS_TITLE:
+            try:
+                got = json.loads(a.get("message") or "")
+            except ValueError:
+                return None
+            if isinstance(got, dict) and all(isinstance(v, int) for v in got.values()):
+                return got
+    return None
 
 
 def queue_pr(run):
@@ -127,6 +176,16 @@ class Api:
     def run(self, run_id):
         return self.call(f"actions/runs/{run_id}")
 
+    def recorded(self, run, jobs):
+        """The shard limits `changes` recorded for this run, or None when it has none or they can't be read."""
+        changes = next((j for j in jobs if j.get("name") == CHANGES), None)
+        if not changes:
+            return None
+        try:
+            return recorded_limits(self.call(f"check-runs/{changes['id']}/annotations?per_page=100"))
+        except (urllib.error.URLError, OSError, ValueError):
+            return None
+
     def jobs(self, run_id):
         out, page = [], 1
         while True:
@@ -137,8 +196,25 @@ class Api:
             page += 1
 
 
+def shards_module():
+    spec = importlib.util.spec_from_file_location("ci_shards", Path(__file__).resolve().parent / "ci-shards.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def derived_here():
+    """The longest UI shard limit scripts/ci-shards.py derives from scripts/ci-shards/, or None if it can't."""
+    try:
+        return max(v[0] for v in shards_module().timeouts().values())
+    except (OSError, ValueError, SystemExit) as err:
+        print(f"::warning::Could not derive the UI shards' limits ({type(err).__name__}: {err}); App counts {DEFAULT} min")
+        return None
+
+
 def limits_here():
-    return {f".github/workflows/{p.name}": limit(p.read_text()) for p in sorted(WORKFLOWS.glob("*.y*ml"))}
+    derived = derived_here()
+    return {f".github/workflows/{p.name}": limit(p.read_text(), derived) for p in sorted(WORKFLOWS.glob("*.y*ml"))}
 
 
 def summary(line):
@@ -151,7 +227,7 @@ def summary(line):
 
 def check(api, act, now=None, wait=time.sleep):
     now = now or datetime.datetime.now(datetime.timezone.utc)
-    found = stuck(api.runs(), limits_here(), api.jobs, now)
+    found = stuck(api.runs(), limits_here(), api.jobs, now, api.recorded)
     if not found:
         summary("No run has a job past its timeout.")
         return []
@@ -173,19 +249,23 @@ def check(api, act, now=None, wait=time.sleep):
         if pr:
             api.call(f"issues/{pr}/comments", "POST", {"body": (
                 f"The merge queue's run [{run['id']}]({run.get('html_url', '')}) had a job, \"{job.get('name')}\", "
-                f"in progress for {int(m)} min, past its workflow's {lim}-min timeout: its runner was lost and "
+                f"in progress for {int(m)} min, past its {lim}-min timeout: its runner was lost and "
                 f"GitHub never ended it. The stuck-run watchdog cancelled the run (scripts/ci-stuck.py). "
                 "Requeue this pull request to test it again.")})
     return found
 
 
 class Fake:
-    def __init__(self, runs, jobs):
-        self.runs_, self.jobs_, self.read = runs, jobs, []
+    def __init__(self, runs, jobs, notes=None):
+        self.runs_, self.jobs_, self.notes, self.read = runs, jobs, notes or {}, []
 
     def jobs(self, run_id):
         self.read.append(run_id)
         return self.jobs_.get(run_id, [])
+
+    def recorded(self, run, jobs):
+        got = self.notes.get(run["id"])
+        return got if not isinstance(got, Exception) else None
 
 
 def selftest():
@@ -221,6 +301,30 @@ def selftest():
         assert got == want, f"{name}: got {got}, want {want}"
         if "aren't read" in name:
             assert api.read == [], f"{name}: read jobs of {api.read}"
+    # App's shards each run to the limit `changes` recorded for that run ("Shard limits"). A pull request that edits
+    # UI test classes runs them in its smoke shard, whose limit then counts them: past App's longest usual limit.
+    smoke, other = "iPad reviewer shard (ipad-reviewer-smoke) / Tests", "iPad place shard (ipad-place-late) / Tests"
+    recorded = {"ipad-reviewer-smoke": 271, "ipad-place-late": 77}
+    for name, event, jobs, notes, want in (
+            ("a big UI-class edit: its smoke shard at 140 min is within the 271 its run recorded", "pull_request",
+             [job(140, name=smoke)], recorded, []),
+            ("past its own recorded limit plus the grace, that smoke shard is stuck", "pull_request",
+             [job(277, name=smoke)], recorded, [(21, 271)]),
+            ("another shard of that run gets no more than the workflow's limit, not the smoke shard's", "pull_request",
+             [job(140, name=smoke), job(125, name=other)], recorded, [(21, 118)]),
+            ("a shard the record doesn't name, or a job that's no shard, keeps the workflow's limit", "pull_request",
+             [job(125, name="Build for testing")], recorded, [(21, 118)]),
+            ("a pull request's run whose record can't be read: a shard counts GitHub's 360, never a guess shorter",
+             "pull_request", [job(140, name=smoke)], OSError("annotations unreadable"), []),
+            ("in the merge queue nothing edits a smoke shard's limit: unread, the workflow's limit holds", "merge_group",
+             [job(140, name=smoke)], OSError("annotations unreadable"), [(21, 118)])):
+        runs = [run(21, APP, event=event, age=300)]
+        api = Fake(runs, {21: jobs}, {21: notes})
+        got = [(r["id"], lim) for r, _j, _m, lim in stuck(runs, limits, api.jobs, now, api.recorded)]
+        assert got == want, f"{name}: got {got}, want {want}"
+    assert recorded_limits([{"title": LIMITS_TITLE, "message": '{"a":271}'}]) == {"a": 271}
+    assert recorded_limits([{"title": "Lanes picked", "message": '{"a":3}'}]) is None
+    assert recorded_limits([{"title": LIMITS_TITLE, "message": "not json"}]) is None
     assert queue_pr(run(1)) == 469 and queue_pr({"head_branch": "fix/x"}) is None
     wf = "on: push\njobs:\n  a:\n    runs-on: x\n    timeout-minutes: 75 # c\n    steps:\n      - run: y\n        timeout-minutes: 23\n"
     assert limit(wf) == 75, "the largest literal timeout"
@@ -234,12 +338,38 @@ def selftest():
     assert limit(wf + pick % "inputs.t") == DEFAULT, "a choice with a branch that isn't a literal"
     assert limit(wf + "  f:\n    runs-on: x\n    timeout-minutes: ${{ (a || b) && 12 || 35 }}\n") == DEFAULT, \
         "an expression it can't split safely"
+    caller = ("  g:\n    uses: ./.github/workflows/ui-tests.yml\n    with:\n"
+              "      timeout: ${{ " + DERIVED + " }}\n")
+    assert limit(wf + caller, 112) == 112, "a shard job's limit is the longest one the store gives"
+    assert limit(wf + caller, 40) == 75, "a longer literal still counts"
+    assert limit(wf + caller) == DEFAULT, "derived limits it can't read: the default, never a shorter guess"
     here = limits_here()
+    # The same, end to end on this repository: a pull request editing the UI test classes that take longest on the
+    # iPad gets a smoke limit past App's usual longest from scripts/ci-shards.py, and the watchdog leaves it running.
+    shards = shards_module()
+    assert shards.LIMITS_TITLE == LIMITS_TITLE and shards.DERIVED == DERIVED, "ci-shards.py records what this reads"
+    ipad = "iPad Pro 13-inch"
+    times = shards.read_store()[0]
+    tests = shards.read_tests(shards.SOURCES)
+    heavy = sorted(tests, key=lambda c: -sum(times.get(f"{ipad}|{c}/{m}", 0) for m in tests[c]))
+    edited, got = [], {}
+    for c in heavy:
+        edited.append(c)
+        got = {s: v[0] for s, v in shards.timeouts(edited={ipad: edited}).items()}
+        if got["ipad-reviewer-smoke"] > here[APP] + GRACE + 10:
+            break
+    big = got["ipad-reviewer-smoke"]
+    assert big > here[APP] + GRACE + 10, f"editing {edited} sizes the smoke shard at {big}, not past {here[APP]}"
+    runs = [run(22, APP, event="pull_request", age=big)]
+    api = Fake(runs, {22: [job(here[APP] + GRACE + 5, name=smoke)]}, {22: got})
+    assert stuck(runs, here, api.jobs, now, api.recorded) == [], f"a {big}-min smoke shard at {here[APP] + GRACE + 5} min"
+    api = Fake(runs, {22: [job(big + GRACE, name=smoke)]}, {22: got})
+    assert [lim for *_, lim in stuck(runs, here, api.jobs, now, api.recorded)] == [big], "past its own limit, it is"
     # Read, not pinned: a pinned 75 failed every watchdog run once #463 set 77, and a floor of 118 for App failed
     # them again when a shard's limit fell to 107. Each must be a literal the parser found (30 or more), below the
     # 360-minute default it falls back to.
     assert 30 <= here[RU] < DEFAULT and 30 <= here[APP] < DEFAULT, f"this repository's limits: {here}"
-    print(f"ci-stuck selftest: {len(cases) + 10} cases pass")
+    print(f"ci-stuck selftest: {len(cases) + 21} cases pass")
 
 
 def main(argv):
