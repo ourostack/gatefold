@@ -13,5 +13,8 @@ struct ReadiumLog: LoggerType {
         ReadiumEnableLog(withMinimumSeverityLevel: .info, customLogger: ReadiumLog())
     }
 
-    func log(level: SeverityLevel, value: Any?, file: String, line: Int) {}
+    func log(level: SeverityLevel, value: Any?, file: String, line: Int) {
+        let source = URL(fileURLWithPath: file).deletingPathExtension().lastPathComponent
+        sink("readium \(level.rawValue) \(source): \(value.map { "\($0)" } ?? "nil")")
+    }
 }
