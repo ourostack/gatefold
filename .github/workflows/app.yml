@@ -780,10 +780,11 @@ jobs:
             cold: false
             lane: 8
           - shard: ipad-taps-rest
-            # The catch-all for new Fine-Tune tests: 183, margin taps on a fresh spread (gatefold#304), and taps after
-            # swipes on a book opened from the shelf (gatefold#321; no pass on main yet)
+            # The catch-all for new Fine-Tune tests: 183, margin taps on a fresh spread (gatefold#304), taps after
+            # swipes on a book opened from the shelf (gatefold#321; no pass on main yet), and keys, a long press and
+            # VoiceOver through turns (swift-toolkit#9)
             tests: >-
-              FineTuneTapUITests MarginTapUITests SwallowedTapUITests
+              FineTuneTapUITests MarginTapUITests SwallowedTapUITests PageResponderUITests
             skip: >-
               MarginTapUITests/testABrushNeverTurnsInPortrait MarginTapUITests/testABrushNeverTurnsOnItsSide MarginTapUITests/testABrushWhoseLayBackGoesUnreportedKeepsThePlaceOnHisPage MarginTapUITests/testAnEdgeTapAlwaysTurnsInPortrait MarginTapUITests/testAnEdgeTapAlwaysTurnsOnItsSide
               FineTuneTapUITests/testAQuickTouchChangesEverySwitchOnce FineTuneTapUITests/testATapOnTheRowsNameChangesItsSwitch FineTuneTapUITests/testEveryTapFlipsJustifyPortrait FineTuneTapUITests/testEveryTapFlipsPageNumbersPortrait FineTuneTapUITests/testEveryTapFlipsPositionLabelPortrait FineTuneTapUITests/testEveryTapFlipsPagesLeftPortrait FineTuneTapUITests/testEveryTapFlipsJustifyLandscape FineTuneTapUITests/testEveryTapFlipsPageNumbersLandscape FineTuneTapUITests/testEveryTapFlipsPositionLabelLandscape FineTuneTapUITests/testEveryTapFlipsPagesLeftLandscape
