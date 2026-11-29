@@ -36,7 +36,9 @@ enum AnimationCensus {
                 walk(window.layer, in: window, seen: true, speed: 1, into: &found)
             }
         }
-        return found
+        // Those that move first: the census is cut at 4000 characters, so the cut drops still ones before moving ones.
+        return found.filter { !$0.hasSuffix(" paused") && !$0.hasSuffix(" ended") }
+            + found.filter { $0.hasSuffix(" paused") || $0.hasSuffix(" ended") }
     }
 
     private static func walk(_ layer: CALayer, in window: UIWindow, seen: Bool, speed: Float, into found: inout [String]) {
