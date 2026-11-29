@@ -13,43 +13,62 @@ enum AnimationCensus {
     /// SwiftUI draws these itself, so the layer walk below can miss them.
     static var repeating: [String: Int] = [:]
 
+    /// What each reader view is (`tag`): a page counter, the standby page, a page warming behind the shelf, or the
+    /// open book's. An animation under one says whose it is.
+    private static let roles = NSMapTable<UIView, NSString>.weakToStrongObjects()
+
+    static func tag(_ view: UIView, _ role: String) { roles.setObject(role as NSString, forKey: view) }
+
     static func note(_ name: String, running: Bool) {
         repeating[name, default: 0] += running ? 1 : -1
         if repeating[name] ?? 0 <= 0 { repeating[name] = nil }
     }
 
-    /// One line for each animation: the view that owns its layer and two of that view's ancestors, the animation's
-    /// key, its duration and repeat count, and whether it can be seen (in its window's bounds, nothing above it
-    /// hidden or clear).
+    /// One line for each animation: the view that owns its layer and two of that view's ancestors, the reader view it
+    /// is in (`tag`), the animation's key, its duration and repeat count, whether it can be seen (in its window's
+    /// bounds, nothing above it hidden or clear), and whether it moves: "paused" on a layer stopped at speed 0 (or
+    /// under one), "ended" when it is over but kept on its layer, otherwise "moving".
     static func running() -> [String] {
         var found = repeating.sorted { $0.key < $1.key }.map { "SwiftUI \($0.key) x\($0.value) repeating" }
         for scene in UIApplication.shared.connectedScenes {
             guard let windows = (scene as? UIWindowScene)?.windows else { continue }
             for window in windows where !window.isHidden {
-                walk(window.layer, in: window, seen: true, into: &found)
+                walk(window.layer, in: window, seen: true, speed: 1, into: &found)
             }
         }
-        return found
+        // Those that move first: the census is cut at 4000 characters, so the cut drops still ones before moving ones.
+        return found.filter { !$0.hasSuffix(" paused") && !$0.hasSuffix(" ended") }
+            + found.filter { $0.hasSuffix(" paused") || $0.hasSuffix(" ended") }
     }
 
-    private static func walk(_ layer: CALayer, in window: UIWindow, seen: Bool, into found: inout [String]) {
+    private static func walk(_ layer: CALayer, in window: UIWindow, seen: Bool, speed: Float, into found: inout [String]) {
         let seen = seen && !layer.isHidden && layer.opacity > 0.01
+        let speed = speed * layer.speed
         for key in layer.animationKeys() ?? [] {
             guard let animation = layer.animation(forKey: key) else { continue }
             let frame = layer.convert(layer.bounds, to: window.layer)
             let visible = seen && frame.intersects(window.bounds) && frame.width > 0 && frame.height > 0
             let repeats = animation.repeatCount == .infinity || animation.repeatDuration == .infinity
                 ? "repeating" : animation.repeatCount > 0 ? "x\(animation.repeatCount)" : "once"
-            // Ended but kept on the layer (not removed on completion): it holds its last frame and moves nothing.
             let total = animation.repeatDuration > 0 ? animation.repeatDuration
                 : animation.duration * Double(max(1, animation.repeatCount)) * (animation.autoreverses ? 2 : 1)
             let now = layer.convertTime(CACurrentMediaTime(), from: nil)
-            if !animation.isRemovedOnCompletion, animation.beginTime > 0, now > animation.beginTime + total / Double(max(animation.speed, 0.001)) {
-                continue
-            }
-            found.append("\(owner(of: layer)) \(key) \(String(format: "%.2f", animation.duration)) s \(repeats) \(visible ? "seen" : "unseen")")
+            let ended = !animation.isRemovedOnCompletion && animation.beginTime > 0
+                && now > animation.beginTime + total / Double(max(animation.speed, 0.001))
+            let moves = speed == 0 || animation.speed == 0 ? "paused" : ended ? "ended" : "moving"
+            found.append("\(owner(of: layer))\(role(of: layer)) \(key) \(String(format: "%.2f", animation.duration)) s \(repeats) \(visible ? "seen" : "unseen") \(moves)")
         }
-        for sublayer in layer.sublayers ?? [] { walk(sublayer, in: window, seen: seen, into: &found) }
+        for sublayer in layer.sublayers ?? [] { walk(sublayer, in: window, seen: seen, speed: speed, into: &found) }
+    }
+
+    /// " in <role>" for a layer under a tagged reader view, else nothing.
+    private static func role(of layer: CALayer) -> String {
+        var view = layer.delegate as? UIView
+        while let v = view {
+            if let role = roles.object(forKey: v) { return " in \(role)" }
+            view = v.superview
+        }
+        return ""
     }
 
     private static func owner(of layer: CALayer) -> String {
@@ -96,6 +115,14 @@ struct AnimationCensusProbe: UIViewRepresentable {
             isAccessibilityElement = true
             accessibilityIdentifier = "app.animations"
             isUserInteractionEnabled = false
+            // Logged every 5 s too, when it changed: a shard whose taps hang never reads the element.
+            Task { @MainActor [weak self] in
+                while true {
+                    try? await Task.sleep(for: .seconds(5))
+                    guard let self else { return }
+                    _ = self.accessibilityValue
+                }
+            }
         }
 
         required init?(coder: NSCoder) { nil }
