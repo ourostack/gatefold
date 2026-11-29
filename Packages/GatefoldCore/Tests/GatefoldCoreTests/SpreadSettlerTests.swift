@@ -578,3 +578,41 @@ struct LoadingSettleTests {
         #expect(page.unanswered <= SpreadSettler.landingLoadReads + SpreadSettler.readBudget)
     }
 }
+
+/// A search's page that slipped after its jump came back is looked at again only once it stands still: the wait
+/// ends on two reads that agree, never on reads with no answer, and never past its hard limit.
+@MainActor
+struct StillPageTests {
+    @Test func aPageStandsStillOnlyOnceTwoReadsAgree() async {
+        var reads = 0
+        // Moves for its first five reads (the chapter finishing its layout, the page slipping on), then holds.
+        let still = await SpreadSettler.waitUntilStill(stillness: {
+            reads += 1
+            return reads <= 5 ? "moving \(reads)" : "still"
+        }, beat: {}, current: { true }, reads: 25)
+        #expect(still, "a page that stopped moving wasn't seen to")
+        #expect(reads == 7, "judged after \(reads) reads, not on the first two that agree")
+    }
+
+    @Test func readsWithNoAnswerNeverStandStill() async {
+        var reads = 0
+        let still = await SpreadSettler.waitUntilStill(stillness: { reads += 1; return nil }, beat: {}, current: { true }, reads: 10)
+        #expect(!still, "a page still loading was taken for one standing still")
+        #expect(reads == 10, "the wait read \(reads) times, past or short of its limit of 10")
+    }
+
+    @Test func aPageThatNeverHoldsEndsAtTheLimit() async {
+        var reads = 0
+        let still = await SpreadSettler.waitUntilStill(stillness: { reads += 1; return "\(reads)" }, beat: {}, current: { true }, reads: 12)
+        #expect(!still)
+        #expect(reads == 12, "the wait read \(reads) times, past or short of its limit of 12")
+    }
+
+    @Test func aWaitNoLongerWantedEndsAtOnce() async {
+        var reads = 0, wanted = true
+        let still = await SpreadSettler.waitUntilStill(stillness: { reads += 1; if reads == 3 { wanted = false }; return "\(reads)" },
+                                                       beat: {}, current: { wanted }, reads: 25)
+        #expect(!still)
+        #expect(reads == 3, "the wait read on \(reads - 3) times after it was no longer wanted")
+    }
+}
