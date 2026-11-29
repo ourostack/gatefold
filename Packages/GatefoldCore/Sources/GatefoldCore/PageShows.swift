@@ -24,6 +24,7 @@ public enum PageShows: String, Sendable {
 
     /// `pages`: the open book's web views. `spinner`: Readium's spinner turns in view.
     public static func judge(pages: [WebPage], spinner: Bool) -> PageShows {
-        spinner ? .spinner : .bare
+        if pages.contains(where: { $0.inView && $0.shown }) { return .words }
+        return spinner ? .spinner : .bare
     }
 }
