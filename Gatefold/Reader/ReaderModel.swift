@@ -1900,6 +1900,7 @@ final class ReaderModel {
         }
         let settledLocator = fresh ?? here
         let now = Date()
+        await landingWriteWait()
         let settled = await mapper?.position(for: BookLocation(settledLocator), at: now)
             .map { var p = $0; p.totalProgression = here.locations.totalProgression ?? p.totalProgression; return p }
         guard !isClosed else { return }
@@ -4106,6 +4107,9 @@ final class ReaderModel {
     /// Tests: a wait inside a place write, before it maps its position (a busy runner's slow mapper), so
     /// a newer move can be kept while an older one's write is still on its way.
     @ObservationIgnored var placeWriteWait: () async -> Void = {}
+    /// Tests: a wait inside a landing's record, before it maps its position, so a turn of his can come while
+    /// the landing's write is still on its way.
+    @ObservationIgnored var landingWriteWait: () async -> Void = {}
 
     /// `place` is earlier in the chapter of `page` than the page's start: his words are the first on a
     /// page, never before its start, so words there were read on a page he has since left.
