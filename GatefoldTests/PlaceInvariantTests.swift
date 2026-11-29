@@ -793,6 +793,45 @@ import Testing
         f.model.close()
     }
 
+    /// A catch-up's landing whose record is still on its way (mapping its position) when he turns the page:
+    /// his page is his place. The landing's late write kept its own page over his turn and marked his move kept,
+    /// so his page was never written and the reopen came back on the landing.
+    @Test func aLandingsLateRecordNeverLandsOverHisTurn() async throws {
+        let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05)
+        await f.model.load()
+        await f.model.locationDidChange(try #require(f.page.currentLocation))
+        await f.sync.setRemote(try await S.inkPadPlace(f.publication, f.mapper, index: 12, percent: 40))
+        await f.model.checkRemote()
+        for _ in 0..<200 where f.model.suggestion == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(f.model.suggestion != nil, "the InkPad's place was never offered")
+        // The landing's record is held inside, before it maps its position, until the test lets it go.
+        final class Gate { var armed = true; var held: CheckedContinuation<Void, Never>? }
+        let gate = Gate()
+        f.model.landingWriteWait = {
+            guard gate.armed else { return }
+            gate.armed = false
+            await withCheckedContinuation { gate.held = $0 }
+        }
+        let taking = Task { await f.model.acceptSuggestion() }
+        for _ in 0..<10_000 where gate.held == nil { await Task.yield() }
+        try #require(gate.held != nil, "the landing's record was never on its way")
+        let landedAt = try #require(f.page.currentLocation?.locations.totalProgression)
+        // He turns to another page meanwhile: Readium moves itself and tells the reader.
+        let next = try #require(await S.locate(f.publication, landedAt + 0.02))
+        let want = try #require(next.locations.totalProgression)
+        f.page.currentLocation = next
+        f.model.userTurnedPage()
+        await Self.settle { abs((Self.kept(f) ?? -1) - want) < 0.001 }
+        #expect(abs((Self.kept(f) ?? -1) - want) < 0.001, "his turn was never kept: \(Self.kept(f) ?? -1), not \(want)")
+        // The landing's record goes on now, after his turn.
+        gate.held?.resume()
+        gate.held = nil
+        await taking.value
+        await Self.settle { abs((Self.kept(f) ?? -1) - want) >= 0.001 }
+        #expect(abs((Self.kept(f) ?? -1) - want) < 0.001, "the place kept is \(Self.kept(f) ?? -1), the landing's (\(landedAt)), not his turn at \(want)")
+        f.model.close()
+    }
+
     /// Back never takes its own pill down while it goes back: on the Duo, a pill taken down under his
     /// finger and put up again never showed, so going back could not be undone. A second tap meanwhile
     /// is not a second jump.
