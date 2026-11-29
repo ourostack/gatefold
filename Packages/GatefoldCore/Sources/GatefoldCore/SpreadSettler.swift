@@ -246,6 +246,6 @@ public enum SettlePicture {
     public static func letGo(painted: () async -> Void, current: () -> Bool, held: () -> Bool) async -> LetGo {
         await painted()
         guard held() else { return .gone }
-        return .fade
+        return current() ? .fade : .drop
     }
 }
