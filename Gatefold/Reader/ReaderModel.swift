@@ -3878,6 +3878,8 @@ final class ReaderModel {
         // UI tests: the words in view as the veil lifted, to tell a landing that moved after it (`jumpLandingProbe`).
         // With no veil left to lift, the words on the page he was left on, once it stood still.
         var lifted = markingTheMatch && LaunchOptions.isUITest && !owed ? await page?.visibleRange()?.text : nil
+        // UI tests: with its veil gone, a move back to a match that slipped off its page is a move he saw.
+        var wentBack = false
         if markingTheMatch {
             guard moves == move, !isClosed else { return }
             host?.underline(locator, color: theme.palette.accent, fades: false)
@@ -3896,6 +3898,7 @@ final class ReaderModel {
                 if let wait = landedPageStandsStill { await wait() } else { _ = await host?.waitForStillPage() }
                 guard moves == move, !isClosed else { return }
                 guard await goBackToSlippedMatch(match, move: move, his: hisAtStart) else { break }
+                wentBack = true
                 if let frame = await markedMatch() { marked = frame }
                 showMatchProbe(marked)
             }
@@ -3903,6 +3906,7 @@ final class ReaderModel {
         }
         await captureAnchor()
         // UI tests: the words in view half a second after the landing, against those as the veil lifted.
+        let movedBack = wentBack
         if let lifted {
             Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(500))
@@ -3910,7 +3914,7 @@ final class ReaderModel {
                 let now = await self.page?.visibleRange()?.text
                 let onMatch = Self.settleProbe(Self.matchInContext(locator)).map { ReaderJS.normalize(lifted).contains($0) } ?? true
                 self.jumpLandingProbe = "search: " + (!onMatch ? "lifted off its match"
-                    : lifted == now ? "lifted on its page" : "moved after the veil lifted")
+                    : lifted == now && !movedBack ? "lifted on its page" : "moved after the veil lifted")
             }
         }
     }
