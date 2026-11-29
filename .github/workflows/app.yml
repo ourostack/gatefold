@@ -384,11 +384,12 @@ jobs:
           python3 -I scripts/ci-runner-priority.py --selftest
           bash scripts/test-ci-simulator.sh
           sh scripts/ci-app-log.sh --selftest
-      - name: A shard whose test runner never started is told from one whose test failed (gatefold#135)
+      - name: A shard whose test runner never started, or a starved runner failed, is told from one whose test failed (gatefold#135, #363)
         run: |
           python3 -I scripts/ci-bootstrap.py --selftest
           python3 -I scripts/ci-rerun-runner.py --selftest
           python3 -I scripts/ci-retry.py --selftest
+          python3 -I scripts/ci-failures.py --selftest
           python3 -I scripts/ci-orchestration.py --selftest
           python3 -I scripts/ci-runner-faults.py --selftest
           python3 -I scripts/ci-requeue.py --selftest
@@ -1181,13 +1182,20 @@ jobs:
   # (gatefold#630). rerun-runner.yml could only rerun it after the whole run ended, an hour later. A run with a
   # cancelled job still ends "cancelled" whatever else passes (probe run 44714274715), so the run's own conclusion says
   # nothing here: each gate reads its group's `retry-verdict-*`, green when every shard of the group passed, or was
-  # cancelled and passed on its retry. A shard that failed is never retried (scripts/ci-retry.py has the rule and its
-  # self-test), and each plan logs the shards it retries.
+  # cancelled and passed on its retry. A shard that failed is retried only when a starved runner failed it: every
+  # failure #363's "Failed to terminate" or an XCUITest query that timed out, no assertion (main's run 46191591093, whose
+  # ipad-place-loading nothing ran again; gatefold#363). Any other failure is never retried (scripts/ci-retry.py has the
+  # rule and its self-test), and each plan logs the shards it retries and why.
   retry-plan-ipad-place:
-    name: Which ipad-place shards were cancelled
+    name: Which ipad-place shards to retry
     needs: [changes, ipad-place]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -1232,6 +1240,11 @@ jobs:
     needs: [changes, retry-plan-ipad-place, retry-ipad-place]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       ipad-place: ${{ steps.verdict.outputs.ipad-place }}
@@ -1245,10 +1258,15 @@ jobs:
         run: python3 -I scripts/ci-retry.py verdict
 
   retry-plan-ipad-undo:
-    name: Which ipad-undo shards were cancelled
+    name: Which ipad-undo shards to retry
     needs: [changes, ipad-undo]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -1293,6 +1311,11 @@ jobs:
     needs: [changes, retry-plan-ipad-undo, retry-ipad-undo]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       ipad-undo: ${{ steps.verdict.outputs.ipad-undo }}
@@ -1306,10 +1329,15 @@ jobs:
         run: python3 -I scripts/ci-retry.py verdict
 
   retry-plan-ipad-taps:
-    name: Which ipad-taps shards were cancelled
+    name: Which ipad-taps shards to retry
     needs: [changes, ipad-taps]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -1354,6 +1382,11 @@ jobs:
     needs: [changes, retry-plan-ipad-taps, retry-ipad-taps]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       ipad-taps: ${{ steps.verdict.outputs.ipad-taps }}
@@ -1367,10 +1400,15 @@ jobs:
         run: python3 -I scripts/ci-retry.py verdict
 
   retry-plan-ipad-reviewer:
-    name: Which ipad-reviewer shards were cancelled
+    name: Which ipad-reviewer shards to retry
     needs: [changes, ipad-reviewer]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -1415,6 +1453,11 @@ jobs:
     needs: [changes, retry-plan-ipad-reviewer, retry-ipad-reviewer]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       ipad-reviewer: ${{ steps.verdict.outputs.ipad-reviewer }}
@@ -1428,10 +1471,15 @@ jobs:
         run: python3 -I scripts/ci-retry.py verdict
 
   retry-plan-duo:
-    name: Which duo shards were cancelled
+    name: Which duo shards to retry
     needs: [changes, duo]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -1476,6 +1524,11 @@ jobs:
     needs: [changes, retry-plan-duo, retry-duo]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       duo: ${{ steps.verdict.outputs.duo }}
@@ -1508,8 +1561,9 @@ jobs:
           if [ "$NATIVE" = false ]; then echo "The macOS checks run on main after the merge, not on a pull request or in the merge queue."; exit 0; fi
           if [ "$APP" = false ]; then echo "Only Markdown changed; nothing to test."; exit 0; fi
           if [ "$PROVEN" = true ]; then echo "::notice::Passed by proof: every shard passed on this tree in $PROOF"; exit 0; fi
-          echo "Shards: $SHARDS; after retrying the cancelled ones: ${RETRIED:-not judged}"
-          # A shard GitHub cancelled and its `retry-*` job ran again counts as passed; a failed shard never does.
+          echo "Shards: $SHARDS; after retrying the cancelled and starved ones: ${RETRIED:-not judged}"
+          # A shard GitHub cancelled, or a starved runner failed (gatefold#363), that passed its `retry-*` job counts
+          # as passed; any other failed shard never does.
           [ "$SHARDS" = success ] || { [ "$RETRIED" = ok ] && [ "$SHARDS" != skipped ]; }
 
   ipad-undo-gate:
@@ -1532,8 +1586,9 @@ jobs:
           if [ "$NATIVE" = false ]; then echo "The macOS checks run on main after the merge, not on a pull request or in the merge queue."; exit 0; fi
           if [ "$APP" = false ]; then echo "Only Markdown changed; nothing to test."; exit 0; fi
           if [ "$PROVEN" = true ]; then echo "::notice::Passed by proof: every shard passed on this tree in $PROOF"; exit 0; fi
-          echo "Shards: $SHARDS; after retrying the cancelled ones: ${RETRIED:-not judged}"
-          # A shard GitHub cancelled and its `retry-*` job ran again counts as passed; a failed shard never does.
+          echo "Shards: $SHARDS; after retrying the cancelled and starved ones: ${RETRIED:-not judged}"
+          # A shard GitHub cancelled, or a starved runner failed (gatefold#363), that passed its `retry-*` job counts
+          # as passed; any other failed shard never does.
           [ "$SHARDS" = success ] || { [ "$RETRIED" = ok ] && [ "$SHARDS" != skipped ]; }
 
   ipad-taps-gate:
@@ -1556,8 +1611,9 @@ jobs:
           if [ "$NATIVE" = false ]; then echo "The macOS checks run on main after the merge, not on a pull request or in the merge queue."; exit 0; fi
           if [ "$APP" = false ]; then echo "Only Markdown changed; nothing to test."; exit 0; fi
           if [ "$PROVEN" = true ]; then echo "::notice::Passed by proof: every shard passed on this tree in $PROOF"; exit 0; fi
-          echo "Shards: $SHARDS; after retrying the cancelled ones: ${RETRIED:-not judged}"
-          # A shard GitHub cancelled and its `retry-*` job ran again counts as passed; a failed shard never does.
+          echo "Shards: $SHARDS; after retrying the cancelled and starved ones: ${RETRIED:-not judged}"
+          # A shard GitHub cancelled, or a starved runner failed (gatefold#363), that passed its `retry-*` job counts
+          # as passed; any other failed shard never does.
           [ "$SHARDS" = success ] || { [ "$RETRIED" = ok ] && [ "$SHARDS" != skipped ]; }
 
   ipad-reviewer-gate:
@@ -1581,8 +1637,9 @@ jobs:
           if [ "$NATIVE" = false ]; then echo "The macOS checks run on main after the merge, not on a pull request or in the merge queue."; exit 0; fi
           if [ "$APP" = false ]; then echo "Only Markdown changed; nothing to test."; exit 0; fi
           if [ "$PROVEN" = true ]; then echo "::notice::Passed by proof: every shard passed on this tree in $PROOF"; exit 0; fi
-          echo "Shards: $SHARDS; after retrying the cancelled ones: ${RETRIED:-not judged}"
-          # A shard GitHub cancelled and its `retry-*` job ran again counts as passed; a failed shard never does.
+          echo "Shards: $SHARDS; after retrying the cancelled and starved ones: ${RETRIED:-not judged}"
+          # A shard GitHub cancelled, or a starved runner failed (gatefold#363), that passed its `retry-*` job counts
+          # as passed; any other failed shard never does.
           [ "$SHARDS" = success ] || { [ "$RETRIED" = ok ] && [ "$SHARDS" != skipped ]; }
 
   duo-gate:
@@ -1605,8 +1662,9 @@ jobs:
           if [ "$NATIVE" = false ]; then echo "The macOS checks run on main after the merge, not on a pull request or in the merge queue."; exit 0; fi
           if [ "$APP" = false ]; then echo "Only Markdown changed; nothing to test."; exit 0; fi
           if [ "$PROVEN" = true ]; then echo "::notice::Passed by proof: every shard passed on this tree in $PROOF"; exit 0; fi
-          echo "Shards: $SHARDS; after retrying the cancelled ones: ${RETRIED:-not judged}"
-          # A shard GitHub cancelled and its `retry-*` job ran again counts as passed; a failed shard never does.
+          echo "Shards: $SHARDS; after retrying the cancelled and starved ones: ${RETRIED:-not judged}"
+          # A shard GitHub cancelled, or a starved runner failed (gatefold#363), that passed its `retry-*` job counts
+          # as passed; any other failed shard never does.
           [ "$SHARDS" = success ] || { [ "$RETRIED" = ok ] && [ "$SHARDS" != skipped ]; }
 
   # xcode-27 is the only hosted image with Xcode 27.1: the first SDK with the iPhone Duo fold APIs, the iOS 27
