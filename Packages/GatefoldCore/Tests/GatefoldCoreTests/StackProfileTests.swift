@@ -107,6 +107,28 @@ struct StackProfileTests {
         #expect(text.contains("  2 4 ms layoutSublayersOfLayer > ReaderView.layoutSubviews > memcpy"))
     }
 
+    /// Where a hold's time went, in parts that add up to its clock time: each busy sample is named by the first phase
+    /// whose mark one of its frames holds, the rest "other"; time the process wasn't run (the gap between two samples
+    /// past one interval) is "not run". The hold is also laid out in time, a line for each 100 ms.
+    @Test func aHoldsPartsAddUpToItsTime() {
+        let jump = ["memcpy", "EPUBNavigatorViewController.go", "UIApplicationMain"]
+        let render = ["RB.display", "ReaderScreenV4body", "ViewGraphRootValueUpdater.render", "UIApplicationMain"]
+        let times = [0.000, 0.002, 0.004, 0.006, 0.106, 0.108, 0.110, 0.112]
+        let p = StackProfile(samples: [idle, jump, jump, layout, render, render, turn, idle], every: 0.002, times: times)
+        let phases = [StackProfile.Phase("Readium move", ["EPUBNavigatorViewController"]),
+                      StackProfile.Phase("reader screen render", ["ReaderScreenV4body"])]
+        let hold = try! #require(p.holds.first)
+        #expect(hold.ms == 110)
+        let parts = p.parts(of: hold, phases)
+        #expect(parts == [.init(name: "not run", ms: 98), .init(name: "Readium move", ms: 4),
+                          .init(name: "other", ms: 4), .init(name: "reader screen render", ms: 4)])
+        #expect(parts.reduce(0) { $0 + $1.ms } == hold.ms)
+        let text = p.text(top: 3, holds: 1, phases: phases)
+        #expect(text.contains("  parts: not run 98, Readium move 4, other 4, reader screen render 4 (110 ms)"))
+        #expect(text.contains("  at 2 ms: not run 98, Readium move 4, other 2"))
+        #expect(text.contains("  at 102 ms: reader screen render 4, other 2"))
+    }
+
     /// With each sample's time, a hold is as long as the clock says: when the whole process isn't run (a loaded
     /// machine), the sampler isn't either, and the samples on either side of that stall are one hold, as long as it.
     @Test func aHoldWithTimesIsAsLongAsTheClockSays() {
