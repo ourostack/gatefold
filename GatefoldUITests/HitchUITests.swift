@@ -126,6 +126,57 @@ final class HitchUITests: XCTestCase {
         }
     }
 
+    // MARK: What main does
+
+    /// What main spends a plain turn doing: six taps forward in one log, a still page's log first to set against
+    /// them. Profiled, so its frames are not counted with the census's.
+    func testProfileTurns() {
+        guard launch(profiles: true) else { return }
+        profile("still page (profiled)") {}
+        profile("six turns forward (tap, profiled)") {
+            for _ in 0..<6 {
+                tap(at: CGVector(dx: 0.93, dy: 0.5))
+                RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+            }
+        }
+    }
+
+    /// What main spends the first open from the shelf doing (the census's 4.7 s hold), then a warm open.
+    func testProfileOpenFromShelf() {
+        guard launch(openBook: false, profiles: true) else { return }
+        let cell = el("book.\(Self.book)")
+        XCTAssertTrue(cell.waitForExistence(timeout: 120), "the shelf has the book")
+        _ = readsUntil(reads: 600) { ((cell.value as? String) ?? "").contains("ready") }
+        for i in 0..<2 {
+            guard cell.waitForExistence(timeout: 60) else { XCTFail("back on the shelf"); return }
+            let place = cell.frame
+            profile(i == 0 ? "open from shelf (first, cold, profiled)" : "open from shelf (profiled)", tail: 5) {
+                tap(point: CGPoint(x: place.midX, y: place.midY))
+            }
+            guard ReaderReads.opened(app, "open \(i)", say: { print("HITCH \($0)") }) != nil else { return }
+            settle("opened")
+            tap(at: Self.onThePage)
+            let close = el("reader.close")
+            guard close.waitForExistence(timeout: 30) else { XCTFail("the controls came up to close"); return }
+            close.tap()
+        }
+    }
+
+    /// Logs and profiles `action`, printing its frames as a `HITCH` line and its profile as `HITCH-PROFILE` lines,
+    /// and attaching the profile.
+    private func profile(_ name: String, tail: TimeInterval = HitchUITests.tail, _ action: () -> Void) {
+        let (times, profile) = clock.profile(tail: tail, during: action)
+        guard let times else { print("HITCH \(device) | \(name) | the app's frame log did not answer"); return }
+        lastPeak = FrameHitches.peakRatio(times: times, window: 1)
+        record(name, FrameHitches.analyze(times: times))
+        guard let profile else { print("HITCH-PROFILE \(device) | \(name) | no profile written"); return }
+        for line in profile.split(separator: "\n") { print("HITCH-PROFILE \(device) | \(name) | \(line)") }
+        let attachment = XCTAttachment(string: profile)
+        attachment.name = "profile \(name)"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     /// Opens Contents from the controls and jumps to a chapter in it, alternating near and far rows.
     func testContentsJump() {
         guard launch() else { return }
@@ -263,13 +314,13 @@ final class HitchUITests: XCTestCase {
 
     // MARK: The app
 
-    private func launch(at spot: String = "0.31", openBook: Bool = true) -> Bool {
+    private func launch(at spot: String = "0.31", openBook: Bool = true, profiles: Bool = false) -> Bool {
         app = XCUIApplication()
         app.launchArguments = ["-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES",
                                "-GatefoldSignedIn", "YES", "-GatefoldNoLatency", "YES", "-GatefoldReset", "YES",
                                "-GatefoldDownloadAll", "YES", "-GatefoldTheme", "vellum"]
             + (openBook ? ["-GatefoldOpenBook", Self.book, "-GatefoldGoTo", spot] : [])
-        app.launchEnvironment.merge(clock.environment) { $1 }
+        app.launchEnvironment.merge(clock.environment(profiles: profiles)) { $1 }
         app.launch()
         guard openBook else { return true }
         guard ReaderReads.opened(app, "the book", say: { print("HITCH \($0)") }) != nil else { return false }
@@ -338,27 +389,42 @@ struct FrameClock {
     let directory = FileManager.default.temporaryDirectory
         .appendingPathComponent("gatefold-frames-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
 
-    var environment: [String: String] {
+    /// The launch environment that turns the app's log on; `profiles` also has each log profile main
+    /// (`StackProfile`), which costs main a little each sample, so a profiled log is not a hitch reading.
+    func environment(profiles: Bool = false) -> [String: String] {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return [FrameLogNames.directoryVariable: directory.path]
+            .merging(profiles ? [FrameLogNames.profileVariable: "1"] : [:]) { $1 }
     }
 
     /// The app's frame times from just before `action` to `tail` seconds after it, or nil if the app did not start a
     /// log within 30 s or write it within 30 s of the stop.
     func frames(tail: TimeInterval, during action: () -> Void) -> [Double]? {
+        run(tail: tail, profiled: false, during: action).times
+    }
+
+    /// As `frames`, with the profile of main the app wrote after them (`StackProfile.text`), for a launch with
+    /// `environment(profiles: true)`.
+    func profile(tail: TimeInterval, during action: () -> Void) -> (times: [Double]?, profile: String?) {
+        run(tail: tail, profiled: true, during: action)
+    }
+
+    private func run(tail: TimeInterval, profiled: Bool, during action: () -> Void) -> (times: [Double]?, profile: String?) {
         let files = FileManager.default
         let started = directory.appendingPathComponent(FrameLogNames.startedFile)
         let written = directory.appendingPathComponent(FrameLogNames.framesFile)
+        let profile = directory.appendingPathComponent(FrameLogNames.profileFile)
         try? files.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? files.removeItem(at: started)
-        try? files.removeItem(at: written)
+        for url in [started, written, profile] { try? files.removeItem(at: url) }
         post(FrameLogNames.startNotification)
-        guard wait(for: started, timeout: 30) else { return nil }
+        guard wait(for: started, timeout: 30) else { return (nil, nil) }
         action()
         RunLoop.current.run(until: Date().addingTimeInterval(tail))
         post(FrameLogNames.stopNotification)
-        guard wait(for: written, timeout: 30), let text = try? String(contentsOf: written, encoding: .utf8) else { return nil }
-        return FrameHitches.parse(text).times
+        guard wait(for: written, timeout: 30), let text = try? String(contentsOf: written, encoding: .utf8) else { return (nil, nil) }
+        let times = FrameHitches.parse(text).times
+        guard profiled, wait(for: profile, timeout: 60) else { return (times, nil) }
+        return (times, try? String(contentsOf: profile, encoding: .utf8))
     }
 
     private func post(_ name: String) {

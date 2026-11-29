@@ -100,4 +100,8 @@ public enum FrameLogNames {
     /// Written by the app once its display link runs, and once the log is written.
     public static let startedFile = "started"
     public static let framesFile = "frames.txt"
+    /// Set to 1 in the launch environment: each log also profiles main (`StackProfile`), written as `profileFile`
+    /// after the frames. A profiled log's frames are not a clean hitch reading: each sample suspends main briefly.
+    public static let profileVariable = "GATEFOLD_FRAME_PROFILE"
+    public static let profileFile = "profile.txt"
 }

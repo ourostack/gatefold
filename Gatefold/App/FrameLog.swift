@@ -30,18 +30,21 @@ final class FrameLog: NSObject {
 
     private static var shared: FrameLog?
     private let directory: URL
+    private let profiles: Bool
     private var link: CADisplayLink?
     private var times: [CFTimeInterval] = []
     private var refresh: CFTimeInterval = 0
 
-    private init(directory: URL) {
+    private init(directory: URL, profiles: Bool) {
         self.directory = directory
+        self.profiles = profiles
     }
 
     /// Listens for the test's start and stop when the test asked for a frame log; does nothing otherwise.
     static func startIfAsked(environment: [String: String] = ProcessInfo.processInfo.environment) {
         guard LaunchOptions.isUITest, shared == nil, let path = environment[directoryVariable], !path.isEmpty else { return }
-        shared = FrameLog(directory: URL(fileURLWithPath: path, isDirectory: true))
+        shared = FrameLog(directory: URL(fileURLWithPath: path, isDirectory: true),
+                          profiles: environment[FrameLogNames.profileVariable] == "1")
         let center = CFNotificationCenterGetDarwinNotifyCenter()
         CFNotificationCenterAddObserver(center, nil, frameLogStarted, startNotification as CFString, nil, .deliverImmediately)
         CFNotificationCenterAddObserver(center, nil, frameLogStopped, stopNotification as CFString, nil, .deliverImmediately)
@@ -58,6 +61,7 @@ final class FrameLog: NSObject {
         let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
         link.add(to: .main, forMode: .common)
         self.link = link
+        if profiles { MainThreadWatch.profileStart() }
         try? Data().write(to: directory.appendingPathComponent(Self.startedFile), options: .atomic)
     }
 
@@ -74,6 +78,9 @@ final class FrameLog: NSObject {
         let text = Self.text(refresh: refresh, times: times)
         times = []
         try? Data(text.utf8).write(to: directory.appendingPathComponent(Self.framesFile), options: .atomic)
+        guard profiles else { return }
+        let profile = directory.appendingPathComponent(FrameLogNames.profileFile)
+        MainThreadWatch.profileStop { text in try? Data(text.utf8).write(to: profile, options: .atomic) }
     }
 
     /// The file's text: `refresh <seconds>`, then a frame time a line.
