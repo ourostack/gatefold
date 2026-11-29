@@ -13,7 +13,12 @@ A test's file has:
 
 A shard's limit is 30 min of setup, twice what its tests' slowest passes add up to, 5 for the test run's start and
 stop, and 12 for the logs. `python3 -I scripts/ci-shards.py timeouts` derives it from these files, and App's `changes`
-job passes it to each shard, so `app.yml` keeps no number for it: changing a test's slowest pass here changes its
-shard's limit. "Slowest" is the 95th percentile of the test's passing or skipped times in the App runs of pull requests and
+job passes it to each shard: changing a test's slowest pass here changes its shard's limit (and, until the fold
+below, the `timeout:` line app.yml keeps for it must be changed to match). "Slowest" is the 95th percentile of the test's passing or skipped times in the App runs of pull requests and
 main from 42938568336 to 43280151381 (2026-11-08 to 11-12, 176 runs, runner load up to 800), so one freak run doesn't
 set it; the slowest single pass is noted after it.
+
+Until `python3 -I scripts/ci-shards.py write --fold` retires them, scripts/ci-shards.expect, scripts/ci-shards.times
+and each shard's `timeout:` line in app.yml stay as an overlay: a pull request made before this store adds its test's
+lines there, as it always did, and merges cleanly. check reads them in, and fails on any line that disagrees with the
+files here or with a shard's derived limit; `write` keeps both in step.

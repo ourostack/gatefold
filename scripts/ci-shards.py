@@ -1,7 +1,7 @@
 """Checks the UI test shards' lists in app.yml against the tests in GatefoldUITests (gatefold#39).
 
     python3 -I scripts/ci-shards.py check [--list] [--expect]
-    python3 -I scripts/ci-shards.py write
+    python3 -I scripts/ci-shards.py write [--fold]
     python3 -I scripts/ci-shards.py timeouts [--edited DEVICE "CLASS ..."]...
     python3 -I scripts/ci-shards.py --selftest
 
@@ -13,8 +13,9 @@ main and full-list pull requests) this fails when
   - a `tests` entry has every test it names skipped (it runs nothing, and the test step fails "matched no test"),
   - a shard has no `tests` list (an empty list would run the whole suite), or a PR list with no `pr_when`,
   - one test runs in two shards on the same device in the same tier,
-  - a shard sets its own `timeout`, or a shard job doesn't pass ui-tests.yml the limit `changes` derived for it
-    (DERIVED below), or `changes` doesn't derive them on every event,
+  - a shard's `timeout` line, while it has one, differs from the limit derived for it (below), or a shard job
+    doesn't pass ui-tests.yml the limit `changes` derived for it (DERIVED below), or `changes` doesn't derive them on
+    every event,
   - a test that a shard runs has no slowest pass in scripts/ci-shards/, or a slowest pass there is for a device no
     shard runs it on,
   - a UI test source has an `async` setUp, tearDown or test method (ASYNC_WHY below; gatefold#395),
@@ -29,6 +30,13 @@ never conflict (gatefold#639, #660, #664 and #667 each conflicted on the one-fil
 conflict restarted hours of tests). A file has a line `tier|device` for each tier and device a shard runs the test in
 (`write` writes these), then `device<TAB>seconds` for its slowest pass on that device, then any notes. Its README.md
 says where the seconds come from.
+Until `write --fold` retires them, the one-file lists the store replaced stay as an overlay: scripts/ci-shards.expect
+(`tier|device|Class/test`) and scripts/ci-shards.times (`device|Class/test<TAB>seconds`), with each shard's `timeout:`
+line in app.yml. A pull request made before the store adds its test's lines there, as it always did, and merges
+cleanly on top of the store; the store reads them in (read_data below). Each overlay line must agree with the store,
+and each `timeout:` line with the limit derived for its shard, or check fails and names the line; `write` keeps both
+in step. `write --fold` moves the overlay's lines into the store and deletes the overlay and the `timeout:` lines, at
+a moment when no open pull request adds a test.
 `timeouts` prints each shard's job limit, {shard: minutes} as one line of JSON, for `changes` to pass on: `<setup> +
 2 x <slowest> + 5 + 12` rounded up, where <setup> is the `boot` ui-tests.yml gives the time-left action (gatefold#198),
 <slowest> the minutes its tests' slowest passes add up to in scripts/ci-shards/, for whichever of its two lists (main
@@ -382,11 +390,76 @@ def read_test_text(test, text):
     return times, runs, problems
 
 
-def legacy_problems(root=ROOT):
-    """A one-file list left over from a branch made before the store: its lines belong in the store."""
-    return [f"{name} is gone: each test has a file of its own in {STORE_NAME}/, so two pull requests that each add a test "
-            f"never conflict. Run `{WRITE}`, which moves this file's slowest passes there, then delete it"
-            for name in LEGACY if os.path.exists(os.path.join(root, name))]
+def read_overlay(root=ROOT):
+    """({"device|Class/test": (seconds, the line after its tab)}, {"tier|device|Class/test"}, problems) from the overlay
+    (LEGACY: the times list, then the expect list), or None once neither file is left."""
+    paths = [os.path.join(root, name) for name in LEGACY]
+    if not any(os.path.exists(p) for p in paths):
+        return None
+    times, runs, problems = {}, set(), []
+    if os.path.exists(paths[0]):
+        with open(paths[0], encoding="utf-8") as f:
+            for n, line in enumerate(f.read().splitlines(), 1):
+                if not line.strip() or line.lstrip().startswith("#"):
+                    continue
+                key, _, rest = line.partition("\t")
+                key, m = key.strip(), re.match(r"\s*(\d+)", rest)
+                if key.count("|") != 1 or not m:
+                    problems.append(f"{LEGACY[0]} line {n} should read `device|Class/test<TAB>seconds`: {line.strip()}")
+                    continue
+                if key in times:
+                    problems.append(f"{LEGACY[0]} line {n}: {key} is listed twice")
+                times[key] = (int(m.group(1)), rest)
+    if os.path.exists(paths[1]):
+        with open(paths[1], encoding="utf-8") as f:
+            for n, line in enumerate(f.read().splitlines(), 1):
+                if not line.strip() or line.lstrip().startswith("#"):
+                    continue
+                parts = line.strip().split("|")
+                if len(parts) != 3 or parts[0] not in TIERS or not all(parts):
+                    problems.append(f"{LEGACY[1]} line {n} should read `tier|device|Class/test`: {line.strip()}")
+                    continue
+                runs.add(line.strip())
+    return times, runs, problems
+
+
+def overlay_names(over):
+    """The tests the overlay names, in either list."""
+    o_times, o_runs, _ = over
+    return {k.split("|", 1)[1] for k in o_times} | {r.split("|", 2)[2] for r in o_runs}
+
+
+def read_data(store=STORE, root=ROOT):
+    """read_store's (times, runs, problems) with the overlay read in, while it exists (read_overlay). A test only the
+    overlay has (a pull request made before the store added it) comes from there. For a test both have, each slowest
+    pass and the set of places must agree, or it's a problem that names both: the overlay's wins until it's fixed. A
+    test only the store has, while the overlay names it nowhere, was removed or renamed by such a pull request: it's
+    left out, and `write` removes its file once no shard runs it."""
+    times, runs, problems = read_store(store)
+    over = read_overlay(root)
+    if over is None:
+        return times, runs, problems
+    o_times, o_runs, bad = over
+    problems += bad
+    named = overlay_names(over)
+    times = {k: v for k, v in times.items() if k.split("|", 1)[1] in named}
+    runs = {r for r in runs if r.split("|", 2)[2] in named}
+    for k, (seconds, _) in sorted(o_times.items()):
+        if k in times and times[k] != seconds:
+            problems.append(f"{k}: {LEGACY[0]} says {seconds} s and {STORE_NAME}/{k.split('|', 1)[1]} says {times[k]} s. "
+                            f"While {LEGACY[0]} exists they must agree: run `{WRITE}`, which keeps the larger in both")
+        times[k] = seconds
+    mine, theirs = {}, {}
+    for r in runs:
+        mine.setdefault(r.split("|", 2)[2], set()).add(r.rsplit("|", 1)[0])
+    for r in o_runs:
+        theirs.setdefault(r.split("|", 2)[2], set()).add(r.rsplit("|", 1)[0])
+    for t in sorted(set(mine) & set(theirs)):
+        if mine[t] != theirs[t]:
+            problems.append(f"{t}: {LEGACY[1]} runs it in {', '.join(sorted(theirs[t]))} and {STORE_NAME}/{t} in "
+                            f"{', '.join(sorted(mine[t]))}. While {LEGACY[1]} exists they must agree: run `{WRITE}`")
+    runs = {r for r in runs if r.split("|", 2)[2] not in theirs} | o_runs
+    return times, runs, problems
 
 
 def tenths_up(seconds):
@@ -448,17 +521,26 @@ def smoke_tests(lists, tests, device, classes):
     return chosen
 
 
-def limit_problems(lists, boot, times):
-    """A shard that sets its own `timeout`, and a test the store has no slowest pass for or one no shard runs. Each
-    shard's limit is derived from the store (limits_of; `changes` passes it on), never kept by hand in app.yml: two
-    pull requests that each changed a shard's tests conflicted on its `timeout:` line (gatefold#660 and #667 after #639)."""
+def limit_problems(lists, boot, times, lines=None):
+    """A shard whose `timeout:` line differs from its derived limit, and a test the store has no slowest pass for or
+    one no shard runs. Each shard's limit is derived from the store (limits_of; `changes` passes it on): two pull
+    requests that each changed a shard's tests conflicted on its `timeout:` line (gatefold#660 and #667 after #639).
+    The lines stay, part of the overlay, until `write --fold`, so a pull request made before the store that changes one
+    still merges; while they do, each must read the derived limit and its formula. `lines`: {shard: its line's text
+    after `timeout: `}, from shard_timeouts."""
     if boot is None:
         return ["ui-tests.yml gives the time-left action no `boot`, so no shard's limit can be derived"]
     out, used = [], set()
+    limits = limits_of(lists, boot, times)
     for job, device, s, tiers in lists:
-        if "timeout" in s:
-            out.append(f"{job} shard {s.get('shard', '?')}: sets `timeout: {s['timeout']}`, but a shard's limit comes "
-                       f"from its tests' slowest passes in {STORE_NAME}/ (`{TIMEOUTS}` in `changes`): drop the line")
+        name = s.get("shard", "?")
+        if "timeout" in s and name in limits:
+            want = f"{limits[name][0]} # {limits[name][1]}"
+            have = (lines or {}).get(name, s["timeout"])
+            if have != want:
+                out.append(f"{job} shard {name}: reads `timeout: {have}`, but its tests' slowest passes give "
+                           f"`timeout: {want}`: write that, or `{WRITE} --fold` drops every such line (the job's "
+                           f"limit is the derived one either way)")
         for chosen in tiers.values():
             used |= {f"{device}|{t}" for t in chosen}
     for k in sorted(used - set(times)):
@@ -469,6 +551,20 @@ def limit_problems(lists, boot, times):
     for k in sorted(set(times) - used):
         device, test = k.split("|", 1)
         out.append(f"{k} has a slowest pass in {STORE_NAME}/{test}, but no shard runs it on {device}: remove that line")
+    return out
+
+
+def shard_timeouts(text):
+    """{shard: the text after `timeout: ` on its line} for each matrix entry of app.yml that has one."""
+    out, shard = {}, None
+    for line in text.splitlines():
+        m = re.match(r"^\s+- shard:\s*(\S+)", line)
+        if m:
+            shard = m.group(1)
+            continue
+        m = re.match(r"^\s+timeout:\s*(\d+.*?)\s*$", line)
+        if m and shard:
+            out[shard] = m.group(1)
     return out
 
 
@@ -517,7 +613,7 @@ def timeouts(workflow=WORKFLOW, shard=SHARD, sources=SOURCES, store=STORE, edite
         raise SystemExit("ui-tests.yml gives the time-left action no `boot`, so no shard's limit can be derived")
     lists, tests = [], read_tests(sources)
     plan(text, tests, lists)
-    return limits_of(lists, boot, read_store(store)[0], tests, edited)
+    return limits_of(lists, boot, read_data(store, os.path.dirname(os.path.dirname(store)))[0], tests, edited)
 
 
 def print_timeouts(args):
@@ -550,13 +646,13 @@ def check(args):
     tests = read_tests(SOURCES)
     problems, runs = plan(text, tests, lists)
     problems += async_problems(SOURCES)
-    times, recorded, bad = read_store()
-    problems += bad + legacy_problems() + case_problems({t for _, _, t in runs}, f"their {STORE_NAME}/ files would be")
+    times, recorded, bad = read_data()
+    problems += bad + case_problems({t for _, _, t in runs}, f"their {STORE_NAME}/ files would be")
     with open(UNRUN, encoding="utf-8") as f:
         unrun, bad = read_unrun_text(f.read())
     problems += [f"{UNRUN_NAME} {p}" for p in bad] + unrun_problems(tests, runs, unrun)
     with open(SHARD, encoding="utf-8") as f:
-        problems += limit_problems(lists, boot_of(f.read()), times)
+        problems += limit_problems(lists, boot_of(f.read()), times, shard_timeouts(text))
     problems += caller_problems(text)
     listed = []
     if "--list" in args:
@@ -579,11 +675,12 @@ def check(args):
 
 
 def expect_problems(want, have):
-    """What differs between the expect file's set and the shards', each with the fix."""
+    """What differs between the recorded set and the shards', each with the fix."""
     out = []
+    also = f" and {LEGACY[1]}" if read_overlay() is not None else ""
     for line in sorted(have - want):
-        out.append(f"UI test {line} runs in CI but isn't in {STORE_NAME}/{line.split('|', 2)[2]}. If you added it, run "
-                   f"`{WRITE}` and commit the file.")
+        out.append(f"UI test {line} runs in CI but isn't in {STORE_NAME}/{line.split('|', 2)[2]}{also}. If you added it, "
+                   f"run `{WRITE}` and commit the files.")
     for line in sorted(want - have):
         out.append(f"UI test {line} is in {STORE_NAME}/{line.split('|', 2)[2]}, but no shard runs it: was it renamed, "
                    f"removed or dropped from a shard's list in app.yml? If that's intended, run `{WRITE}` and commit "
@@ -591,9 +688,12 @@ def expect_problems(want, have):
     return out
 
 
-def write(store=STORE, workflow=WORKFLOW, sources=SOURCES, root=ROOT):
+def write(store=STORE, workflow=WORKFLOW, sources=SOURCES, root=ROOT, fold=False):
     """Rewrite each test's `tier|device` lines in the store from the shards, keeping its other lines (its slowest
-    passes and notes). A leftover one-file times list's lines move into the store; a file left with no lines goes."""
+    passes and notes). The overlay's slowest passes move into the store (the larger, where both have one); a file left
+    with no lines goes, and so does the file of a test the overlay names nowhere and no shard runs (a pull request made
+    before the store removed or renamed it). Then the overlay is rewritten to agree (`write_overlay`), or, with
+    `fold`, deleted, with each shard's `timeout:` line in app.yml."""
     with open(workflow, encoding="utf-8") as f:
         problems, runs = plan(f.read(), read_tests(sources))
     if problems:
@@ -612,8 +712,21 @@ def write(store=STORE, workflow=WORKFLOW, sources=SOURCES, root=ROOT):
             print(f"::error title=UI test list ({STORE_NAME}/)::{p}")
         print(f"Fix those lines first; {STORE_NAME}/ is unchanged.")
         return 1
-    kept = {}
+    over = read_overlay(root)
+    if over is not None and over[2]:
+        for p in over[2]:
+            print(f"::error title=UI test list ({LEGACY[0]} and {LEGACY[1]})::{p}")
+        print(f"Fix those lines first; {STORE_NAME}/ is unchanged.")
+        return 1
+    named = overlay_names(over) if over is not None else None
+    kept, stale = {}, 0
     for test, path in store_files(store):
+        if named is not None and test not in named and test not in places:
+            os.remove(path)
+            stale += 1
+            if not os.listdir(os.path.dirname(path)):
+                os.rmdir(os.path.dirname(path))
+            continue
         with open(path, encoding="utf-8") as f:
             kept[test] = [l for l in f.read().splitlines() if "\t" in l or l.lstrip().startswith("#")]
     moved = 0
@@ -653,13 +766,71 @@ def write(store=STORE, workflow=WORKFLOW, sources=SOURCES, root=ROOT):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             f.write("".join(l + "\n" for l in lines))
-    print(f"wrote {len(places)} tests' files in {os.path.relpath(store, root)}/" + (f", removed {gone}" if gone else ""))
+    print(f"wrote {len(places)} tests' files in {os.path.relpath(store, root)}/" + (f", removed {gone}" if gone else "")
+          + (f", removed {stale} the overlay dropped" if stale else ""))
     if moved:
         print(f"moved {moved} slowest passes from {LEGACY[0]}")
+    if over is None:
+        return 0
+    if not fold:
+        write_overlay(store, root, {f"{tier}|{device}|{t}" for tier, device, t in runs})
+        return 0
     for name in LEGACY:
         if os.path.exists(os.path.join(root, name)):
-            print(f"delete {name}: the store holds its lines now")
+            os.remove(os.path.join(root, name))
+            print(f"deleted {name}: the store holds its lines now")
+    with open(workflow, encoding="utf-8") as f:
+        text = f.read()
+    folded, n = re.subn(r"^[ \t]+timeout:[ \t]*\d+[^\n]*\n", "", text, flags=re.M)
+    if n:
+        with open(workflow, "w", encoding="utf-8") as f:
+            f.write(folded)
+        print(f"dropped {n} shards' `timeout:` lines from {os.path.relpath(workflow, root)}: each limit is derived")
     return 0
+
+
+def write_overlay(store, root, runs):
+    """Rewrite the overlay to agree with the store: the expect list as the sorted `runs` under its header, the times
+    list line by line, each kept as it is where the store has the same seconds, changed where they differ, dropped
+    where the store has none, and new ones added at the end, so a pull request made before the store still merges.
+    A list the overlay no longer has stays gone."""
+    times = {}
+    for test, path in store_files(store):
+        with open(path, encoding="utf-8") as f:
+            for line in f.read().splitlines():
+                if "\t" in line and not line.lstrip().startswith("#"):
+                    device, _, rest = line.partition("\t")
+                    times[f"{device.strip()}|{test}"] = rest
+    seconds = lambda rest: int(re.match(r"\s*(\d+)", rest).group(1))
+    path = os.path.join(root, LEGACY[0])
+    old = open(path, encoding="utf-8").read().splitlines() if os.path.exists(path) else None
+    out, done = [], set()
+    for line in old or []:
+        key, _, rest = line.partition("\t")
+        key = key.strip()
+        if not line.strip() or line.lstrip().startswith("#") or key not in times or key in done:
+            if not line.strip() or line.lstrip().startswith("#"):
+                out.append(line)
+            continue
+        done.add(key)
+        out.append(line if re.match(r"\s*\d+", rest) and seconds(rest) == seconds(times[key]) else f"{key}\t{times[key]}")
+    out += [f"{k}\t{times[k]}" for k in sorted(set(times) - done)]
+    if old is not None and out != old:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("".join(l + "\n" for l in out))
+    path = os.path.join(root, LEGACY[1])
+    if not os.path.exists(path):
+        return
+    old = open(path, encoding="utf-8").read().splitlines()
+    header = []
+    for line in old:
+        if line.strip() and not line.lstrip().startswith("#"):
+            break
+        header.append(line)
+    new = header + sorted(runs)
+    if new != old:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("".join(l + "\n" for l in new))
 
 
 def selftest():
@@ -849,13 +1020,14 @@ jobs:
     def derive(entry="            tests: AUITests\n", known=times, timeout=""):
         """(each shard's derived limit, limit_problems) for s1 with `entry`, beside s2 running BUITests."""
         lists = []
-        problems = plan(wf(f"""          - shard: s1
+        text = wf(f"""          - shard: s1
 {entry}{timeout}            cold: false
           - shard: s2
             tests: BUITests
-            cold: false"""), tests, lists)[0]
+            cold: false""")
+        problems = plan(text, tests, lists)[0]
         assert problems == [], problems
-        return limits_of(lists, 30, known), limit_problems(lists, 30, known)
+        return limits_of(lists, 30, known), limit_problems(lists, 30, known, shard_timeouts(text))
 
     def need(slowest):
         return 30 + -(-int(round(2 * slowest * 10)) // 10) + LAUNCH + 12
@@ -865,9 +1037,15 @@ jobs:
     assert need(5.8) == 54 + LAUNCH and problems == [], problems
     assert got == {"s1": (need(5.8), f"30 + 2 x 5.8 + {LAUNCH} + 12", "main", 348),
                    "s2": (need(5.0), f"30 + 2 x 5.0 + {LAUNCH} + 12", "main", 300)}, got
-    # A hand-kept `timeout:` is what two pull requests collided on (gatefold#660 and #667 after #639): check names it.
+    # A `timeout:` line, kept as part of the overlay until `write --fold`, must read the derived limit and its formula,
+    # so a pull request made before the store that changes one still merges and still says what its shard needs.
     _, problems = derive(timeout=f"            timeout: {need(5.8)} # 30 + 2 x 5.8 + {LAUNCH} + 12\n")
-    assert any("s1: sets `timeout:" in p and "drop the line" in p for p in problems), problems
+    assert problems == [], problems
+    for wrong in (f"{need(5.8) + 1} # 30 + 2 x 5.8 + {LAUNCH} + 12", f"{need(5.8)} # 30 + 2 x 5.7 + {LAUNCH} + 12",
+                  f"{need(5.8)}"):
+        _, problems = derive(timeout=f"            timeout: {wrong}\n")
+        assert len(problems) == 1 and f"s1: reads `timeout: {wrong}`" in problems[0] and \
+            f"`timeout: {need(5.8)} # 30 + 2 x 5.8 + {LAUNCH} + 12`" in problems[0] and "--fold" in problems[0], problems
     # A PR list that runs longer than the full list sizes the limit (gatefold#260: ipad-undo-edge's 4.8 min of main
     # tests, but 339 s of PR tests): here testTwo's 228 s, 3.8 min, against testOne's 2.0.
     heavy = ("            tests: AUITests/testOne\n            pr_tests: AUITests/testTwo\n            pr_when: g\n")
@@ -988,8 +1166,9 @@ jobs:
 
 
 def store_selftest(wf, tests):
-    """`write` builds the store from the shards and keeps each file's slowest passes; a leftover one-file list's lines
-    move in; check's reader reads back what `write` wrote."""
+    """`write` builds the store from the shards and keeps each file's slowest passes; the overlay's lines move in and
+    the overlay is rewritten to agree; check's reader reads back what `write` wrote; read_data folds the overlay in;
+    `write --fold` retires it."""
     import contextlib
     import io
     import tempfile
@@ -1008,7 +1187,8 @@ def store_selftest(wf, tests):
             f.write(workflow)
         with open(os.path.join(root, LEGACY[0]), "w") as f:
             f.write("# header\niPad Pro 13-inch|AUITests/testOne\t60\t# p95\niPad Pro 13-inch|AUITests/testGone\t9\n")
-        assert legacy_problems(root) and "moves this file's slowest passes" in legacy_problems(root)[0]
+        assert read_overlay(root) == ({"iPad Pro 13-inch|AUITests/testOne": (60, "60\t# p95"),
+                                       "iPad Pro 13-inch|AUITests/testGone": (9, "9")}, set(), []), read_overlay(root)
         os.makedirs(os.path.join(store, "BUITests"))
         with open(os.path.join(store, "BUITests", "testThree"), "w") as f:
             f.write("main|stale\niPad Pro 13-inch\t30\t# kept\n")
@@ -1059,6 +1239,11 @@ def store_selftest(wf, tests):
         with open(os.path.join(store, "BUITests", "testThree")) as f:
             assert f.read().endswith("iPad Pro 13-inch\t45\t# raised\n")
         assert read_store(store)[0]["iPad Pro 13-inch|AUITests/testOne"] == 60
+        # ... and the overlay is rewritten to agree: a line with the store's seconds kept as it is, one without changed.
+        with open(os.path.join(root, LEGACY[0])) as f:
+            assert f.read() == (" iPad Pro 13-inch|BUITests/testThree\t45\t# raised\n"
+                                "iPad Pro 13-inch|AUITests/testOne\t60\t# p95\n"), "mirrored"
+        assert read_data(store, root)[2] == [], read_data(store, root)[2]
         os.rename(os.path.join(root, LEGACY[0]), os.path.join(root, "old2"))
         # write refuses while a line is one check rejects, rather than drop it.
         with open(os.path.join(store, "BUITests", "testThree"), "a") as f:
@@ -1067,6 +1252,104 @@ def store_selftest(wf, tests):
             assert write(store, os.path.join(root, "app.yml"), sources, root) == 1
         with open(os.path.join(store, "BUITests", "testThree")) as f:
             assert "nightly|" in f.read()
+    overlay_selftest(wf)
+
+
+def overlay_selftest(wf):
+    """While the overlay exists, a pull request made before the store adds its test's lines there and merges cleanly:
+    read_data takes them in, a line that disagrees with the store is named, a test the overlay drops leaves CI, and
+    `write --fold` moves what's left into the store and deletes the overlay and the `timeout:` lines."""
+    import contextlib
+    import io
+    import tempfile
+    ipad = "iPad Pro 13-inch"
+    with tempfile.TemporaryDirectory() as root:
+        sources, store = os.path.join(root, "GatefoldUITests"), os.path.join(root, "scripts", "ci-shards")
+        app = os.path.join(root, "app.yml")
+        os.makedirs(sources)
+        os.makedirs(os.path.join(root, "scripts"))
+        with open(os.path.join(sources, "A.swift"), "w") as f:
+            f.write("final class AUITests: XCTestCase {\n    func testOne() {}\n    func testTwo() {}\n}\n")
+        with open(app, "w") as f:
+            f.write(wf("""          - shard: s1
+            tests: AUITests
+            timeout: 59 # 30 + 2 x 5.8 + 5 + 12
+            cold: false"""))
+        # The overlay as main had it when the store came in: every line, agreeing with the store.
+        with open(os.path.join(root, LEGACY[1]), "w") as f:
+            f.write("# header\n" + "".join(f"{tier}|{ipad}|AUITests/{t}\n" for tier in TIERS for t in ("testOne", "testTwo")))
+        with open(os.path.join(root, LEGACY[0]), "w") as f:
+            f.write(f"# header\n{ipad}|AUITests/testOne\t120\t# p95\n{ipad}|AUITests/testTwo\t228\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert write(store, app, sources, root) == 0
+        before = {n: open(os.path.join(root, n)).read() for n in LEGACY}
+        times, runs, problems = read_data(store, root)
+        assert problems == [] and times == read_store(store)[0] and runs == read_store(store)[1], (times, runs, problems)
+        # A pull request made before the store adds testNew to the overlay alone: it merges, and read_data has it.
+        with open(os.path.join(sources, "A.swift"), "a") as f:
+            f.write("final class NUITests: XCTestCase {\n    func testNew() {}\n}\n")
+        with open(os.path.join(root, LEGACY[1]), "a") as f:
+            f.write(f"main|{ipad}|NUITests/testNew\n")
+        with open(os.path.join(root, LEGACY[0]), "a") as f:
+            f.write(f"{ipad}|NUITests/testNew\t60\t# an estimate\n")
+        times, runs, problems = read_data(store, root)
+        assert problems == [] and times[f"{ipad}|NUITests/testNew"] == 60 and f"main|{ipad}|NUITests/testNew" in runs, \
+            (times, runs, problems)
+        assert f"{ipad}|NUITests/testNew" not in read_store(store)[0]
+        # A slowest pass or a set of places that differs from the store's is named, with both; the overlay's counts.
+        with open(os.path.join(root, LEGACY[0])) as f:
+            text = f.read()
+        with open(os.path.join(root, LEGACY[0]), "w") as f:
+            f.write(text.replace("testTwo\t228", "testTwo\t300"))
+        times, _, problems = read_data(store, root)
+        assert len(problems) == 1 and "says 300 s" in problems[0] and "says 228 s" in problems[0], problems
+        assert times[f"{ipad}|AUITests/testTwo"] == 300
+        with open(os.path.join(root, LEGACY[0]), "w") as f:
+            f.write(text)
+        with open(os.path.join(root, LEGACY[1])) as f:
+            expect = f.read()
+        with open(os.path.join(root, LEGACY[1]), "w") as f:
+            f.write(expect.replace(f"pr|{ipad}|AUITests/testOne\n", ""))
+        problems = read_data(store, root)[2]
+        assert len(problems) == 1 and "AUITests/testOne" in problems[0] and f"pr|{ipad}" in problems[0], problems
+        # A test the overlay names nowhere (that pull request removed or renamed it) leaves CI: read_data leaves it
+        # out, and once no shard runs it, `write` removes its file.
+        with open(os.path.join(root, LEGACY[1]), "w") as f:
+            f.write("".join(l for l in expect.splitlines(True) if "testTwo" not in l))
+        with open(os.path.join(root, LEGACY[0]), "w") as f:
+            f.write("".join(l for l in text.splitlines(True) if "testTwo" not in l))
+        times, runs, problems = read_data(store, root)
+        assert problems == [] and not any("testTwo" in k for k in list(times) + list(runs)), (times, runs, problems)
+        with open(app) as f:
+            workflow = f.read()
+        with open(app, "w") as f:
+            f.write(workflow.replace("tests: AUITests", "tests: AUITests/testOne NUITests"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert write(store, app, sources, root) == 0
+        assert not os.path.exists(os.path.join(store, "AUITests", "testTwo"))
+        with open(os.path.join(store, "NUITests", "testNew")) as f:
+            assert f.read() == f"main|{ipad}\npr|{ipad}\n{ipad}\t60\t# an estimate\n"
+        # write rewrote the overlay to agree: testNew in both tiers, in order under the header; its times as they were.
+        with open(os.path.join(root, LEGACY[1])) as f:
+            assert f.read() == "# header\n" + "".join(sorted(f"{tier}|{ipad}|{t}\n" for tier in TIERS
+                                                              for t in ("AUITests/testOne", "NUITests/testNew")))
+        with open(os.path.join(root, LEGACY[0])) as f:
+            assert f.read() == f"# header\n{ipad}|AUITests/testOne\t120\t# p95\n{ipad}|NUITests/testNew\t60\t# an estimate\n"
+        assert read_data(store, root)[2] == [] and before[LEGACY[0]] != open(os.path.join(root, LEGACY[0])).read()
+        # `write --fold`: the store keeps every line, the overlay goes, and so do the `timeout:` lines.
+        kept = read_data(store, root)[:2]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert write(store, app, sources, root, fold=True) == 0
+        assert not any(os.path.exists(os.path.join(root, n)) for n in LEGACY) and read_overlay(root) is None
+        assert read_store(store)[:2] == kept, (read_store(store)[:2], kept)
+        with open(app) as f:
+            assert "timeout:" not in f.read() and "dropped 1 shards'" in out.getvalue(), out.getvalue()
+        # A line the overlay's reader rejects stops write, rather than be lost.
+        with open(os.path.join(root, LEGACY[1]), "w") as f:
+            f.write("nightly|x|AUITests/testOne\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert write(store, app, sources, root) == 1
     assert case_problems({"A/testOne", "A/testone"}, "x")
     assert not case_problems({"A/testOne", "B/testOne"}, "x")
 
@@ -1078,7 +1361,7 @@ if __name__ == "__main__":
     if args[:1] == ["check"]:
         sys.exit(check(args[1:]))
     if args[:1] == ["write"]:
-        sys.exit(write())
+        sys.exit(write(fold=args[1:] == ["--fold"]))
     if args[:1] == ["timeouts"]:
         sys.exit(print_timeouts(args[1:]))
     print(__doc__, file=sys.stderr)
