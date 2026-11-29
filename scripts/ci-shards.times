@@ -186,3 +186,4 @@ iPad Pro 13-inch|PostureLeafUITests/testScrollModeChangesPostureWithNoLeaf	150	#
 iPad Pro 13-inch|PostureLeafUITests/testOpeningAndShuttingTheBookPlaysItsLeaves	90	# estimate until CI has run it (2026-11-27)
 iPad Pro 13-inch|PostureLeafUITests/testTurningTheDevicePlaysNoLeaf	130	# estimate until CI has run it (2026-11-27)
 iPhone Duo|DuoLayoutUITests/testASearchLandsOnItsMatchInOneMove	80	# estimate until CI has run it (gatefold#653)
+iPhone Duo|DuoLayoutUITests/testASearchHitStandsClearOfEveryButton	80	# estimate until CI has run it (gatefold#652)
