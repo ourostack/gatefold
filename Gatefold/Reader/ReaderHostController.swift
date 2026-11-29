@@ -791,8 +791,65 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard !closed else { return }
         if LaunchOptions.isUITest { watchTurnFrames() }
         holdTurnPicture()
+        readScrollUnderTurn()
         // A turn that reflowed nothing (the same layout either way) leaves no picture behind.
         coordinator.animate(alongsideTransition: nil) { [weak self] _ in self?.turnPicture = nil }
+    }
+
+    /// The read of his scroll's words as the device turned (`readScrollUnderTurn`): the turn's restore waits for it.
+    private var scrollUnderTurn: Task<Void, Never>?
+
+    /// gatefold#650: in scroll mode Readium reports where he is only 0.3 s after the page stops, and a flick coasts
+    /// for seconds. A turn of the device before that report kept the anchor at the place before his scroll, and the
+    /// turn's restore put him back there, the scroll lost (the hunt at 617eeb37: iPad and iPhone, a 3000 pt/s flick
+    /// and a turn as it coasted). So with a touch of his not yet reported, the coast stops where it is and the words
+    /// at the top of his screen are read now, before the window's new size reaches the page: the script goes to the
+    /// page ahead of the resize, so it answers in the layout he scrolled in. The restore puts those words back.
+    private func readScrollUnderTurn() {
+        scrollUnderTurn = nil
+        guard let model = weakModel, model.scrollUnreported, pageShown, !curl.isActive,
+              let here = navigator.currentLocation, let web = Self.webViewOnScreen(in: navigator.view) else { return }
+        web.scrollView.setContentOffset(web.scrollView.contentOffset, animated: false)
+        let href = here.href.string
+        let anchors = model.contents.fragments(in: href)
+        let answer = ScriptAnswer()
+        web.evaluateJavaScript(ReaderJS.install) { _, _ in }
+        web.evaluateJavaScript("JSON.stringify([\(ReaderJS.anchor(column: 0, contentsAnchors: anchors)), \(ReaderJS.pageRange)])") { value, _ in
+            answer.give(value as? String)
+        }
+        scrollUnderTurn = Task { @MainActor [weak self] in
+            let json = await answer.wait()
+            struct Words: Decodable { var highlight: String; var before: String? }
+            struct Range: Decodable { var s: Double; var doc: String }
+            guard let self, let model = self.weakModel,
+                  let pair = json.flatMap({ $0.data(using: .utf8) }).flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [Any] }),
+                  pair.count == 2, let wordsJSON = pair[0] as? String, let rangeJSON = pair[1] as? String,
+                  let words = try? JSONDecoder().decode(Words.self, from: Data(wordsJSON.utf8)),
+                  let range = try? JSONDecoder().decode(Range.self, from: Data(rangeJSON.utf8)),
+                  ScreenPageGeometry.document(range.doc, isChapter: href) else {
+                readerLog.notice("reflow: his scroll as the device turned could not be read; the restore keeps the anchor it had")
+                return
+            }
+            model.takeScrollUnderTurn(here.copy(
+                locations: { $0.progression = range.s },
+                text: { $0 = Locator.Text(after: nil, before: words.before, highlight: words.highlight) }))
+        }
+    }
+
+    /// The web view on screen: the one most of the page's bounds show (Readium keeps its neighbours loaded beside it).
+    private static func webViewOnScreen(in page: UIView) -> WKWebView? {
+        var best: (web: WKWebView, area: CGFloat)?
+        func walk(_ view: UIView) {
+            if let web = view as? WKWebView, web.window != nil, !web.isHidden {
+                let shown = web.convert(web.bounds, to: page).intersection(page.bounds)
+                let area = shown.isNull ? 0 : shown.width * shown.height
+                if area > (best?.area ?? 0) { best = (web, area) }
+                return
+            }
+            view.subviews.forEach(walk)
+        }
+        walk(page)
+        return best?.web
     }
 
     /// The page as it was before the device turned, whole, for the turn's reflow to cover the page with until the
@@ -802,9 +859,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     private func holdTurnPicture() {
         turnPicture = nil
-        // A device that folds opens with the unfold, which brings its own pictures; a turn mid-curl keeps the
-        // curl's own handling (gatefold#534); a page not shown has nothing to picture.
-        guard weakModel?.hasFold == false, pageShown, !curl.isActive, reflowCover == nil, settlePicture == nil,
+        // A device opening or shutting (its hinge just moved) brings the unfold's or the fold's own pictures; a turn
+        // mid-curl keeps the curl's own handling (gatefold#534); a page not shown has nothing to picture. A Duo turned
+        // on its side moves no hinge: its page is pictured whole, as an iPad's is, never cut off at the new size
+        // (gatefold#648: a clipped column, a grey band and text cut off on the right in each turn).
+        guard weakModel?.hingeMovedLately == false, pageShown, !curl.isActive, reflowCover == nil, settlePicture == nil,
               let page = navigator.viewIfLoaded, page.window != nil, page.alpha > 0.5,
               let picture = page.snapshotView(afterScreenUpdates: false) else { return }
         turnPicture = (picture, page.bounds.size)
@@ -838,7 +897,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard !closed else { return }
         // One page becoming two is the unfold: the right page swings open once it has laid out.
         // A turned iPad fades to its spread (gatefold#537): the leaf is the unfold's, on a device that opens.
-        unfolding = reflow && self.columns == 1 && columns == 2 && weakModel?.hasFold == true
+        // Only the book opening from its cover lifts it, on a page of pages (`PostureLeaf`): half open to flat, or
+        // any change in scroll mode, re-lays out in place. A leaf there stood frozen over the page (Ari, 2026-11-27).
+        unfolding = reflow && self.columns == 1 && columns == 2 && weakModel?.postureLeaf == .unfold
         let newColumns = self.columns != columns
         self.columns = columns
         self.preferences = preferences
@@ -1069,6 +1130,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         lift.startAnimation()
         leaf = (view, shade, lift, through)
+        weakModel?.postureLeavesProbe += 1
         readerLog.notice("unfold: the leaf starts to lift at the bell (old words through it \(through != nil, privacy: .public))")
     }
 
@@ -1190,9 +1252,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             // A restore placing his words on the left page is not stalled: it is measuring, within its
             // own read budget. Starting it again threw that work away and began it once more (CI's cold
             // iPad: three restarts, a 91 s open, and a place job run out of time).
+            var waited = false
             while let self, self.placingGeneration == generation, generation == self.reflowGeneration {
+                waited = true
                 try? await Task.sleep(for: .milliseconds(200))
             }
+            // A placing it waited on ends with a few steps left before the restore is settled (the picture
+            // over the page fades, the columns are looked at): judged at once, a restore that had just put
+            // him back on his words was started again. Those steps get 3 s; past that, it is stalled.
+            if waited { try? await Task.sleep(for: .seconds(3)) }
             guard let self, generation == self.reflowGeneration, self.settledGeneration != generation,
                   self.weakModel != nil else { return }
             // Twelve seconds is already too long to look at a picture of the old page: show the page as
@@ -1352,6 +1420,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return model.keeper.restoreMayMove(move: model.hisMoves)
         }
         defer { giveWayIfHeMoved(generation: generation) }
+        // His scroll not yet reported as the device turned: its words, read before the layout changed, are what the
+        // restore puts back (gatefold#650).
+        await scrollUnderTurn?.value
         // A turn of his under way as the reflow began: its page's words, read before the layout changed, are
         // what the restore puts back (gatefold#534).
         model.takeTurnUnderReflow()
@@ -1419,7 +1490,19 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             // landing is looked at again first (`RestoreLanding.looks`): on a slow host it lands late.
             let jumpBudget = ContinuousClock.now + .seconds(4)
             let landing = await RestoreLanding.land(
-                go: { _ = await self.navigator.go(to: locator, options: .init(animated: false)) },
+                go: {
+                    _ = await self.navigator.go(to: locator, options: .init(animated: false))
+                    // Tests only: the jump lands on the page before his (gatefold#686). A step back taken while the
+                    // jump is still landing can be lost (proof run 46152715243: the second jump's stayed on his
+                    // page), so it is taken again while his words are still on the page, up to 12 reads.
+                    if LaunchOptions.restoreLandsShort {
+                        for _ in 0..<12 {
+                            _ = await self.navigator.goBackward(options: .init(animated: false))
+                            try? await Task.sleep(for: .milliseconds(160))
+                            if let shown = await self.liveVisibleRange(), !shown.contains(anchor) { break }
+                        }
+                    }
+                },
                 read: { await laidOutRange(within: max(.zero, jumpBudget - ContinuousClock.now)) },
                 beat: { try? await Task.sleep(for: .milliseconds(160)) },
                 arrived: { $0.contains(anchor) },
@@ -1431,6 +1514,31 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             if landing.reads > 0 { after = landing.range }
             // Numbers only (no book text), so a real unfold's restore can be followed from the log.
             readerLog.notice("restore: jumped \(landing.jumps, privacy: .public) times, page read \(landing.reads, privacy: .public) times, at \(after?.start ?? -1, privacy: .public)..\(after?.end ?? -1, privacy: .public), his words \(after?.contains(anchor) == true, privacy: .public)")
+            // The budget spent, or the jumps, with his words off the page: the cover never lifts onto it. On a starved
+            // Duo, a text-size change's three jumps all landed on the page before his while it was still laying out,
+            // and the cover lifted there (gatefold#686). Once the page stands still, his words are gone to where they
+            // are in it now, the way the one-page break below finds them; held, as a restore placing his words is,
+            // against the 12 s watchdog. One page only: a spread's settle below goes to words off the spread itself.
+            if columns == 1, let text = anchor.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+               after.map({ !$0.contains(anchor) }) ?? true {
+                placingGeneration = generation
+                // His words are looked for in the chapter on screen; with another one there, the saved place is gone
+                // to as it is, and looked for again once his chapter is laid out.
+                var shown: VisibleRange?
+                let late = await RestoreLanding.landLate(
+                    read: { shown = await self.liveVisibleRange(); return shown },
+                    beat: { try? await Task.sleep(for: .milliseconds(160)) },
+                    locate: { shown?.href == anchor.href ? await self.progression(of: text) : locator.locations.progression },
+                    go: { at in _ = await self.navigator.go(to: locator.copy(locations: { $0.progression = at }), options: .init(animated: false)) },
+                    arrived: { $0.contains(anchor) },
+                    current: { current() && !Task.isCancelled && !(reapplied != nil && (model.touchedSinceLocation || self.isTurning)) },
+                    href: anchor.href)
+                if placingGeneration == generation { placingGeneration = -1 }
+                guard current(), !Task.isCancelled else { return }
+                if late.reads > 0 { after = late.range }
+                let landed = after?.contains(anchor) == true
+                readerLog.notice("restore: \(landed ? "landed on his words" : "the landing failed", privacy: .public) after its budget; jumped \(late.jumps, privacy: .public) times more, page read \(late.reads, privacy: .public) times, at \(after?.start ?? -1, privacy: .public)..\(after?.end ?? -1, privacy: .public)")
+            }
         }
         // A spread keeps the reader's sentence on its left page, the page he was on.
         var target: ReadingAnchor? = held
@@ -1583,11 +1691,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// page shifts every page one side over. Returns what's on screen after a move, and whether a column break at
     /// the words now starts the left page with them (`wordsOnTop`); nil when no move was needed.
     /// The moves are `SpreadSettler`'s: each is judged by measuring the page again once it stands still.
-    private func keepOnLeft(_ anchor: ReadingAnchor, purpose: SpreadSettler.Purpose,
+    private func keepOnLeft(_ anchor: ReadingAnchor, purpose: SpreadSettler.Purpose, loadReads: Int = 0,
                             current: () -> Bool) async -> (visible: VisibleRange?, wordsOnTop: Bool)? {
         guard let text = anchor.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
         let surface = WebSpread(host: self, anchor: anchor, text: text)
-        let settled = await SpreadSettler.settleOnLeft(surface, current: current, purpose: purpose)
+        let settled = await SpreadSettler.settleOnLeft(surface, current: current, purpose: purpose, loadReads: loadReads)
         guard settled.moved == true, current() else { return nil }
         // Judged from the page as the web view has it, once it shows text: read straight after the moves, the
         // start Readium reports can still be the layout before (gatefold#58: 1.0 on a page that was at 0.8696).
@@ -1659,7 +1767,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         lateSettling = true
         defer { lateSettling = false }
-        guard let settled = await keepOnLeft(anchor, purpose: .restore, current: stillWanted) else { return false }
+        // A spread still loading is waited for (`SpreadSettler.landingLoadReads`): judged before it loaded, the landing
+        // was left where Readium's load put it, a spread from the one the same place lands on otherwise (gatefold#29).
+        guard let settled = await keepOnLeft(anchor, purpose: .restore, loadReads: SpreadSettler.landingLoadReads,
+                                             current: stillWanted) else { return false }
         readerLog.notice("spread: a landing settled the way a reopen of its place will (veil \(self.veil != nil, privacy: .public), its words on top \(settled.wordsOnTop, privacy: .public))")
         return settled.wordsOnTop
     }
@@ -2215,10 +2326,18 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             guard publication.metadata.layout != .fixed else { return nil }
             var inset = readiumPhoneInset()
             inset.top += clearance
+            inset.bottom = max(inset.bottom, footRoom)
             return inset
         }
         if weakModel?.tabletBands != bands { weakModel?.tabletBands = bands }
-        return UIEdgeInsets(top: bands.top + clearance, left: 0, bottom: bands.bottom, right: 0)
+        return UIEdgeInsets(top: bands.top + clearance, left: 0, bottom: max(bands.bottom, footRoom), right: 0)
+    }
+
+    /// Room a scrolling page keeps at its foot for the Back pill floating over it (`ReaderModel.footRoom`). A page of
+    /// pages never takes it: the pill floats over the page, which keeps its size.
+    private var footRoom: CGFloat {
+        guard let model = weakModel, model.scrollsReflowable else { return 0 }
+        return model.footRoom
     }
 
     /// Readium's own inset for a reflowable phone page, as `EPUBNavigatorViewController.spreadViewContentInset` works it out.
@@ -2235,8 +2354,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return inset
     }
 
-    /// A scrolling page's clearance changed with no new settings (the camera reported late): Readium sets a
-    /// scrolling page's inset only as settings apply, so the live pages take it now, the way Readium sets it.
+    /// A scrolling page's clearance changed with no new settings (the camera reported late, the Back pill came or
+    /// went): Readium sets a scrolling page's inset only as settings apply, so the live pages take it now, the way
+    /// Readium sets it.
     func refreshScrollInset() {
         guard let model = weakModel, model.scrollsReflowable else { return }
         let inset = navigatorContentInset(navigator) ?? readiumPhoneInset()
@@ -2293,7 +2413,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // from wherever the jump has got to, and the place he chose is lost.
         guard veil == nil, !jumpStarting else {
             // Logged, so a tap that does nothing still leaves a trace (gatefold#304's swallowed taps).
-            readerLog.notice("tap: under a jump's veil at x \(Int(point.x), privacy: .public) of \(Int(width), privacy: .public); no turn, no controls")
+            readerLog.notice("tap: under a jump's veil at x \(Int(point.x), privacy: .public) of \(Int(width), privacy: .public); no turn, no controls\(self.veil != nil ? "; the veil lets go" : "", privacy: .public)")
+            // A veil he taps lets go: the page and his taps are his again, and the jump goes on behind it.
+            // The model lets go of its watch within a beat (its own record of the let-go); not while the old
+            // page is still being pictured, before any veil is up, whose watch hasn't begun.
+            if veil != nil { weakModel?.veilTapped() }
             return true
         }
         let zone = TapZones.zone(x: point.x, viewWidth: width, spread: model.layout.columns == .two)
@@ -2711,7 +2835,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Runs a jump with the old page left on screen, dimmed to 60 %, until the new page has painted;
     /// then the old page cross-fades away over 0.2 s (no blank page, no spinner). With `riffle`, a few
     /// leaves flick past first, unless the old page pictured bare: then none curl (gatefold#228).
-    func veiledJump(riffle: Bool, forward: Bool, jump: Int, _ body: @escaping () async -> Void) async {
+    /// `recheck`, run once the page beneath is pictured and before the veil lifts, says whether it moved that page (a
+    /// search's match that slipped off it is gone back to): if it did, the page is pictured again.
+    func veiledJump(riffle: Bool, forward: Bool, jump: Int, recheck: (() async -> Bool)? = nil,
+                    _ body: @escaping () async -> Void) async {
         guard veil == nil, !jumpStarting, !isTurning, view.window != nil else { return await body() }
         jumpStarting = true
         veilJump = jump
@@ -2819,8 +2946,25 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         await body()
         let arrivedMs = ReaderModel.ms(since: jumpTapped)
         readerLog.notice("veil: jump \(jump, privacy: .public) arrived \(arrivedMs, privacy: .public) ms after it began")
+        // Let go of on its way (his tap, or its limit: `abandonVeil`), it has no cover left to picture the page
+        // for or fade. The jump is back, so the caller gets it now: picturing the page waited on a chapter still
+        // loading, and the jump's way back waited with it (main run 46206398808: a tap let the veil go, the
+        // jump landed, and Back wasn't up 10 s later). The chapter's load is still waited on, with its pages
+        // shown as they are placed, without holding the jump.
+        guard veil === cover else {
+            if let recheck { _ = await recheck() }
+            readerLog.notice("veil: jump \(jump, privacy: .public) back past its let-go veil; nothing to picture")
+            GatefoldTelemetry.shared.capture("gatefold_jump", properties: GatefoldTelemetry.jumpProperties(
+                riffled: false, msToArrive: arrivedMs, msToLift: arrivedMs))
+            Task { @MainActor [weak self] in await self?.waitWhileLoading() }
+            return
+        }
         _ = await renderedSnapshot(afterChange: true)
         readerLog.notice("veil: jump \(jump, privacy: .public) pictured its page \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms after it began, \(self.lastSnapshotLooks, privacy: .public) looks")
+        if let recheck, await recheck() {
+            _ = await renderedSnapshot(afterChange: true)
+            readerLog.notice("veil: jump \(jump, privacy: .public) pictured its page again \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms after it began, \(self.lastSnapshotLooks, privacy: .public) looks")
+        }
         // The head changes chapter with the page, cross-fading as the veil lifts.
         if veil === cover { withAnimation(.easeInOut(duration: 0.2)) { weakModel?.heldRunningHead = nil } }
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
@@ -2860,8 +3004,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         UIView.animate(withDuration: 0.2, animations: { cover.alpha = 0 }, completion: { _ in cover.removeFromSuperview() })
     }
 
-    /// UI tests: up once a veil has let go at its limit, kept after, its value the seconds it was held
-    /// (`reader.veilLetGo`). A test busy elsewhere while the veil was up (a starved runner's 60 s wait for
+    /// UI tests: up once a veil has let go at its limit, kept after, its value the seconds it was held and
+    /// the seconds at its look before (`JumpLanding.VeilLimit.letGo`, `reader.veilLetGo`). A test busy elsewhere while the veil was up (a starved runner's 60 s wait for
     /// the app to idle, main run 46165507672) still knows it went up and when it let go; the screen
     /// itself says what was left.
     private var veilLetGoMarker: UIView?
@@ -2900,7 +3044,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         var page: UIImage?
         var pictured = false
         let picturing = Task { @MainActor in page = await fresh(); pictured = true }
-        while i < 3 || (page == nil && i < 40) {
+        // Stopped once the veil lets go (his tap, or its limit): the leaves never curl on over a page that is his again.
+        while veil === cover, i < 3 || (page == nil && i < 40) {
             await leaf(top: old, beneath: old, index: i, size: size, forward: forward, duration: 0.12)
             i += 1
         }
@@ -2978,6 +3123,39 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         underlineTask?.cancel()
         underlineTask = nil
         navigator.apply(decorations: [], in: "gatefold-sync")
+    }
+
+    /// Where a search match's mark stands, in window points: the boxes of its words in view, as one rect. Nil until
+    /// Readium has drawn the mark (it applies decorations on its own time), or when the match isn't on screen.
+    func matchFrame() async -> CGRect? {
+        guard let host = navigator.view else { return nil }
+        let js = """
+        (() => { const vw = window.innerWidth, vh = window.innerHeight;
+          return JSON.stringify(Array.from(document.querySelectorAll('.gatefold-match')).map((e) => e.getBoundingClientRect())
+            .filter((r) => r.width > 0 && r.right > 0 && r.left < vw && r.bottom > 0 && r.top < vh)
+            .map((r) => [r.left, r.top, r.right, r.bottom])); })()
+        """
+        var webs: [WKWebView] = []
+        func walk(_ v: UIView) {
+            if let web = v as? WKWebView {
+                if !web.isHidden, web.alpha > 0.01, web.convert(web.bounds, to: host).intersects(host.bounds) { webs.append(web) }
+                return
+            }
+            v.subviews.forEach(walk)
+        }
+        walk(host)
+        var frame: CGRect?
+        for web in webs {
+            guard let window = web.window, let json = (try? await web.evaluateJavaScript(js)) as? String,
+                  let rects = try? JSONDecoder().decode([[Double]].self, from: Data(json.utf8)) else { continue }
+            for q in rects where q.count == 4 {
+                let p0 = web.convert(CGPoint(x: q[0], y: q[1]), to: window)
+                let p1 = web.convert(CGPoint(x: q[2], y: q[3]), to: window)
+                let box = CGRect(x: p0.x, y: p0.y, width: p1.x - p0.x, height: p1.y - p0.y)
+                frame = frame.map { $0.union(box) } ?? box
+            }
+        }
+        return frame
     }
 
     /// For UI tests: how many underline boxes are on screen and drawn (opaque).
@@ -3962,5 +4140,19 @@ private final class ReadCountingMarker: UIView {
     override var accessibilityValue: String? {
         get { reads += 1; return value }
         set { value = newValue }
+    }
+}
+
+/// One script's answer, given by its completion handler and waited for by a task (`readScrollUnderTurn`).
+@MainActor
+private final class ScriptAnswer {
+    private var given: String??
+    private var waiting: CheckedContinuation<String?, Never>?
+    func give(_ value: String?) {
+        if let waiting { self.waiting = nil; waiting.resume(returning: value) } else { given = .some(value) }
+    }
+    func wait() async -> String? {
+        if let given { return given }
+        return await withCheckedContinuation { waiting = $0 }
     }
 }

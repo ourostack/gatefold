@@ -449,19 +449,26 @@ struct VisibleSettleTests {
 private final class LoadingSpreads: SpreadSurface {
     let page: FakeSpreads
     let loadReads: Int
+    /// The words' side answers while the spread loads. In the app it doesn't: its script, like the geometry's,
+    /// never runs on a spread not loaded (`spreadNotLoaded`).
+    let sideWhileLoading: Bool
     private var loading: Int
     private(set) var unanswered = 0
 
-    init(_ page: FakeSpreads, loadReads: Int) {
+    init(_ page: FakeSpreads, loadReads: Int, sideWhileLoading: Bool = true) {
         self.page = page
         self.loadReads = loadReads
+        self.sideWhileLoading = sideWhileLoading
         loading = loadReads
     }
 
     /// The rest of the load, as it goes on after a settle that has stopped reading.
     func finishLoading() { if loading > 0 { loading = 0; page.reapplyNavigation() } }
 
-    func wordsSide() async -> WordsSide? { await page.wordsSide() }
+    func wordsSide() async -> WordsSide? {
+        guard sideWhileLoading || loading == 0 else { return nil }
+        return await page.wordsSide()
+    }
     func pinWords() async -> Bool { await page.pinWords() }
     func toggleVerso() async { await page.toggleVerso() }
     func goToSavedPlace() async { await page.goToSavedPlace() }
@@ -532,5 +539,42 @@ struct LoadingSettleTests {
             }
         }
         #expect(wrong.isEmpty, "\(wrong.count) landings said their words were on top of a page that never answered or wasn't; first: \(wrong.first ?? "")")
+    }
+
+    /// gatefold#29's other half: the same Cloud place lands on the same spread however long its spread takes to load.
+    /// A spread that loads after the settle's own reads have run out (more than 12 unanswered: on CI a Cloud place's
+    /// page has taken 4.7 s and 18.8 s to load, #660's run 46131982061) still ends with his words opening the left
+    /// page, as one that loads at once does, and the landing says so. Scripts on a spread still loading never run,
+    /// the words' side's included.
+    @Test func aLandingWaitsForASpreadThatLoadsLateAndEndsWithHisWordsOnTheLeft() async {
+        var missed: [String] = []
+        for loadReads in [13, SpreadSettler.readBudget + 1, 60, SpreadSettler.landingLoadReads - 1] {
+            for wordsColumn in 40...47 {
+                for pinnable in [false, true] {
+                    let fake = FakeSpreads(columns: 52, wordsColumn: wordsColumn, pinnable: pinnable, startSpread: 0, relayoutAt: nil)
+                    await fake.goToSavedPlace()
+                    let page = LoadingSpreads(fake, loadReads: loadReads, sideWhileLoading: false)
+                    let settled = await SpreadSettler.settleOnLeft(page, current: { true }, purpose: .restore,
+                                                                   loadReads: SpreadSettler.landingLoadReads)
+                    page.finishLoading()
+                    if !fake.landed || !settled.wordsOnLeft {
+                        missed.append("load \(loadReads) words \(wordsColumn) pinnable \(pinnable): on top \(settled.wordsOnLeft), spread \(fake.spread) of \(fake.columns) columns")
+                    }
+                }
+            }
+        }
+        #expect(missed.isEmpty, "\(missed.count) late-loading landings left his words off the left page or said so; first: \(missed.first ?? "")")
+    }
+
+    /// The wait for a spread to load has an end: one that never loads costs `landingLoadReads` reads and more of
+    /// the settle's own, never more, and says nothing about the words on top.
+    @Test func aLandingOnASpreadThatNeverLoadsEndsWithinItsReads() async {
+        let fake = FakeSpreads(columns: 52, wordsColumn: 44, pinnable: true, startSpread: 0, relayoutAt: nil)
+        await fake.goToSavedPlace()
+        let page = LoadingSpreads(fake, loadReads: .max, sideWhileLoading: false)
+        let settled = await SpreadSettler.settleOnLeft(page, current: { true }, purpose: .restore,
+                                                       loadReads: SpreadSettler.landingLoadReads)
+        #expect(!settled.wordsOnLeft)
+        #expect(page.unanswered <= SpreadSettler.landingLoadReads + SpreadSettler.readBudget)
     }
 }

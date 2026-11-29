@@ -184,9 +184,17 @@ jobs:
             git diff --name-only $range > compile.txt || : > compile.txt
             # A pull request that edits what orchestrates the macOS jobs (this workflow, the shards' workflow, the CI
             # scripts and actions) runs them: they would otherwise first run on main (scripts/ci-orchestration.py).
-            if [ "$EVENT" = pull_request ] && [ "$(python3 -I scripts/ci-orchestration.py compile.txt)" = yes ]; then
-              echo "::notice::This change edits what orchestrates the macOS jobs: they run on this pull request."
-              echo "native=true" >> "$GITHUB_OUTPUT"
+            # A change to the UI shard lists alone (a test class added to a shard, its timeout, the expect and times
+            # files) is a test change: `CI scripts, offline` checks the lists here and the class runs in its shard on
+            # main (gatefold#639: such pull requests ran every shard, 9,928 macOS min in one day).
+            if [ "$EVENT" = pull_request ]; then
+              # Anything but "no" (a crash prints nothing) runs them: it fails closed.
+              if [ "$(python3 -I scripts/ci-orchestration.py compile.txt --base "$BASE" --head "$HEAD" || true)" != no ]; then
+                echo "::notice::This change edits what orchestrates the macOS jobs: they run on this pull request."
+                echo "native=true" >> "$GITHUB_OUTPUT"
+              elif [ "$(python3 -I scripts/ci-orchestration.py compile.txt)" = yes ]; then
+                echo "::notice::Only the UI shard lists changed: CI scripts, offline checks them, and their tests run in their shards on main."
+              fi
             fi
             nobuild='^([^/]+\.md|(docs|changelog\.d|distribution|screenshots|tools|GatefoldListingShots|scripts|\.github/scripts)/.+|\.github/workflows/[^/]+|\.github/[^/]+)$'
             if [ -s compile.txt ] && ! grep -qvE "$nobuild" compile.txt && ! grep -qxF .github/workflows/app.yml compile.txt; then
@@ -546,14 +554,15 @@ jobs:
             timeout: 70 # 30 + 2 x 11.5 + 5 + 12
             lane: 16
           - shard: ipad-place-counting
-            # The catch-all for new placeholder tests: 85 + 40
+            # The catch-all for new placeholder tests: 85 + 40; and a change of posture plays a leaf only as the book
+            # opens or shuts, never half open to flat or scrolling (2026-11-27, estimates until CI has run them)
             tests: >-
-              CountingPlaceholderUITests NavigationPlaceUITests/testTheOpeningCoverLetsTheControlsThrough
+              CountingPlaceholderUITests NavigationPlaceUITests/testTheOpeningCoverLetsTheControlsThrough PostureLeafUITests
             skip: >-
               CountingPlaceholderUITests/testAFreshOpenOnItsSideNeverLeavesTheNumbersSlotBlank
             pr_tests: none
             cold: false
-            timeout: 55 # 30 + 2 x 3.6 + 5 + 12
+            timeout: 72 # 30 + 2 x 12.3 + 5 + 12
             lane: 10
           - shard: ipad-place-rest
             # The catch-all for new place tests: 200 + 200 + 244 + 224. The quick leave (gatefold#301) runs in ipad-place-late.
@@ -698,7 +707,7 @@ jobs:
               PlaceUndoUITests/testATapWhileAJumpIsUnderWayLandsWhereHeChose PlaceUndoUITests/testATapAboveYourPageClosesItAndKeepsThePage PlaceUndoUITests/testAChaptersFirstPageTurnsBackByTapAndBySwipe PlaceUndoUITests/testAJumpIsOneTapToUndoWithTheControlsHidden PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptly PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptlyWithinAChapter
             pr_tests: none
             cold: false
-            timeout: 73 # 30 + 2 x 13.0 + 5 + 12
+            timeout: 81 # 30 + 2 x 16.8 + 5 + 12
             lane: 15
     permissions:
       contents: read
@@ -903,7 +912,7 @@ jobs:
               ReviewerChecksUITests/testTheLastPagesNumberIsTheCount ReviewerChecksUITests/testPageNumbersAreOnOrOffInEveryBook ReviewerChecksUITests/testEveryReopenReturnsTheSameWords
             pr_tests: none
             cold: false
-            timeout: 96 # 30 + 2 x 24.4 + 5 + 12
+            timeout: 99 # 30 + 2 x 25.9 + 5 + 12
             lane: 2
           - shard: ipad-reviewer-contents
             # Main only: Contents closes on a swipe down from its header or its list's top, and on a pull past the list's
@@ -984,13 +993,14 @@ jobs:
             timeout: 72 # 30 + 2 x 12.1 + 5 + 12
             lane: 7
           - shard: duo-position
-            # 151 + 137
+            # 151 + 137, and the tabletop deck floating over the page and going at a tap in every reading mode (estimates
+            # of 150 each until CI has run them: about 50, 40 and 40 s locally)
             tests: >-
-              PositionUITests/testTabletopDeckTurnsAndResizes PositionUITests/testFontChangeKeepsThePlace
+              PositionUITests/testTabletopDeckTurnsAndResizes PositionUITests/testFontChangeKeepsThePlace TabletopDeckUITests
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 62 # 30 + 2 x 7.5 + 5 + 12
+            timeout: 77 # 30 + 2 x 15.0 + 5 + 12
             lane: 13
           - shard: duo-position-rest
             # The catch-all for new position tests: 66, rotation and posture, the quick leave (gatefold#301), and the
@@ -1001,7 +1011,7 @@ jobs:
               PositionUITests/testTabletopDeckTurnsAndResizes PositionUITests/testFontChangeKeepsThePlace
             pr_tests: none
             cold: false
-            timeout: 99 # 30 + 2 x 25.9 + 5 + 12
+            timeout: 110 # 30 + 2 x 31.1 + 5 + 12
             lane: 10
           - shard: duo-sheets
             # A sheet closed without choosing keeps his place (gatefold#535): Contents pulled away or closed after a
@@ -1024,13 +1034,18 @@ jobs:
             timeout: 97 # 30 + 2 x 25.0 + 5 + 12
             lane: 5
           - shard: duo-scroll
-            # Scroll mode keeps the place: a sideways swipe, a status-bar tap, a chapter's end and back (estimates until CI has run them)
+            # Scroll mode keeps the place: a sideways swipe, a status-bar tap, a chapter's end and back, and a turn after
+            # a scroll (gatefold#650); and the Back pill floats over every line, paged and scrolling (2026-11-27)
+            # (estimates until CI has run them)
             tests: >-
-              ScrollModeUITests
+              ScrollModeUITests BackPillFloatsUITests
             skip: ""
-            pr_tests: none
+            # On a pull request: the turn after a scroll, on place changes.
+            pr_tests: >-
+              ScrollModeUITests/testATurnAfterAScrollKeepsTheScrolledPlace
+            pr_when: place-jumps
             cold: false
-            timeout: 64 # 30 + 2 x 8.5 + 5 + 12
+            timeout: 79 # 30 + 2 x 15.7 + 5 + 12
             lane: 2
           - shard: duo-pagenumber
             # A page a turn, and a reopen keeps the numbers: 295
@@ -1097,13 +1112,13 @@ jobs:
             lane: 8
           - shard: duo-feel-closed
             # Main only: Ouro Feel over the reader on the folded Duo, scroll and paged (FeelReaderUITests): an estimate
-            # of 300 each until CI has timed them
+            # of 300 each until CI has timed them, and an estimated 180 for a page that never comes up
             tests: >-
-              FeelReaderUITests/testClosedScroll FeelReaderUITests/testClosedPaged
+              FeelReaderUITests/testClosedScroll FeelReaderUITests/testClosedPaged FeelReaderUITests/testAPageThatNeverComesUpFailsAsThat
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 67 # 30 + 2 x 10.0 + 5 + 12
+            timeout: 73 # 30 + 2 x 13.0 + 5 + 12
             lane: 1
           - shard: duo-feel-open
             # Main only, the catch-all for new Feel reader tests: the open Duo in portrait and on its side, its hinge
@@ -1111,7 +1126,7 @@ jobs:
             tests: >-
               FeelReaderUITests
             skip: >-
-              FeelReaderUITests/testClosedScroll FeelReaderUITests/testClosedPaged
+              FeelReaderUITests/testClosedScroll FeelReaderUITests/testClosedPaged FeelReaderUITests/testAPageThatNeverComesUpFailsAsThat
             pr_tests: none
             cold: false
             hinge: true

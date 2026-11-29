@@ -64,6 +64,14 @@ final class ReaderModel {
     /// After any jump that is not a turn, the way back stays on screen with the controls hidden, until
     /// he has read on `JumpBack.turnsToKeep` turns or taken it.
     private(set) var showJumpBack = false
+    /// Room a scrolling page keeps at its foot for the Back pill floating over it, so its last line can scroll clear
+    /// of the pill (`ReaderScreen.pillRoom`); 0 with no pill alone on the page.
+    @ObservationIgnored private(set) var footRoom: CGFloat = 0
+    func setFootRoom(_ room: CGFloat) {
+        guard room != footRoom else { return }
+        footRoom = room
+        host?.refreshScrollInset()
+    }
     /// Turns since the way back came up.
     @ObservationIgnored private var turnsSinceJump = 0
     @ObservationIgnored private var slipTask: Task<Void, Never>?
@@ -356,7 +364,7 @@ final class ReaderModel {
         let openingBand = Self.marginBand(columns: .one, viewWidth: openingWidth)
         marginsLaidFor = openingBand
         appliedPageMargins = opening.pageMargins
-        marginsBasis = MarginsBasis(choice: prefs.margins, columns: .one, tabletop: false, band: openingBand)
+        marginsBasis = MarginsBasis(choice: prefs.margins, columns: .one, band: openingBand)
         do {
             hostController = try ReaderHostController(
                 model: self,
@@ -383,6 +391,16 @@ final class ReaderModel {
     /// The device has a hinge or a fold (a Duo), or a posture is forced: its spread opens with the unfold and shuts
     /// with the fold. Without one (an iPad) a new layout comes from turning the device, and fades in (gatefold#537).
     @ObservationIgnored var hasFold = false
+    /// When the hinge last moved, or a forced posture's switch stood in for it, since the last change of posture: only
+    /// a change of posture within a few seconds of it may play a leaf (`PostureLeaf`). A turn of the device moves no
+    /// hinge. A real unfold resizes the window 1.1 to 1.6 s after the hinge opens (real-unfold log, run 46047807595), and
+    /// the window bounds it so a jiggle of the hinge long ago can't make a later turn of the device swing a leaf.
+    @ObservationIgnored private var hingeMovedAt: ContinuousClock.Instant?
+    func noteHingeMoved() { hingeMovedAt = .now }
+    var hingeMovedLately: Bool { hingeMovedAt.map { ContinuousClock.now - $0 < .seconds(4) } ?? false }
+    /// The leaf the last change of posture plays (`PostureLeaf`), set as the layout changes: the host lifts the
+    /// unfold's leaf only when this is `.unfold`.
+    @ObservationIgnored private(set) var postureLeaf: PostureLeaf?
     var pageTurn: PageTurnStyle { preferences.effectivePageTurn(reduceMotion: reduceMotion) }
     /// A reflowable book scrolling: its page can stay at the screen's top with its text inset below the camera
     /// (`PageSafeArea.placing`). A fixed-layout page keeps Readium's own insets.
@@ -518,6 +536,8 @@ final class ReaderModel {
     var slotBlankProbe = 0
     /// UI tests: display frames an unfold's leaf stood risen, waiting on its spread (gatefold#302).
     var leafStoodFramesProbe = 0
+    /// UI tests: the leaves a change of posture has played over the page, the unfold's and the fold's.
+    var postureLeavesProbe = 0
     /// UI tests: display frames, from a turn of the device until its reflow is shown, that showed a page other than
     /// whole: a picture cut off, short of the page or out of its own proportions, a leaf over it, or the page itself
     /// mid-layout ("3 broken (cover squeezed, leaf)", gatefold#537). Never set outside UI tests.
@@ -551,7 +571,7 @@ final class ReaderModel {
     var screenLayout: ScreenPageLayout? {
         let prefs = preferences
         guard prefs.pageTurn != .scroll, !readingOrderHrefs.isEmpty else { return nil }
-        let epub = Self.epubPreferences(prefs, theme: theme, columns: layout.columns, viewWidth: layout.pageFrame.width, tabletop: layout.posture == .tabletop)
+        let epub = Self.epubPreferences(prefs, theme: theme, columns: layout.columns, viewWidth: layout.pageFrame.width)
         return ScreenPageLayout(width: layout.pageFrame.width, height: layout.pageFrame.height,
                                 columnsPerScreen: layout.columns == .two ? 2 : 1, fontScale: prefs.fontScale,
                                 lineHeight: epub.lineHeight ?? 0, margins: appliedPageMargins ?? epub.pageMargins ?? 1,
@@ -1462,6 +1482,11 @@ final class ReaderModel {
     private(set) var underlineProbe = ""
     @ObservationIgnored private var underlineWatch: Task<Void, Never>?
 
+    /// UI tests (`reader.jumpLanding`): whether the newest search jump's veil lifted onto its match's page and that page
+    /// still shows half a second after it landed; or the page moved again after the veil had lifted, or the veil lifted
+    /// onto a page without the match (gatefold#653).
+    private(set) var jumpLandingProbe = ""
+
     private func watchUnderline() {
         guard LaunchOptions.isUITest else { return }
         underlineWatch?.cancel()
@@ -1529,7 +1554,8 @@ final class ReaderModel {
     /// Returns the jump's step; `step` is one the caller took for it beforehand.
     @discardableResult
     private func veiled(riffle: Bool = false, forward: Bool = true, step: Int? = nil, toward: AnyURL? = nil,
-                        keepsItsOwnWatch: Bool = false, _ body: @escaping () async -> Void) async -> Int {
+                        keepsItsOwnWatch: Bool = false, recheck: (() async -> Bool)? = nil,
+                        _ body: @escaping () async -> Void) async -> Int {
         let jump = step ?? takeStep()
         // The outermost veil holds the thumb on the page it keeps up, until it lifts.
         let holdsThumb = veiledFrom == nil
@@ -1588,7 +1614,8 @@ final class ReaderModel {
         await Self.$outerVeil.withValue(Self.outerVeil ?? jump) {
             // Behind the cover placeholder there's nothing to veil.
             if let host, pageReady {
-                await host.veiledJump(riffle: riffle && !reduceMotion && pageTurn == .curl, forward: forward, jump: jump, tracked)
+                await host.veiledJump(riffle: riffle && !reduceMotion && pageTurn == .curl, forward: forward, jump: jump,
+                                      recheck: recheck, tracked)
             } else {
                 await tracked()
             }
@@ -1678,7 +1705,7 @@ final class ReaderModel {
     private func watchVeil(jump: Int, toward: AnyURL?, _ watch: VeilWatch) {
         // On the clock as well as in beats (`JumpLanding.VeilLimit`): a beat stretches under load, and 150
         // of them took 31.9 s on CI's iPad at load 360 (main run 46165507672).
-        let limit = JumpLanding.VeilLimit(now: veilClock)
+        let limit = veilLimit()
         Task { [weak self] in
             var beats = 0
             while !limit.reached(beats: beats) {
@@ -1690,8 +1717,8 @@ final class ReaderModel {
             watch.letGo = true
             self.strayJump = (jump, toward)
             self.jumpsPastTheVeil += 1
-            readerLog.notice("veil: jump \(jump, privacy: .public) still on its way after \(beats, privacy: .public) beats (\(limit.heldSeconds, privacy: .public) s); the veil lets go, the jump goes on")
-            self.host?.abandonVeil(jump: jump, after: limit.heldSeconds)
+            readerLog.notice("veil: jump \(jump, privacy: .public) still on its way after \(beats, privacy: .public) beats (\(limit.heldSeconds, privacy: .public) s\(limit.byTap ? ", his tap" : "", privacy: .public)); the veil lets go, the jump goes on")
+            self.host?.abandonVeil(jump: jump, after: limit.letGo)
         }
     }
     /// Every move of the page, his or ours: a jump, a turn, a swipe. Only the newest one's landing is
@@ -1969,9 +1996,14 @@ final class ReaderModel {
     /// page (forced ready, no picture over it), moving it now would jump a page he can see, so his place
     /// is offered as a Jump instead (build 21 on a starved iPad: forced at 25.3 s, moved 0.5 s later).
     /// `his`: his steps when the landing began; a swipe of his since (no move counted) ends it too.
+    /// The words `settle` looks for on screen: the start of the locator's quote, nil when it is too short to tell.
+    static func settleProbe(_ locator: Locator) -> String? {
+        guard let words = locator.text.highlight.map(ReaderJS.normalize), words.count >= 8 else { return nil }
+        return String(words.prefix(24))
+    }
+
     private func settle(on locator: Locator, move: Int, his: Int? = nil, loaded: Bool = false, offerOnceInView: Bool = false) async {
-        guard let words = locator.text.highlight.map(ReaderJS.normalize), words.count >= 8 else { return }
-        let probe = String(words.prefix(24))
+        guard let words = locator.text.highlight.map(ReaderJS.normalize), let probe = Self.settleProbe(locator) else { return }
         func current() -> Bool { moves == move && his.map { hisSteps == $0 } != false && !isClosed }
         let t0 = ContinuousClock.now
         for round in 0..<4 {
@@ -2292,11 +2324,16 @@ final class ReaderModel {
     func updateLayout(_ new: ReaderLayout, reason: ReflowReason) {
         guard new != layout else { return }
         readerLog.notice("layout \(new.posture.rawValue, privacy: .public) \(new.pageFrame.width, privacy: .public)x\(new.pageFrame.height, privacy: .public)")
-        let columnsChanged = new.columns != layout.columns || (new.posture == .tabletop) != (layout.posture == .tabletop)
-        if new.posture != layout.posture || new.pageFrame.size != layout.pageFrame.size {
+        // Tabletop is the page it is flat (`ReaderLayoutResolver`): half open and back re-lays out nothing, so it names
+        // no reflow either (a reason left waiting would be taken by the next one, a new look's).
+        let columnsChanged = new.columns != layout.columns
+        if columnsChanged || new.pageFrame.size != layout.pageFrame.size {
             pendingReflowReason = reason
         }
         let clearanceChanged = new.textTopClearance != layout.textTopClearance
+        postureLeaf = PostureLeaf.plays(from: layout.posture, to: new.posture, scrolls: scrollsReflowable, hasFold: hasFold,
+                                        hingeMoved: hingeMovedLately)
+        if new.posture != layout.posture { hingeMovedAt = nil }
         layout = new
         if clearanceChanged { host?.refreshScrollInset() }
         if columnsChanged {
@@ -2332,11 +2369,10 @@ final class ReaderModel {
         let widePage: Bool
         let gutter: Double
     }
-    /// What the page's margins are worked out from: his Margins, the columns, tabletop and the width's step.
+    /// What the page's margins are worked out from: his Margins, the columns and the width's step.
     struct MarginsBasis: Equatable {
         let choice: PageMargins
         let columns: GatefoldCore.ColumnCount
-        let tabletop: Bool
         let band: MarginBand
     }
 
@@ -2443,6 +2479,7 @@ final class ReaderModel {
     }
 
     func reflowDidBegin() {
+        dragsAtReflow = drags
         shownUnsettled = nil
         shownNotes += 1
         reflowCount += 1
@@ -3077,9 +3114,32 @@ final class ReaderModel {
     /// In curl and fade the page moves only by a turn (`userTurnedPage`), never under the finger, so a
     /// drag there (one that springs back, or runs up the page) is no scroll.
     func noteDrag() {
+        drags += 1
         guard keeper.reflowing != nil, pageTurn == .scroll || pageTurn == .slide else { return }
         reflowTouches += 1
     }
+    /// In scroll mode, a scroll of his that Readium hasn't reported yet: still coasting, or stopped less than Readium's
+    /// 0.3 s ago (`ReaderHostController.readScrollUnderTurn`, gatefold#650). Only a drag made since the last reflow
+    /// began: after a restore his words can stand a line down a column (a spread's left page), and reading the top
+    /// of the screen again on every turn would walk his place back a line at a time.
+    var scrollUnreported: Bool {
+        pageTurn == .scroll && touchedSinceLocation && drags > dragsAtReflow && keeper.reflowing == nil && !isClosed
+    }
+    /// Every drag on the page, and their count when the last reflow began (`scrollUnreported`).
+    @ObservationIgnored private var drags = 0
+    @ObservationIgnored private var dragsAtReflow = 0
+
+    /// His scroll's words, read as the device turned before Readium reported it: the place the turn's restore puts
+    /// back, as a turn's page is (`takeTurnUnderReflow`), not the place from before the scroll.
+    func takeScrollUnderTurn(_ words: Locator) {
+        guard !isClosed, let text = words.text.highlight else { return }
+        let anchor = ReadingAnchor(href: words.href.string, progression: words.locations.progression ?? 0,
+                                   text: ReaderJS.normalize(text))
+        if keeper.reflowing != nil { keeper.turnUnderReflow(anchor) } else { keeper.userSettled(on: anchor) }
+        anchorLocator = words.copy(locations: { $0.totalProgression = self.totalProgression(of: words) ?? $0.totalProgression })
+        readerLog.notice("reflow: his scroll, not yet reported as the device turned, is the place the restore puts back (at \(words.locations.progression ?? -1, privacy: .public))")
+    }
+
     /// A curl that sprang back turned nothing: no drag of it is left to count.
     func dragDidNotTurn() { reflowTouches = 0 }
     /// Touches on the page since the last location report; a tap that only shows or hides the controls
@@ -3571,13 +3631,15 @@ final class ReaderModel {
         // go at its old limit while the reads go on: from then his touch, turn or Contents ends the trip.
         let loading = { [weak self] in self?.page?.isLoadingChapter == true }
         var budget = JumpLanding.Budget(), read = 0, letGo = false
-        let limit = JumpLanding.VeilLimit(now: veilClock)
+        let limit = veilLimit()
         while target == nil, !absent, wanted(), budget.take(loading: loading()) {
             read += 1
-            if !letGo, budget.waited > 0, limit.reached(beats: read - 1) {
+            // Looked at every read, so its look before (`VeilLimit.letGo`) is the read before.
+            let reached = limit.reached(beats: read - 1)
+            if !letGo, budget.waited > 0 || limit.byTap, reached {
                 letGo = true
-                readerLog.notice("contents: the jump to \(fragment, privacy: .public) still on its way after \(read - 1, privacy: .public) reads (\(limit.heldSeconds, privacy: .public) s); the veil lets go, the jump goes on")
-                host?.abandonVeil(jump: jump, after: limit.heldSeconds)
+                readerLog.notice("contents: the jump to \(fragment, privacy: .public) still on its way after \(read - 1, privacy: .public) reads (\(limit.heldSeconds, privacy: .public) s\(limit.byTap ? ", his tap" : "", privacy: .public)); the veil lets go, the jump goes on")
+                host?.abandonVeil(jump: jump, after: limit.letGo)
             }
             if let here = page?.currentLocation, ContentsIndex.sameResource(here.href.string, href) {
                 // -1: laid out, and no such element (a broken anchor): Readium's landing stands. A place is
@@ -3598,7 +3660,27 @@ final class ReaderModel {
         var landed = false
         if let target, wanted(), let at = page?.currentLocation {
             let place = ReadingAnchor(href: at.href.string, progression: target, text: nil)
+            // On its page already, as Readium placed the fragment while the file loaded, once Readium's report names
+            // that page too: the place written is the report, and a report still naming the file's start kept the
+            // file's start under the chapter he saw (main run 46178410452, 2 of 112 such landings in five runs).
+            // A report that never comes is sent for, as a page short of the fragment is.
+            func reportShows(_ shown: VisibleRange) -> Bool {
+                guard let now = page?.currentLocation else { return false }
+                return shown.contains(ReadingAnchor(href: now.href.string, progression: now.locations.progression ?? -1, text: nil))
+            }
+            var onPage = false
             if let shown = await page?.pageRange(), shown.contains(place) {
+                var reads = 0
+                while !reportShows(shown), reads < JumpLanding.reportReads, wanted() {
+                    await jumpBeat()
+                    reads += 1
+                }
+                onPage = reportShows(shown)
+                if reads > 0 {
+                    readerLog.notice("contents: the jump to \(fragment, privacy: .public) was on its page; its report \(onPage ? "named it after \(reads) reads" : "never did, so the jump is sent there", privacy: .public)")
+                }
+            }
+            if onPage {
                 landed = true
             } else {
                 let locator = at.copy(locations: { $0.fragments = []; $0.progression = target }, text: { $0 = Locator.Text() })
@@ -3719,21 +3801,82 @@ final class ReaderModel {
         hasMoved = true
         moves += 1
         let back = rememberBack ? rememberPlace() : nil
-        defer { publishBack(back) }
+        // Where the match is marked, for the way back to stand clear of it (gatefold#652).
+        var marked: CGRect?
+        defer { publishBack(back, match: marked) }
+        // He picked the words he wants to read: the controls go with the sheet, so neither the bar nor the way
+        // back standing on it covers them (gatefold#652).
+        if markingTheMatch {
+            setChrome(false)
+            if LaunchOptions.isUITest { matchProbe = "" }
+        }
         jumpOnItsWay = (locator, moves, lastReported ?? page?.currentLocation)
         let move = moves
-        let jump = await veiled(toward: locator.href) { _ = await self.page?.go(to: locator) }
-        if endedQuietly(jump, back: back) { return }
-        if markingTheMatch {
+        // If he turns or swipes after the veil has let go (a starved load), the settle stops and his page stands.
+        let hisAtStart = hisSteps
+        if markingTheMatch, LaunchOptions.isUITest { jumpLandingProbe = "" }
+        let match = Self.matchInContext(locator)
+        // Found under the veil, the match can still slip off before it lifts: on the folded Duo the page moved on by one
+        // between the settle and the veil's picture of it (jank run 46061730708), so it is looked for again there.
+        let recheck: (() async -> Bool)? = markingTheMatch ? { [weak self] in
+            await self?.goBackToSlippedMatch(match, move: move, his: hisAtStart) ?? false
+        } : nil
+        let jump = await veiled(toward: locator.href, recheck: recheck) {
+            _ = await self.page?.go(to: locator)
             // Into another chapter, Readium places the page by progression before the chapter has laid out, so the
             // match can be pages on; once it has, its words are found and gone to, as a landing's are (CI App run
             // 45096599422: a search jump into the preface showed the page before the match, its mark off screen).
-            await settle(on: Self.matchInContext(locator), move: move)
+            // Under the veil, so it lifts onto the match's page: found after the lift, the page Readium guessed showed
+            // first, faded in over the old one, and then the page jumped again (gatefold#653).
+            if markingTheMatch { await self.settle(on: match, move: move, his: hisAtStart) }
+        }
+        if endedQuietly(jump, back: back) { return }
+        // UI tests: the words in view as the veil lifted, to tell a landing that moved after it (`jumpLandingProbe`).
+        let lifted = markingTheMatch && LaunchOptions.isUITest ? await page?.visibleRange()?.text : nil
+        if markingTheMatch {
             guard moves == move, !isClosed else { return }
             host?.underline(locator, color: theme.palette.accent, fades: false)
             watchUnderline()
+            marked = await markedMatch()
+            if LaunchOptions.isUITest, let frame = marked {
+                matchProbe = [frame.minX, frame.minY, frame.width, frame.height].map { String(Int($0.rounded())) }.joined(separator: ",")
+            }
         }
         await captureAnchor()
+        // UI tests: the words in view half a second after the landing, against those as the veil lifted.
+        if let lifted {
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self, self.moves == move, !self.isClosed else { return }
+                let now = await self.page?.visibleRange()?.text
+                let onMatch = Self.settleProbe(Self.matchInContext(locator)).map { ReaderJS.normalize(lifted).contains($0) } ?? true
+                self.jumpLandingProbe = "search: " + (!onMatch ? "lifted off its match"
+                    : lifted == now ? "lifted on its page" : "moved after the veil lifted")
+            }
+        }
+    }
+
+    /// Once a search's page is pictured under the veil: if its match is no longer on screen, the page goes back to it,
+    /// still under the veil, and this says it moved (gatefold#653). Not once he has moved or the book has closed.
+    private func goBackToSlippedMatch(_ match: Locator, move: Int, his: Int) async -> Bool {
+        guard let probe = Self.settleProbe(match), moves == move, hisSteps == his, !isClosed else { return false }
+        let onScreen = await page?.visibleRange()?.text.map(ReaderJS.normalize) ?? ""
+        guard moves == move, hisSteps == his, !isClosed, !onScreen.contains(probe) else { return false }
+        readerLog.notice("settle: the match slipped off its page before the veil lifted; going back to it")
+        await settle(on: match, move: move, his: his, loaded: true)
+        return true
+    }
+
+    /// For UI tests: where the search match's mark stands, "x,y,w,h" in window points.
+    private(set) var matchProbe = ""
+
+    /// Where the match just marked stands on screen, once Readium has drawn its mark (a frame or two after `underline`).
+    private func markedMatch() async -> CGRect? {
+        for _ in 0..<16 {
+            if let frame = await host?.matchFrame() { return frame }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return nil
     }
 
     /// A search match with the words either side of it: the match alone is often one word, too short for `settle`
@@ -3771,10 +3914,10 @@ final class ReaderModel {
         let jump = takeStep()
         // Reads while the chapter is still loading come from their own, larger count: a slow load is waited
         // for (gatefold#170), and only one that has died gives the trip up. The veil isn't: at its old
-        // limit (`JumpLanding.veilLimit`, 30 s on the clock) it lets go and the chapter shows its own loading,
+        // limit (`JumpLanding.veilLimit`, 5 s on the clock, or his tap) it lets go and the chapter shows its own loading,
         // never a screen frozen for minutes, while the trip goes on and lands when the load comes in.
         // A move of his meanwhile (a turn, a swipe, a jump) ends the trip quietly: his new page stands.
-        let limit = JumpLanding.VeilLimit(now: veilClock)
+        let limit = veilLimit()
         Task { [weak self] in
             var budget = JumpLanding.Budget(), beats = 0, letGo = false
             while let self, self.goingBack == trip, !self.isClosed {
@@ -3799,9 +3942,9 @@ final class ReaderModel {
                 if !letGo, budget.waited > 0 || budget.spent < JumpLanding.reads, self.goingBack == trip,
                    limit.reached(beats: beats) {
                     letGo = true
-                    readerLog.notice("back: trip \(trip, privacy: .public) still on its way after \(beats, privacy: .public) beats (\(limit.heldSeconds, privacy: .public) s); the veil lets go, the trip goes on")
+                    readerLog.notice("back: trip \(trip, privacy: .public) still on its way after \(beats, privacy: .public) beats (\(limit.heldSeconds, privacy: .public) s\(limit.byTap ? ", his tap" : "", privacy: .public)); the veil lets go, the trip goes on")
                     self.tripsPastTheVeil += 1
-                    self.host?.abandonVeil(jump: jump, after: limit.heldSeconds)
+                    self.host?.abandonVeil(jump: jump, after: limit.letGo)
                 }
             }
             guard let self, self.goingBack == trip, !self.isClosed, self.moves == move, self.steps == jump else { return }
@@ -3823,7 +3966,8 @@ final class ReaderModel {
         let undo = rememberPlace(at: page?.currentLocation, keepingTheWayBack: true)
         // Not when the trip gave up: the pill keeps pointing at his page (gatefold#170).
         var keepsUndo = true
-        defer { if keepsUndo { publishBack(undo) } }
+        // The trip's own way back is the same pill, and it stays where it stood (gatefold#652).
+        defer { if keepsUndo { publishBack(undo, keepsPlace: true) } }
         // Sent again until his page is on screen: a web view still loading takes the jump at its file's
         // first page and drops the place inside it (CI's iPad at 8c5f294: Back came back to the chapter's
         // start). Never once he has moved on or the trip was given up.
@@ -3943,6 +4087,22 @@ final class ReaderModel {
     @ObservationIgnored var backBeat: () async -> Void = { try? await Task.sleep(for: .milliseconds(200)) }
     /// The clock a veil's limit is read on (`JumpLanding.veilLimit`); tests stretch its beats on their own.
     @ObservationIgnored var veilClock: () -> ContinuousClock.Instant = { .now }
+    /// His taps on a jump's veil (`ReaderHostController`): a veil whose watch began before one lets go at once.
+    @ObservationIgnored private var veilTaps = 0
+    /// A tap of his on a jump's veil: it lets go within a beat, and the jump goes on behind it.
+    func veilTapped() {
+        veilTaps += 1
+        readerLog.notice("veil: tapped; it lets go, the jump goes on")
+    }
+    /// A veil's limit from now: `JumpLanding.veilLimit` on `veilClock`, or his tap. A UI test's own limit
+    /// (`-GatefoldVeilLimitSeconds`) is on the clock only, never reached by a count of beats however slow the runner.
+    private func veilLimit() -> JumpLanding.VeilLimit {
+        let taps = veilTaps
+        let seconds = LaunchOptions.isUITest ? LaunchOptions.veilLimitSeconds : nil
+        return JumpLanding.VeilLimit(now: veilClock, limit: seconds.map { .seconds($0) } ?? JumpLanding.veilLimit,
+                                     reads: seconds == nil ? JumpLanding.reads : .max,
+                                     tapped: { [weak self] in (self?.veilTaps ?? taps) > taps })
+    }
     /// Tests: a wait inside a place write, before it maps its position (a busy runner's slow mapper), so
     /// a newer move can be kept while an older one's write is still on its way.
     @ObservationIgnored var placeWriteWait: () async -> Void = {}
@@ -4006,15 +4166,28 @@ final class ReaderModel {
 
     /// Offers the way back once its jump has landed (a veiled jump returns once the new page has
     /// painted), and only for the newest jump: one overtaken by another offers nothing.
-    private func publishBack(_ jump: Int?) {
+    private func publishBack(_ jump: Int?, match: CGRect? = nil, keepsPlace: Bool = false) {
         guard let jump, let pending = pendingBack, pending.jump == jump else {
             if let jump { readerLog.notice("back: jump \(jump, privacy: .public) superseded by \(self.pendingBack?.jump ?? -1, privacy: .public)") }
             return
         }
         pendingBack = nil
         backLocator = pending.locator
+        if !keepsPlace {
+            backMatch = match
+            backEdge = match.flatMap { m in backPlaces.map { JumpBack.edge(match: m, foot: $0.foot, top: $0.top) } } ?? .foot
+        }
         holdJumpBack()
     }
+
+    /// The search match the way back came up with, in window points: the pill keeps clear of it (gatefold#652).
+    /// Nil for every other jump.
+    private(set) var backMatch: CGRect?
+    /// Where the pill stands with the controls down: decided as it comes up, against the places the chrome reports
+    /// (`backPlaces`), so it never moves while up.
+    private(set) var backEdge: JumpBack.Edge = .foot
+    /// The pill's two places with the controls down, in window points, as the chrome lays them out.
+    @ObservationIgnored var backPlaces: JumpBack.Places?
 
     // MARK: Bookmarks
 
@@ -4132,10 +4305,10 @@ final class ReaderModel {
 
     func applyPreferences(reflow: Bool) {
         let prefs = preferences
-        var epub = Self.epubPreferences(prefs, theme: theme, columns: layout.columns, viewWidth: layout.pageFrame.width, tabletop: layout.posture == .tabletop,
+        var epub = Self.epubPreferences(prefs, theme: theme, columns: layout.columns, viewWidth: layout.pageFrame.width,
                                         language: Self.hyphenationLanguage(publication), fixedLayout: publication.metadata.layout == .fixed)
         let band = Self.marginBand(columns: layout.columns, viewWidth: layout.pageFrame.width)
-        let basis = MarginsBasis(choice: prefs.margins, columns: layout.columns, tabletop: layout.posture == .tabletop, band: band)
+        let basis = MarginsBasis(choice: prefs.margins, columns: layout.columns, band: band)
         epub.pageMargins = Self.pageMargins(fresh: epub.pageMargins, applied: appliedPageMargins, laidFor: marginsBasis, now: basis)
         if let host {
             host.apply(epub, columns: layout.columns == .two ? 2 : 1, reflow: reflow)
@@ -4153,10 +4326,10 @@ final class ReaderModel {
         publication.metadata.language ?? Language(code: .bcp47("en"))
     }
 
-    static func epubPreferences(_ prefs: ReaderPreferences, theme: ReaderTheme, columns: GatefoldCore.ColumnCount, viewWidth: CGFloat, tabletop: Bool = false, language: Language? = nil, fixedLayout: Bool = false) -> EPUBPreferences {
+    static func epubPreferences(_ prefs: ReaderPreferences, theme: ReaderTheme, columns: GatefoldCore.ColumnCount, viewWidth: CGFloat, language: Language? = nil, fixedLayout: Bool = false) -> EPUBPreferences {
         // Each choice keeps a share of the page's width (Classic Apple Books' measure on an iPad page),
-        // a spread's pages included; tabletop's half-height page keeps no more than Classic.
-        let choice: PageMargins = tabletop && prefs.margins == .wide ? .normal : prefs.margins
+        // a spread's pages included.
+        let choice: PageMargins = prefs.margins
         let view = Double(viewWidth)
         let page: Double = columns == .two ? view / 2 : view
         let margins: Double = choice.readiumFactor(pageWidth: page, viewWidth: view)

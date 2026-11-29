@@ -181,6 +181,63 @@ import Testing
         f.model.close()
     }
 
+    /// A contents entry partway through its file whose page is already on screen when its place is read, while
+    /// Readium still names the file's first page: the place kept is the page shown, never the file's start (main
+    /// run 46178410452, ipad-place-loading: "Chapter XXX" landed on screen at 0.42308 of its file and was kept
+    /// at 0.00000; 2 of 112 such landings in five runs' logs). `reportCatchesUp`: Readium's report names the page
+    /// a few beats on (that run's came 270 ms after the page), and nothing is sent; otherwise the report never
+    /// comes, and the jump is sent to the chapter's place, where Readium names it.
+    @Test(arguments: [true, false]) func aContentsJumpAlreadyOnItsPageKeepsThatPageNotTheReportedFileStart(reportCatchesUp: Bool) async throws {
+        nonisolated(unsafe) var beats = 0
+        nonisolated(unsafe) var catchUp: (() -> Void)?
+        let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05, jumpBeat: { @MainActor in
+            beats += 1
+            if beats == 3 { catchUp?() }
+            await Task.yield()
+        })
+        await f.model.load()
+        await f.model.locationDidChange(try #require(f.page.currentLocation))
+        let entry = try await placedEntry(f)
+        let fragment = try #require(entry.link.url().fragment)
+        nonisolated(unsafe) let publication = f.publication
+        let opened = try #require(await publication.locate(entry.link))
+        let fileStart = opened.copy(locations: { $0.fragments = []; $0.progression = 0 }, text: { $0 = Locator.Text() })
+        f.page.linkOpens = fileStart
+        f.page.fragmentAt[fragment] = 0.6
+        // A jump sent there lands on the page that holds the place, as Readium's does.
+        f.page.pageStartsBefore = 0
+        // Readium placed the fragment as the file loaded: its page is on screen, but its report is the file's start.
+        f.page.holdsLinkJumps = true
+        let jump = Task { await f.model.go(to: entry) }
+        for _ in 0..<2000 where f.page.heldJumps == 0 { await Task.yield() }
+        try #require(f.page.heldJumps == 1, "the Contents jump never went to its file")
+        let shown = fileStart.copy(locations: { $0.progression = 0.6 })
+        f.page.shownLocation = shown
+        if reportCatchesUp {
+            catchUp = { [page = f.page, model = f.model] in
+                page.currentLocation = shown
+                Task { await model.locationDidChange(shown) }
+            }
+        }
+        beats = 0
+        let sentBefore = f.page.jumps.count
+        f.page.holdsLinkJumps = false
+        f.page.releaseJumps()
+        await jump.value
+        await waitWhile { (saved(f).flatMap { try? Locator(jsonString: $0) }?.locations.progression ?? 0) < 0.5 }
+
+        let kept = try #require(saved(f).flatMap { try? Locator(jsonString: $0) }, "the jump kept no place")
+        #expect(ContentsIndex.sameResource(kept.href.string, fileStart.href.string), "the place is in another file")
+        #expect(abs((kept.locations.progression ?? -1) - 0.6) < 0.01, "the place kept isn't the page shown (Readium reported the file's start): \(kept.locations.progression ?? -1)")
+        let sent = f.page.jumps.count - sentBefore
+        if reportCatchesUp {
+            #expect(sent == 0, "a jump already on its page was sent again \(sent) times")
+        } else {
+            #expect(sent >= 1, "a jump whose report never named its page was never sent there")
+        }
+        f.model.close()
+    }
+
     /// A file that never lays out in columns (every read of the anchor's place comes back empty): the
     /// jump ends within its reads, keeps Readium's landing in that file and lets its veil go, never a
     /// read loop that outlives its budget (gatefold#172 asked whether 1f50a36's empty reads could hang).
@@ -818,7 +875,7 @@ import Testing
     }
 
     /// The same with a chapter that never says it is loading (its jumps simply never come back): the trip
-    /// still has plain reads left at 30 s of stretched beats, so its veil lets go on the clock then too,
+    /// still has plain reads left at 5 s of stretched beats, so its veil lets go on the clock then too,
     /// not only once those reads run out (at 150 stretched beats, 32 s or more).
     @Test func aBackWhoseBeatsStretchLetsItsVeilGoOnTheClockWithNoLoadShowing() async throws {
         let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05)
@@ -999,6 +1056,106 @@ import Testing
         await jump.value
         await Self.settle { (f.page.currentLocation?.locations.progression ?? 0) > 0.5 }
         #expect((f.page.currentLocation?.locations.progression ?? 0) > 0.5, "the jump never landed on the chapter he chose")
+        f.model.close()
+    }
+
+    /// A tap on a jump's veil lets it go at once, however long its limit has left: a veil he can't dismiss is the
+    /// "panel I can't dismiss" Ari complained of. His page and his taps are his again within a beat or two (here
+    /// beats take no time, so the limit alone would hold on to `JumpLanding.reads` of them), and the jump goes on
+    /// and still lands when the load comes in.
+    @Test func aTapOnAJumpsVeilLetsItGoAndTheJumpStillLands() async throws {
+        let clock = StretchedBeats()
+        let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05, jumpBeat: { @MainActor in
+            clock.beats += 1
+            await Task.yield()
+        })
+        await f.model.load()
+        await f.model.locationDidChange(try #require(f.page.currentLocation))
+        f.page.holdsJumps = true
+        f.page.loadingChapter = true
+        let jump = Task { await f.model.go(toProgression: 0.7, rememberBack: true) }
+        for _ in 0..<(JumpLanding.reads * 4) where clock.beats < 3 { await Task.yield() }
+        try #require(clock.beats >= 3, "the jump's veil was never up")
+        let tapped = clock.beats
+        f.model.veilTapped()
+        for _ in 0..<(JumpLanding.reads * 20) where f.model.jumpsPastTheVeil < 1 { await Task.yield() }
+        try #require(f.model.jumpsPastTheVeil == 1, "the veil never let go")
+        #expect(clock.beats - tapped < 20, "the veil held the screen \(clock.beats - tapped) beats after his tap")
+        f.page.loadingChapter = false
+        f.page.holdsJumps = false
+        f.page.releaseJumps()
+        await jump.value
+        await Self.settle { abs((Self.kept(f) ?? -1) - 0.7) < 0.03 }
+        #expect(abs((f.page.currentLocation?.locations.totalProgression ?? -1) - 0.7) < 0.03, "the jump never landed")
+        #expect(abs((Self.kept(f) ?? -1) - 0.7) < 0.03, "the place kept isn't where the jump landed")
+        f.model.close()
+    }
+
+    /// The same for a Contents jump into a chapter's fragment, parked before its own reads begin (the chapter's file
+    /// never opens): its veil watch lets go on a tap within a beat or two, and the jump still lands on the chapter
+    /// he chose.
+    @Test func aTapOnAContentsJumpsVeilLetsItGoAndTheJumpStillLands() async throws {
+        let clock = StretchedBeats()
+        let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05, jumpBeat: { @MainActor in
+            clock.beats += 1
+            await Task.yield()
+        })
+        await f.model.load()
+        await f.model.locationDidChange(try #require(f.page.currentLocation))
+        let entry = try await placedEntry(f)
+        let fragment = try #require(entry.link.url().fragment)
+        nonisolated(unsafe) let publication = f.publication
+        let opened = try #require(await publication.locate(entry.link))
+        f.page.linkOpens = opened.copy(locations: { $0.fragments = []; $0.progression = 0 }, text: { $0 = Locator.Text() })
+        f.page.fragmentAt[fragment] = 0.6
+        f.page.holdsLinkJumps = true
+        f.page.loadingChapter = true
+        let jump = Task { await f.model.go(to: entry) }
+        for _ in 0..<(JumpLanding.reads * 4) where clock.beats < 3 { await Task.yield() }
+        try #require(clock.beats >= 3, "the Contents jump's veil was never up")
+        let tapped = clock.beats
+        f.model.veilTapped()
+        for _ in 0..<(JumpLanding.reads * 20) where f.model.jumpsPastTheVeil < 1 { await Task.yield() }
+        try #require(f.model.jumpsPastTheVeil == 1, "the Contents jump's veil never let go")
+        #expect(clock.beats - tapped < 20, "the Contents jump's veil held the screen \(clock.beats - tapped) beats after his tap")
+        f.page.loadingChapter = false
+        f.page.holdsLinkJumps = false
+        f.page.releaseJumps()
+        await jump.value
+        await Self.settle { (f.page.currentLocation?.locations.progression ?? 0) > 0.5 }
+        #expect((f.page.currentLocation?.locations.progression ?? 0) > 0.5, "the jump never landed on the chapter he chose")
+        f.model.close()
+    }
+
+    /// Back's veil too: a tap lets it go within a beat or two, and the trip goes on and takes him back.
+    @Test func aTapOnBacksVeilLetsItGoAndTheTripStillLands() async throws {
+        let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05)
+        await f.model.load()
+        await f.model.locationDidChange(try #require(f.page.currentLocation))
+        let first = try #require(f.page.currentLocation?.locations.totalProgression)
+        await f.model.go(toProgression: 0.7, rememberBack: true)
+        let clock = StretchedBeats()
+        f.model.backBeat = { @MainActor in
+            clock.beats += 1
+            await Task.yield()
+        }
+        f.page.holdsJumps = true
+        f.page.loadingChapter = true
+        let trip = Task { await f.model.goBack() }
+        for _ in 0..<(JumpLanding.reads * 4) where !f.model.isGoingBack || clock.beats < 3 { await Task.yield() }
+        try #require(f.model.isGoingBack && clock.beats >= 3, "Back's veil was never up")
+        let tapped = clock.beats
+        f.model.veilTapped()
+        for _ in 0..<(JumpLanding.reads * 20) where f.model.tripsPastTheVeil < 1 { await Task.yield() }
+        try #require(f.model.tripsPastTheVeil == 1, "Back's veil never let go")
+        #expect(clock.beats - tapped < 20, "Back's veil held the screen \(clock.beats - tapped) beats after his tap")
+        #expect(f.model.isGoingBack, "his tap on the veil ended the trip")
+        f.page.loadingChapter = false
+        f.page.holdsJumps = false
+        f.page.releaseJumps()
+        await trip.value
+        await Self.settle { abs((Self.kept(f) ?? -1) - first) < 0.03 }
+        #expect(abs((f.page.currentLocation?.locations.totalProgression ?? -1) - first) < 0.03, "Back did not take him back")
         f.model.close()
     }
 
