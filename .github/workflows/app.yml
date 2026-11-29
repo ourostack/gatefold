@@ -510,6 +510,7 @@ jobs:
               RotationMidTransitionUITests RotationRepro/testRotateThenLeaveWithoutTurning
             skip: >-
               RotationMidTransitionUITests/testTurningDuringAContentsJump
+              RotationMidTransitionUITests/testATurnOfThePageThenOnItsSideAtOnceKeepsThePageHeTurnedToWhenItsPageAnswersLate
             pr_tests: >-
               NavigationPlaceUITests/testAContentsJumpKeepsThePlace
               RotationMidTransitionUITests/testTurningDuringAPageTurn
@@ -532,14 +533,15 @@ jobs:
             lane: 4
           - shard: ipad-rotate-contents
             # Rotation, on this job's new iPad: 237, and the frames of a turn and back (gatefold#537), 150 estimated
-            # from 44 locally
+            # from 44 locally; and a tap's turn then a rotation with the page he turned to answering late, 250 estimated
             tests: >-
               RotationMidTransitionUITests/testTurningDuringAContentsJump
               RotationFrameUITests
+              RotationMidTransitionUITests/testATurnOfThePageThenOnItsSideAtOnceKeepsThePageHeTurnedToWhenItsPageAnswersLate
             skip: ""
             pr_tests: none
             cold: true
-            timeout: 60 # 30 + 2 x 6.5 + 5 + 12
+            timeout: 69 # 30 + 2 x 10.7 + 5 + 12
             lane: 16
           - shard: ipad-place-portrait
             # 299 s median
@@ -549,7 +551,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 64 # 30 + 2 x 8.1 + 5 + 12
-            lane: 6
+            lane: 3
           - shard: ipad-place-numbers
             # 303
             tests: >-
@@ -558,7 +560,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 64 # 30 + 2 x 8.1 + 5 + 12
-            lane: 5
+            lane: 6
           - shard: ipad-place-loading
             # 264 + 68
             tests: >-
@@ -567,7 +569,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 68 # 30 + 2 x 10.1 + 5 + 12
-            lane: 13
+            lane: 14
           - shard: ipad-place-jumps
             # 180 + 165
             tests: >-
@@ -585,7 +587,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 57 # 30 + 2 x 4.7 + 5 + 12
-            lane: 11
+            lane: 9
           - shard: ipad-place-shelf
             # 155 + 155; and nothing moves out of sight: under the reader, after a count, on the shelf at rest (2026-11-29,
             # estimates until main has run them)
@@ -642,7 +644,7 @@ jobs:
             pr_tests: none
             cold: true
             timeout: 66 # 30 + 2 x 9.4 + 5 + 12
-            lane: 9
+            lane: 10
           - shard: ipad-place-justify
             # Main only: Justify on and off keeps the page he was reading (build 47), two of its four places. Estimates
             # until CI has run them, from 157 s locally each
@@ -652,7 +654,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 65 # 30 + 2 x 9.0 + 5 + 12
-            lane: 4
+            lane: 5
           - shard: ipad-place-justify-more
             # Main only: the other two of Justify's places, and the catch-all for new Justify tests
             tests: >-
@@ -672,7 +674,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 65 # 30 + 2 x 9.0 + 5 + 12
-            lane: 8
+            lane: 7
           - shard: ipad-place-finetune-more
             # Main only: line spacing and margins, and the catch-all for new Fine-Tune place tests
             tests: >-
@@ -682,7 +684,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 65 # 30 + 2 x 9.0 + 5 + 12
-            lane: 7
+            lane: 4
     permissions:
       contents: read
       actions: write
@@ -719,7 +721,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 64 # 30 + 2 x 8.2 + 5 + 12
-            lane: 12
+            lane: 15
           - shard: ipad-undo-chapter
             # 173 + 127
             tests: >-
@@ -728,7 +730,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 64 # 30 + 2 x 8.2 + 5 + 12
-            lane: 1
+            lane: 14
           - shard: ipad-undo-edge
             # 128 + 110
             tests: >-
@@ -742,7 +744,7 @@ jobs:
             pr_when: place-undo
             cold: false
             timeout: 67 # 30 + 2 x 9.9 + 5 + 12
-            lane: 12
+            lane: 9
           - shard: ipad-undo-rest
             # The catch-all for new undo tests: 94, the spread's left edge, and the jumps whose veil lets go (9.8 min: the slowest passes, 190 s, 179 s, 124 s and 95 s)
             tests: >-
@@ -794,7 +796,7 @@ jobs:
             pr_when: taps
             cold: false
             timeout: 66 # 30 + 2 x 9.1 + 5 + 12
-            lane: 10
+            lane: 8
           - shard: ipad-taps-rest
             # The catch-all for new Fine-Tune tests: 183, margin taps on a fresh spread (gatefold#304), and taps after
             # swipes on a book opened from the shelf (gatefold#321; no pass on main yet)
@@ -816,7 +818,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 69 # 30 + 2 x 11.0 + 5 + 12
-            lane: 16
+            lane: 13
           - shard: ipad-taps-furniture
             # 130 + 129 + 86
             tests: >-
@@ -825,7 +827,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 68 # 30 + 2 x 10.1 + 5 + 12
-            lane: 15
+            lane: 11
           - shard: ipad-taps-portrait
             # Main only, every tap, one switch each (#200): 168 + 135
             tests: >-
@@ -834,7 +836,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 64 # 30 + 2 x 8.1 + 5 + 12
-            lane: 2
+            lane: 1
           - shard: ipad-taps-portrait-more
             # Main only, every tap (#200): 120 + 129 + 149
             tests: >-
@@ -853,7 +855,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 64 # 30 + 2 x 8.4 + 5 + 12
-            lane: 3
+            lane: 2
           - shard: ipad-taps-landscape-more
             # Main only, every tap (#200): 165 + 146
             tests: >-
@@ -862,7 +864,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 68 # 30 + 2 x 10.4 + 5 + 12
-            lane: 11
+            lane: 12
     permissions:
       contents: read
       actions: write
@@ -943,7 +945,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 68 # 30 + 2 x 10.4 + 5 + 12
-            lane: 14
+            lane: 15
           - shard: ipad-reviewer-rest
             # Main only, the catch-all for new reviewer checks: 842 + 88, about 240 for one column on a portrait page (#303),
             # about 90 for the pages behind the shelf staying out of accessibility (#357), and about 20 for the shelf
@@ -1027,7 +1029,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 58 # 30 + 2 x 5.3 + 5 + 12
-            lane: 9
+            lane: 12
           - shard: duo-taps-rest
             # The catch-all for new Fine-Tune tests: 133, and the landscape every-tap test, which skips on the Duo
             tests: >-
@@ -1105,7 +1107,7 @@ jobs:
             pr_when: smoke
             cold: false
             timeout: 63 # 30 + 2 x 7.8 + 5 + 12
-            lane: 13
+            lane: 16
           - shard: duo-turnback
             # The folded Duo's turn checks (#61): within 12 reads and 24 looks, a TURNWAIT line each: 120 + 99
             tests: >-
@@ -1114,7 +1116,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 58 # 30 + 2 x 5.2 + 5 + 12
-            lane: 10
+            lane: 13
           - shard: duo-reviewer-reopen
             # Main only: 791
             tests: >-
@@ -1188,7 +1190,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 61 # 30 + 2 x 6.7 + 5 + 12
-            lane: 14
+            lane: 10
           - shard: duo-place-finetune-more
             # Main only: line spacing and margins, and the catch-all for new Fine-Tune place tests
             tests: >-
@@ -1198,7 +1200,7 @@ jobs:
             pr_tests: none
             cold: false
             timeout: 61 # 30 + 2 x 6.7 + 5 + 12
-            lane: 15
+            lane: 11
     permissions:
       contents: read
       actions: write
