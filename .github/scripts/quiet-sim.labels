@@ -3,12 +3,21 @@
 # trial downloads. boot-sim.sh and the cold erase boot every device with them disabled (`simctl boot --disabledJob`,
 # gatefold#404: the load froze the runner for minutes and GitHub cancelled the job from outside), and
 # scripts/ci-simulator.py removes any still loaded once a device passes its check (gatefold#209: XCUITest timed out
-# launching the app inside that load). Heaviest first, as the removal stops at its time limit. Gatefold uses none of
-# them; never list a job XCUITest needs (accessibility, testmanagerd, runningboardd, SpringBoard).
+# launching the app inside that load). Gatefold uses none of them; never list a job XCUITest needs (accessibility,
+# testmanagerd, runningboardd, SpringBoard).
+# The order is the order they are removed in, as the removal can stop at its time limit. The first four hold nearly all
+# the memory: probe 46210758525 removed each alone on an iPad 90 s after its first boot, and the simulator's footprint
+# fell 723 MB with PosterBoard (13 processes: it and its posters, and the render server's share), 345 MB with chronod
+# (30: the widget extensions), 140 MB with knowledgeconstructiond (BackgroundShortcuts) and 57 MB with amsengagementd,
+# against 1,229 MB for all 43 (3,315 to 2,086 MB). A first-boot iPad that kept them ran its runner into swap
+# (main run 46201819950: 14% free, about 1 GB of swap). The rest go heaviest by load first.
 # Probe 42965000531 removed these plus com.apple.accessibility.axassetsd (left out: accessibility) and
 # com.apple.Spotlight (not a launchd job; the Spotlight app runs under UIKitApplication): load under 25 about 4 min
 # after the boot and a Settings launch in 0.5 to 2.5 s, against about 18 min and launches of up to 351 s.
 com.apple.PosterBoard
+com.apple.chronod
+com.apple.knowledgeconstructiond
+com.apple.amsengagementd
 com.apple.mediaanalysisd
 com.apple.mediaanalysisd.service
 com.apple.photoanalysisd
@@ -16,12 +25,10 @@ com.apple.searchd
 com.apple.corespotlightservice
 com.apple.spotlightknowledged
 com.apple.spotlightknowledged.updater
-com.apple.knowledgeconstructiond
 com.apple.hybridsearchd
 com.apple.suggestd
 com.apple.siriactionsd
 com.apple.siriknowledged
-com.apple.chronod
 com.apple.contacts.postersyncd
 com.apple.assetsd
 com.apple.assetsd.nebulad
@@ -36,7 +43,6 @@ com.apple.triald
 com.apple.icloudmailagent
 com.apple.ScreenTimeAgent
 com.apple.gamed
-com.apple.amsengagementd
 com.apple.intelligenceplatformd
 com.apple.modelmanagerd
 com.apple.newsd

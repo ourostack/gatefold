@@ -162,6 +162,13 @@ out="$(PATH="$work/bin:$PATH" FAKE="$qd/fake" FAKE_UNAVAIL_CALLS="" FAKE_BOOT_EX
 if [ "$code" = 0 ] && grep -qF "removed $want of $want first-boot jobs" <<<"$out" && ! grep -qF "stopped at its limit" <<<"$out"; then
   echo "ok   wait: on a slow simulator every first-boot job is still removed, inside the limit"
 else echo "FAIL wait: slow quieting: exit $code"; echo "$out" | grep -E "quiet" | tail -3; fails=$((fails + 1)); fi
+# The labels go in the file's order, so a removal stopped at its limit has still removed the first ones: the four that
+# hold nearly all the memory (probe 46210758525). With 4 side by side, the first 4 asked are the file's first 4.
+first=$(grep -vE '^[[:space:]]*(#|$)' "$labels" | head -4 | sort | tr '\n' ' ')
+asked=$(grep -o 'launchctl remove .*' "$qd/fake/simctl" | head -4 | cut -d' ' -f3 | sort | tr '\n' ' ')
+if [ "$first" = "$asked" ] && grep -vE '^[[:space:]]*(#|$)' "$labels" | head -4 | grep -qx com.apple.chronod; then
+  echo "ok   wait: the first removals are the file's first labels, chronod's widgets among them"
+else echo "FAIL wait: first removals were '$asked', not '$first'"; fails=$((fails + 1)); fi
 # One removal fails and one hangs past its own bound: the rest are removed, and the log names both and says why.
 qd="$work/quiet-some-fail"; mkdir -p "$qd/fake" "$qd/tmp"; : > "$qd/env"
 out="$(PATH="$work/bin:$PATH" FAKE="$qd/fake" FAKE_UNAVAIL_CALLS="" FAKE_BOOT_EXIT=0 FAKE_SPAWN_FAIL=com.apple.PosterBoard \

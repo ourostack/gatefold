@@ -177,7 +177,7 @@ def start(name, prefix):
 def warm_key(runtimes, prefix, sdk, xcode, machine, labels, week):
     """The Actions cache key of the warm device (gatefold#533), and the device type and runtime it is: the device
     `start` would boot, by its runtime build, the Xcode build and the CPU, so a new runner image misses and boots fresh;
-    by the first-boot jobs boot-sim.sh disables (`labels`, a hash of quiet-sim.labels), which shape the seed; and by
+    by the first-boot jobs boot-sim.sh disables (`labels`, `labels_key`), which shape the seed; and by
     the ISO week, so a bad seed is replaced within a week."""
     runtime, kind = pick(runtimes, prefix, sdk)
     build = next(r.get("buildversion") or "" for r in runtimes if r.get("identifier") == runtime)
@@ -193,8 +193,7 @@ def key(prefix):
                              check=True, timeout=120).stdout
     version = subprocess.run(["xcodebuild", "-version"], capture_output=True, text=True, check=True, timeout=60).stdout
     xcode = next((line.split()[-1] for line in version.splitlines() if line.startswith("Build version")), "")
-    labels = hashlib.sha256(QUIET_LABELS.read_bytes()).hexdigest()[:12] if QUIET_LABELS.exists() else "none"
-    return warm_key(json.loads(listing)["runtimes"], prefix, sdk, xcode, platform.machine(), labels,
+    return warm_key(json.loads(listing)["runtimes"], prefix, sdk, xcode, platform.machine(), labels_key(),
                     time.strftime("%G-W%V", time.gmtime()))
 
 
@@ -409,6 +408,22 @@ def quiet_labels(labels=QUIET_LABELS):
         return []
 
 
+def labels_key(labels=QUIET_LABELS):
+    """The warm key's part for quiet-sim.labels: a hash of the set of labels, so a change to their order (the order
+    they are removed in) or to the comments keeps the warm devices; one more or one fewer is a new seed."""
+    names = quiet_labels(labels)
+    return hashlib.sha256("\n".join(sorted(set(names))).encode()).hexdigest()[:12] if names else "none"
+
+
+def free_memory():
+    """The host's free memory in percent (`kern.memorystatus_level`, what memory_pressure prints), or None."""
+    try:
+        p = subprocess.run(["sysctl", "-n", "kern.memorystatus_level"], capture_output=True, text=True, timeout=10)
+        return int(p.stdout.strip())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
 # The erase's boot keeps the first-boot jobs from starting at all, as boot-sim.sh's does (gatefold#404).
 ERASE_STEPS = [(("shutdown",), setting("CI_SIMULATOR_SHUTDOWN_TIMEOUT", "120")), (("erase",), 300),
                (("boot", *(f"--disabledJob={n}" for n in quiet_labels())), 300), (("bootstatus", "-b"), 420)]
@@ -425,7 +440,7 @@ def quiet(udid, labels=QUIET_LABELS):
     never reached was then seen running through the tests in 88% of cases (1152 of 1308), against 0.2% when it got
     through them all, and those shards ran at a load over 400 in 45% of cases (iPad) against 10%, and failed 17.9%
     of the time against 6.4% (App runs 2026-11-27 16:00 to 11-28 01:00 UTC, 904 shards). So QUIET_PARALLEL removals
-    run side by side, heaviest first, inside QUIET_LIMIT.
+    run side by side, in the file's order (the jobs holding the most memory first), inside QUIET_LIMIT.
 
     A removal that gets no answer in QUIET_CALL goes to the back of the queue and is tried once more with
     QUIET_RETRY_CALL. Those were the most common failure: in gatefold#685's run 46174953335, 22 removals on 21 of 57
@@ -478,7 +493,7 @@ def quiet(udid, labels=QUIET_LABELS):
                 else:
                     failed.setdefault(why, []).append(name)
 
-    began = time.time()
+    began, free_before = time.time(), free_memory()
     threads = [threading.Thread(target=worker, daemon=True) for _ in range(max(1, QUIET_PARALLEL))]
     for t in threads:
         t.start()
@@ -486,7 +501,11 @@ def quiet(udid, labels=QUIET_LABELS):
         t.join()
     if counts["stopped"]:
         print(f"quieting {udid} stopped at its limit after {counts['tried']} of {len(names)} jobs", file=sys.stderr)
-    print(f"quieted {udid}: removed {counts['removed']} of {len(names)} first-boot jobs in {int(time.time() - began)} s "
+    took, free_after = int(time.time() - began), free_memory()
+    # The host's free memory either side, so a run's logs show what the removals gave back (probe 46210758525: about
+    # 1.2 GB of the simulator's footprint, nearly all from the first four labels).
+    memory = f"; free memory {free_before}% before, {free_after}% after" if None not in (free_before, free_after) else ""
+    print(f"quieted {udid}: removed {counts['removed']} of {len(names)} first-boot jobs in {took} s{memory} "
           "(gatefold#209)", file=sys.stderr)
     if retried:
         print(f"retried on {udid} after no answer: {len(retried)}, removed {len(again)} ({', '.join(retried)})",
@@ -702,6 +721,16 @@ def selftest():
         "the warm device is keyed by the device and runtime start would boot"
     for other in (dict(sdk="27.1"), dict(xcode="27C10"), dict(labels="def"), dict(week="2026-W48")):
         assert k(builds, **other)[0] != k(builds)[0], f"{other} must change the key"
+    with tempfile.TemporaryDirectory() as d:
+        def key_of(text):
+            (Path(d) / "l").write_text(text)
+            return labels_key(Path(d) / "l")
+        base = key_of("# heavy first\ncom.apple.a\ncom.apple.b\n")
+        assert key_of("# memory first\ncom.apple.b\n# note\ncom.apple.a\n") == base, \
+            "a new order or new comments keep the warm devices"
+        assert key_of("com.apple.a\ncom.apple.b\ncom.apple.c\n") != base, "one more label is a new seed"
+        assert key_of("com.apple.a\n") != base, "one fewer label is a new seed"
+        assert labels_key(Path(d) / "missing") == "none", "no labels file keys as none"
     for bad in ((runtimes, "27B52"), (builds, "")):
         try:
             k(bad[0], xcode=bad[1])
