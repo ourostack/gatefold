@@ -195,3 +195,6 @@ iPhone Duo|DuoLayoutUITests/testASearchLandsOnItsMatchInOneMove	80	# estimate un
 iPhone Duo|DuoLayoutUITests/testASearchHitStandsClearOfEveryButton	80	# estimate until CI has run it (gatefold#652)
 iPhone Duo|ScrollModeUITests/testATurnAfterAScrollKeepsTheScrolledPlace	100	# estimate until CI has run it: 59 s on a local iPad (2026-11-27)
 iPad Pro 13-inch|NavigationPlaceUITests/testAVeilLetGoMidLoadLeavesWordsOrTheLoadingSign	160
+iPad Pro 13-inch|NothingAnimatesUnseenUITests/testNothingAnimatesOnceABooksPagesAreCounted	130	# probe run 46231077607 ran it in 101 s; an estimate until main has run it (2026-11-29)
+iPad Pro 13-inch|NothingAnimatesUnseenUITests/testNothingAnimatesOnTheShelfAtRest	300	# probe run 46231077607 ran it in 247 s; an estimate until main has run it (2026-11-29)
+iPad Pro 13-inch|NothingAnimatesUnseenUITests/testNothingAnimatesUnderTheReader	240	# an estimate; an estimate until main has run it (2026-11-29)
