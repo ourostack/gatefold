@@ -1,4 +1,8 @@
+#if canImport(CoreGraphics)
 import CoreGraphics
+#else
+import Foundation
+#endif
 
 /// Geometry as the reader's log writes it, built from its numbers. `"\(rect)"` gives the same text through
 /// `String(describing:)`, which asks the Swift runtime at run time which protocols `CGRect` conforms to; the first ask

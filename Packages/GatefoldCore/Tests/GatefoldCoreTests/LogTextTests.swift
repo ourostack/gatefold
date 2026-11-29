@@ -1,4 +1,8 @@
+#if canImport(CoreGraphics)
 import CoreGraphics
+#else
+import Foundation
+#endif
 import Testing
 @testable import GatefoldCore
 
@@ -7,7 +11,10 @@ struct LogTextTests {
     @Test func aRectReadsAsItsFourNumbers() {
         let r = CGRect(x: 21, y: 215.66666666666666, width: 37, height: 57.99999999999997)
         #expect(LogText.rect(r) == "(21.0, 215.66666666666666, 37.0, 57.99999999999997)")
+        #if canImport(CoreGraphics)
+        // CoreGraphics' own description, which the log used before; Linux's Foundation describes a rect differently.
         #expect(LogText.rect(r) == "\(r)")
+        #endif
     }
 
     @Test func rectsAreSpaceSeparated() {
