@@ -108,6 +108,29 @@ import Testing
         #expect(reads == 3 && made == 3, "read \(made) times, said \(reads)")
     }
 
+    /// Main's App run 46178410452 (6d158c0a), ipad-rotate-midturn, and the probe that caught it again (46197406640):
+    /// the late look read the page with the scroll 8 px short of his page, at 23392 of 27900 on a 900 px page, its
+    /// start 25.99 pages in. Within the old fiftieth of a page, it stood; the scan for the first character, 4 px in,
+    /// landed on the 8 px of the page before his and read from there, 2055 characters holding both pages, so his words
+    /// were "on screen". The scroll came to rest on the page before his, and nothing put him back. A read a few pixels
+    /// off a page is still moving: it is read again.
+    @Test func aOnePageReadAFewPixelsShortOfHisPageIsReadAgain() async {
+        let width = 27900.0, page = 900.0
+        let before = "the page before his, all of it"
+        var made = 0
+        let read: () async -> VisibleRange? = {
+            made += 1
+            if made == 1 {
+                return VisibleRange(href: Self.file, start: 23392 / width, end: (23392 + page) / width,
+                                    text: "\(before) the first words of his sentence on the left page and the rest of his page")
+            }
+            return VisibleRange(href: Self.file, start: 22500 / width, end: 23400 / width, text: before)
+        }
+        let (range, reads) = await LaidOutPage.readOnePage(read, beat: {})
+        #expect(range.map { $0.contains(Self.his) } == false, "a read 8 px short of his page called it his: \(String(describing: range))")
+        #expect(reads == 2 && made == 2, "read \(made) times, said \(reads)")
+    }
+
     /// A one-page read standing on its page, the last page of a chapter (ending at 1) included, is read once.
     @Test func aOnePageReadOnItsPageIsReadOnce() async {
         let pages = 31.0
