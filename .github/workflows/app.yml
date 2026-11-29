@@ -994,13 +994,14 @@ jobs:
             timeout: 72 # 30 + 2 x 12.1 + 5 + 12
             lane: 7
           - shard: duo-position
-            # 151 + 137
+            # 151 + 137, and the tabletop deck floating over the page and going at a tap in every reading mode (estimates
+            # of 150 each until CI has run them: about 50, 40 and 40 s locally)
             tests: >-
-              PositionUITests/testTabletopDeckTurnsAndResizes PositionUITests/testFontChangeKeepsThePlace
+              PositionUITests/testTabletopDeckTurnsAndResizes PositionUITests/testFontChangeKeepsThePlace TabletopDeckUITests
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 62 # 30 + 2 x 7.5 + 5 + 12
+            timeout: 77 # 30 + 2 x 15.0 + 5 + 12
             lane: 13
           - shard: duo-position-rest
             # The catch-all for new position tests: 66, rotation and posture, the quick leave (gatefold#301), and the
@@ -1011,7 +1012,7 @@ jobs:
               PositionUITests/testTabletopDeckTurnsAndResizes PositionUITests/testFontChangeKeepsThePlace
             pr_tests: none
             cold: false
-            timeout: 104 # 30 + 2 x 28.4 + 5 + 12
+            timeout: 110 # 30 + 2 x 31.1 + 5 + 12
             lane: 10
           - shard: duo-sheets
             # A sheet closed without choosing keeps his place (gatefold#535): Contents pulled away or closed after a
@@ -1034,14 +1035,18 @@ jobs:
             timeout: 97 # 30 + 2 x 25.0 + 5 + 12
             lane: 5
           - shard: duo-scroll
-            # Scroll mode keeps the place: a sideways swipe, a status-bar tap, a chapter's end and back; and the Back
-            # pill floats over every line, paged and scrolling (2026-11-27) (estimates until CI has run them)
+            # Scroll mode keeps the place: a sideways swipe, a status-bar tap, a chapter's end and back, and a turn after
+            # a scroll (gatefold#650); and the Back pill floats over every line, paged and scrolling (2026-11-27)
+            # (estimates until CI has run them)
             tests: >-
               ScrollModeUITests BackPillFloatsUITests
             skip: ""
-            pr_tests: none
+            # On a pull request: the turn after a scroll, on place changes.
+            pr_tests: >-
+              ScrollModeUITests/testATurnAfterAScrollKeepsTheScrolledPlace
+            pr_when: place-jumps
             cold: false
-            timeout: 75 # 30 + 2 x 14.0 + 5 + 12
+            timeout: 79 # 30 + 2 x 15.7 + 5 + 12
             lane: 2
           - shard: duo-pagenumber
             # A page a turn, and a reopen keeps the numbers: 295
@@ -1109,13 +1114,13 @@ jobs:
             lane: 8
           - shard: duo-feel-closed
             # Main only: Ouro Feel over the reader on the folded Duo, scroll and paged (FeelReaderUITests): an estimate
-            # of 300 each until CI has timed them
+            # of 300 each until CI has timed them, and an estimated 180 for a page that never comes up
             tests: >-
-              FeelReaderUITests/testClosedScroll FeelReaderUITests/testClosedPaged
+              FeelReaderUITests/testClosedScroll FeelReaderUITests/testClosedPaged FeelReaderUITests/testAPageThatNeverComesUpFailsAsThat
             skip: ""
             pr_tests: none
             cold: false
-            timeout: 67 # 30 + 2 x 10.0 + 5 + 12
+            timeout: 73 # 30 + 2 x 13.0 + 5 + 12
             lane: 1
           - shard: duo-feel-open
             # Main only, the catch-all for new Feel reader tests: the open Duo in portrait and on its side, its hinge
@@ -1123,7 +1128,7 @@ jobs:
             tests: >-
               FeelReaderUITests
             skip: >-
-              FeelReaderUITests/testClosedScroll FeelReaderUITests/testClosedPaged
+              FeelReaderUITests/testClosedScroll FeelReaderUITests/testClosedPaged FeelReaderUITests/testAPageThatNeverComesUpFailsAsThat
             pr_tests: none
             cold: false
             hinge: true
