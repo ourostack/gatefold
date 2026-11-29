@@ -29,6 +29,15 @@ public struct StackProfile: Equatable, Sendable {
 
     static let holdCount = 5
 
+    /// A distinct stack through a chosen function, from it out to the root, and how many samples took it.
+    public struct Path: Equatable, Sendable {
+        public var frames: [String]
+        public var samples: Int
+    }
+
+    /// The busy samples' stacks, innermost first, kept for `paths(through:)`.
+    private var stacks: [[String]] = []
+
     /// The frame that means main is waiting for work in its run loop, not doing any. A wait anywhere else (a
     /// synchronous call to another process, such as a snapshot asking the render server) holds main and is busy.
     static let idleMark = "__CFRunLoopServiceMachPort"
@@ -60,6 +69,7 @@ public struct StackProfile: Equatable, Sendable {
         self.every = every
         self.inclusive = rows(inclusive)
         selfTime = rows(innermost)
+        self.stacks = findsHolds ? stacks.filter { !Self.isIdle($0) } : []
         var runs: [Range<Int>] = [], start: Int?
         for (i, stack) in stacks.enumerated() {
             if Self.isIdle(stack) {
@@ -78,12 +88,25 @@ public struct StackProfile: Equatable, Sendable {
             : []
     }
 
+    /// The distinct stacks through the first function whose name contains `mark`, from it out to the root, most
+    /// common first: who called it.
+    public func paths(through mark: String) -> [Path] {
+        var counts: [[String]: Int] = [:]
+        for stack in stacks {
+            guard let i = stack.firstIndex(where: { $0.contains(mark) }) else { continue }
+            counts[Array(stack[i...]), default: 0] += 1
+        }
+        return counts.map { Path(frames: $0.key, samples: $0.value) }
+            .sorted { $0.samples != $1.samples ? $0.samples > $1.samples : $0.frames.joined() < $1.frames.joined() }
+    }
+
     /// `samples N busy M every X ms`, then the top `top` rows of each list as `  <samples> <ms> ms <name>`; with
     /// `ours` (a mark in the names of our own functions, such as their image), a list of those alone by inclusive
     /// time, so the app's work isn't lost under the system's frames.
     /// Then the `holds` longest holds, each as `hold <n>: <ms> ms from <ms> ms` (from the log's start) and its own
     /// rows, ours first, a third as many as the whole log's.
-    public func text(top: Int = 60, ours: String? = nil, holds holdCount: Int = 0) -> String {
+    /// Then, for each of `paths`, its 5 commonest paths as `  <samples> <ms> ms <frame> < <caller> < …`, 30 frames at most.
+    public func text(top: Int = 60, ours: String? = nil, holds holdCount: Int = 0, paths marks: [String] = []) -> String {
         func lines(_ rows: [Row], _ top: Int) -> [String] {
             rows.prefix(top).map { "  \($0.samples) \(Int($0.ms.rounded())) ms \($0.name)" }
         }
@@ -97,6 +120,12 @@ public struct StackProfile: Equatable, Sendable {
             let ms = { (count: Int) in Int((Double(count) * every * 1000).rounded()) }
             out.append("hold \(n + 1): \(ms(hold.samples)) ms from \(ms(hold.start)) ms")
             out += mine(hold.profile, few) + ["inclusive"] + lines(hold.profile.inclusive, few)
+        }
+        for mark in marks {
+            out.append("paths through \(mark)")
+            out += paths(through: mark).prefix(5).map {
+                "  \($0.samples) \(Int((Double($0.samples) * every * 1000).rounded())) ms \($0.frames.prefix(30).joined(separator: " < "))"
+            }
         }
         return out.joined(separator: "\n") + "\n"
     }

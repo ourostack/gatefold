@@ -77,4 +77,18 @@ struct StackProfileTests {
         let text = p.text(top: 3, holds: 1)
         #expect(text.contains("hold 1: 6 ms from 4 ms"))
     }
+
+    /// Who called a chosen function: the distinct stacks that hold it, most common first, each from it out to the
+    /// stack's root, so a system function's cost leads back to our code.
+    @Test func pathsLeadFromAFunctionToItsCallers() {
+        let viaTap = ["keyboard", "becomeFirstResponder", "tapped", "UIApplicationMain"]
+        let viaLand = ["keyboard", "becomeFirstResponder", "landed", "UIApplicationMain"]
+        let p = StackProfile(samples: [viaTap, viaTap, viaLand, turn], every: 0.002)
+        let paths = p.paths(through: "becomeFirstResponder")
+        #expect(paths.map(\.samples) == [2, 1])
+        #expect(paths.first?.frames == ["becomeFirstResponder", "tapped", "UIApplicationMain"])
+        let text = p.text(top: 3, paths: ["becomeFirstResponder"])
+        #expect(text.contains("paths through becomeFirstResponder"))
+        #expect(text.contains("  2 4 ms becomeFirstResponder < tapped < UIApplicationMain"))
+    }
 }
