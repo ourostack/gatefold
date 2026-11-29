@@ -118,6 +118,10 @@ enum LaunchOptions {
     /// Tests only: an element listing every animation running in the app's windows (`app.animations`), on the shelf
     /// and in the reader, read as the test reads it.
     static var animationCensus: Bool { isUITest && defaults.bool(forKey: "GatefoldAnimationCensus") }
+    /// UI tests only: the Cloud's covers never arrive, so every cloud book on the shelf shows its pending cover.
+    static var holdCovers: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldCovers") }
+    /// UI tests only: the shelf's sync line says it is checking the Cloud for as long as the app runs.
+    static var holdSyncCheck: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldSyncCheck") }
     /// UI tests only: `reader.columns` reports the web view's own count of the text columns on screen.
     static var columnsProbe: Bool { isUITest && defaults.bool(forKey: "GatefoldColumnsProbe") }
     /// UI tests only: the reader is told of a status column at its top trailing corner (144 x 82 pt) while the status

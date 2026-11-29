@@ -765,6 +765,7 @@ private struct PendingCover: View {
             guard !reduceMotion else { return }
             withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: false)) { lit = true }
         }
+        .censusNote("pending cover's light", running: lit && !reduceMotion)
     }
 }
 
@@ -833,6 +834,7 @@ private struct DustingShelf: View {
         .padding(.top, 18)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Fetching your books")
+        .censusNote("dusting shelf's breath", running: breathe && !reduceMotion)
         .task {
             // A quick fetch shows only the outline; a slower one says what's going on.
             if !reduceMotion {
@@ -957,7 +959,7 @@ private struct SyncStatusLine: View {
     private var health: SyncHealth? {
         let library = app.library
         guard app.account != nil || (!app.hasStarted && app.accountInitial != nil) else { return nil }
-        if library.isRefreshing || !app.hasStarted { return .checking }
+        if library.isRefreshing || !app.hasStarted || LaunchOptions.holdSyncCheck { return .checking }
         if library.syncProblem == .offline { return .offline(lastSynced: library.lastSynced) }
         if let last = library.lastSynced, library.syncProblem == nil { return .upToDate(last) }
         return nil
@@ -1026,6 +1028,7 @@ private struct SyncStatusLine: View {
         case .checking:
             Image(systemName: "arrow.triangle.2.circlepath")
                 .symbolEffect(.rotate, options: .repeating, isActive: !reduceMotion)
+                .censusNote("sync line's turning arrows", running: !reduceMotion)
         case .upToDate:
             Image(systemName: "checkmark.circle").foregroundStyle(Color.ribbon)
         case .offline:

@@ -54,11 +54,50 @@ final class NothingAnimatesUnseenUITests: XCTestCase {
         XCTAssertEqual(left, [], "nothing keeps animating once the pages are counted")
 
         // XCTest's own wait for the app to settle, before a tap: the controls come up.
+        XCTAssertLessThan(tapWait(at: CGVector(dx: 0.5, dy: 0.5), "after the count"), 20,
+                          "a tap after the count waited on no animation (\(census))")
+    }
+
+    /// XCTest's own wait for the app to settle, before a tap at `point` of the screen: seconds.
+    private func tapWait(at point: CGVector, _ what: String) -> TimeInterval {
         let began = Date()
-        el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        app.coordinate(withNormalizedOffset: point).tap()
         let waited = Date().timeIntervalSince(began)
-        print("ANIMATIONS a tap after the count took \(String(format: "%.1f", waited)) s")
-        XCTAssertLessThan(waited, 20, "a tap after the count waited on no animation (\(census))")
+        print("ANIMATIONS a tap \(what) took \(String(format: "%.1f", waited)) s")
+        return waited
+    }
+
+    /// Under the reader, the shelf's repeating animations stop: a cover still on its way (its light moving across
+    /// the cloth) and the sync line checking the Cloud (its arrows turning), both held up for good here. Before, they
+    /// went on under the reader's full-screen cover, where nothing draws them and nothing ends them.
+    func testNothingAnimatesUnderTheReader() {
+        app.launchArguments = common + ["-GatefoldHoldCovers", "YES", "-GatefoldHoldSyncCheck", "YES"]
+        app.launch()
+        XCTAssertTrue(el("library.grid").waitForExistence(timeout: 60), "the shelf")
+        var reads = 0
+        while reads < 240, !(census.contains("pending cover's light") && census.contains("sync line's turning arrows")) {
+            reads += 1
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        print("ANIMATIONS on the shelf, held: \(census)")
+        XCTAssertTrue(census.contains("pending cover's light") && census.contains("sync line's turning arrows"),
+                      "the shelf shows a pending cover and the sync check, so this test sets up the case (\(census))")
+        let cover = el("book.gutenberg-pride-and-prejudice")
+        XCTAssertTrue(cover.waitForExistence(timeout: 30), "the book on the shelf")
+        cover.tap()
+        XCTAssertTrue(el("reader.page").waitForExistence(timeout: 60), "the book opened")
+        reads = 0
+        while reads < 1200, !census.hasPrefix("counted 1") {
+            reads += 1
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        XCTAssertTrue(census.hasPrefix("counted 1"), "the book's pages were counted within \(reads) reads (\(census))")
+        let left = lasting("under the reader")
+        print("ANIMATIONS under the reader, on every read: \(left)")
+        XCTAssertEqual(left.filter { $0.hasPrefix("SwiftUI ") }, [], "the shelf's animations stopped under the reader")
+        XCTAssertEqual(left, [], "nothing keeps animating under the reader")
+        XCTAssertLessThan(tapWait(at: CGVector(dx: 0.5, dy: 0.5), "under the reader"), 20,
+                          "a tap in the reader waited on no animation (\(census))")
     }
 
     /// On the shelf with nothing loading, nothing keeps animating.
@@ -81,5 +120,8 @@ final class NothingAnimatesUnseenUITests: XCTestCase {
         let left = lasting("on the shelf")
         print("ANIMATIONS on the shelf, on every read: \(left)")
         XCTAssertEqual(left, [], "nothing keeps animating on the shelf at rest")
+        // The shelf's title bar, clear of its buttons.
+        XCTAssertLessThan(tapWait(at: CGVector(dx: 0.5, dy: 0.015), "on the shelf at rest"), 20,
+                          "a tap on the shelf at rest waited on no animation (\(census))")
     }
 }
