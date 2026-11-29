@@ -414,6 +414,31 @@ enum ReaderJS {
           return text ? text : null;
         },
       };
+      // WebKit's first layout of a chapter in columns can leave a table row a line too tall (the title page's
+      // "London / George Allen." row, 95 points for 62, on 19 of 20 searches on CI's folded Duo, probe run
+      // 46263127158). The next change to the body lays the chapter out again and the row shrinks: Readium's first
+      // mark did it after the page was placed, and every word after the row moved back, the match a page back
+      // (gatefold#653's slip). Any element added to the body, in or out of flow, does it, and it holds once the
+      // element is gone, so before the page is read the chapter is laid out again once, with an empty element added
+      // and taken away. Once for each document, settings and size: Readium's settings and a new size each lay it
+      // out from the start.
+      let laidOut = null;
+      function settleLayout() {
+        if (document.readyState !== "complete" || !document.body) { return; }
+        const key = location.pathname + "|" + document.documentElement.style.cssText + "|" + window.innerWidth + "x" + window.innerHeight;
+        if (laidOut === key) { return; }
+        laidOut = key;
+        const nudge = document.createElement("div");
+        nudge.style.cssText = "position: absolute; width: 0; height: 0; pointer-events: none;";
+        document.body.appendChild(nudge);
+        void document.body.offsetHeight;
+        nudge.remove();
+        void document.body.offsetHeight;
+      }
+      Object.keys(window.gatefold).forEach(function (name) {
+        const read = window.gatefold[name];
+        window.gatefold[name] = function () { settleLayout(); return read.apply(window.gatefold, arguments); };
+      });
       return true;
     })();
     """#

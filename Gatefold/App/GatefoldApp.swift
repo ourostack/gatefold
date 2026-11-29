@@ -18,6 +18,8 @@ struct GatefoldApp: App {
         MainThreadWatch.startIfUITest()
         ViewAnimationLedger.startIfUITest()
         #endif
+        // Readium's own log lines (its end hold's stops among them) go to the reader log.
+        ReadiumLog.enable()
         // Counts-only download telemetry (TestFlight and release builds only).
         GatefoldTelemetry.shared.start()
         let model = AppModel()
