@@ -110,8 +110,12 @@ final class NavigationPlaceUITests: XCTestCase {
     /// the veil lifts onto words, never onto a blank page and Readium's spinner (#38). The load is held
     /// open for a set number of looks (`-GatefoldHoldChapterLoad`), as a slow device does: the old veil
     /// gave up after 160 looks (8 s) and lifted while the chapter still loaded.
+    /// The veil's own limit (5 s on the clock, gatefold#694) is set past this test's reach
+    /// (`-GatefoldVeilLimitSeconds 600`): on a starved runner the 400 held looks outlast 5 s, the veil let go
+    /// as designed, and the test counted that as lifting early (probe run 46215779299, bare 10 of 16 samples).
+    /// What a let-go mid-load leaves on screen is `testAVeilLetGoMidLoadLeavesWordsOrTheLoadingSign`.
     func testAJumpsVeilHoldsWhileTheChapterLoads() {
-        let first = openFresh(["-GatefoldHoldChapterLoad", "400"])
+        let first = openFresh(["-GatefoldHoldChapterLoad", "400", "-GatefoldVeilLimitSeconds", "600"])
         showChrome()
         app.buttons["reader.contents"].tap()
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Chapter XXX")).firstMatch
@@ -137,6 +141,40 @@ final class NavigationPlaceUITests: XCTestCase {
         XCTAssertFalse(words.isEmpty, "the veil lifted onto words")
         XCTAssertNotEqual(opening(words), opening(first), "the jump moved the page")
         XCTAssertTrue(keptWhatIsShown(), "the jump kept a place other than the page shown")
+    }
+
+    /// A veil that lets go at its limit while the jump's chapter still loads leaves words or the loading
+    /// sign on screen, never a bare page (gatefold#173 let it go; #38 is the bare page it must not show).
+    /// The limit is 1 s on the clock (`-GatefoldVeilLimitSeconds 1`) and the load is held far longer, so
+    /// the let-go always comes mid-load. Every look until the held load ends must find the page's words
+    /// (`reader.visibleText`) or Readium's spinner.
+    func testAVeilLetGoMidLoadLeavesWordsOrTheLoadingSign() {
+        _ = openFresh(["-GatefoldHoldChapterLoad", "4000", "-GatefoldVeilLimitSeconds", "1"])
+        showChrome()
+        app.buttons["reader.contents"].tap()
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Chapter XXX")).firstMatch
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Chapter I")).firstMatch.waitForExistence(timeout: 10),
+                      "the contents opened")
+        XCTAssertTrue(ContentsRow.tap(row, in: app).ok, "the contents list chapter XXX")
+        let held = app.descendants(matching: .any)["reader.loadingHeld"]
+        let veil = app.descendants(matching: .any)["reader.veil"]
+        let letGo = app.descendants(matching: .any)["reader.veilLetGo"]
+        XCTAssertTrue(held.waitForExistence(timeout: 10), "the chapter's load is held open")
+        // Long enough for a starved runner: the limit is on the app's clock, not this wait's.
+        XCTAssertTrue(letGo.waitForExistence(timeout: 120), "the veil never let go at its 1 s limit")
+        XCTAssertTrue(held.exists, "the veil let go only once the load had ended: no let-go mid-load to judge")
+        var samples = 0, bare = 0
+        let up = Date().addingTimeInterval(30)
+        while held.exists, Date() < up {
+            if !veil.exists {
+                samples += 1
+                if visibleText.isEmpty, !app.activityIndicators.firstMatch.exists { bare += 1 }
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        }
+        print("VEIL let go mid-load: samples=\(samples) bare=\(bare) heldAtEnd=\(held.exists)")
+        XCTAssertGreaterThan(samples, 0, "the veil never came off while the load was held")
+        XCTAssertEqual(bare, 0, "a veil let go mid-load left a page with no words and no loading sign")
     }
 
     /// A Contents jump made while the page he leaves is still loading starts at once: the old page is
