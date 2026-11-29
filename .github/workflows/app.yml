@@ -1032,7 +1032,7 @@ jobs:
               PositionUITests/testTabletopDeckTurnsAndResizes PositionUITests/testFontChangeKeepsThePlace
             pr_tests: none
             cold: false
-            timeout: 110 # 30 + 2 x 31.1 + 5 + 12
+            timeout: 114 # 30 + 2 x 33.1 + 5 + 12
             lane: 10
           - shard: duo-sheets
             # A sheet closed without choosing keeps his place (gatefold#535): Contents pulled away or closed after a

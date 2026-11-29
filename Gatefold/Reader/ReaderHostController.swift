@@ -1783,6 +1783,28 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return settled.wordsOnTop
     }
 
+    /// The page's layout and place, as `SpreadSettler` reads them to tell a page still moving from one standing still.
+    /// Nil when the page didn't answer (a spread still loading): no answer is never a still page (gatefold#29).
+    private func pageStillness() async -> String? {
+        let answer: String? = await Self.onSpread { try await self.navigator.answer(ReaderJS.geometry) as? String }
+        guard let geometry = answer else { return nil }
+        let at = navigator.currentLocation?.locations.progression ?? -1
+        return "\(geometry)@\(at)"
+    }
+
+    /// Waits until the landed page stands still, as every settle judges it (`SpreadSettler.waitUntilStill`): at most
+    /// `stillReads` reads of its layout and place, 120 ms apart. True when it stood still within them.
+    func waitForStillPage() async -> Bool {
+        let t0 = ContinuousClock.now
+        let still = await SpreadSettler.waitUntilStill(stillness: { [weak self] in await self?.pageStillness() },
+                                                       beat: { try? await Task.sleep(for: .milliseconds(120)) },
+                                                       current: { [weak self] in self != nil }, reads: Self.stillReads)
+        readerLog.notice("still: the landed page \(still ? "stood still" : "never stood still", privacy: .public) after \(ReaderModel.ms(since: t0), privacy: .public) ms")
+        return still
+    }
+    /// The hard limit on `waitForStillPage`: 25 reads, 3 s of beats and the scripts' own time on top.
+    static let stillReads = 25
+
     /// The reader's page as `SpreadSettler` moves it.
     private final class WebSpread: SpreadSurface {
         private unowned let host: ReaderHostController
@@ -1855,13 +1877,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                         : await host.navigator.goBackward(options: .init(animated: false))
         }
 
-        /// Nil when the page didn't answer (a spread still loading): no answer is never a still page (gatefold#29).
-        func stillness() async -> String? {
-            let answer: String? = await ReaderHostController.onSpread { try await self.host.navigator.answer(ReaderJS.geometry) as? String }
-            guard let geometry = answer else { return nil }
-            let at = host.navigator.currentLocation?.locations.progression ?? -1
-            return "\(geometry)@\(at)"
-        }
+        func stillness() async -> String? { await host.pageStillness() }
 
         func beat() async { try? await Task.sleep(for: .milliseconds(120)) }
 
@@ -2844,7 +2860,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// then the old page cross-fades away over 0.2 s (no blank page, no spinner). With `riffle`, a few
     /// leaves flick past first, unless the old page pictured bare: then none curl (gatefold#228).
     /// `recheck`, run once the page beneath is pictured and before the veil lifts, says whether it moved that page (a
-    /// search's match that slipped off it is gone back to): if it did, the page is pictured again.
+    /// search's match that slipped off it is gone back to): if it did, the page is pictured again. A veil let go first
+    /// leaves it to the model, which runs it once the page stands still.
     func veiledJump(riffle: Bool, forward: Bool, jump: Int, recheck: (() async -> Bool)? = nil,
                     _ body: @escaping () async -> Void) async {
         guard veil == nil, !jumpStarting, !isTurning, view.window != nil else { return await body() }
@@ -2958,25 +2975,26 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // for or fade. The jump is back, so the caller gets it now: picturing the page waited on a chapter still
         // loading, and the jump's way back waited with it (main run 46206398808: a tap let the veil go, the
         // jump landed, and Back wasn't up 10 s later). The chapter's load is still waited on, with its pages
-        // shown as they are placed, without holding the jump.
-        func letGo(_ when: String, rechecked: Bool = false) async {
-            if !rechecked, let recheck { _ = await recheck() }
+        // shown as they are placed, without holding the jump. A search's look for its match is the model's then
+        // (`ReaderModel.go(to:)`), once the page stands still: looked for here, at once, it raced the page slipping on
+        // as the chapter finished its layout (#682's run 46214445306: three searches lost their match).
+        func letGo(_ when: String) {
             readerLog.notice("veil: jump \(jump, privacy: .public) back past its let-go veil (\(when, privacy: .public)); nothing to picture")
             GatefoldTelemetry.shared.capture("gatefold_jump", properties: GatefoldTelemetry.jumpProperties(
                 riffled: false, msToArrive: arrivedMs, msToLift: arrivedMs))
             Task { @MainActor [weak self] in await self?.waitWhileLoading() }
         }
-        guard veil === cover else { return await letGo("let go on its way") }
+        guard veil === cover else { return letGo("let go on its way") }
         // The picture waits on a chapter still loading; the veil can still let go meanwhile (his tap, or its limit:
         // the model's watch runs until the veil lifts). Once it has, the picture is for nothing, and the jump's
         // caller (its way back) would wait on it: it stops there (Back's trip held its pill on a let-go veil).
         let stillCovered = { [weak self] in self?.veil === cover }
         _ = await renderedSnapshot(afterChange: true, stillWanted: stillCovered)
-        guard veil === cover else { return await letGo("let go as its page was pictured") }
+        guard veil === cover else { return letGo("let go as its page was pictured") }
         readerLog.notice("veil: jump \(jump, privacy: .public) pictured its page \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms after it began, \(self.lastSnapshotLooks, privacy: .public) looks")
         if let recheck, await recheck() {
             _ = await renderedSnapshot(afterChange: true, stillWanted: stillCovered)
-            guard veil === cover else { return await letGo("let go as its page was pictured again", rechecked: true) }
+            guard veil === cover else { return letGo("let go as its page was pictured again") }
             readerLog.notice("veil: jump \(jump, privacy: .public) pictured its page again \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms after it began, \(self.lastSnapshotLooks, privacy: .public) looks")
         }
         // The head changes chapter with the page, cross-fading as the veil lifts.

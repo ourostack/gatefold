@@ -1161,6 +1161,59 @@ import Testing
         f.model.close()
     }
 
+    /// A search whose veil let go before its page was pictured (his tap, or its limit: every search on CI's Duo took
+    /// 5.4 to 12 s to arrive) still goes back to its match if the page slips off it before standing still. On the
+    /// folded Duo the page moves on by one after the jump is back, as the chapter finishes laying out. Under a veil
+    /// the match is looked for again once the page is pictured; let go, it was looked for the moment the jump came
+    /// back, which raced the slip (#682's run 46214445306: three searches lost, their mark off screen). The page can
+    /// move on again under the move back (probe 46224913087), so it is let stand still and looked at again. The way
+    /// back still comes up on arrival, before the page stands still.
+    @Test func aSearchWhoseVeilLetGoGoesBackToItsMatchOnceThePageStandsStill() async throws {
+        let clock = StretchedBeats()
+        let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05, jumpBeat: { @MainActor in
+            clock.beats += 1
+            await Task.yield()
+        })
+        await f.model.load()
+        await f.model.locationDidChange(try #require(f.page.currentLocation))
+        let words = "the words of the match he searched for"
+        let found = try #require(await S.locate(f.publication, 0.7))
+        let match = found.copy(text: { $0 = Locator.Text(highlight: words) })
+        let still = PictureGate()
+        final class Waits { var count = 0 }
+        let waits = Waits()
+        let slipped = "the next page, the match gone off the one before"
+        f.model.landedPageStandsStill = {
+            waits.count += 1
+            if waits.count == 1 { await still.wait() }
+            // The layout still moving under the move back: the page slips on again before it stands still.
+            if waits.count == 2 { f.page.setWords(slipped) }
+        }
+        f.page.holdsJumps = true
+        let search = Task { await f.model.go(to: match, rememberBack: true, markingTheMatch: true) }
+        for _ in 0..<(JumpLanding.reads * 4) where clock.beats < 3 { await Task.yield() }
+        try #require(clock.beats >= 3, "the search's veil was never up")
+        f.model.veilTapped()
+        for _ in 0..<(JumpLanding.reads * 20) where f.model.jumpsPastTheVeil < 1 { await Task.yield() }
+        try #require(f.model.jumpsPastTheVeil == 1, "the search's veil never let go")
+        f.page.holdsJumps = false
+        f.page.releaseJumps()
+        // The jump is back on its match; the page has yet to stand still.
+        for _ in 0..<200 where !still.waiting { try await Task.sleep(for: .milliseconds(25)) }
+        try #require(still.waiting, "the search never waited for its page to stand still")
+        #expect(f.model.backLocator != nil, "the way back waited on the page standing still, not on the jump's arrival")
+        // The page slips on by one; going back to the match lays its words out again.
+        let sent = f.page.jumps.count
+        f.page.setWords(slipped)
+        f.page.onGo = { f.page.setWords("the lines above the place. " + words + " and on down the page") }
+        still.open()
+        await search.value
+        #expect(f.page.jumps.count == sent + 2, "the page slipped off the match twice before it stood still; \(f.page.jumps.count - sent) moves went back to it")
+        let shown = await f.page.visibleRange()?.text ?? ""
+        #expect(shown.contains(words), "the match isn't on the page he was left on: \(shown)")
+        f.model.close()
+    }
+
     /// The same for a Contents jump into a chapter's fragment, parked before its own reads begin (the chapter's file
     /// never opens): its veil watch lets go on a tap within a beat or two, and the jump still lands on the chapter
     /// he chose.
