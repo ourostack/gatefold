@@ -793,6 +793,45 @@ import Testing
         f.model.close()
     }
 
+    /// A catch-up's landing whose record is still on its way (mapping its position) when he turns the page:
+    /// his page is his place. The landing's late write kept its own page over his turn and marked his move kept,
+    /// so his page was never written and the reopen came back on the landing.
+    @Test func aLandingsLateRecordNeverLandsOverHisTurn() async throws {
+        let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05)
+        await f.model.load()
+        await f.model.locationDidChange(try #require(f.page.currentLocation))
+        await f.sync.setRemote(try await S.inkPadPlace(f.publication, f.mapper, index: 12, percent: 40))
+        await f.model.checkRemote()
+        for _ in 0..<200 where f.model.suggestion == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(f.model.suggestion != nil, "the InkPad's place was never offered")
+        // The landing's record is held inside, before it maps its position, until the test lets it go.
+        final class Gate { var armed = true; var held: CheckedContinuation<Void, Never>? }
+        let gate = Gate()
+        f.model.landingWriteWait = {
+            guard gate.armed else { return }
+            gate.armed = false
+            await withCheckedContinuation { gate.held = $0 }
+        }
+        let taking = Task { await f.model.acceptSuggestion() }
+        for _ in 0..<10_000 where gate.held == nil { await Task.yield() }
+        try #require(gate.held != nil, "the landing's record was never on its way")
+        let landedAt = try #require(f.page.currentLocation?.locations.totalProgression)
+        // He turns to another page meanwhile: Readium moves itself and tells the reader.
+        let next = try #require(await S.locate(f.publication, landedAt + 0.02))
+        let want = try #require(next.locations.totalProgression)
+        f.page.currentLocation = next
+        f.model.userTurnedPage()
+        await Self.settle { abs((Self.kept(f) ?? -1) - want) < 0.001 }
+        #expect(abs((Self.kept(f) ?? -1) - want) < 0.001, "his turn was never kept: \(Self.kept(f) ?? -1), not \(want)")
+        // The landing's record goes on now, after his turn.
+        gate.held?.resume()
+        gate.held = nil
+        await taking.value
+        await Self.settle { abs((Self.kept(f) ?? -1) - want) >= 0.001 }
+        #expect(abs((Self.kept(f) ?? -1) - want) < 0.001, "the place kept is \(Self.kept(f) ?? -1), the landing's (\(landedAt)), not his turn at \(want)")
+        f.model.close()
+    }
+
     /// Back never takes its own pill down while it goes back: on the Duo, a pill taken down under his
     /// finger and put up again never showed, so going back could not be undone. A second tap meanwhile
     /// is not a second jump.
@@ -1119,6 +1158,59 @@ import Testing
         await jump.value
         await Self.settle { abs((Self.kept(f) ?? -1) - 0.7) < 0.03 }
         #expect(abs((Self.kept(f) ?? -1) - 0.7) < 0.03, "the place kept isn't where the jump landed")
+        f.model.close()
+    }
+
+    /// A search whose veil let go before its page was pictured (his tap, or its limit: every search on CI's Duo took
+    /// 5.4 to 12 s to arrive) still goes back to its match if the page slips off it before standing still. On the
+    /// folded Duo the page moves on by one after the jump is back, as the chapter finishes laying out. Under a veil
+    /// the match is looked for again once the page is pictured; let go, it was looked for the moment the jump came
+    /// back, which raced the slip (#682's run 46214445306: three searches lost, their mark off screen). The page can
+    /// move on again under the move back (probe 46224913087), so it is let stand still and looked at again. The way
+    /// back still comes up on arrival, before the page stands still.
+    @Test func aSearchWhoseVeilLetGoGoesBackToItsMatchOnceThePageStandsStill() async throws {
+        let clock = StretchedBeats()
+        let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05, jumpBeat: { @MainActor in
+            clock.beats += 1
+            await Task.yield()
+        })
+        await f.model.load()
+        await f.model.locationDidChange(try #require(f.page.currentLocation))
+        let words = "the words of the match he searched for"
+        let found = try #require(await S.locate(f.publication, 0.7))
+        let match = found.copy(text: { $0 = Locator.Text(highlight: words) })
+        let still = PictureGate()
+        final class Waits { var count = 0 }
+        let waits = Waits()
+        let slipped = "the next page, the match gone off the one before"
+        f.model.landedPageStandsStill = {
+            waits.count += 1
+            if waits.count == 1 { await still.wait() }
+            // The layout still moving under the move back: the page slips on again before it stands still.
+            if waits.count == 2 { f.page.setWords(slipped) }
+        }
+        f.page.holdsJumps = true
+        let search = Task { await f.model.go(to: match, rememberBack: true, markingTheMatch: true) }
+        for _ in 0..<(JumpLanding.reads * 4) where clock.beats < 3 { await Task.yield() }
+        try #require(clock.beats >= 3, "the search's veil was never up")
+        f.model.veilTapped()
+        for _ in 0..<(JumpLanding.reads * 20) where f.model.jumpsPastTheVeil < 1 { await Task.yield() }
+        try #require(f.model.jumpsPastTheVeil == 1, "the search's veil never let go")
+        f.page.holdsJumps = false
+        f.page.releaseJumps()
+        // The jump is back on its match; the page has yet to stand still.
+        for _ in 0..<200 where !still.waiting { try await Task.sleep(for: .milliseconds(25)) }
+        try #require(still.waiting, "the search never waited for its page to stand still")
+        #expect(f.model.backLocator != nil, "the way back waited on the page standing still, not on the jump's arrival")
+        // The page slips on by one; going back to the match lays its words out again.
+        let sent = f.page.jumps.count
+        f.page.setWords(slipped)
+        f.page.onGo = { f.page.setWords("the lines above the place. " + words + " and on down the page") }
+        still.open()
+        await search.value
+        #expect(f.page.jumps.count == sent + 2, "the page slipped off the match twice before it stood still; \(f.page.jumps.count - sent) moves went back to it")
+        let shown = await f.page.visibleRange()?.text ?? ""
+        #expect(shown.contains(words), "the match isn't on the page he was left on: \(shown)")
         f.model.close()
     }
 

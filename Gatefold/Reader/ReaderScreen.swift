@@ -244,6 +244,9 @@ struct ReaderScreen: View {
                         .zIndex(4)
                 }
 
+                postureSwitches(layout)
+                    .zIndex(10)
+
                 probes(layout)
                     .task(id: "\(model.chromeVisible)-\(model.location?.locations.progression ?? -1)-\(model.pageReady)-\(proxy.size.width)x\(proxy.size.height)") {
                         guard LaunchOptions.lineFramesProbe else { return }
@@ -652,27 +655,32 @@ struct ReaderScreen: View {
                 .accessibilityIdentifier("reader.posture")
                 .accessibilityLabel(layout.posture.rawValue)
                 .allowsHitTesting(false)
-            // UI tests switch posture at runtime, so one test can walk every posture. Top-centre, at the
-            // top of the page frame: never in a turn zone, where they swallowed a test's edge taps on
-            // a short spread (the unfolded Duo's mid-height sat inside them). Only for a test that asks:
-            // anywhere else they took a tap in the page's top margin (gatefold#303).
+        }
+    }
+
+    /// UI tests switch posture at runtime, so one test can walk every posture. Top-centre, at the top of the page
+    /// frame: never in a turn zone, where they swallowed a test's edge taps on a short spread (the unfolded Duo's
+    /// mid-height sat inside them). Only for a test that asks: anywhere else they took a tap in the page's top margin
+    /// (gatefold#303). They stand in for the hinge, which nothing on screen holds, so they sit above everything,
+    /// the opening cover included: under it, a test's tap as the cover faded brought nothing (main's run 46217287486).
+    @ViewBuilder
+    private func postureSwitches(_ layout: ReaderLayout) -> some View {
+        if LaunchOptions.postureSwitches {
             let switches = TestPostureSwitches.frame(pageFrame: layout.pageFrame, count: Posture.allCases.count)
-            if LaunchOptions.postureSwitches {
-                HStack(spacing: 0) {
-                    ForEach(Posture.allCases, id: \.self) { posture in
-                        Button {
-                            readerLog.notice("debug posture \(posture.rawValue, privacy: .public)")
-                            model.noteHingeMoved()
-                            forced = posture
-                        } label: {
-                            Color.clear.frame(width: TestPostureSwitches.button, height: TestPostureSwitches.button).contentShape(Rectangle())
-                        }
-                        .accessibilityLabel(posture.rawValue)
-                        .accessibilityIdentifier("debug.posture.\(posture.rawValue)")
+            HStack(spacing: 0) {
+                ForEach(Posture.allCases, id: \.self) { posture in
+                    Button {
+                        readerLog.notice("debug posture \(posture.rawValue, privacy: .public)")
+                        model.noteHingeMoved()
+                        forced = posture
+                    } label: {
+                        Color.clear.frame(width: TestPostureSwitches.button, height: TestPostureSwitches.button).contentShape(Rectangle())
                     }
+                    .accessibilityLabel(posture.rawValue)
+                    .accessibilityIdentifier("debug.posture.\(posture.rawValue)")
                 }
-                .offset(x: switches.minX, y: switches.minY)
             }
+            .offset(x: switches.minX, y: switches.minY)
         }
     }
 

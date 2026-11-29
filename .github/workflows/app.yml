@@ -66,12 +66,12 @@ concurrency:
 # On 2026-11-12 gatefold's pull requests held 48 of them with 270 more queued, and spoonjoy got 2. So on a pull request
 # every macOS job but Build for testing waits in a shared lane, a job-level `concurrency` group with `queue: max`: a
 # lane runs one job at a time across every open pull request, first come first served, and never cancels one.
-#   - UI test shards: 18 lanes, `lane` in each matrix entry, balanced by timeout; ui-tests.yml waits in it. Odd and
+#   - UI test shards: 18 lanes, `lane` in each matrix entry, balanced by limit; ui-tests.yml waits in it. Odd and
 #     even pull requests (last digit) each get their own 18, so 36 shard lanes in all. A full-list run (one that
 #     edits the CI) takes as long as its busiest lane, and each pull request on the same parity queues behind it: on
 #     2026-11-27 lane 2 held six shards, 113 min of main's measured shard time against a mean lane of 53, so four
-#     full-list pull requests took 5 to 9 hours. No lane's timeouts may sum past LANE_SHARE of the mean
-#     (scripts/ci-lanes.py); when a new shard trips it, move a shard to the lightest lane.
+#     full-list pull requests took 5 to 9 hours. No lane's shard limits (derived from scripts/ci-shards/) may
+#     sum past LANE_SHARE of the mean (scripts/ci-lanes.py); when a new shard trips it, move a shard to the lightest lane.
 #   - Release build and Unit tests: 3 lanes each, by the pull request number's last digit.
 #   - Duo tour, the cloud package, and the screenshots' build and shots: 1 lane each.
 # Real unfold's five places wait in 5 more lanes of their own (real-unfold.yml).
@@ -110,12 +110,11 @@ jobs:
       fired: ${{ steps.diff.outputs.fired }}
       edited-ipad: ${{ steps.diff.outputs.edited-ipad }}
       edited-duo: ${{ steps.diff.outputs.edited-duo }}
-      smoke-ipad: ${{ steps.diff.outputs.smoke-ipad }}
-      smoke-duo: ${{ steps.diff.outputs.smoke-duo }}
       tree: ${{ steps.tree.outputs.tree }}
       proven: ${{ steps.proof.outputs.proven }}
       proof: ${{ steps.proof.outputs.proof }}
       shards: ${{ steps.shards.outputs.shards }}
+      timeouts: ${{ steps.timeouts.outputs.timeouts }}
     # Its own token scope: the proof reads which pull request was merged as this commit.
     permissions:
       contents: read
@@ -184,8 +183,8 @@ jobs:
             git diff --name-only $range > compile.txt || : > compile.txt
             # A pull request that edits what orchestrates the macOS jobs (this workflow, the shards' workflow, the CI
             # scripts and actions) runs them: they would otherwise first run on main (scripts/ci-orchestration.py).
-            # A change to the UI shard lists alone (a test class added to a shard, its timeout, the expect and times
-            # files) is a test change: `CI scripts, offline` checks the lists here and the class runs in its shard on
+            # A change to the UI shard lists alone (a test class added to a shard, its files in scripts/ci-shards/)
+            # is a test change: `CI scripts, offline` checks the lists here and the class runs in its shard on
             # main (gatefold#639: such pull requests ran every shard, 9,928 macOS min in one day).
             if [ "$EVENT" = pull_request ]; then
               # Anything but "no" (a crash prints nothing) runs them: it fails closed.
@@ -204,7 +203,7 @@ jobs:
               echo "compile=true" >> "$GITHUB_OUTPUT"
             fi
           fi
-          if [ "$EVENT" != pull_request ]; then printf 'app=true\nfull=true\nfired=\nedited-ipad=\nedited-duo=\nsmoke-ipad=0\nsmoke-duo=0\n' >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "$EVENT" != pull_request ]; then printf 'app=true\nfull=true\nfired=\nedited-ipad=\nedited-duo=\n' >> "$GITHUB_OUTPUT"; exit 0; fi
           git diff --name-only "$BASE...$HEAD" > changed.txt
           cat changed.txt
           # The CI that runs the UI tests: the full lists.
@@ -242,20 +241,38 @@ jobs:
               if [ "$on_duo" != 0 ]; then duo="$duo $c"; fi
             done
           done
-          # The smoke shard that runs them gets their slowest passes too, by the shards' formula (gatefold#260); a class
-          # the times file doesn't know counts its tests at 10 min each.
-          # shellcheck disable=SC2086 # word splitting splits the class lists
-          smoke_ipad=$(python3 -I scripts/ci-shards.py smoke "iPad Pro 13-inch" $ipad) || smoke_ipad=180
-          # shellcheck disable=SC2086
-          smoke_duo=$(python3 -I scripts/ci-shards.py smoke "iPhone Duo" $duo) || smoke_duo=180
-          echo "::notice::Smoke shard limits with the edited classes: iPad $smoke_ipad min, Duo $smoke_duo min"
+          # The smoke shard that runs them gets their slowest passes too (step `timeouts`, below).
           # shellcheck disable=SC2086 # word splitting trims the lists
-          { echo "full=$full"; set -- $ipad; echo "edited-ipad=$*"; set -- $duo; echo "edited-duo=$*"
-            echo "smoke-ipad=$smoke_ipad"; echo "smoke-duo=$smoke_duo"; } >> "$GITHUB_OUTPUT"
+          { echo "full=$full"; set -- $ipad; echo "edited-ipad=$*"; set -- $duo; echo "edited-duo=$*"; } >> "$GITHUB_OUTPUT"
           if grep -qv '\.md$' changed.txt; then echo "app=true" >> "$GITHUB_OUTPUT"; else
             echo "::notice::Only Markdown changed: the app checks report success without running."
             echo "app=false" >> "$GITHUB_OUTPUT"
           fi
+      # Each UI shard's limit, derived from its tests' slowest passes in scripts/ci-shards/ by the shards' formula
+      # (scripts/ci-shards.py; see "Each shard's limit" above ipad-place), on every event: every shard job and its
+      # retry passes its shard's to ui-tests.yml. On a pull request that runs the PR lists, a smoke shard also runs the
+      # UI test classes it edits, so its limit counts their slowest passes too (gatefold#260; a test the store doesn't
+      # know counts 10 min). It records them as the annotation "Shard limits", which the stuck-run watchdog reads, so a
+      # smoke shard past App's longest usual limit isn't taken for a lost runner (scripts/ci-stuck.py). A hand-kept
+      # `timeout:` per shard made two pull requests that each changed a shard's tests conflict on its line (#660 and
+      # #667 after #639, and this one after #687); now they each add a store file. The `timeout:` lines stay, as part of
+      # the store's overlay, until `ci-shards.py write --fold` retires them: each must read the derived limit, and the
+      # job uses the derived one. If it fails, this job fails and no shard runs: there is no limit to give them.
+      - id: timeouts
+        name: Each UI shard's limit, from its tests' slowest passes
+        env:
+          FULL: ${{ steps.diff.outputs.full }}
+          EDITED_IPAD: ${{ steps.diff.outputs.edited-ipad }}
+          EDITED_DUO: ${{ steps.diff.outputs.edited-duo }}
+        run: |
+          set --
+          if [ "$FULL" = false ]; then
+            if [ -n "$EDITED_IPAD" ]; then set -- "$@" --edited "iPad Pro 13-inch" "$EDITED_IPAD"; fi
+            if [ -n "$EDITED_DUO" ]; then set -- "$@" --edited "iPhone Duo" "$EDITED_DUO"; fi
+          fi
+          timeouts=$(python3 -I scripts/ci-shards.py timeouts "$@")
+          echo "timeouts=$timeouts" >> "$GITHUB_OUTPUT"
+          echo "::notice title=Shard limits::$timeouts"
 
   build:
     name: Build for testing
@@ -384,11 +401,12 @@ jobs:
           python3 -I scripts/ci-runner-priority.py --selftest
           bash scripts/test-ci-simulator.sh
           sh scripts/ci-app-log.sh --selftest
-      - name: A shard whose test runner never started is told from one whose test failed (gatefold#135)
+      - name: A shard whose test runner never started, or a starved runner failed, is told from one whose test failed (gatefold#135, #363)
         run: |
           python3 -I scripts/ci-bootstrap.py --selftest
           python3 -I scripts/ci-rerun-runner.py --selftest
           python3 -I scripts/ci-retry.py --selftest
+          python3 -I scripts/ci-failures.py --selftest
           python3 -I scripts/ci-orchestration.py --selftest
           python3 -I scripts/ci-runner-faults.py --selftest
           python3 -I scripts/ci-requeue.py --selftest
@@ -402,10 +420,10 @@ jobs:
         run: bash scripts/test-ci-publish-testflight.sh
       - name: TestFlight records each build as a deployment, never a tag GITHUB_TOKEN is refused, and reads it back first
         run: python3 -I scripts/ci-testflight-builds.py --selftest
-      - name: UI test lists (not GatefoldCore) match scripts/ci-shards.expect; fix with `python3 -I scripts/ci-shards.py write` (gatefold#39)
+      - name: UI test lists (not GatefoldCore) match scripts/ci-shards/; fix with `python3 -I scripts/ci-shards.py write` (gatefold#39)
         run: |
           python3 -I scripts/ci-shards.py --selftest
-          python3 -I scripts/ci-shards.py check --expect scripts/ci-shards.expect
+          python3 -I scripts/ci-shards.py check --expect
       - name: Every pull-request macOS job waits in a lane, within the budget (gatefold#286)
         run: |
           python3 -I scripts/ci-lanes.py --selftest
@@ -426,17 +444,19 @@ jobs:
   # pull requests on their own. Measured 2026-11-15 to 11-17: the organization's macOS jobs peaked at 82 at once. On main each shard holds about
   # 5 min of tests by its median pass on main (eight runs, 42605267361 to 42905906538). On a pull request a shard runs
   # its `pr_tests` only when its `pr_when` group is in `changes`' `fired`; every other shard reports from a no-op job.
-  # Each `timeout` is 30 min of setup (the simulator wait step's own limit; gatefold#198), plus twice the sum of its
+  # Each shard's limit is 30 min of setup (the simulator wait step's own limit; gatefold#198), plus twice the sum of its
   # tests' slowest passes (the tests' budget), plus 5 for the test run's start and its stop's grace, plus 12 for the
-  # logs after the tests (gatefold#141). The slowest passes are in scripts/ci-shards.times, and the sum is over the
-  # shard's main or PR list, whichever runs longer (gatefold#260). The test step gets that whole budget whenever setup
-  # ends within 30 min of the job's start (.github/actions/time-left); the 9 to 14 min boots in gatefold#198 leave
+  # logs after the tests (gatefold#141). The slowest passes are in scripts/ci-shards/, and the sum is over the
+  # shard's main or PR list, whichever runs longer (gatefold#260). `changes` derives it (step `timeouts`); a shard's
+  # `timeout:` line here is the overlay's copy until `write --fold`, and must equal it. The test step gets that whole
+  # budget whenever setup ends within 30 min of the job's start (.github/actions/time-left); the 9 to 14 min boots in
+  # gatefold#198 leave
   # room to spare, and a green run takes no longer. Twice, because on these overloaded runners a test that passes can
   # run 2-3x its usual time; a shard that still hits its limit is a red to fix at its cause, not a limit to raise. The
   # rotation shards (`cold`) run on the job's new iPad, before anything warms it.
   # scripts/ci-shards.py (in `CI scripts, offline`, which `GatefoldCore tests` stands for) fails when a listed test does
-  # not exist, runs in two shards, or differs from scripts/ci-shards.expect, and when a timeout or its comment is not
-  # what scripts/ci-shards.times gives; each error names the test or the line to write, and the fix.
+  # not exist, runs in two shards, or differs from scripts/ci-shards/, when a test it runs has no slowest pass there,
+  # and when a shard's `timeout:` line differs from its derived limit; each error names the test or the line to write.
   ipad-place:
     name: iPad place shard (${{ matrix.shard }})
     needs: changes
@@ -474,7 +494,7 @@ jobs:
             # On a pull request: Place kept through a jump and a rotation (#130), on place changes (359 s).
             pr_when: place-jumps
             cold: true
-            timeout: 112 # 30 + 2 x 32.1 + 5 + 12
+            timeout: 120 # 30 + 2 x 36.1 + 5 + 12
             lane: 6
           - shard: ipad-rotate-chapter-start
             # Main only, like ipad-rotate-stalled (gatefold#250), and the two leaves whose span is read late
@@ -562,7 +582,7 @@ jobs:
               CountingPlaceholderUITests/testAFreshOpenOnItsSideNeverLeavesTheNumbersSlotBlank
             pr_tests: none
             cold: false
-            timeout: 72 # 30 + 2 x 12.3 + 5 + 12
+            timeout: 76 # 30 + 2 x 14.5 + 5 + 12
             lane: 10
           - shard: ipad-place-rest
             # The catch-all for new place tests: 200 + 200 + 244 + 224. The quick leave (gatefold#301) runs in ipad-place-late.
@@ -572,7 +592,7 @@ jobs:
               NavigationPlaceUITests/testReadInPortraitRotatedThenLeftKeepsHisFirstWords NavigationPlaceUITests/testWithPageNumbersOnReadInPortraitRotatedThenLeftKeepsHisFirstWords NavigationPlaceUITests/testAJumpFromAPageStillLoadingStartsAtOnce NavigationPlaceUITests/testAContentsJumpKeepsThePlace NavigationPlaceUITests/testScrolledAfterTheLaunchReflowThenLeftKeepsWhereHeScrolled NavigationPlaceUITests/testScrolledAfterAStalledSwitchToScrollKeepsWhereHeScrolled NavigationPlaceUITests/testOpenedFromTheShelfThenLeftTwiceWithoutATurnKeepsThePlace NavigationPlaceUITests/testTheOpeningCoverLetsTheControlsThrough NavigationPlaceUITests/testAScrubberJumpLeftWhileItsChapterLoadsKeepsItsTarget NavigationPlaceUITests/testNoWordsAreReadUnderTheOpeningCover NavigationPlaceUITests/testTheCloudsOfferOverTheOpeningCoverTakesHisTap
             pr_tests: none
             cold: false
-            timeout: 76 # 30 + 2 x 14.5 + 5 + 12
+            timeout: 82 # 30 + 2 x 17.2 + 5 + 12
             lane: 15
           - shard: ipad-place-late
             # Main only: the other half of what ipad-place-rest ran, 239 + 150 + 175 + 200 + 117
@@ -656,7 +676,7 @@ jobs:
       extra: ${{ needs.changes.outputs.edited-ipad }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
-      timeout: ${{ matrix.timeout }}
+      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
       lane: ${{ matrix.lane }}
 
   ipad-undo:
@@ -726,7 +746,7 @@ jobs:
       extra: ${{ needs.changes.outputs.edited-ipad }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
-      timeout: ${{ matrix.timeout }}
+      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
       lane: ${{ matrix.lane }}
 
   ipad-taps:
@@ -835,7 +855,7 @@ jobs:
       extra: ${{ needs.changes.outputs.edited-ipad }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
-      timeout: ${{ matrix.timeout }}
+      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
       lane: ${{ matrix.lane }}
 
   ipad-reviewer:
@@ -952,8 +972,8 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       # On a pull request that runs the PR lists, a smoke shard that also runs the classes it edits gets their slowest
-      # passes too (`changes`, scripts/ci-shards.py smoke; gatefold#260).
-      timeout: ${{ needs.changes.outputs.full == 'false' && matrix.pr_when == 'smoke' && needs.changes.outputs.edited-ipad != '' && fromJSON(needs.changes.outputs.smoke-ipad) || matrix.timeout }}
+      # passes too (`changes`' step `timeouts`; gatefold#260).
+      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
       lane: ${{ matrix.lane }}
 
   duo:
@@ -1011,7 +1031,7 @@ jobs:
               PositionUITests/testTabletopDeckTurnsAndResizes PositionUITests/testFontChangeKeepsThePlace
             pr_tests: none
             cold: false
-            timeout: 110 # 30 + 2 x 31.1 + 5 + 12
+            timeout: 114 # 30 + 2 x 33.1 + 5 + 12
             lane: 10
           - shard: duo-sheets
             # A sheet closed without choosing keeps his place (gatefold#535): Contents pulled away or closed after a
@@ -1171,8 +1191,8 @@ jobs:
       cold: ${{ matrix.cold }}
       hinge: ${{ matrix.hinge || false }}
       # On a pull request that runs the PR lists, a smoke shard that also runs the classes it edits gets their slowest
-      # passes too (`changes`, scripts/ci-shards.py smoke; gatefold#260).
-      timeout: ${{ needs.changes.outputs.full == 'false' && matrix.pr_when == 'smoke' && needs.changes.outputs.edited-duo != '' && fromJSON(needs.changes.outputs.smoke-duo) || matrix.timeout }}
+      # passes too (`changes`' step `timeouts`; gatefold#260).
+      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
       lane: ${{ matrix.lane }}
 
   # A shard GitHub cancelled from outside (about 1 in 12, during the simulator's first boot; gatefold#404) runs again in
@@ -1181,13 +1201,20 @@ jobs:
   # (gatefold#630). rerun-runner.yml could only rerun it after the whole run ended, an hour later. A run with a
   # cancelled job still ends "cancelled" whatever else passes (probe run 44714274715), so the run's own conclusion says
   # nothing here: each gate reads its group's `retry-verdict-*`, green when every shard of the group passed, or was
-  # cancelled and passed on its retry. A shard that failed is never retried (scripts/ci-retry.py has the rule and its
-  # self-test), and each plan logs the shards it retries.
+  # cancelled and passed on its retry. A shard that failed is retried only when a starved runner failed it: every
+  # failure #363's "Failed to terminate" or an XCUITest query that timed out, no assertion (main's run 46191591093, whose
+  # ipad-place-loading nothing ran again; gatefold#363). Any other failure is never retried (scripts/ci-retry.py has the
+  # rule and its self-test), and each plan logs the shards it retries and why.
   retry-plan-ipad-place:
-    name: Which ipad-place shards were cancelled
+    name: Which ipad-place shards to retry
     needs: [changes, ipad-place]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -1223,7 +1250,7 @@ jobs:
       skip: ${{ matrix.skip }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
-      timeout: ${{ matrix.timeout }}
+      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
       lane: ${{ matrix.lane }}
       try: "-retry"
 
@@ -1232,6 +1259,11 @@ jobs:
     needs: [changes, retry-plan-ipad-place, retry-ipad-place]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       ipad-place: ${{ steps.verdict.outputs.ipad-place }}
@@ -1245,10 +1277,15 @@ jobs:
         run: python3 -I scripts/ci-retry.py verdict
 
   retry-plan-ipad-undo:
-    name: Which ipad-undo shards were cancelled
+    name: Which ipad-undo shards to retry
     needs: [changes, ipad-undo]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -1284,7 +1321,7 @@ jobs:
       skip: ${{ matrix.skip }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
-      timeout: ${{ matrix.timeout }}
+      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
       lane: ${{ matrix.lane }}
       try: "-retry"
 
@@ -1293,6 +1330,11 @@ jobs:
     needs: [changes, retry-plan-ipad-undo, retry-ipad-undo]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       ipad-undo: ${{ steps.verdict.outputs.ipad-undo }}
@@ -1306,10 +1348,15 @@ jobs:
         run: python3 -I scripts/ci-retry.py verdict
 
   retry-plan-ipad-taps:
-    name: Which ipad-taps shards were cancelled
+    name: Which ipad-taps shards to retry
     needs: [changes, ipad-taps]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -1345,7 +1392,7 @@ jobs:
       skip: ${{ matrix.skip }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
-      timeout: ${{ matrix.timeout }}
+      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
       lane: ${{ matrix.lane }}
       try: "-retry"
 
@@ -1354,6 +1401,11 @@ jobs:
     needs: [changes, retry-plan-ipad-taps, retry-ipad-taps]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       ipad-taps: ${{ steps.verdict.outputs.ipad-taps }}
@@ -1367,10 +1419,15 @@ jobs:
         run: python3 -I scripts/ci-retry.py verdict
 
   retry-plan-ipad-reviewer:
-    name: Which ipad-reviewer shards were cancelled
+    name: Which ipad-reviewer shards to retry
     needs: [changes, ipad-reviewer]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -1406,7 +1463,7 @@ jobs:
       skip: ${{ matrix.skip }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
-      timeout: ${{ matrix.timeout }}
+      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
       lane: ${{ matrix.lane }}
       try: "-retry"
 
@@ -1415,6 +1472,11 @@ jobs:
     needs: [changes, retry-plan-ipad-reviewer, retry-ipad-reviewer]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       ipad-reviewer: ${{ steps.verdict.outputs.ipad-reviewer }}
@@ -1428,10 +1490,15 @@ jobs:
         run: python3 -I scripts/ci-retry.py verdict
 
   retry-plan-duo:
-    name: Which duo shards were cancelled
+    name: Which duo shards to retry
     needs: [changes, duo]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -1467,7 +1534,7 @@ jobs:
       skip: ${{ matrix.skip }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
-      timeout: ${{ matrix.timeout }}
+      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
       lane: ${{ matrix.lane }}
       try: "-retry"
 
@@ -1476,6 +1543,11 @@ jobs:
     needs: [changes, retry-plan-duo, retry-duo]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed shard's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       duo: ${{ steps.verdict.outputs.duo }}
@@ -1508,8 +1580,9 @@ jobs:
           if [ "$NATIVE" = false ]; then echo "The macOS checks run on main after the merge, not on a pull request or in the merge queue."; exit 0; fi
           if [ "$APP" = false ]; then echo "Only Markdown changed; nothing to test."; exit 0; fi
           if [ "$PROVEN" = true ]; then echo "::notice::Passed by proof: every shard passed on this tree in $PROOF"; exit 0; fi
-          echo "Shards: $SHARDS; after retrying the cancelled ones: ${RETRIED:-not judged}"
-          # A shard GitHub cancelled and its `retry-*` job ran again counts as passed; a failed shard never does.
+          echo "Shards: $SHARDS; after retrying the cancelled and starved ones: ${RETRIED:-not judged}"
+          # A shard GitHub cancelled, or a starved runner failed (gatefold#363), that passed its `retry-*` job counts
+          # as passed; any other failed shard never does.
           [ "$SHARDS" = success ] || { [ "$RETRIED" = ok ] && [ "$SHARDS" != skipped ]; }
 
   ipad-undo-gate:
@@ -1532,8 +1605,9 @@ jobs:
           if [ "$NATIVE" = false ]; then echo "The macOS checks run on main after the merge, not on a pull request or in the merge queue."; exit 0; fi
           if [ "$APP" = false ]; then echo "Only Markdown changed; nothing to test."; exit 0; fi
           if [ "$PROVEN" = true ]; then echo "::notice::Passed by proof: every shard passed on this tree in $PROOF"; exit 0; fi
-          echo "Shards: $SHARDS; after retrying the cancelled ones: ${RETRIED:-not judged}"
-          # A shard GitHub cancelled and its `retry-*` job ran again counts as passed; a failed shard never does.
+          echo "Shards: $SHARDS; after retrying the cancelled and starved ones: ${RETRIED:-not judged}"
+          # A shard GitHub cancelled, or a starved runner failed (gatefold#363), that passed its `retry-*` job counts
+          # as passed; any other failed shard never does.
           [ "$SHARDS" = success ] || { [ "$RETRIED" = ok ] && [ "$SHARDS" != skipped ]; }
 
   ipad-taps-gate:
@@ -1556,8 +1630,9 @@ jobs:
           if [ "$NATIVE" = false ]; then echo "The macOS checks run on main after the merge, not on a pull request or in the merge queue."; exit 0; fi
           if [ "$APP" = false ]; then echo "Only Markdown changed; nothing to test."; exit 0; fi
           if [ "$PROVEN" = true ]; then echo "::notice::Passed by proof: every shard passed on this tree in $PROOF"; exit 0; fi
-          echo "Shards: $SHARDS; after retrying the cancelled ones: ${RETRIED:-not judged}"
-          # A shard GitHub cancelled and its `retry-*` job ran again counts as passed; a failed shard never does.
+          echo "Shards: $SHARDS; after retrying the cancelled and starved ones: ${RETRIED:-not judged}"
+          # A shard GitHub cancelled, or a starved runner failed (gatefold#363), that passed its `retry-*` job counts
+          # as passed; any other failed shard never does.
           [ "$SHARDS" = success ] || { [ "$RETRIED" = ok ] && [ "$SHARDS" != skipped ]; }
 
   ipad-reviewer-gate:
@@ -1581,8 +1656,9 @@ jobs:
           if [ "$NATIVE" = false ]; then echo "The macOS checks run on main after the merge, not on a pull request or in the merge queue."; exit 0; fi
           if [ "$APP" = false ]; then echo "Only Markdown changed; nothing to test."; exit 0; fi
           if [ "$PROVEN" = true ]; then echo "::notice::Passed by proof: every shard passed on this tree in $PROOF"; exit 0; fi
-          echo "Shards: $SHARDS; after retrying the cancelled ones: ${RETRIED:-not judged}"
-          # A shard GitHub cancelled and its `retry-*` job ran again counts as passed; a failed shard never does.
+          echo "Shards: $SHARDS; after retrying the cancelled and starved ones: ${RETRIED:-not judged}"
+          # A shard GitHub cancelled, or a starved runner failed (gatefold#363), that passed its `retry-*` job counts
+          # as passed; any other failed shard never does.
           [ "$SHARDS" = success ] || { [ "$RETRIED" = ok ] && [ "$SHARDS" != skipped ]; }
 
   duo-gate:
@@ -1605,8 +1681,9 @@ jobs:
           if [ "$NATIVE" = false ]; then echo "The macOS checks run on main after the merge, not on a pull request or in the merge queue."; exit 0; fi
           if [ "$APP" = false ]; then echo "Only Markdown changed; nothing to test."; exit 0; fi
           if [ "$PROVEN" = true ]; then echo "::notice::Passed by proof: every shard passed on this tree in $PROOF"; exit 0; fi
-          echo "Shards: $SHARDS; after retrying the cancelled ones: ${RETRIED:-not judged}"
-          # A shard GitHub cancelled and its `retry-*` job ran again counts as passed; a failed shard never does.
+          echo "Shards: $SHARDS; after retrying the cancelled and starved ones: ${RETRIED:-not judged}"
+          # A shard GitHub cancelled, or a starved runner failed (gatefold#363), that passed its `retry-*` job counts
+          # as passed; any other failed shard never does.
           [ "$SHARDS" = success ] || { [ "$RETRIED" = ok ] && [ "$SHARDS" != skipped ]; }
 
   # xcode-27 is the only hosted image with Xcode 27.1: the first SDK with the iPhone Duo fold APIs, the iOS 27

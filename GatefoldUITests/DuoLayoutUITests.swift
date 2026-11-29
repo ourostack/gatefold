@@ -290,6 +290,31 @@ final class DuoLayoutUITests: XCTestCase {
         XCTAssertEqual(landing.value as? String, "search: lifted on its page", "the veil lifted onto the match's own page")
     }
 
+    /// A search whose veil let go before its page was pictured still lands on its match, marked. Every search on CI's Duo
+    /// took 5.4 to 12 s to arrive, past the veil's 5 s, and the page then moved on by one as the chapter finished its
+    /// layout; the match was looked for again at the jump's return, racing that slip, and three searches on #682's
+    /// run 46214445306 lost it, the mark off screen. Here the veil always lets go first (its limit at 1 s), and the
+    /// match must be on the page once it stands still.
+    func testASearchWhoseVeilLetGoLandsOnItsMarkedMatch() {
+        open(["-GatefoldSheet", "search", "-GatefoldVeilLimitSeconds", "1"])
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(readsUntil(reads: 300) { field.exists }.ok, "Search opened")
+        field.tap()
+        field.typeText("Darcy")
+        let result = app.buttons["search.result"].firstMatch
+        XCTAssertTrue(readsUntil(reads: 300) { result.exists }.ok, "a result")
+        result.tap()
+        let landing = el("reader.jumpLanding")
+        let landed = readsUntil(reads: 600) { (landing.value as? String ?? "").hasPrefix("search: ") }
+        shot("search-let-go-landed")
+        XCTAssertTrue(landed.ok, "the search jump landed (\(landed.reads) reads)")
+        XCTAssertTrue(el("reader.veilLetGo").exists, "the search's veil never let go, so this checked nothing")
+        XCTAssertEqual(landing.value as? String, "search: lifted on its page", "the page he was left on isn't the match's")
+        let underline = el("reader.underline").value as? String ?? ""
+        XCTAssertGreaterThan(Int(underline.split(separator: " ").last ?? "") ?? 0, 0, "the match isn't marked on the page (\(underline))")
+        XCTAssertFalse((el("reader.matchFrame").value as? String ?? "").isEmpty, "the match's mark isn't on screen")
+    }
+
     /// A search hit lands clear of every button (gatefold#652). On the folded Duo, searched the way he does (controls
     /// up, Search, the first "Darcy"), the match landed on the page's second-to-last line, and the way back, standing
     /// on its own row above the bar, hid all of "Darcy's" but its last letters. Nothing more is touched after the tap:
