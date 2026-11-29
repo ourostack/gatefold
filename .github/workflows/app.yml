@@ -516,7 +516,7 @@ jobs:
             # On a pull request: Place kept through a jump and a rotation (#130), on place changes (359 s).
             pr_when: place-jumps
             cold: true
-            timeout: 112 # 30 + 2 x 32.1 + 5 + 12
+            timeout: 120 # 30 + 2 x 36.1 + 5 + 12
             lane: 6
           - shard: ipad-rotate-chapter-start
             # Main only, like ipad-rotate-stalled (gatefold#250), and the two leaves whose span is read late
@@ -604,7 +604,7 @@ jobs:
               CountingPlaceholderUITests/testAFreshOpenOnItsSideNeverLeavesTheNumbersSlotBlank
             pr_tests: none
             cold: false
-            timeout: 72 # 30 + 2 x 12.3 + 5 + 12
+            timeout: 76 # 30 + 2 x 14.5 + 5 + 12
             lane: 10
           - shard: ipad-place-rest
             # The catch-all for new place tests: 200 + 200 + 244 + 224. The quick leave (gatefold#301) runs in ipad-place-late.
@@ -1053,7 +1053,7 @@ jobs:
               PositionUITests/testTabletopDeckTurnsAndResizes PositionUITests/testFontChangeKeepsThePlace
             pr_tests: none
             cold: false
-            timeout: 110 # 30 + 2 x 31.1 + 5 + 12
+            timeout: 114 # 30 + 2 x 33.1 + 5 + 12
             lane: 10
           - shard: duo-sheets
             # A sheet closed without choosing keeps his place (gatefold#535): Contents pulled away or closed after a
