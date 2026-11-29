@@ -48,10 +48,20 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var reflowCover: UIView?
     /// Set while a reflow from one page to a spread is the unfold.
     private var unfolding = false
+    /// The first words of the pages a tap's turn from here reaches, forward and back, read once the page has sat still
+    /// a moment in this layout (`readNeighboursSoon`), keyed by the page and layout they were read on. A tap's turn
+    /// takes them at once, so a turn of the iPad straight after the tap still finds the page he turned to when that
+    /// page answers slowly: #706's run 46244752711, on a cold simulator, read it 2.3 s after the tap, the rotation's
+    /// reflow already begun, and the turn was lost (gatefold#534's symptom).
+    private var neighbours: (key: String, forward: Locator?, back: Locator?)?
+    private var neighbourRead: Task<Void, Never>?
+
     /// True from the moment a turn begins until it lands or springs back.
     private(set) var isTurning = false {
         didSet {
             guard oldValue != isTurning else { return }
+            // A turn's scripts go first; once it has landed, the pages either side of the new one are read.
+            if isTurning { neighbourRead?.cancel() } else { readNeighboursSoon() }
             if LaunchOptions.isUITest {
                 if isTurning { frames.start() } else { frames.stop(counting: counter != nil) }
                 // A test waits on the turn itself, not a count of reads: one into another chapter waits for that
@@ -2441,7 +2451,32 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if model.location == nil { readerLog.notice("open: navigator reports a place after \(Date().timeIntervalSince(model.openedAt), privacy: .public) s") }
         disablePanningIfNeeded()
         publishTextBand()
+        if !isTurning { readNeighboursSoon() }
         Task { await model.locationDidChange(locator, duringTurn: isTurning) }
+    }
+
+    /// What `neighbours` were read on: the page (its chapter and place), the width, and the reflow (a new text size
+    /// or a rotation lays out again). Nil while a reflow lays out.
+    private func neighbourKey(width: CGFloat) -> String? {
+        guard let model = weakModel, model.keeper.reflowing == nil, let here = navigator.currentLocation else { return nil }
+        return "\(here.href.string)@\(here.locations.progression ?? -1) w\(width) r\(model.reflowSerial)"
+    }
+
+    /// Reads `neighbours` once the page has sat still half a second: not under a turn, a veil or a reflow, and only
+    /// kept if the page and layout are still the ones read on.
+    private func readNeighboursSoon() {
+        neighbourRead?.cancel()
+        neighbours = nil
+        neighbourRead = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard let self, !Task.isCancelled, !self.isTurning, self.veil == nil else { return }
+            let width = self.navigator.view.bounds.width
+            guard let key = self.neighbourKey(width: width) else { return }
+            let forward = await self.pageTurnedTo(forward: true, width: width)
+            let back = await self.pageTurnedTo(forward: false, width: width)
+            guard !Task.isCancelled, !self.isTurning, self.neighbourKey(width: width) == key else { return }
+            self.neighbours = (key, forward, back)
+        }
     }
 
     func navigator(_ navigator: Navigator, presentError error: NavigatorError) {
@@ -2543,8 +2578,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         isTurning = true
         let t0 = ContinuousClock.now
         let size = navigator.view.bounds.size
-        // The page a tap's turn reaches, read before the turn moves, while the page is pictured.
-        let turnedTo = committed ? Task {
+        // The page a tap's turn reaches: read as this page sat still (`neighbours`), else now, before the turn moves,
+        // while the page is pictured.
+        let known = committed
+            ? neighbours.flatMap { $0.key == neighbourKey(width: size.width) ? (forward ? $0.forward : $0.back) : nil } : nil
+        let turnedTo = committed && known == nil ? Task {
             if let hold = LaunchOptions.holdTurnedToRead { try? await Task.sleep(for: .seconds(hold)) }
             return await pageTurnedTo(forward: forward, width: size.width)
         } : nil
@@ -2569,9 +2607,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         await nextFrame()
 
         let chapterBefore = navigator.currentLocation?.href.string.split(separator: "#").first
-        let reached = await turnedTo?.value
+        var reached = known
+        if reached == nil { reached = await turnedTo?.value }
         if committed {
-            readerLog.notice("turn: the page it reaches read before it moves: \(reached == nil ? "none" : reached?.text.highlight != nil ? "its words" : "the next chapter's start", privacy: .public)")
+            readerLog.notice("turn: the page it reaches read before it moves: \(reached == nil ? "none" : reached?.text.highlight != nil ? "its words" : "the next chapter's start", privacy: .public)\(known != nil ? " (read as the page sat still)" : "", privacy: .public)")
         }
         let moved = forward
             ? await navigator.goForward(options: .init(animated: false))
