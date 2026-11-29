@@ -176,6 +176,7 @@ enum WebWarmup {
 struct RootView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
     @Namespace private var covers
     @State private var reader: ReaderModel?
     @State private var openError: String?
@@ -202,6 +203,7 @@ struct RootView: View {
                     }
             } else if app.hasOnboarded {
                 LibraryView(namespace: covers) { book in open(book) }
+                    .environment(\.shelfInView, reader == nil && scenePhase == .active)
                     .transition(.opacity)
             } else {
                 WelcomeView()

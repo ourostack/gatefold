@@ -732,6 +732,7 @@ private struct AddButtonStyle: ViewModifier {
 private struct PendingCover: View {
     let title: String
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.shelfInView) private var inView
     @State private var lit = false
 
     var body: some View {
@@ -761,9 +762,13 @@ private struct PendingCover: View {
         }
         .clipped()
         .accessibilityHidden(true)
-        .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: false)) { lit = true }
+        // Only while the shelf is in view: under the reader a repeating animation draws nothing and never ends.
+        .onChange(of: !reduceMotion && inView, initial: true) { _, moving in
+            if moving {
+                withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: false)) { lit = true }
+            } else {
+                withTransaction(\.disablesAnimations, true) { lit = false }
+            }
         }
         .censusNote("pending cover's light", running: lit && !reduceMotion)
     }
@@ -809,8 +814,12 @@ struct GeneratedCover: View {
 private struct DustingShelf: View {
     let metrics: ShelfMetrics
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.shelfInView) private var inView
     @State private var breathe = false
     @State private var patient = false
+
+    /// Only while the shelf is in view: under the reader a repeating animation draws nothing and never ends.
+    private var moving: Bool { !reduceMotion && inView }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
@@ -835,11 +844,15 @@ private struct DustingShelf: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Fetching your books")
         .censusNote("dusting shelf's breath", running: breathe && !reduceMotion)
+        .onChange(of: moving, initial: true) { _, moving in
+            if moving {
+                withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { breathe = true }
+            } else {
+                withTransaction(\.disablesAnimations, true) { breathe = false }
+            }
+        }
         .task {
             // A quick fetch shows only the outline; a slower one says what's going on.
-            if !reduceMotion {
-                withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { breathe = true }
-            }
             try? await Task.sleep(for: .milliseconds(600))
             withAnimation(.easeOut(duration: 0.4)) { patient = true }
         }
@@ -848,7 +861,7 @@ private struct DustingShelf: View {
     private func ghost(_ i: Int) -> some View {
         RoundedRectangle(cornerRadius: 5, style: .continuous)
             .fill(Color.ink.opacity(breathe ? 0.09 : 0.05))
-            .animation(reduceMotion ? nil : .easeInOut(duration: 1.1).repeatForever(autoreverses: true).delay(Double(i) * 0.12), value: breathe)
+            .animation(moving ? .easeInOut(duration: 1.1).repeatForever(autoreverses: true).delay(Double(i) * 0.12) : nil, value: breathe)
     }
 }
 
@@ -954,6 +967,7 @@ private struct AccountBadge: View {
 private struct SyncStatusLine: View {
     @Environment(AppModel.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.shelfInView) private var inView
     @State private var reconnecting = false
 
     private var health: SyncHealth? {
@@ -1027,8 +1041,9 @@ private struct SyncStatusLine: View {
         switch health {
         case .checking:
             Image(systemName: "arrow.triangle.2.circlepath")
-                .symbolEffect(.rotate, options: .repeating, isActive: !reduceMotion)
-                .censusNote("sync line's turning arrows", running: !reduceMotion)
+                // Only while the shelf is in view: under the reader a repeating animation draws nothing and never ends.
+                .symbolEffect(.rotate, options: .repeating, isActive: !reduceMotion && inView)
+                .censusNote("sync line's turning arrows", running: !reduceMotion && inView)
         case .upToDate:
             Image(systemName: "checkmark.circle").foregroundStyle(Color.ribbon)
         case .offline:
@@ -1114,3 +1129,10 @@ struct FinishedColophon: View {
     }
 }
 
+extension EnvironmentValues {
+    /// The shelf is what he sees: no reader over it, and the app in the foreground. Its repeating animations (a
+    /// cover's light, the dusting shelf's breath, the sync line's arrows) run only then. Under the reader's
+    /// full-screen cover one drew nothing and never ended, and XCTest's wait for the app's animations to end before
+    /// each tap never ended either (#667's run 46221294840).
+    @Entry var shelfInView = true
+}
