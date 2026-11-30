@@ -317,6 +317,8 @@ struct ReopenPictureView: View {
         guard let cg = image.cgImage?.cropping(to: CGRect(x: leaf.minX * scale, y: leaf.minY * scale, width: leaf.width * scale, height: leaf.height * scale)) else { return }
         let top = UIImage(cgImage: cg, scale: scale, orientation: .up)
         let size = leaf.size
+        // A turn, which builds the page curl itself: a primer still drawing goes.
+        CurlPrimer.turnBegan()
         var still = Transaction()
         still.disablesAnimations = true
         withTransaction(still) {

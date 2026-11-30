@@ -96,6 +96,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private(set) var isTurning = false {
         didSet {
             guard oldValue != isTurning else { return }
+            // It builds the page curl itself: a primer still drawing goes.
+            if isTurning { CurlPrimer.turnBegan() }
             // A turn's scripts go first; once it has landed, the pages either side of the new one are read.
             if isTurning { neighbourRead?.cancel() } else { readNeighboursSoon() }
             if !isTurning { keepKeys() }

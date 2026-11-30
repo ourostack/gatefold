@@ -16,8 +16,14 @@ import UIKit
 /// The first frame is the one iOS holds the launch screen for, so nothing can be touched while it draws, and the
 /// shelf, the welcome or his reopened page lies over it. It calls `done` a few frames after it reached the window,
 /// and its owner takes it away then. With Reduce Motion on every turn fades, so there is nothing to draw.
+/// - It never draws once the shelf can be touched (`mayDrawUnderTheShelf`), or in a book open behind the shelf. A
+///   launch that missed it (no size in time, or a new size before it had been drawn) leaves it to the next book
+///   opened, under that reader's own paper while its cover or the zoom from it is up.
+/// - A turn that begins while it draws takes it away (`turnBegan`): the turn builds the curl itself.
 struct CurlPrimer: UIViewRepresentable {
     let size: CGSize
+    /// Whether it may draw now (`CurlPrimerLayer`).
+    var may = true
     /// Called once the curls have been on screen for `frames` frames, or at once if there's nothing to draw.
     let done: @MainActor () -> Void
 
@@ -33,25 +39,43 @@ struct CurlPrimer: UIViewRepresentable {
         let holder = UIView()
         holder.isUserInteractionEnabled = false
         holder.accessibilityElementsHidden = true
-        Self.place(in: holder, size: size, done: done)
+        Self.place(in: holder, size: size, may: may, done: done)
         return holder
     }
 
     /// A first layout can come with no size; the curls go in with the first update that has one.
     func updateUIView(_ holder: UIView, context: Context) {
-        Self.place(in: holder, size: size, done: done)
+        Self.place(in: holder, size: size, may: may, done: done)
     }
 
-    /// Whether the launch's primer may draw. (Not yet decided: always.)
-    @MainActor static var mayDrawUnderTheShelf: Bool { true }
+    /// The one drawing now, if any, so a turn can take it away.
+    @MainActor private static weak var live: PrimerView?
 
-    /// A turn has begun. (Not yet heard.)
-    @MainActor static func turnBegan() {}
+    /// Whether the launch's primer may draw: only under the app's first frame. Once that frame is up the shelf can be
+    /// touched, and the curl's first build would hold it; a reader opened later draws it under its own paper.
+    @MainActor static var mayDrawUnderTheShelf: Bool { !LaunchClock.firstFrameShown }
 
-    /// Puts the curls in `holder` at `size` unless this process has drawn them, or there is no size yet. (`may` is not
-    /// yet heard.)
+    /// A turn has begun, and builds the curl itself: a primer still drawing is taken away at once (two curls' first
+    /// builds would hold the turn's frames), and none is drawn after it.
+    @MainActor static func turnBegan() {
+        drawn = true
+        guard let primer = live else { return }
+        readerLog.notice("curl primer: taken away by a turn before it had been drawn")
+        primer.finish()
+    }
+
+    /// Puts the curls in `holder` at `size` unless this process has drawn them, or there is no size yet.
+    /// A new size before they have been drawn (a rotation, or a fold opened) takes them away; they are drawn again at
+    /// the new size if `may`, and otherwise left for the next reader to draw. Nothing is drawn where `may` is false.
     @MainActor static func place(in holder: UIView, size: CGSize, may: Bool = true, done: @escaping @MainActor () -> Void) {
-        guard holder.subviews.isEmpty, let view = view(size: size, done: done) else { return }
+        if let primer = holder.subviews.first as? PrimerView {
+            guard primer.isDrawing, primer.bounds.size != size else { return }
+            readerLog.notice("curl primer: a new size before it had been drawn; \(may ? "drawn again at it" : "left for the reader", privacy: .public)")
+            primer.cancel()
+            primer.removeFromSuperview()
+            drawn = false
+        }
+        guard holder.subviews.isEmpty, may, let view = view(size: size, done: done) else { return }
         holder.addSubview(view)
     }
 
@@ -60,7 +84,9 @@ struct CurlPrimer: UIViewRepresentable {
     @MainActor static func view(size: CGSize, done: @escaping @MainActor () -> Void = {}) -> UIView? {
         guard !drawn, size.width >= 1, size.height >= 1 else { return nil }
         drawn = true
-        return PrimerView(size: size, done: done)
+        let primer = PrimerView(size: size, done: done)
+        live = primer
+        return primer
     }
 
     private final class PrimerView: UIView {
@@ -105,6 +131,25 @@ struct CurlPrimer: UIViewRepresentable {
         @available(*, unavailable)
         required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
+        /// Until it has been in a window for its frames, or been taken away.
+        var isDrawing: Bool { done != nil }
+
+        /// Takes the curls away without saying it has been drawn: it is to be drawn again.
+        func cancel() {
+            link?.invalidate()
+            link = nil
+            done = nil
+            for host in hosts { host.view.removeFromSuperview() }
+            hosts = []
+        }
+
+        /// Takes the curls away and says it is done: nothing more is to be drawn.
+        func finish() {
+            let done = self.done
+            cancel()
+            done?()
+        }
+
         override func didMoveToWindow() {
             super.didMoveToWindow()
             guard window != nil, link == nil, done != nil else { return }
@@ -125,15 +170,16 @@ struct CurlPrimer: UIViewRepresentable {
     }
 }
 
-/// The primer, taken away once it says it has been drawn, or after 5 s in case it never had a size to draw at. (`may`
-/// is not yet heard.)
+/// The primer, where it is wanted and unseen (under the shelf's first frame, or a reader's paper), taken away once it
+/// says it has been drawn, or after 5 s in case it never had a size to draw at.
 struct CurlPrimerLayer: View {
+    /// Whether it may draw now: never behind a shelf that can be touched, or a book open behind it.
     let may: Bool
     @State private var on = CurlPrimer.wanted
 
     var body: some View {
         if on {
-            GeometryReader { CurlPrimer(size: $0.size) { on = false } }
+            GeometryReader { CurlPrimer(size: $0.size, may: may) { on = false } }
                 .task {
                     try? await Task.sleep(for: .seconds(5))
                     on = false
