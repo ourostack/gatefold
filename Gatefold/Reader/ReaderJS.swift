@@ -454,6 +454,27 @@ enum ReaderJS {
         return "window.gatefold ? window.gatefold.screenWords(\(dx), \(ids)) : null"
     }
 
+    /// What a tap on the page must reach (`TurnZoneTaps`): each box on screen of a link or anything Readium counts as
+    /// interactive (its `findNearestInteractiveElement`), and of each highlight (Readium's decoration groups), as
+    /// [left, top, right, bottom, inBook] in the web view's own coordinates, where inBook is 1 for a link to a place in
+    /// the book. A function body for `callAsyncJavaScript`. It reads after the page's next two frames, as Readium draws
+    /// a highlight's change in a frame of its own, and gives null for a page in a frame (a fixed-layout page is an
+    /// iframe in Readium's wrapper page, and its links are out of this script's reach).
+    static let hitMap = """
+    await Promise.race([new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+                        new Promise((done) => setTimeout(done, 100))]);
+    if (document.querySelector('iframe, frame, object, embed')) return null;
+    const vw = window.innerWidth, vh = window.innerHeight, out = [];
+    const take = (el) => { const a = el.closest('a[href]'), h = a ? a.getAttribute('href') : '';
+      const inBook = a && !/^[a-z][a-z0-9+.-]*:/i.test(h) ? 1 : 0;
+      for (const r of el.getClientRects()) {
+        if (r.width > 0 && r.height > 0 && r.right > 0 && r.left < vw && r.bottom > 0 && r.top < vh) out.push([r.left, r.top, r.right, r.bottom, inBook]);
+      } };
+    document.querySelectorAll('a, a *, audio, button, canvas, details, input, label, option, select, textarea, video, [contenteditable]:not([contenteditable="false"])').forEach(take);
+    document.querySelectorAll('[data-group] > div > *').forEach(take);
+    return JSON.stringify(out);
+    """
+
     static let visibleText = "window.gatefold ? window.gatefold.visibleText() : null"
     static let columns = "window.gatefold ? window.gatefold.columns() : null"
 

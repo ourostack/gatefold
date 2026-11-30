@@ -782,9 +782,9 @@ jobs:
           - shard: ipad-taps-rest
             # The catch-all for new Fine-Tune tests: 183, margin taps on a fresh spread (gatefold#304), taps after
             # swipes on a book opened from the shelf (gatefold#321; no pass on main yet), and keys, a long press and
-            # VoiceOver through turns (swift-toolkit#9)
+            # VoiceOver through turns (swift-toolkit#9), and turn-zone taps caught before WebKit's
             tests: >-
-              FineTuneTapUITests MarginTapUITests SwallowedTapUITests PageResponderUITests
+              FineTuneTapUITests MarginTapUITests SwallowedTapUITests PageResponderUITests TurnZoneTapUITests
             skip: >-
               MarginTapUITests/testABrushNeverTurnsInPortrait MarginTapUITests/testABrushNeverTurnsOnItsSide MarginTapUITests/testABrushWhoseLayBackGoesUnreportedKeepsThePlaceOnHisPage MarginTapUITests/testAnEdgeTapAlwaysTurnsInPortrait MarginTapUITests/testAnEdgeTapAlwaysTurnsOnItsSide
               FineTuneTapUITests/testAQuickTouchChangesEverySwitchOnce FineTuneTapUITests/testATapOnTheRowsNameChangesItsSwitch FineTuneTapUITests/testEveryTapFlipsJustifyPortrait FineTuneTapUITests/testEveryTapFlipsPageNumbersPortrait FineTuneTapUITests/testEveryTapFlipsPositionLabelPortrait FineTuneTapUITests/testEveryTapFlipsPagesLeftPortrait FineTuneTapUITests/testEveryTapFlipsJustifyLandscape FineTuneTapUITests/testEveryTapFlipsPageNumbersLandscape FineTuneTapUITests/testEveryTapFlipsPositionLabelLandscape FineTuneTapUITests/testEveryTapFlipsPagesLeftLandscape
@@ -1070,9 +1070,11 @@ jobs:
             cold: false
             lane: 16
           - shard: duo-turnback
-            # The folded Duo's turn checks (#61): within 12 reads and 24 looks, a TURNWAIT line each: 120 + 99
+            # The folded Duo's turn checks (#61): within 12 reads and 24 looks, a TURNWAIT line each: 120 + 99, and a
+            # link in a turn zone still opens (the iPad's text never reaches one, so it runs here)
             tests: >-
               PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptly PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptlyWithinAChapter
+              TurnZoneTapUITests/testALinkInATurnZoneStillOpens
             skip: ""
             pr_tests: none
             cold: false

@@ -207,6 +207,11 @@ final class ReaderModel {
     var turnPlacement = "none"
     /// For UI tests: "appeared <n>", how often a standby page has come up under the page (the host's).
     var standbyProbe = ""
+    /// For UI tests: turn-zone taps caught before WebKit's, those left to the page, and links followed
+    /// ("caught <n> page <n> followed <n>"), from the host.
+    var turnZoneProbe = ""
+    /// For UI tests: a spot on one of the book's own links that lies in a turn zone, as fractions of the window ("x y"), or "".
+    var turnZoneLinkProbe = ""
     /// UI tests: a turn is under way, from its start until it lands or springs back (the host's `isTurning`).
     var turningProbe = false
     /// UI tests: "<turn> <looks>": the newest turn, and how many looks it waited for the page beneath to paint.

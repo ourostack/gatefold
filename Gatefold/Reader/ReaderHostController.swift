@@ -33,6 +33,21 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var observers: [Any] = []
     /// Taps on the page, told by the glass when a finger comes down alone (gatefold#321).
     private lazy var pageTaps = PageTapObserver { [weak self] event in self?.handleTap(at: event.location) ?? false }
+    /// A turn zone's tap, caught before WebKit's own tap made the page first responder (`TurnZoneTaps`).
+    private lazy var turnZoneTaps: TurnZoneTaps = {
+        let taps = TurnZoneTaps { [weak self] point in self?.turnZoneVerdict(at: point) ?? .page(.noMap) }
+        if LaunchOptions.isUITest { taps.onCount = { [weak self] in self?.publishTurnZoneProbe() } }
+        return taps
+    }()
+    /// Where the page's links and highlights are, read as each page comes up (`refreshHitMap`).
+    private var hitMap: TurnZoneCatch.HitMap?
+    private var hitMapRead: Task<Void, Never>?
+    /// For UI tests: the hit map's links to places in the book (a test taps one, never a link that leaves the app).
+    private var inBookLinks: [CGRect] = []
+    /// Counts each new set of highlights or underlines, which moves what a tap must reach without moving the page.
+    private var decorationSerial = 0
+    /// For UI tests: the book's own links he has followed.
+    private var linksFollowed = 0
 
     private var lastSize: CGSize = .zero
     private var reflowTask: Task<Void, Never>?
@@ -66,6 +81,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             // A turn's scripts go first; once it has landed, the pages either side of the new one are read.
             if isTurning { neighbourRead?.cancel() } else { readNeighboursSoon() }
             if !isTurning { keepKeys() }
+            // Mid-turn the page beneath is on its way: its links are read again once it has landed.
+            if isTurning { hitMap = nil; hitMapRead?.cancel() } else { refreshHitMap() }
             if LaunchOptions.isUITest {
                 if isTurning { frames.start() } else { frames.stop(counting: counter != nil) }
                 // A test waits on the turn itself, not a count of reads: one into another chapter waits for that
@@ -217,6 +234,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private func wire(_ navigator: EPUBNavigatorViewController) {
         navigator.delegate = self
         if let noticer { navigator.view.addGestureRecognizer(noticer) }
+        navigator.view.addGestureRecognizer(turnZoneTaps.recognizer)
         observers = [
             navigator.addObserver(pageTaps),
             navigator.addObserver(.key(.arrowRight) { [weak self] in self?.turn(forward: true) ?? false }),
@@ -227,6 +245,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     private func unwire(_ navigator: EPUBNavigatorViewController) {
         if let noticer { navigator.view.removeGestureRecognizer(noticer) }
+        navigator.view.removeGestureRecognizer(turnZoneTaps.recognizer)
+        hitMap = nil
         for case let token as InputObservableToken in observers { navigator.removeObserver(token) }
         observers = []
         navigator.delegate = nil
@@ -2559,6 +2579,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// the old page stays, dimmed, until the new one has loaded, and Back returns.
     func navigator(_ navigator: VisualNavigator, shouldNavigateToLink link: ReadiumShared.Link) -> Bool {
         guard let model = weakModel else { return true }
+        if LaunchOptions.isUITest { linksFollowed += 1; publishTurnZoneProbe() }
         Task { await model.follow(link) }
         return false
     }
@@ -2573,8 +2594,72 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if model.location == nil { readerLog.notice("open: navigator reports a place after \(Date().timeIntervalSince(model.openedAt), privacy: .public) s") }
         disablePanningIfNeeded()
         publishTextBand()
-        if !isTurning { readNeighboursSoon() }
+        if !isTurning { readNeighboursSoon(); refreshHitMap() }
         Task { await model.locationDidChange(locator, duringTurn: isTurning) }
+    }
+
+    // MARK: Turn-zone taps
+
+    private func turnZoneVerdict(at point: CGPoint) -> TurnZoneCatch.Verdict {
+        guard let model = weakModel else { return .page(.noMap) }
+        return TurnZoneCatch.verdict(at: point, viewWidth: navigator.view.bounds.width, spread: model.layout.columns == .two,
+                                     map: hitMap, key: hitMapKey(), selecting: navigator.currentSelection != nil,
+                                     voiceOver: UIAccessibility.isVoiceOverRunning, scrolling: model.pageTurn == .scroll)
+    }
+
+    /// The page a hit map was read on: the place, the width and the reflow (`neighbourKey`), and the highlights.
+    private func hitMapKey() -> String? {
+        neighbourKey(width: navigator.view.bounds.width).map { "\($0) d\(decorationSerial)" }
+    }
+
+    /// Highlights or an underline came or went: what a tap must reach has moved. The map on hand no longer matches
+    /// (its key has the old serial), so the page keeps every tap until the new one is read. Readium draws the change
+    /// from a task of its own; the read waits for that task's scripts to be sent, and then (in the page) for its frame.
+    func decorationsChanged() {
+        decorationSerial += 1
+        hitMapRead?.cancel()
+        hitMapRead = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled else { return }
+            self?.refreshHitMap()
+        }
+    }
+
+    /// Reads where the page's links and highlights are, once the page is still, and makes each web view's single
+    /// tap wait on the turn zones' (a chapter's web view is new as it comes near).
+    private func refreshHitMap() {
+        hitMapRead?.cancel()
+        // A scrolled book's taps turn nothing, so its map is never asked for.
+        guard !isTurning, weakModel?.pageTurn != .scroll, let key = hitMapKey() else { return }
+        hitMapRead = Task { [weak self] in
+            guard let self else { return }
+            let rects = await TurnZoneTaps.readHitMap(in: self.navigator.view)
+            guard !Task.isCancelled, !self.isTurning, self.hitMapKey() == key else { return }
+            self.turnZoneTaps.bindWebViews(in: self.navigator.view)
+            self.hitMap = rects.map { TurnZoneCatch.HitMap(key: key, rects: $0.map(\.rect)) }
+            self.inBookLinks = rects?.filter(\.inBook).map(\.rect) ?? []
+            if LaunchOptions.isUITest { self.publishTurnZoneProbe() }
+        }
+    }
+
+    /// For UI tests: "caught <n> page <n> followed <n>", and where a link in the book sits wholly in a turn zone (the centre of
+    /// the first, as fractions of the window, "x y"), so a test can tap it.
+    private func publishTurnZoneProbe() {
+        guard let model = weakModel, let window = navigator.view.window else { return }
+        let width = navigator.view.bounds.width
+        let spread = model.layout.columns == .two
+        // A spot on one of the book's own links that lies in a turn zone, a few points inside the link.
+        let spot: CGPoint? = hitMap == nil ? nil : inBookLinks.lazy.compactMap { r -> CGPoint? in
+            guard r.width > 6, r.height > 4, self.navigator.view.bounds.contains(r) else { return nil }
+            let x = stride(from: r.minX + 3, through: r.maxX - 3, by: 2).first {
+                TapZones.zone(x: $0, viewWidth: width, spread: spread) != .middle
+            }
+            return x.map { CGPoint(x: $0, y: r.midY) }
+        }.first
+        let at = spot.map { navigator.view.convert($0, to: window) }
+            .map { String(format: "%.4f %.4f", $0.x / window.bounds.width, $0.y / window.bounds.height) } ?? ""
+        model.turnZoneProbe = "caught \(turnZoneTaps.caughtCount) page \(turnZoneTaps.pageCount) followed \(linksFollowed)"
+        model.turnZoneLinkProbe = at
     }
 
     /// What `neighbours` were read on: the page (its chapter and place), the width, and the reflow (a new text size
@@ -3618,6 +3703,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let decoration = Decoration(id: "sync", locator: locator, style: .init(id: fades ? .gatefoldSync : .gatefoldMatch,
                                                                                       config: ThemePalette.hexString(color)))
         navigator.apply(decorations: [decoration], in: "gatefold-sync")
+        decorationsChanged()
         underlineTask?.cancel()
         underlineTask = nil
         guard fades else { return }
@@ -3632,6 +3718,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         underlineTask?.cancel()
         underlineTask = nil
         navigator.apply(decorations: [], in: "gatefold-sync")
+        decorationsChanged()
     }
 
     /// Where a search match's mark stands, in window points: the boxes of its words in view, as one rect. Nil until
