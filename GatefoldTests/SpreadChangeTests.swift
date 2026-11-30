@@ -22,6 +22,13 @@ import WebKit
         return view.subviews.flatMap(webViews)
     }
 
+    private static func file(_ href: String) -> String { (href as NSString).lastPathComponent }
+
+    /// Whether a web view's document, loaded or loading, is this chapter's.
+    private static func shows(_ web: WKWebView, _ chapter: ReadiumShared.Link) -> Bool {
+        web.url.map { $0.lastPathComponent == file(chapter.href) } ?? false
+    }
+
     /// What the reader's page holds, in counts only (never the book's words), for a precondition that fails.
     private static func state(of host: ReaderHostController) async -> String {
         let webs = webViews(in: host.navigator.view)
@@ -90,20 +97,21 @@ import WebKit
         try #require(model.pageReady, "the reader finished opening its first page: \(notReady)")
 
         // A jump to a chapter, and the anchor asked while its page is still loading (only the page on
-        // screen is loaded here, so the jump makes a new one).
-        // The web views themselves, held: a set of their identifiers let a page the jump freed give its address to
-        // the jump's new page, which then looked like one already there.
-        let before = Self.webViews(in: host.navigator.view)
-        Task { _ = await host.navigator.go(to: order[6], options: .init(animated: false)) }
+        // screen is loaded here, so the jump loads a new one).
+        // The jump's page is told by the chapter it loads, never by being a new web view: our Readium fork loads a
+        // jump in the web view of the spread it took down (ourostack/swift-toolkit#11), and a set of web view
+        // identifiers let a page the jump freed give its address to the jump's new page.
+        let jumpedTo = order[6], replacedBy = order[10]
+        Task { _ = await host.navigator.go(to: jumpedTo, options: .init(animated: false)) }
         var loading: WKWebView?
         deadline = ContinuousClock.now + .seconds(120) // until the jump's page exists; 2 min is only a hang guard
         while loading == nil, ContinuousClock.now < deadline {
             await Task.yield()
-            loading = Self.webViews(in: host.navigator.view).first { web in !before.contains { $0 === web } }
+            loading = Self.webViews(in: host.navigator.view).first { $0.isLoading && Self.shows($0, jumpedTo) }
             if loading == nil { try await Task.sleep(for: .milliseconds(5)) }
         }
         let noPage = loading == nil ? await Self.state(of: host) : ""
-        let first = try #require(loading, "the jump made a new page: \(noPage)")
+        let first = try #require(loading, "the jump loaded its chapter's page: \(noPage)")
         let asked = Asked()
         let (answered, signal) = AsyncStream<Void>.makeStream()
         Task { @MainActor in
@@ -115,7 +123,7 @@ import WebKit
         // A page that loaded before the second jump proves nothing about a replaced one.
         try #require(first.isLoading && !asked.done, "the anchor's script was waiting on a page still loading")
         // A second jump replaces that page while the anchor's script waits on it.
-        let second = Task { await host.navigator.go(to: order[10], options: .init(animated: false)) }
+        let second = Task { await host.navigator.go(to: replacedBy, options: .init(animated: false)) }
 
         // On stock Readium the script waits forever: 2 min is only a hang guard.
         let hangGuard = Task { try? await Task.sleep(for: .seconds(120)); signal.finish() }
@@ -124,7 +132,7 @@ import WebKit
         #expect(asked.done, "the anchor came back")
         let jumped = await second.value
         #expect(jumped, "the second jump went through")
-        #expect(!Self.webViews(in: host.navigator.view).contains(first), "so the page the anchor waited on was replaced")
+        #expect(!Self.webViews(in: host.navigator.view).contains { Self.shows($0, jumpedTo) }, "so the page the anchor waited on was replaced")
         #expect(asked.anchor?.text != nil, "with words, from the page that replaced the one it waited on")
     }
 }

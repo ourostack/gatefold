@@ -43,6 +43,74 @@ public struct StackProfile: Equatable, Sendable {
 
     /// The busy samples' stacks, innermost first, kept for `paths(through:)`.
     private var stacks: [[String]] = []
+    /// Every sample's stack and time, kept for `parts(of:_:)`.
+    private var allStacks: [[String]] = []
+    private var times: [Double]?
+
+    /// A named part of main's time: a sample is in it when one of its frames holds one of `marks`.
+    public struct Phase: Equatable, Sendable {
+        public var name: String
+        public var marks: [String]
+        /// Frames that match a mark but don't count for this phase, such as the app's entry point under every sample.
+        public var except: [String]
+        public init(_ name: String, _ marks: [String], except: [String] = []) {
+            self.name = name; self.marks = marks; self.except = except
+        }
+
+        func labels(_ stack: [String]) -> Bool {
+            stack.contains { frame in marks.contains { frame.contains($0) } && !except.contains { frame.contains($0) } }
+        }
+    }
+
+    public struct Part: Equatable, Sendable {
+        public var name: String
+        public var ms: Double
+        public init(name: String, ms: Double) { self.name = name; self.ms = ms }
+    }
+
+    /// Every hold of `longHoldMs` or more, in time order: the ones a person sees as a stall.
+    private var longHolds: [Hold] = []
+    static let longHoldMs = 50.0
+
+    /// The parts of every hold of 50 ms or more together, as `parts(of:_:)`, and how many and how long they are.
+    public func partsOfLongHolds(_ phases: [Phase]) -> (count: Int, ms: Double, parts: [Part]) {
+        var sum: [String: Double] = [:]
+        for hold in longHolds { for part in parts(of: hold, phases) { sum[part.name, default: 0] += part.ms } }
+        return (longHolds.count, longHolds.reduce(0) { $0 + $1.ms }, Self.sorted(sum))
+    }
+
+    static let notRun = "not run"
+    static let other = "other"
+
+    /// Where `hold`'s time went, longest first: each sample named by the first of `phases` it is in ("other" if none)
+    /// and given the time to the next sample, one interval at most; the rest of a longer gap is "not run", the process
+    /// not run at all (a loaded machine). The parts add up to the hold's time.
+    public func parts(of hold: Hold, _ phases: [Phase]) -> [Part] {
+        Self.sorted(slices(of: hold, phases, bucket: nil).first?.parts ?? [:])
+    }
+
+    /// `hold` cut into `bucket`-second slices from its start, each with its parts, as `parts(of:_:)`.
+    func slices(of hold: Hold, _ phases: [Phase], bucket: Double?) -> [(startMs: Double, parts: [String: Double])] {
+        let range = hold.start..<(hold.start + hold.samples)
+        guard !range.isEmpty, range.upperBound <= allStacks.count else { return [] }
+        func time(_ i: Int) -> Double { times?[i] ?? Double(i) * every }
+        func name(_ stack: [String]) -> String {
+            phases.first { $0.labels(stack) }?.name ?? Self.other
+        }
+        var slices: [Int: [String: Double]] = [:]
+        for i in range {
+            let next = i + 1 < range.upperBound ? time(i + 1) - time(i) : every
+            let slice = bucket.map { Int(((time(i) - time(range.lowerBound)) / $0).rounded(.down)) } ?? 0
+            slices[slice, default: [:]][name(allStacks[i]), default: 0] += min(next, every) * 1000
+            if next > every { slices[slice, default: [:]][Self.notRun, default: 0] += (next - every) * 1000 }
+        }
+        return slices.keys.sorted().map { (hold.startMs + Double($0) * (bucket ?? 0) * 1000, slices[$0]!) }
+    }
+
+    static func sorted(_ parts: [String: Double]) -> [Part] {
+        parts.map { Part(name: $0.key, ms: ($0.value * 1000).rounded() / 1000) }
+            .sorted { $0.ms != $1.ms ? $0.ms > $1.ms : $0.name < $1.name }
+    }
 
     /// The frame that means main is waiting for work in its run loop, not doing any. A wait anywhere else (a
     /// synchronous call to another process, such as a snapshot asking the render server) holds main and is busy.
@@ -88,6 +156,8 @@ public struct StackProfile: Equatable, Sendable {
         selfTime = rows(innermost)
         self.xcTest = xcTest
         self.stacks = findsHolds ? stacks.filter { !Self.isIdle($0) } : []
+        allStacks = findsHolds ? stacks : []
+        self.times = findsHolds ? times : nil
         var runs: [Range<Int>] = [], start: Int?
         for (i, stack) in stacks.enumerated() {
             if Self.isIdle(stack) {
@@ -108,8 +178,10 @@ public struct StackProfile: Equatable, Sendable {
                         startMs: (times[run.lowerBound] - first) * 1000,
                         ms: (times[run.upperBound - 1] - times[run.lowerBound] + every) * 1000)
         }
+        let all = findsHolds ? runs.map(hold) : []
+        longHolds = all.filter { $0.ms >= Self.longHoldMs }
         holds = findsHolds
-            ? runs.map(hold)
+            ? all
                 .sorted { $0.ms != $1.ms ? $0.ms > $1.ms : $0.start < $1.start }
                 .prefix(Self.holdCount).map { $0 }
             : []
@@ -150,8 +222,11 @@ public struct StackProfile: Equatable, Sendable {
     /// rows, ours first, a third as many as the whole log's.
     /// Then, for each of `paths`, its 5 commonest paths as `  <samples> <ms> ms <frame> < <caller> < …`, 30 frames at most.
     /// Then, for each of `beneath`, its 8 commonest runs inside it as `  <samples> <ms> ms <frame> > <callee> > …`.
+    /// With `phases`, each hold's `parts(of:_:)` as `  parts: <name> <ms>, … (<ms> ms)`, then the hold a line for each
+    /// 100 ms as `  at <ms> ms: <name> <ms>, …`.
     public func text(top: Int = 60, ours: String? = nil, holds holdCount: Int = 0, paths marks: [String] = [],
-                     beneath inner: [String] = []) -> String {
+                     beneath inner: [String] = [], phases: [Phase] = []) -> String {
+        func list(_ parts: [Part]) -> String { parts.map { "\($0.name) \(Int($0.ms.rounded()))" }.joined(separator: ", ") }
         func lines(_ rows: [Row], _ top: Int) -> [String] {
             rows.prefix(top).map { "  \($0.samples) \(Int($0.ms.rounded())) ms \($0.name)" }
         }
@@ -160,10 +235,19 @@ public struct StackProfile: Equatable, Sendable {
         }
         let header = String(format: "samples %d busy %d every %.1f ms", samples, busy, every * 1000)
         let tests = "xctest \(xcTest) of \(busy) busy samples are XCTest's snapshot"
-        var out = [header, tests] + mine(self, top) + ["inclusive"] + lines(inclusive, top) + ["self"] + lines(selfTime, top)
+        var out = [header, tests]
+        if !phases.isEmpty {
+            let long = partsOfLongHolds(phases)
+            out.append("holds over \(Int(Self.longHoldMs)) ms: \(long.count), \(Int(long.ms.rounded())) ms: \(list(long.parts))")
+        }
+        out += mine(self, top) + ["inclusive"] + lines(inclusive, top) + ["self"] + lines(selfTime, top)
         let few = max(1, top / 3)
         for (n, hold) in holds.prefix(holdCount).enumerated() {
             out.append("hold \(n + 1): \(Int(hold.ms.rounded())) ms from \(Int(hold.startMs.rounded())) ms, \(hold.profile.xcTest) samples XCTest's")
+            if !phases.isEmpty {
+                out.append("  parts: \(list(parts(of: hold, phases))) (\(Int(hold.ms.rounded())) ms)")
+                out += slices(of: hold, phases, bucket: 0.1).map { "  at \(Int($0.startMs.rounded())) ms: \(list(Self.sorted($0.parts)))" }
+            }
             out += mine(hold.profile, few) + ["inclusive"] + lines(hold.profile.inclusive, few)
         }
         for mark in marks {

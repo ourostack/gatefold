@@ -837,10 +837,11 @@ jobs:
             cold: false
             lane: 8
           - shard: ipad-taps-rest
-            # The catch-all for new Fine-Tune tests: 183, margin taps on a fresh spread (gatefold#304), and taps after
-            # swipes on a book opened from the shelf (gatefold#321; no pass on main yet)
+            # The catch-all for new Fine-Tune tests: 183, margin taps on a fresh spread (gatefold#304), taps after
+            # swipes on a book opened from the shelf (gatefold#321; no pass on main yet), and keys, a long press and
+            # VoiceOver through turns (swift-toolkit#9)
             tests: >-
-              FineTuneTapUITests MarginTapUITests SwallowedTapUITests
+              FineTuneTapUITests MarginTapUITests SwallowedTapUITests PageResponderUITests
             skip: >-
               MarginTapUITests/testABrushNeverTurnsInPortrait MarginTapUITests/testABrushNeverTurnsOnItsSide MarginTapUITests/testABrushWhoseLayBackGoesUnreportedKeepsThePlaceOnHisPage MarginTapUITests/testAnEdgeTapAlwaysTurnsInPortrait MarginTapUITests/testAnEdgeTapAlwaysTurnsOnItsSide
               FineTuneTapUITests/testAQuickTouchChangesEverySwitchOnce FineTuneTapUITests/testATapOnTheRowsNameChangesItsSwitch FineTuneTapUITests/testEveryTapFlipsJustifyPortrait FineTuneTapUITests/testEveryTapFlipsPageNumbersPortrait FineTuneTapUITests/testEveryTapFlipsPositionLabelPortrait FineTuneTapUITests/testEveryTapFlipsPagesLeftPortrait FineTuneTapUITests/testEveryTapFlipsJustifyLandscape FineTuneTapUITests/testEveryTapFlipsPageNumbersLandscape FineTuneTapUITests/testEveryTapFlipsPositionLabelLandscape FineTuneTapUITests/testEveryTapFlipsPagesLeftLandscape
@@ -1092,9 +1093,10 @@ jobs:
             lane: 2
           - shard: duo-contents
             # Contents closes on a swipe down from its header or its list's top, and on a pull past the list's top, and
-            # never on flicks through the list, and opens on a tap as the controls come up (estimates until CI has run them)
+            # never on flicks through the list, and opens on a tap as the controls come up; a Contents jump's chapter that
+            # never places its page is reloaded and shown (estimates until CI has run them)
             tests: >-
-              ContentsCloseUITests ControlsTapUITests
+              ContentsCloseUITests ControlsTapUITests ChapterNeverPlacedUITests
             skip: ""
             pr_tests: none
             cold: false

@@ -270,6 +270,16 @@ enum LaunchOptions {
         nil
         #endif
     }
+    /// UI tests: the first jump to another chapter makes the page's spread for it lose its script's load messages
+    /// (`EPUBNavigatorViewController.losesSpreadLoadMessages`), so it loads but never places its page, as one did on CI's
+    /// Duo (run 46322979529).
+    static var loseChapterLoad: Bool {
+        #if DEBUG
+        defaults.bool(forKey: "GatefoldLoseChapterLoad")
+        #else
+        false
+        #endif
+    }
     /// UI tests: a Contents jump never comes back, a chapter load that never ends (gatefold#173).
     static var hangLinkJumps: Bool {
         #if DEBUG
@@ -291,6 +301,10 @@ enum LaunchOptions {
     /// Tests only: the first page counts as still loading until the page beneath has reported its words, the
     /// test has read the screen a few times since, and for this many looks after, so the opening cover stays up
     /// as it does on a slow device or a stuck load (#94), and a test can tap through it (#104).
+    /// Tests only: seconds after the open a standby page comes up under the page (`-GatefoldStandbyAfter 2`).
+    static var standbyAfter: Double? { defaults.object(forKey: "GatefoldStandbyAfter") == nil ? nil : defaults.double(forKey: "GatefoldStandbyAfter") }
+    /// Tests only: a standby page, once loaded, goes and comes back under the page, appearing again.
+    static var standbyReappears: Bool { defaults.bool(forKey: "GatefoldStandbyReappears") }
     static var holdOpeningLoadLooks: Int? { defaults.object(forKey: "GatefoldHoldOpeningLoad") == nil ? nil : defaults.integer(forKey: "GatefoldHoldOpeningLoad") }
     /// Tests only: seconds an unanswered offer waits before it folds into its tab (10 by default), so
     /// a test on a slow host can tap Catch up without racing the fold.
