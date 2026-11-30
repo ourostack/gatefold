@@ -46,8 +46,10 @@ public struct NeverPlaced {
 
     /// Unchanged this long, hidden with no spinner and nothing loading: the page is blank and Readium has given up on it.
     public static let blankLimit: Duration = .seconds(3)
-    /// Unchanged this long, hidden under a spinner: the spread is stuck, though it says it is loading.
-    public static let spinnerLimit: Duration = .seconds(20)
+    /// Unchanged this long, hidden under a spinner: the spread is stuck, though it says it is loading. A cold first
+    /// load sits unchanged for 40 s and more on CI's simulator (ourostack/swift-toolkit run 46360160297), and the
+    /// spinner tells the reader it is coming, so this waits well past that.
+    public static let spinnerLimit: Duration = .seconds(60)
 
     /// The file the jump goes to.
     public let file: String
