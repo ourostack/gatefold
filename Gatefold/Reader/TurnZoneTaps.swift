@@ -115,7 +115,7 @@ extension TurnZoneTaps {
     /// The page's links and highlights on screen, from each visible web view, in `host`'s coordinates: what a finger
     /// in a turn zone must still reach, each with whether it is a link to a place in the book. Nil when a page can't be
     /// read (a zoomed fixed-layout page, a script that fails).
-    static func readHitMap(in host: UIView) async -> [(rect: CGRect, inBook: Bool)]? {
+    static func readHitMap(in host: UIView, watch: PageMoveWatch? = nil) async -> [(rect: CGRect, inBook: Bool)]? {
         var webs: [WKWebView] = []
         func walk(_ v: UIView) {
             if let web = v as? WKWebView {
@@ -139,5 +139,14 @@ extension TurnZoneTaps {
             }
         }
         return rects
+    }
+}
+
+/// Hears a page say its content moved after its hit map was read.
+@MainActor final class PageMoveWatch: NSObject {
+    private let onMove: (WKWebView) -> Void
+
+    init(onMove: @escaping (WKWebView) -> Void) {
+        self.onMove = onMove
     }
 }
