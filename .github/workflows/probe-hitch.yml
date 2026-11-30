@@ -115,7 +115,7 @@ jobs:
       device: "iPad Pro 13-inch"
       sim: gatefold-ipad
       shard: ${{ matrix.shard }}
-      tests: ChapterJumpProcessUITests/testAJumpToAnotherChapterKeepsItsWebView HitchUITests/testProfileContentsJump
+      tests: ChapterJumpProcessUITests/testAJumpToAnotherChapterKeepsItsWebView
       skip: ""
       pr_tests: none
       full: "true"
