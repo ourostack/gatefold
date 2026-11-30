@@ -1,0 +1,82 @@
+name: Probe landing guard green unit
+
+# Probe only, never merged: the landing guard's unit tests, LandingGuardTests only (#780).
+on:
+  push:
+    branches: [probe/landing-guard-green]
+
+concurrency:
+  group: probe-landing-guard-green-unit-${{ github.sha }}
+
+jobs:
+  # Yields to main: waits while any App push run on main has a job queued, so this probe never takes a Mac main is
+  # waiting for (checked each minute, up to 5 h).
+  yield:
+    name: Wait for main's queued App jobs
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    permissions:
+      actions: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          while :; do
+            queued=0
+            for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/app.yml/runs?branch=main&event=push&per_page=20" \
+                --jq '.workflow_runs[] | select(.status != "completed") | .id' 2>/dev/null); do
+              n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" --paginate \
+                --jq '[.jobs[] | select(.status == "queued" or .status == "waiting" or .status == "pending")] | length' 2>/dev/null | paste -sd+ - | bc)
+              queued=$((queued + ${n:-0}))
+            done
+            [ "$queued" = 0 ] && { echo "$(date -u +%T) main has no App job queued: going"; break; }
+            echo "$(date -u +%T) main has $queued App jobs queued: waiting"
+            sleep 60
+          done
+
+  unit:
+    name: LandingGuardTests (iPhone Duo)
+    needs: yield
+    runs-on: xcode-27
+    # Main's Build for testing (35) and its unit step (7.8 min at most) with room for the simulator's boot.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/select-xcode
+        with:
+          xcode: "27.2"
+      - name: Start an iPhone Duo booting
+        run: python3 -I scripts/ci-simulator.py start gatefold-duo "iPhone Duo"
+      - name: Install the Metal toolchain (the page curl is a Metal shader)
+        run: xcodebuild -downloadComponent MetalToolchain
+      - name: Generate the Xcode project from project.yml
+        run: |
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodegen generate
+      - name: Build the app and its tests
+        timeout-minutes: 25
+        run: |
+          set -o pipefail
+          xcodebuild build-for-testing -project Gatefold.xcodeproj -scheme Gatefold \
+            -destination "generic/platform=iOS Simulator" ARCHS="$(uname -m)" \
+            -derivedDataPath "$RUNNER_TEMP/dd" 2>&1 | tee "$RUNNER_TEMP/build.log" | tail -60
+          echo "XCTESTRUN=$(ls "$RUNNER_TEMP"/dd/Build/Products/*.xctestrun | head -1)" >> "$GITHUB_ENV"
+      - name: The iPhone Duo finished booting
+        timeout-minutes: 30
+        env:
+          CI_SIMULATOR_BUDGET: "1740"
+        run: python3 -I scripts/ci-simulator.py wait gatefold-duo "iPhone Duo" 1200
+      - name: LandingGuardTests
+        timeout-minutes: 16
+        run: |
+          set -o pipefail
+          xcodebuild test-without-building -xctestrun "$XCTESTRUN" -destination "$DESTINATION" \
+            -only-testing:GatefoldTests/LandingGuardTests \
+            -resultBundlePath "$RUNNER_TEMP/unit.xcresult" 2>&1 | tee "$RUNNER_TEMP/unit.log" | tail -120
+      - name: Why each failed test failed
+        if: failure()
+        timeout-minutes: 5
+        run: python3 -I scripts/ci-failures.py "$RUNNER_TEMP"/unit.xcresult
