@@ -459,11 +459,27 @@ enum ReaderJS {
     /// [left, top, right, bottom, inBook] in the web view's own coordinates, where inBook is 1 for a link to a place in
     /// the book. A function body for `callAsyncJavaScript`. It reads after the page's next two frames, as Readium draws
     /// a highlight's change in a frame of its own, and gives null for a page in a frame (a fixed-layout page is an
-    /// iframe in Readium's wrapper page, and its links are out of this script's reach).
+    /// iframe in Readium's wrapper page, and its links are out of this script's reach). With `watch`, it first leaves
+    /// observers behind, once a page, that tell `PageMoveWatch` when the page's content moves.
     static let hitMap = """
     await Promise.race([new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
                         new Promise((done) => setTimeout(done, 100))]);
     if (document.querySelector('iframe, frame, object, embed')) return null;
+    if (watch && !window.__gatefoldMoveWatch && window.webkit && webkit.messageHandlers && webkit.messageHandlers.gatefoldMoved) {
+      window.__gatefoldMoveWatch = true;
+      let queued = false;
+      const moved = () => { if (queued) return; queued = true;
+        requestAnimationFrame(() => { queued = false; webkit.messageHandlers.gatefoldMoved.postMessage(0); }); };
+      // A resize observer reports each target once as it starts: that first report is no move.
+      const sized = new WeakSet();
+      const resized = new ResizeObserver((entries) => { let fresh = false;
+        for (const e of entries) { if (sized.has(e.target)) fresh = true; else sized.add(e.target); }
+        if (fresh) moved(); });
+      resized.observe(document.documentElement); if (document.body) resized.observe(document.body);
+      new MutationObserver(moved).observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+      document.addEventListener('load', moved, true);
+      if (document.fonts) document.fonts.addEventListener('loadingdone', moved);
+    }
     const vw = window.innerWidth, vh = window.innerHeight, out = [];
     const take = (el) => { const a = el.closest('a[href]'), h = a ? a.getAttribute('href') : '';
       const inBook = a && !/^[a-z][a-z0-9+.-]*:/i.test(h) ? 1 : 0;
