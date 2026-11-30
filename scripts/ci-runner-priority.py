@@ -11,9 +11,11 @@ GitHub loses it and cancels the job. This raises the agent's priority and lowers
 `seconds` (default 1500, past the boot's budget), once each, as the boot starts them. A renice that fails (no sudo, a
 process that just ended) is skipped; this never fails the job.
 """
+import re
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 AGENT_NICE = -10
 SIM_NICE = 10
@@ -36,6 +38,49 @@ def is_agent(command):
 
 def is_simulator(command):
     return "/RuntimeRoot/" in command or "/CoreSimulator/Devices/" in command
+
+
+WORKFLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
+BOOTS = re.compile(r"boot-sim\.sh|ci-simulator\.py (start|boot)\b|simctl boot\b")
+GUARD = re.compile(r"ci-runner-priority\.py(?! --selftest)( +(\d+))?")
+
+
+def jobs(text):
+    """(name, text) for each job under a workflow's top-level `jobs:`."""
+    out, name, lines, inside = [], None, [], False
+    for line in text.splitlines():
+        if re.match(r"^jobs:\s*$", line):
+            inside = True
+            continue
+        if inside and re.match(r"^\S", line):
+            inside = False
+        m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line) if inside else None
+        if m:
+            if name:
+                out.append((name, "\n".join(lines)))
+            name, lines = m[1], []
+        elif name and inside:
+            lines.append(line)
+    if name:
+        out.append((name, "\n".join(lines)))
+    return out
+
+
+def unguarded(workflows):
+    """Each job that boots a simulator without first starting this script for the rest of the job (no fixed seconds)."""
+    bad = []
+    for file, text in workflows.items():
+        for name, body in jobs(text):
+            body = "\n".join(line for line in body.splitlines() if not line.lstrip().startswith("#"))
+            boot = BOOTS.search(body)
+            if not boot:
+                continue
+            guard = GUARD.search(body[:boot.start()])
+            if not guard:
+                bad.append(f"{file}: {name} (no ci-runner-priority.py before its boot)")
+            elif guard[2]:
+                bad.append(f"{file}: {name} (ci-runner-priority.py stops after a fixed time, not at the job's end)")
+    return bad
 
 
 def plan(rows, done):
@@ -79,6 +124,18 @@ def selftest():
     assert up == [101, 102], f"the agent not yet raised: {up}"
     assert down == [103, 104], f"the simulator's processes not yet lowered, never xcodebuild: {down}"
     assert plan(rows, {101, 103}) == ([102], [104]), "a pid done once is left alone"
+    fake = "jobs:\n  a:\n    steps:\n      - run: .github/scripts/boot-sim.sh x\n  b:\n    steps:\n" \
+           "      - run: nohup python3 -I scripts/ci-runner-priority.py > /dev/null 2>&1 &\n" \
+           "      - run: python3 -I scripts/ci-simulator.py start s d\n" \
+           "  c:\n    steps:\n      - run: nohup python3 -I scripts/ci-runner-priority.py 1500 > /dev/null 2>&1 &\n" \
+           "      - run: xcrun simctl boot \"$udid\"\n"
+    got = unguarded({"fake.yml": fake})
+    assert got == ["fake.yml: a (no ci-runner-priority.py before its boot)",
+                   "fake.yml: c (ci-runner-priority.py stops after a fixed time, not at the job's end)"], got
+    workflows = {f.name: f.read_text() for f in sorted(WORKFLOWS.glob("*.yml"))}
+    missing = unguarded(workflows)
+    assert not missing, ("a job that boots a simulator must start ci-runner-priority.py, for the whole job, before the boot "
+                         "(gatefold#404; Real unfold 0.31 in run 46490993721): " + "; ".join(missing))
     print("ci-runner-priority selftest: ok")
 
 
