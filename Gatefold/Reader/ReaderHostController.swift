@@ -2619,15 +2619,20 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// read, as after a highlight's change. A page off screen (a chapter loading beside this one) changes no map.
     private func pageMoved(_ web: WKWebView) {
         guard TurnZoneTaps.isOnScreen(web, in: navigator.view) else { return }
-        decorationsChanged(move: true)
+        moveSerial += 1
+        readHitMapSoon()
     }
 
     /// Highlights or an underline came or went: what a tap must reach has moved. The map on hand no longer matches
     /// (its key has the old serial), so the page keeps every tap until the new one is read. Readium draws the change
     /// from a task of its own; the read waits for that task's scripts to be sent, and then (in the page) for its frame.
-    /// With `move`, the page itself said its content moved (`pageMoved`), and the same goes.
-    func decorationsChanged(move: Bool = false) {
-        if move { moveSerial += 1 } else { decorationSerial += 1 }
+    func decorationsChanged() {
+        decorationSerial += 1
+        readHitMapSoon()
+    }
+
+    /// Reads the map again once Readium's or the page's own change has been drawn.
+    private func readHitMapSoon() {
         hitMapRead?.cancel()
         hitMapRead = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(100))

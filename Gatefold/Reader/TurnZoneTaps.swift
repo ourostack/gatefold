@@ -151,22 +151,21 @@ extension TurnZoneTaps {
 
 /// Hears a page say its content moved after its hit map was read: a picture or a font that loads late, or a script
 /// that changes the page, can move a link without changing anything the map's key holds. The page says so from
-/// observers the map's read leaves behind (`ReaderJS.watchMoves`), once a frame at most.
+/// observers the map's read leaves behind (`ReaderJS.hitMap`), once a frame at most.
 @MainActor final class PageMoveWatch: NSObject, WKScriptMessageHandler {
     static let name = "gatefoldMoved"
     private let onMove: (WKWebView) -> Void
-    /// The pages already heard from: a name added twice to one controller throws.
-    private let heard = NSHashTable<WKUserContentController>.weakObjects()
 
     init(onMove: @escaping (WKWebView) -> Void) {
         self.onMove = onMove
     }
 
-    /// Lets `web`'s page say it moved. Readium's web views keep their controller, so each is told once.
+    /// Lets `web`'s page say it moved, at every read: Readium hands a web view to the next chapter with every handler
+    /// taken off (`prepareForReuse`), so one added once is gone by the next chapter. A name added twice throws, so the
+    /// old one goes first (taking off a name that isn't there does nothing).
     func watch(_ web: WKWebView) {
         let controller = web.configuration.userContentController
-        guard !heard.contains(controller) else { return }
-        heard.add(controller)
+        controller.removeScriptMessageHandler(forName: Self.name, contentWorld: .page)
         // The controller holds its handler strongly; the handler holds nothing of the page.
         controller.add(WeakHandler(self), contentWorld: .page, name: Self.name)
     }
