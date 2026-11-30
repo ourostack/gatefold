@@ -343,12 +343,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// Puts the standby page in front when it is `locator`'s, waiting for it to finish loading if it
     /// hasn't. False when there is none, and the caller jumps as usual.
-    func promoteStandby(for locator: Locator) async -> Bool {
+    /// `limit`: how long it waits for the page to load. For a catch-up tap, a page that hasn't loaded in 1.5 s may never
+    /// load, and the plain jump is no slower than waiting on; a reload has no plain way to fall back on.
+    func promoteStandby(for locator: Locator, within limit: Duration = .milliseconds(1500)) async -> Bool {
         guard let next = standby, next.locator == locator else { return false }
-        // A page that hasn't loaded in 1.5 s may never load: the plain jump is no slower than waiting on.
-        let loaded = await Self.finished(next.ready, within: .milliseconds(1500))
+        let loaded = await Self.finished(next.ready, within: limit)
         guard loaded else {
-            readerLog.notice("standby: not loaded 1.5 s after the tap; jumping the plain way")
+            readerLog.notice("standby: not loaded within \(String(describing: limit), privacy: .public); dropped, and the caller goes its own way")
             dropStandby()
             return false
         }
@@ -3059,6 +3060,75 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let file = Self.fileName(target.href.string)
         guard file != navigator.currentLocation.map({ Self.fileName($0.href.string) }) else { return }
         if LaunchOptions.isUITest, LaunchOptions.loseChapterLoad, !chapterLoadLost { loseLoadMessages(of: file) }
+        watchPlacement(toward: target, reloads: true)
+    }
+
+    /// The watch on the newest jump to another chapter, until its page is shown.
+    private var placementWatch: Task<Void, Never>?
+
+    /// Watches the page until the jump's chapter is shown. One that loads but never places its page (`NeverPlaced`)
+    /// is reloaded once, in a new navigator at the jump's place; one the reload doesn't bring either is shown where it
+    /// stands. Either way the page is never left blank. A newer jump, another navigator (a reflow's, a standby page
+    /// swapped in) or the book closing ends the watch.
+    private func watchPlacement(toward target: Locator, reloads: Bool) {
+        placementWatch?.cancel()
+        let watched = navigator
+        var judge = NeverPlaced(file: Self.fileName(target.href.string))
+        placementWatch = Task { @MainActor [weak self] in
+            let ends = ContinuousClock.now + .seconds(120)
+            while !Task.isCancelled, ContinuousClock.now < ends {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled, let self, !self.closed, self.navigator === watched else { return }
+                guard let look = self.placementLook() else { continue }
+                let verdict = judge.note(look, at: .now)
+                if verdict == .placed { return }
+                guard verdict == .neverPlaced else { continue }
+                if reloads { await self.reloadNeverPlaced(at: target, look: look) } else { self.showWhereItStands() }
+                return
+            }
+        }
+    }
+
+    /// The page in view as `NeverPlaced` judges it.
+    private func placementLook() -> NeverPlaced.Look? {
+        guard let page = navigator.viewIfLoaded, let web = Self.webViewOnScreen(in: page) else { return nil }
+        let scroll = web.scrollView
+        return NeverPlaced.Look(
+            file: web.url?.lastPathComponent, hidden: scroll.alpha < 0.01, spinner: readiumSpinner != nil,
+            loading: web.isLoading, progress: web.estimatedProgress,
+            width: Double(scroll.contentSize.width), height: Double(scroll.contentSize.height),
+            x: Double(scroll.contentOffset.x), y: Double(scroll.contentOffset.y),
+            webView: ObjectIdentifier(web).hashValue,
+            place: navigator.currentLocation.map { "\(Self.fileName($0.href.string)) @\($0.locations.progression ?? -1)" })
+    }
+
+    /// Reloads a jump's chapter that never placed its page: a new navigator at the jump's place, swapped in once it
+    /// has loaded (`prepareStandby`, `promoteStandby`).
+    private func reloadNeverPlaced(at target: Locator, look: NeverPlaced.Look) async {
+        let limit = look.spinner ? NeverPlaced.spinnerLimit : NeverPlaced.blankLimit
+        readerLog.notice("place: a chapter that never placed was reloaded: \(look.file ?? "none", privacy: .public) hidden\(look.spinner ? " under its spinner" : ", its spinner gone", privacy: .public), unchanged for \(limit.components.seconds, privacy: .public) s, at \(look.place ?? "no place", privacy: .public)")
+        markForTest("reader.neverPlaced", "reloading")
+        prepareStandby(at: target)
+        guard await promoteStandby(for: target, within: .seconds(30)) else {
+            readerLog.notice("place: the reload of a chapter that never placed didn't load in 30 s")
+            showWhereItStands()
+            return
+        }
+        markForTest("reader.neverPlaced", "reloaded")
+        watchPlacement(toward: target, reloads: false)
+    }
+
+    /// The last resort for a chapter that never placed: its page shown where it stands, words rather than nothing.
+    private func showWhereItStands() {
+        guard let page = navigator.viewIfLoaded, let web = Self.webViewOnScreen(in: page), web.scrollView.alpha < 0.01 else { return }
+        web.scrollView.alpha = 1
+        func stopSpinner(_ v: UIView) {
+            if let a = v as? UIActivityIndicatorView { a.stopAnimating(); return }
+            v.subviews.forEach(stopSpinner)
+        }
+        if let spread = web.superview { stopSpinner(spread) }
+        readerLog.notice("place: a chapter that never placed is shown where it stands")
+        markForTest("reader.neverPlaced", "shown where it stands")
     }
 
     /// A resource's file name, as its web view's URL ends: no folders, no fragment.
