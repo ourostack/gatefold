@@ -44,6 +44,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.join(HERE, "..", ".github", "workflows", "app.yml")
@@ -360,9 +361,20 @@ def app_gate(text, results, changes, event):
     return run.returncode, run.stdout + run.stderr, vals
 
 
+GH_TRIES, GH_WAIT = 3, 10  # seconds between tries
+
+
 def gh_lines(path, jq):
-    out = subprocess.run(["gh", "api", "--paginate", path, "--jq", jq], check=True, capture_output=True, text=True).stdout
-    return [json.loads(line) for line in out.splitlines() if line.strip()]
+    """One JSON value per line of `gh api --paginate`. A read that fails (a 502, a dropped connection) is tried again,
+    up to GH_TRIES in all, printing gh's own error each time; the last failure ends the job as before."""
+    for attempt in range(1, GH_TRIES + 1):
+        r = subprocess.run(["gh", "api", "--paginate", path, "--jq", jq], capture_output=True, text=True)
+        if r.returncode == 0:
+            return [json.loads(line) for line in r.stdout.splitlines() if line.strip()]
+        print(f"gh api {path} failed (try {attempt} of {GH_TRIES}, exit {r.returncode}): {r.stderr.strip()}", file=sys.stderr)
+        if attempt < GH_TRIES:
+            time.sleep(GH_WAIT)
+    raise subprocess.CalledProcessError(r.returncode, r.args, output=r.stdout, stderr=r.stderr)
 
 
 def gh_jobs(run_id):
@@ -658,6 +670,35 @@ def selftest():
           f"the proof job runs on always(), so a cancelled job under a gate can't skip it: {cond}")
     check(needs == PROOF_NEEDS, f"the proof job needs exactly the required checks, no shard job: {needs}")
     check(runs, "the proof job judges with `ci-retry.py proof`")
+    # One failed API read is tried again, not the plan's end: "Which duo shards to retry" (job 142005842067, #776's run
+    # 46418726335) died on its first `gh api` exit 1, so a starved shard it had marked never got its retry.
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        fake = os.path.join(d, "gh")
+        with open(fake, "w") as f:
+            f.write('#!/bin/sh\nn=$(cat "$0.n" 2>/dev/null || echo 0); echo $((n + 1)) > "$0.n"\n'
+                    '[ "$n" -ge "$FAILS" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }\necho \'{"id": 1}\'\n')
+        os.chmod(fake, 0o755)
+        global GH_WAIT
+        saved, wait, GH_WAIT = (os.environ.get("PATH", ""), os.environ.get("FAILS")), GH_WAIT, 0
+        os.environ["PATH"], os.environ["FAILS"] = d + os.pathsep + saved[0], "2"
+        try:
+            got = gh_lines("x", ".")
+        except subprocess.CalledProcessError:
+            got = None
+        check(got == [{"id": 1}], f"an API read that failed twice is answered on its third try: {got}")
+        os.remove(fake + ".n")
+        os.environ["FAILS"] = "3"
+        try:
+            gh_lines("x", ".")
+            check(False, "an API read that failed three times still fails")
+        except subprocess.CalledProcessError:
+            pass
+        os.environ["PATH"], GH_WAIT = saved[0], wait
+        if saved[1] is None:
+            del os.environ["FAILS"]
+        else:
+            os.environ["FAILS"] = saved[1]
     print("checks passed" if not bad else f"{bad} failed")
     return 1 if bad else 0
 
