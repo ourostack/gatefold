@@ -51,7 +51,15 @@ public struct StackProfile: Equatable, Sendable {
     public struct Phase: Equatable, Sendable {
         public var name: String
         public var marks: [String]
-        public init(_ name: String, _ marks: [String]) { self.name = name; self.marks = marks }
+        /// Frames that match a mark but don't count for this phase, such as the app's entry point under every sample.
+        public var except: [String]
+        public init(_ name: String, _ marks: [String], except: [String] = []) {
+            self.name = name; self.marks = marks; self.except = except
+        }
+
+        func labels(_ stack: [String]) -> Bool {
+            stack.contains { frame in marks.contains { frame.contains($0) } && !except.contains { frame.contains($0) } }
+        }
     }
 
     public struct Part: Equatable, Sendable {
@@ -87,7 +95,7 @@ public struct StackProfile: Equatable, Sendable {
         guard !range.isEmpty, range.upperBound <= allStacks.count else { return [] }
         func time(_ i: Int) -> Double { times?[i] ?? Double(i) * every }
         func name(_ stack: [String]) -> String {
-            phases.first { phase in stack.contains { frame in phase.marks.contains { frame.contains($0) } } }?.name ?? Self.other
+            phases.first { $0.labels(stack) }?.name ?? Self.other
         }
         var slices: [Int: [String: Double]] = [:]
         for i in range {

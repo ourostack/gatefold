@@ -225,7 +225,9 @@ final class MainThreadWatch: @unchecked Sendable {
         .init("reader screen render", ["ReaderScreenV"]),
         .init("SwiftUI render (system views)", ["ViewGraphRootValueUpdater", "AG5Graph"]),
         .init("drawing", ["-[RBLayer display]", "(RenderBox)"]),
-        .init("ours (other)", ["(Gatefold"]),
+        .init("UIKit layout", ["layoutSublayersOfLayer"]),
+        .init("waiting on another process", ["mach_msg2_trap"]),
+        .init("ours (other)", ["(Gatefold"], except: ["$main", "_entry_point"]),
         .init("Core Animation commit", ["CA11Transaction6commit"]),
     ]
     /// 60 s of samples at 2 ms; a profile that runs longer keeps its first minute.
