@@ -902,6 +902,37 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     nonisolated(unsafe) private static var webViewNumberKey: UInt8 = 0
     private static var webViewsSeen = 0
 
+    /// Probe only: how the jump's chapter loaded, from the web view's own timings (ms since its document began).
+    private func traceChapterLoad(_ jump: Int) {
+        var webs: [WKWebView] = []
+        func walk(_ view: UIView) {
+            if let web = view as? WKWebView { webs.append(web); return }
+            view.subviews.forEach(walk)
+        }
+        walk(navigator.view)
+        let onScreen = Self.webViewOnScreen(in: navigator.view)
+        let all = webs.map { w in "\(w.url?.lastPathComponent ?? "none")\(w === onScreen ? "*" : "") loading \(w.isLoading)" }
+        readerLog.notice("load: jump \(jump, privacy: .public) web views \(all.joined(separator: ", "), privacy: .public)")
+        let js = """
+        (() => { const n = performance.getEntriesByType('navigation')[0];
+          const all = performance.getEntriesByType('resource');
+          const slow = all.map(e => [e.name.split('/').pop().slice(0, 40), Math.round(e.startTime), Math.round(e.duration), e.initiatorType])
+            .sort((a, b) => b[2] - a[2]).slice(0, 6);
+          const r = x => Math.round(x);
+          return JSON.stringify({ now: r(performance.now()), state: document.readyState,
+            nav: n ? { response: r(n.responseEnd), interactive: r(n.domInteractive), dcl: r(n.domContentLoadedEventEnd),
+                       loadStart: r(n.loadEventStart), loadEnd: r(n.loadEventEnd) } : null,
+            resources: all.length, slow, fonts: document.fonts ? document.fonts.status : 'none',
+            images: document.images.length, imagesDone: Array.from(document.images).filter(i => i.complete).length }); })()
+        """
+        for web in webs {
+            let name = web.url?.lastPathComponent ?? "none"
+            web.evaluateJavaScript(js) { result, error in
+                readerLog.notice("load: jump \(jump, privacy: .public) \(name, privacy: .public)\(web === onScreen ? "*" : "", privacy: .public) \(String(describing: result ?? error), privacy: .public)")
+            }
+        }
+    }
+
     /// The web view on screen: the one most of the page's bounds show (Readium keeps its neighbours loaded beside it).
     private static func webViewOnScreen(in page: UIView) -> WKWebView? {
         var best: (web: WKWebView, area: CGFloat)?
@@ -3199,6 +3230,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let arrivedMs = ReaderModel.ms(since: jumpTapped)
         readerLog.notice("veil: jump \(jump, privacy: .public) arrived \(arrivedMs, privacy: .public) ms after it began")
         if LaunchOptions.isUITest { notePageWebView() }
+        traceChapterLoad(jump)
         // Let go of on its way (his tap, or its limit: `abandonVeil`), it has no cover left to picture the page
         // for or fade. The jump is back, so the caller gets it now: picturing the page waited on a chapter still
         // loading, and the jump's way back waited with it (main run 46206398808: a tap let the veil go, the
