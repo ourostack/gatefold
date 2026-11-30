@@ -51,7 +51,17 @@ final class TurnZoneTapUITests: XCTestCase {
         ]
         app.launch()
         XCTAssertTrue(readsUntil(reads: 600) { (el("reader.pageReady").value as? String) == "1" }, "the page came up")
-        settle("the first page")
+        // A first open lands on the cover picture, which has no words to settle on: tap on to words (each test
+        // counts its own taps from where it starts).
+        var turns = 0
+        while app.readerVisibleText.isEmpty, turns < 4 {
+            turns += 1
+            let (frame, edge) = page()
+            let before = landed()
+            at(frame.maxX - edge / 2, frame.midY).tap()
+            XCTAssertTrue(readsUntil(reads: 300) { landed() > before && !isTurning() }, "past the cover, turn \(turns)")
+        }
+        settle("the first page of words")
     }
 
     /// The page's frame in the window, and its turn zone's width (`TapZones`, a single page: a quarter, at most 88 pt).
@@ -114,9 +124,6 @@ final class TurnZoneTapUITests: XCTestCase {
     /// without turning.
     func testALongPressInATurnZoneSelectsAndATapLetsItGo() {
         openBook()
-        // Past the cover, onto words.
-        var turns = 0
-        while app.readerVisibleText.isEmpty, turns < 4 { turns += 1; tapTurns("past the cover, turn \(turns)") }
         let (frame, edge) = page()
         let before = counts()
         // Just inside the zone, where the text's lines still run.
