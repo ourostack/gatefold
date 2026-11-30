@@ -42,7 +42,7 @@
 				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
 			</array>
 		</dict>
-		<!-- How long a book's first page and a far jump took to show, in coarse buckets; nothing about the book or the place. -->
+		<!-- How long a book's first page, a far jump and a chapter's words took to show, in coarse buckets, and whether a chapter's web view was new or reused; nothing about the book or the place. -->
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>
 			<string>NSPrivacyCollectedDataTypePerformanceData</string>
