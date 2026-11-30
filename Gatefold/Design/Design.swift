@@ -358,6 +358,9 @@ enum LaunchOptions {
     /// UI tests: the shelf's on-device count never opens the book asked for, as it failed to on CI (gatefold#432), so
     /// only the library's word that the book landed can open it (`AskedBookOpensUITests`).
     static var missCountOpen: Bool { defaults.bool(forKey: "GatefoldMissCountOpen") }
+    /// UI tests: the shelf's on-device count is heard inside the open of the book asked for, and opens it again, as it
+    /// did on main run 46317221335: two parses, two readers, and a page that never came up (`AskedBookOpensUITests`).
+    static var countInsideOpen: Bool { isUITest && defaults.bool(forKey: "GatefoldCountInsideOpen") }
     /// Fake Cloud only: each download takes this many seconds (a download under way, for tests and screenshots).
     static var downloadSeconds: Double? { defaults.object(forKey: "GatefoldDownloadSeconds") == nil ? nil : defaults.double(forKey: "GatefoldDownloadSeconds") }
     static var sheet: String? { defaults.string(forKey: "GatefoldSheet") }

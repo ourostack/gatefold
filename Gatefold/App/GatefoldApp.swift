@@ -376,6 +376,8 @@ struct RootView: View {
     /// How long a warm open waits, in tenths of a second, for the one before it to show its page.
     private static let warmWait = 600
     private static var tappedSinceLaunch = false
+    /// `LaunchOptions.countInsideOpen` has opened the book once more, inside its open.
+    private static var countHeardInsideOpen = false
 
     private var warmKeys: [String] {
         // A book asked for by name (a link, a test's launch) opens first: warming others on the way
@@ -427,6 +429,12 @@ struct RootView: View {
             return false
         }
         app.library.noteOpened(book)
+        // Tests only: the count's open, heard inside this one.
+        if LaunchOptions.countInsideOpen, !Self.countHeardInsideOpen {
+            Self.countHeardInsideOpen = true
+            readerLog.notice("open: the on-device count heard inside the open, for the test (GatefoldCountInsideOpen)")
+            open(book)
+        }
         let asked = Date()
         if !Self.tappedSinceLaunch {
             Self.tappedSinceLaunch = true
