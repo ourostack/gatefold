@@ -222,7 +222,14 @@ final class GatefoldTelemetry: @unchecked Sendable {
          "ms_to_lift": .int(msBucket(msToLift))]
     }
 
-    static func chapterArrivalProperties(_ report: ChapterArrival.Report) -> [String: Value] { [:] }
+    /// A turn or jump into another chapter as he saw it: how long from his ask until its words showed, in the buckets
+    /// `ChapterArrival.bucket(ms:)` names, and whether its web view was made new or reused (gatefold#94). Nothing about
+    /// the book, the chapter or the place.
+    static func chapterArrivalProperties(_ report: ChapterArrival.Report) -> [String: Value] {
+        ["via": .string(report.via.rawValue),
+         "time_to_words": .string(report.bucket),
+         "web_view": .string(report.webView.rawValue)]
+    }
 
     /// A book's first page as he saw it: how long from his tap (or, behind the shelf, from the open) until it
     /// showed, and whether it had to be forced past a load that never finished.

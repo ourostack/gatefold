@@ -113,6 +113,16 @@ struct ChapterArrivalTests {
         #expect(ended == .init(via: .turn, bucket: ">=5s", webView: .new))
     }
 
+    @Test func aTurnLaidBackIsNotCounted() {
+        // A curl's leaf let go and laid back down: the navigator is back on the page he never left.
+        var a = asked()
+        _ = a.moved(look(30, next, nil, documents: 0, words: false))
+        a.drop()
+        #expect(!a.isWatching)
+        #expect(a.look(look(6000, old, oldDocument, documents: 1, words: true)) == nil)
+        #expect(a.end(ms: 9000) == nil)
+    }
+
     @Test func aWatchGivesUpAtItsLimit() {
         var a = asked()
         _ = a.moved(look(30, next, oldDocument, documents: 1, words: false))
