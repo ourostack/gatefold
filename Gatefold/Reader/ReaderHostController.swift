@@ -3516,6 +3516,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // loads (its spinner held the jump back up to 60 s, and the page never moved: gatefold#73).
         let old = await renderedSnapshot(afterChange: false, waitsForLoad: false)
         let oldLooks = lastSnapshotLooks
+        if let late = LaunchOptions.slowOldPagePictureSeconds {
+            try? await Task.sleep(for: .seconds(late))
+            readerLog.notice("UI test: the old page pictured \(late, privacy: .public) s late (GatefoldSlowOldPagePicture)")
+        }
         // A picture that came back bare or black (a page still loading, or a test's held load pictured
         // as one) is never held over the jump: the screen stays as it is beneath the veil instead.
         let paper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
@@ -3663,7 +3667,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         veilJump = nil
         guard let cover = veil else {
             readerLog.notice("veil: a jump that never came back puts up no cover")
-            if let held { markVeilLetGo("no cover after \(held) s", jumpBack: jumpBack) }
+            if let held {
+                markVeilLetGo("no cover after \(held) s", jumpBack: jumpBack)
+                // UI tests: let go while its old page was still being pictured, the jump goes on with no cover, its
+                // chapter still to load. A test's held load arms with the cover, so it arms here too: without it the
+                // jump landed unheld, and the test had no let-go mid-load to judge (#747's App run 46447095565).
+                if LaunchOptions.isUITest { holdChapterLoadForTest() }
+            }
             return
         }
         readerLog.notice("veil: a jump that never came back lets go of the page")
