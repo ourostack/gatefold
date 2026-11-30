@@ -98,6 +98,8 @@ final class ChapterNeverPlacedUITests: XCTestCase {
         }
         print("NEVERPLACED the page's ink after the jump: \(String(format: "%.3f", ink)), read \(shown.reads); recovery: \((el("reader.neverPlaced").value as? String) ?? "none")")
         XCTAssertTrue(shown.ok, "the jump's chapter showed its words; the page stayed blank (ink \(String(format: "%.3f", ink)))\(shown.hung ? " (hang guard)" : "")")
-        XCTAssertEqual(el("reader.neverPlaced").value as? String, "reloaded", "the page came back by the reload")
+        // Named by file: a reload of another chapter (a cold launch's slow first page) doesn't stand in for this one.
+        let lostFile = (el("reader.chapterLoadLost").value as? String) ?? "?"
+        XCTAssertEqual(el("reader.neverPlaced").value as? String, "reloaded \(lostFile)", "the jump's chapter came back by the reload")
     }
 }
