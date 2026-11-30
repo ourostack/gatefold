@@ -189,6 +189,13 @@ enum LaunchOptions {
     /// Debug only: a jump's chapter counts as still loading (Readium's spinner up) for this many looks,
     /// so a test can hold the load open as a slow device does and watch the veil (#38).
     static var holdChapterLoadLooks: Int? { defaults.object(forKey: "GatefoldHoldChapterLoad") == nil ? nil : defaults.integer(forKey: "GatefoldHoldChapterLoad") }
+    /// UI tests only: the first turn's page beneath counts as still loading (Readium's spinner up) for this many looks,
+    /// as a new chapter's page process can take most of a minute to start on CI's simulator (gatefold#783, #94). A turn's
+    /// wait reads it twice a look, so 2200 holds about 1100 of the turn's 1200 looks; past 2400 the hold outlasts that
+    /// wait and spills into later reads of the load.
+    static var holdFirstTurnLoadLooks: Int? {
+        isUITest && defaults.object(forKey: "GatefoldHoldFirstTurnLoad") != nil ? defaults.integer(forKey: "GatefoldHoldFirstTurnLoad") : nil
+    }
     /// UI tests only: a jump of his to a place (the scrubber) is never sent to the page, as a chapter that
     /// never finishes loading: Readium never reports it, and he leaves on the page before (gatefold#279).
     static var holdJumpSends: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldJumpSends") }
@@ -242,6 +249,11 @@ enum LaunchOptions {
         #else
         nil
         #endif
+    }
+    /// Tests only: a jump's old page is pictured this many seconds late, as on CI's starved iPad, where it took 2.3 s
+    /// and the veil's 1 s limit passed before its cover went up (#747's App run 46447095565).
+    static var slowOldPagePictureSeconds: Double? {
+        isUITest && defaults.object(forKey: "GatefoldSlowOldPagePicture") != nil ? defaults.double(forKey: "GatefoldSlowOldPagePicture") : nil
     }
     /// Debug only: a veil's limit in seconds in place of `JumpLanding.veilLimit`, so a UI test can tap a
     /// veil still up however slow the runner is.

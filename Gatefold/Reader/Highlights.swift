@@ -241,6 +241,10 @@ final class HighlightStore {
                     let p = web.convert(CGPoint(x: xy[0], y: xy[1]), to: nil)
                     points.append("\(name)=\(Int(p.x)),\(Int(p.y))")
                 }
+                if let box = probe.hereBox, box.count == 4 {
+                    let a = web.convert(CGPoint(x: box[0], y: box[1]), to: nil), b = web.convert(CGPoint(x: box[2], y: box[3]), to: nil)
+                    points.append("hereBox=\(Int(a.x.rounded(.up))),\(Int(a.y.rounded(.up))),\(Int(b.x.rounded(.down))),\(Int(b.y.rounded(.down)))")
+                }
             }
             guard !Task.isCancelled else { return }
             readerLog.notice("highlights: \(drawn, privacy: .public) boxes on screen of \(self.items.count, privacy: .public) [\(points.joined(separator: ";"), privacy: .public)]")
@@ -250,7 +254,7 @@ final class HighlightStore {
     }
 
     /// For UI tests: `first=x,y;note=x,y;lowest=x,y;here=x,y` in window points (`here`: one made on
-    /// this device).
+    /// this device), and `hereBox=left,top,right,bottom`, that box's edges, so a test can tap it at a chosen place.
     private(set) var drawnPoints = ""
 
     private struct Probe: Decodable {
@@ -259,6 +263,7 @@ final class HighlightStore {
         var note: [Double]?
         var lowest: [Double]?
         var here: [Double]?
+        var hereBox: [Double]?
     }
 
     private static let probeScript = """
@@ -269,7 +274,9 @@ final class HighlightStore {
       const mid = (r) => (r ? [r.left + r.width / 2, r.top + r.height / 2] : null);
       const all = rects('.gf-hl');
       const lowest = all.reduce((a, r) => (!a || r.top > a.top ? r : a), null);
-      return JSON.stringify({ count: all.length, first: mid(all[0]), note: mid(rects('.gf-note')[0]), lowest: mid(lowest), here: mid(rects('.gf-here')[0]) });
+      const here = rects('.gf-here')[0];
+      return JSON.stringify({ count: all.length, first: mid(all[0]), note: mid(rects('.gf-note')[0]), lowest: mid(lowest), here: mid(here),
+                              hereBox: here ? [here.left, here.top, here.right, here.bottom] : null });
     })()
     """
 
