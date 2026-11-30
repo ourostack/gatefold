@@ -3,7 +3,8 @@
 /// Relative, not a figure in ms: CI's simulators draw Metal through the Mac's GPU, so their times don't carry over
 /// to a device, but the same launch's later turns are drawn the same way. The first turn may be half again as long
 /// as the slowest later one, and never less than 100 ms past it, so one frame of a runner's jitter isn't a hold.
-/// Before the curl's shader was compiled at launch, CI's first turns ran 403 to 917 ms against 134 to 353 ms after.
+/// While each launch's first turn built the curl's Metal pipelines, CI's first turns ran 403 to 917 ms against 134 to
+/// 353 ms after.
 public struct FirstTurnBar: Sendable {
     public let firstMs: Double
     public let laterMs: [Double]

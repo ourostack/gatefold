@@ -240,6 +240,8 @@ struct RootView: View {
     /// Reopening, the first frame is his page's picture, not the shelf beneath it: the shelf is built
     /// just after, so the app's own first frame (in the book's paper) replaces iOS's launch screen sooner.
     @State private var shelfShown = false
+    /// The page curl drawn beneath the first frame, unseen (`CurlPrimer`), until it says it has been drawn.
+    @State private var curlPrimer = CurlPrimer.wanted
 
     var body: some View {
         ZStack {
@@ -259,6 +261,17 @@ struct RootView: View {
             } else {
                 WelcomeView()
                     .transition(.opacity)
+            }
+        }
+        .background {
+            if curlPrimer {
+                GeometryReader { CurlPrimer(size: $0.size) { curlPrimer = false } }
+                    .ignoresSafeArea()
+                    .task {
+                        // In case it never had a size to draw at.
+                        try? await Task.sleep(for: .seconds(5))
+                        curlPrimer = false
+                    }
             }
         }
         .overlay {
