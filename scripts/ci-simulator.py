@@ -4,7 +4,7 @@
     python3 -I scripts/ci-simulator.py start <name> "<device name prefix>"   # e.g. "iPad Pro 13-inch", "iPhone Duo"
     python3 -I scripts/ci-simulator.py wait <name> "<device name prefix>" [s] # wait for it (default 1200 s)
     python3 -I scripts/ci-simulator.py settle <runtime identifier> [s]        # wait for its image to settle (900 s)
-    python3 -I scripts/ci-simulator.py key "<device name prefix>"            # key=<its warm device's cache key>
+    python3 -I scripts/ci-simulator.py key "<device name prefix>"            # key=<its warm device's cache key>, restore=<its fallback prefix>
     python3 -I scripts/ci-simulator.py --selftest
 
 `start` picks the newest iOS runtime the image already has that offers that device and is no newer than the selected
@@ -198,8 +198,11 @@ def key(prefix):
 
 
 def key_output(k, kind, runtime):
-    """`key`'s lines for $GITHUB_OUTPUT."""
-    return f"key={k}\nkind={kind}\nruntime={runtime}"
+    """`key`'s lines for $GITHUB_OUTPUT, with `restore`: the key up to its labels and week. A shard whose exact key
+    misses (a new quiet-sim.labels, a new ISO week, before warm-sim.yml has saved that seed) restores the newest warm
+    device of the same type, runtime, Xcode and CPU instead of booting a new one, whose first boot runs the runner into
+    swap (gatefold#404). boot-sim.sh still boots it with this checkout's labels disabled, and `quiet` removes them."""
+    return f"key={k}\nkind={kind}\nruntime={runtime}\nrestore={k.rsplit('-quiet-', 1)[0]}-quiet-"
 
 
 UI_TESTS = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ui-tests.yml"
