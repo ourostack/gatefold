@@ -105,6 +105,8 @@ fi
 try_boot() {
   # ${arr[@]+...}: macOS's bash 3.2 calls an empty array unbound under `set -u`.
   xcrun simctl boot "$1" ${QUIET_JOBS[@]+"${QUIET_JOBS[@]}"} >&2 || true
+  # Probe only: the early arm removes the first-boot jobs during the boot, beside bootstatus.
+  if [[ -n ${PROBE_QUIET_EARLY:-} ]]; then nohup bash "$(dirname "$0")/../../scripts/probe-quiet-early.sh" "$1" > /dev/null 2>&1 & fi
   # Every slice's output is kept: a "Failed" printed in a slice that was then cut off still fails the boot (#57).
   local began=$SECONDS code=124 rest slice asked="" all="" boot=-b
   while :; do

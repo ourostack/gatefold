@@ -565,6 +565,9 @@ def main(argv):
             (d / f"{argv[1]}.log").open("a").write(f"ci-simulator start failed: {e!r}\n")
             (d / f"{argv[1]}.status").write_text("97\n")
         return 0
+    if len(argv) == 2 and argv[0] == "quiet":  # probe only
+        quiet(argv[1])
+        return 0
     if len(argv) == 2 and argv[0] == "key":
         # For $GITHUB_OUTPUT: the key, and the device type and runtime it names (app.yml's warm-sim boots those). A
         # failure prints nothing to it, and the job boots a new device as before.

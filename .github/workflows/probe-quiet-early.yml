@@ -1,0 +1,90 @@
+name: Probe quiet during boot (not for merge)
+# A scratch probe (ourostack/.github agents/scratch-runs-end-green.md): its verdict is in the summary, never its colour.
+# gatefold#404: 86 of the 88 UI shards GitHub cancelled from outside in their first 25 min (2026-11-23 to 11-30) had
+# booted a new iPad Pro 13-inch, whose first-boot jobs ran the 7 GB runner into swap before `wait` removed them.
+# Arm `early` removes them as soon as the booting device's launchd answers; arm `after` is today's path (removed after
+# the device check). Each job boots a new iPad by the shards' own path (start, then wait), samples the load as a shard
+# does, and keeps sampling to 15 min into the job.
+on:
+  push:
+    branches: ["probe/quiet-during-boot"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: ${{ matrix.arm }} ${{ matrix.round }}
+    runs-on: xcode-27
+    continue-on-error: true
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      # 4 at once: the macOS lanes keep 4 slots to spare (scripts/ci-lanes.py check).
+      max-parallel: 4
+      matrix:
+        arm: [early, after]
+        round: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+        exclude:
+          - {arm: after, round: 11}
+          - {arm: after, round: 12}
+          - {arm: after, round: 13}
+          - {arm: after, round: 14}
+          - {arm: after, round: 15}
+          - {arm: after, round: 16}
+          - {arm: after, round: 17}
+          - {arm: after, round: 18}
+          - {arm: after, round: 19}
+          - {arm: after, round: 20}
+    steps:
+      - run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/select-xcode
+        with:
+          xcode: "27.2"
+      - run: sudo -n mdutil -a -i off > /dev/null || true
+      - run: nohup python3 -I scripts/ci-runner-priority.py 1500 > /dev/null 2>&1 &
+      - name: Start a new iPad Pro 13-inch booting
+        env:
+          PROBE_QUIET_EARLY: ${{ matrix.arm == 'early' && '1' || '' }}
+        run: python3 -I scripts/ci-simulator.py start gatefold-ipad "iPad Pro 13-inch"
+      - run: nohup sh scripts/ci-load-sample.sh "$RUNNER_TEMP/load.log" 20 > /dev/null 2>&1 &
+      - name: The iPad finished booting
+        timeout-minutes: 30
+        env:
+          CI_SIMULATOR_BUDGET: "1740"
+        run: python3 -I scripts/ci-simulator.py wait gatefold-ipad "iPad Pro 13-inch" 1200 2>&1 | tee "$RUNNER_TEMP/wait.log"
+      - name: Keep sampling to 15 min into the job
+        run: |
+          rest=$(( JOB_START + 900 - $(date +%s) ))
+          [ "$rest" -gt 0 ] && sleep "$rest" || true
+      - name: Verdict
+        if: always()
+        run: |
+          pkill -f ci-load-sample.sh || true
+          python3 -I - "$RUNNER_TEMP/load.log" "$JOB_START" <<'EOF' | tee -a "$GITHUB_STEP_SUMMARY"
+          import re, sys
+          from datetime import datetime, timezone
+          path, start = sys.argv[1], int(sys.argv[2])
+          s, cur = [], None
+          for line in open(path, errors="replace"):
+              m = re.match(r"== (\d\d):(\d\d):(\d\d) \{ ([\d.]+)", line)
+              if m:
+                  cur = dict(t=int(m[1]) * 3600 + int(m[2]) * 60 + int(m[3]), load=float(m[4])); s.append(cur); continue
+              m = re.match(r"memory: free (\d+)%, swap ([\d.]+)M", line)
+              if m and cur: cur.update(free=int(m[1]), swap=float(m[2]))
+          gaps = [(b["t"] - a["t"]) % 86400 for a, b in zip(s, s[1:])]
+          print(f"PROBE ${{ matrix.arm }} ${{ matrix.round }}: samples {len(s)}, longest silence {max(gaps, default=0)} s, "
+                f"peak load {max((x['load'] for x in s), default=0):.0f}, max swap {max((x.get('swap', 0) for x in s), default=0):.0f} MB, "
+                f"min free {min((x['free'] for x in s if 'free' in x), default=-1)}%")
+          EOF
+          grep -h "^PROBE" "$RUNNER_TEMP/early-quiet.log" 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY" || true
+          grep -h -E "bootstatus finished|booted, and|Simulator did not boot|quiet|removed" "$RUNNER_TEMP/wait.log" | tail -6 | sed 's/^/PROBE wait: /' | tee -a "$GITHUB_STEP_SUMMARY" || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: probe-${{ matrix.arm }}-${{ matrix.round }}
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/load.log
+            ${{ runner.temp }}/early-quiet.log
+            ${{ runner.temp }}/wait.log
