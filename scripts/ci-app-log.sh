@@ -49,6 +49,20 @@ EOF
   [ "$(cat "$dir/reader.log")" = "$want_reader" ] || { echo "reader.log:"; cat "$dir/reader.log"; fail=1; }
   [ "$(cat "$dir/place.log")" = "$want_place" ] || { echo "place.log:"; cat "$dir/place.log"; fail=1; }
   [ "$(cat "$dir/rb.log")" = "$want_rb" ] || { echo "rb.log:"; cat "$dir/rb.log"; fail=1; }
+  # A stream that ends starts again, and says so once in reader.log: in probe run 46463715090's shard 1 the simulator was
+  # shut down as the stream began ("Unable to lookup in current state: Shutdown"), the stream ended at once, and the
+  # shard's reader.log stayed empty while its tests ran. Here the first start fails twice the same way, then one
+  # carries a line.
+  keepdir="$(mktemp -d "${TMPDIR:-/tmp}/ci-app-log-keep.XXXXXX")"
+  cat > "$keepdir/fake-stream.sh" <<'FAKE'
+n=$(cat "$1/starts" 2> /dev/null || echo 0); n=$((n + 1)); echo "$n" > "$1/starts"
+if [ "$n" -lt 3 ]; then echo "An error was encountered processing the command (domain=com.apple.CoreSimulator.SimError, code=405):" >&2; echo "Unable to lookup in current state: Shutdown" >&2; exit 149; fi
+echo "2026-11-30 18:20:01.000 Df Gatefold[1:2] [bot.ouro.gatefold:reader] open: positions 12"
+FAKE
+  CI_APP_LOG_STREAM="sh $keepdir/fake-stream.sh $keepdir" CI_APP_LOG_STARTS=4 CI_APP_LOG_WAIT=0 keep none "$keepdir"
+  if ! grep -q "open: positions 12" "$keepdir/reader.log"; then echo "keep: the line from the third start is not in reader.log"; fail=1; fi
+  ended="$(grep -c "ci-app-log: the log stream ended (.*Unable to lookup in current state: Shutdown)" "$keepdir/reader.log")"
+  [ "$ended" = 1 ] || { echo "keep: the same failure noted $ended times, not once:"; cat "$keepdir/reader.log"; fail=1; }
   [ "$fail" = 0 ] && echo "ci-app-log.sh selftest: ok"
   return "$fail"
 }
