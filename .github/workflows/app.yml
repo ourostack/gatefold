@@ -47,6 +47,13 @@ on:
     paths-ignore:
       - "**/*.md"
   workflow_dispatch:
+    inputs:
+      # red-main's verify run (ourostack/.github tools/red-main, gatefold's `verifyInput`): the jobs that failed on main,
+      # one per line. Only those run (scripts/ci-verify-jobs.py); empty, by hand, runs the full suite.
+      verify_jobs:
+        description: Run only these failed jobs, one name per line (red-main's verify run); empty runs everything
+        type: string
+        default: ""
 
 # A newer push to a pull request cancels its older run. Main's pushes share one group, `main`, that never cancels the
 # run in progress: one runs, one waits, and a newer push replaces the waiting one, so main always tests its newest
@@ -117,7 +124,10 @@ jobs:
       tree: ${{ steps.tree.outputs.tree }}
       proven: ${{ steps.proof.outputs.proven }}
       proof: ${{ steps.proof.outputs.proof }}
-      shards: ${{ steps.shards.outputs.shards }}
+      shards: ${{ steps.shards.outputs.shards || steps.verify.outputs.skip }}
+      subset: ${{ steps.verify.outputs.subset }}
+      release: ${{ steps.verify.outputs.release }}
+      unit: ${{ steps.verify.outputs.unit }}
       lanes: ${{ steps.lanes.outputs.lanes }}
       timeouts: ${{ steps.timeouts.outputs.timeouts }}
     # Its own token scope: the proof reads which pull request was merged as this commit, and the lane pick reads the
@@ -279,6 +289,17 @@ jobs:
           timeouts=$(python3 -I scripts/ci-shards.py timeouts "$@")
           echo "timeouts=$timeouts" >> "$GITHUB_OUTPUT"
           echo "::notice title=Shard limits::$timeouts"
+      # red-main's verify run, at a red main commit: only the jobs that failed there run, and every other shard reports
+      # "Not in this verify run" (as `passed`, ui-tests.yml). A full verify run held up to 35 of the enterprise's 50
+      # macOS runners for one failed shard (46358714309, 2026-11-30). A name it can't map runs everything
+      # (scripts/ci-verify-jobs.py). The run then proves nothing for a tree: the proof job skips.
+      - id: verify
+        name: Which failed jobs this verify run runs (red-main's verify runs only)
+        if: github.event_name == 'workflow_dispatch' && inputs.verify_jobs != ''
+        env:
+          VERIFY_JOBS: ${{ inputs.verify_jobs }}
+          TIMEOUTS: ${{ steps.timeouts.outputs.timeouts }}
+        run: python3 -I scripts/ci-verify-jobs.py
       # A pull request's shards share 16 lanes ("macOS lanes" above): pick each one that runs the lane with the fewest
       # minutes ahead of it now, from the other pull requests' shards still waiting or running, and record the picks
       # (annotation "Lanes picked") for the runs after this one. A main push lays its shards over main's own 19 lanes,
@@ -434,6 +455,7 @@ jobs:
           python3 -I scripts/ci-orchestration.py --selftest
           python3 -I scripts/ci-runner-faults.py --selftest
           python3 -I scripts/ci-requeue.py --selftest
+          python3 -I scripts/ci-verify-jobs.py --selftest
       - name: The review panel names its exported screenshots, and fails on an empty set
         run: python3 -I scripts/ci-panel-shots.py --selftest
       - name: A main commit skips the suite only on proof of its own tree (a mismatched tree or a red run proves nothing)
@@ -1673,7 +1695,8 @@ jobs:
   release:
     name: Release build for devices
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
+    # A verify run that wasn't given it (`release` false; scripts/ci-verify-jobs.py) doesn't build it.
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' && needs.changes.outputs.release != 'false' }}
     runs-on: xcode-27
     # PR lane (gatefold#286): see "macOS lanes" at the top of app.yml. Never cancel-in-progress.
     concurrency:
@@ -1743,7 +1766,7 @@ jobs:
     # a failing unit test when they ran on main only (#531) and the gate passed on Build for testing alone. Not in the
     # merge queue: the pull request's own run tested its merge with main, and main tests it again.
     if: >-
-      ${{ !cancelled() && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true'
+      ${{ !cancelled() && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' && needs.changes.outputs.unit != 'false'
       && (needs.changes.outputs.native != 'false' || github.event_name == 'pull_request' && needs.changes.outputs.compile != 'false') }}
     runs-on: xcode-27
     # PR lane (gatefold#286): see "macOS lanes" at the top of app.yml. Never cancel-in-progress.
@@ -1916,8 +1939,17 @@ jobs:
           PROVEN: ${{ needs.changes.outputs.proven }}
           PROOF: ${{ needs.changes.outputs.proof }}
           EVENT: ${{ github.event_name }}
+          SUBSET: ${{ needs.changes.outputs.subset }}
+          RUN_RELEASE: ${{ needs.changes.outputs.release }}
+          RUN_UNIT: ${{ needs.changes.outputs.unit }}
         run: |
           if [ "$APP" = false ]; then echo "Only Markdown changed; nothing to build."; exit 0; fi
+          # A verify run judges only the jobs it was given; one it wasn't given skipped and says nothing.
+          if [ "$SUBSET" = true ]; then
+            [ "$RUN_RELEASE" = true ] || RELEASE=success
+            [ "$RUN_UNIT" = true ] || UNIT=success
+            echo "Verify run: Release build ${RUN_RELEASE:-false}, unit tests ${RUN_UNIT:-false} (the others weren't given to it)"
+          fi
           if [ "$NATIVE" = false ]; then
             echo "The Release build runs on main after the merge, not on a pull request or in the merge queue."
             if [ "$COMPILE" = false ]; then echo "Nothing this change touches reaches the app's build; nothing to compile or test."; exit 0; fi
@@ -1946,7 +1978,8 @@ jobs:
   proof:
     name: Full suite passed on tree ${{ needs.changes.outputs.tree }}
     needs: [changes, core, app, ipad-place-gate, ipad-undo-gate, ipad-taps-gate, ipad-reviewer-gate, duo-gate]
-    if: ${{ always() && needs.changes.outputs.full == 'true' && needs.changes.outputs.app == 'true' && needs.changes.outputs.native == 'true' && needs.changes.outputs.tree != '' }}
+    # A verify run that ran only main's failed jobs (`subset`) proves no tree.
+    if: ${{ always() && needs.changes.outputs.full == 'true' && needs.changes.outputs.app == 'true' && needs.changes.outputs.native == 'true' && needs.changes.outputs.tree != '' && needs.changes.outputs.subset != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
