@@ -428,6 +428,10 @@ struct RootView: View {
             readerLog.notice("open: \(book.id, privacy: .public) refused (opening \(opening, privacy: .public))")
             return false
         }
+        // Taken before anything that can be heard: noting the open can set off the shelf's on-device count, whose
+        // handler opens the book asked for, inside this call. It found nothing opening, and the book was parsed twice
+        // into two readers (main run 46317221335: the second replaced the first, whose page never came up).
+        opening = true
         app.library.noteOpened(book)
         // Tests only: the count's open, heard inside this one.
         if LaunchOptions.countInsideOpen, !Self.countHeardInsideOpen {
@@ -444,6 +448,7 @@ struct RootView: View {
         }
         if let ready = warm.first(where: { $0.bookID == book.id }), !ready.isClosed {
             readerLog.notice("open: \(book.id, privacy: .public) from its warm page (page ready \(ready.pageReady, privacy: .public))")
+            opening = false
             warm.removeAll { $0 === ready }
             reader = ready
             app.activeReader = ready
@@ -451,7 +456,6 @@ struct RootView: View {
             ready.activate()
             return true
         }
-        opening = true
         WebWarmup.bookIsOpening = true
         // Its start and its end, so an open that hangs in the parse is told from one that never began (gatefold#432).
         readerLog.notice("open: \(book.id, privacy: .public) parsing (no warm page)")
