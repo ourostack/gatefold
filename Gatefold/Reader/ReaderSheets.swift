@@ -153,8 +153,24 @@ struct ContentsSheet: View {
         .padding(.horizontal, 16)
         .padding(.top, 20)
         .padding(.bottom, 8)
+        .overlay(alignment: .topLeading) { touchesProbe }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("contents.header")
+    }
+
+    /// UI tests: the touches begun in the app so far (`TouchCount`), so a swipe test can tell a swipe the runner
+    /// never delivered from one Contents kept itself up through.
+    @ViewBuilder private var touchesProbe: some View {
+        #if DEBUG
+        if LaunchOptions.isUITest {
+            Text("touches begun")
+                .font(.system(size: 1))
+                .opacity(0.01)
+                .accessibilityIdentifier("contents.touchesBegan")
+                .accessibilityValue(String(TouchCount.shared.began))
+                .allowsHitTesting(false)
+        }
+        #endif
     }
 
     private func isCurrent(_ entry: TOCEntry) -> Bool {
