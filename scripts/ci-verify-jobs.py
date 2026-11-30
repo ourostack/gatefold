@@ -2,10 +2,16 @@
 """Which jobs a verify run runs: the ones red-main says failed on main, and nothing else.
 
 When main's App run goes red, red-main (ourostack/.github tools/red-main, auto-revert) dispatches App at the same commit
-on `auto-revert/verify-<sha>` to tell a flake from a break. Gatefold's row there sets `"verifyInput": "verify_jobs"`, so
-the dispatch passes the failed jobs' names, one per line, in the input `verify_jobs`. Before this, every verify run was
-the full suite: on 2026-11-30 one failed shard's verify run (46358714309) ran 59 macOS jobs, 934 runner-minutes, and
-held up to 35 of the enterprise's 50 macOS runners while main's own retry of that shard waited 30 min for one.
+on `auto-revert/verify-<sha>` to tell a flake from a break. Gatefold's row in tools/red-main/auto-revert.json names App's
+workflow by its file's stem, so the dispatch passes the failed jobs' names, one per line, in the input `verify_jobs`:
+
+    "verifyInput": { "app": { "input": "verify_jobs", "unrun": "^Full suite passed on tree ", "same": "\\(([a-z0-9-]+)\\) / Tests$" } }
+
+`unrun` is the proof job, which a verify run of some jobs never runs, so red-main never asks for it or judges by it;
+`same` makes a shard's retry and its first try one job. Real unfold isn't named, so its verify run stays the full
+workflow. Before this, every verify run was the full suite: on 2026-11-30 one failed shard's verify run (46358714309)
+ran 59 macOS jobs, 934 runner-minutes, and held up to 35 of the enterprise's 50 macOS runners while main's own retry of
+that shard waited 30 min for one.
 
     VERIFY_JOBS=<names> TIMEOUTS=<{"shard": limit, ...}> python3 -I scripts/ci-verify-jobs.py
     python3 -I scripts/ci-verify-jobs.py --selftest
