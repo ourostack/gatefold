@@ -3683,6 +3683,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         walk(host)
         for web in hidden {
+            // A web view goes on to the next spread when its own is taken down (Readium loads that spread's chapter in
+            // it): an answer about the spread it was in before never shows the one it is in now.
+            let asked = web.superview
             // Scrolled off the file's first page: Readium has been to the place (before, the view
             // is still at its start). Then two frames, so the words at the place are painted.
             let placed = try? await web.callAsyncJavaScript(
@@ -3694,7 +3697,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 ]);
                 return window.scrollX === 0 ? 0 : 1;
                 """, contentWorld: .page)
-            guard (placed as? NSNumber)?.intValue == 1, web.scrollView.alpha < 0.01 else { continue }
+            guard (placed as? NSNumber)?.intValue == 1, web.superview === asked, web.scrollView.alpha < 0.01 else { continue }
             web.scrollView.alpha = 1
             func stopSpinner(_ v: UIView) {
                 if let a = v as? UIActivityIndicatorView { a.stopAnimating(); return }
