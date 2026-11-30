@@ -23,7 +23,11 @@ final class SlipPage: ReaderPage {
 
     init(at start: Locator) { currentLocation = start }
 
+    /// Called as the page is sent somewhere, before it moves.
+    var onGo: (@MainActor () -> Void)?
+
     @discardableResult func go(to locator: Locator) async -> Bool {
+        onGo?()
         sent.append(locator)
         currentLocation = locator
         return true
@@ -108,6 +112,26 @@ final class SlipPage: ReaderPage {
         o.page.slip(toProgression: 0)
         await o.model.guardLanding()
         #expect(o.page.sent.count == 1, "put back more than once")
+    }
+
+    /// Probe run 46475584623, round 3: the slipped page's first words were taken as his anchor as the cover lifted
+    /// ("location after reflow; no anchor to keep, his words taken" at @0.00000). The put-back landed on his place, then
+    /// the next report kept that anchor, and its landing check put the page back on those words, at the file's start.
+    /// Words read off his place are not his: from the put-back on, his anchor is his saved place.
+    @Test func wordsTakenFromTheSlippedPageAreNotKeptThroughThePutBack() async throws {
+        let o = try await open(at: 0.20968)
+        o.page.slip(toProgression: 0)
+        let slipped = try #require(await o.model.captureAnchor(), "no anchor read from the slipped page")
+        #expect(o.model.keeper.anchor == slipped)
+        var anchorAtPutBack: ReadingAnchor?
+        o.page.onGo = { [model = o.model] in anchorAtPutBack = model.keeper.anchor }
+        await o.model.guardLanding()
+        #expect(o.page.sent.count == 1)
+        let held = try #require(anchorAtPutBack, "no anchor held as the page was put back")
+        #expect(held.text != slipped.text, "the slipped page's words were still his anchor as the page was put back")
+        #expect(held.href == o.saved.href.string && held.progression == o.saved.locations.progression,
+                "the anchor through the put-back is not his saved place")
+        #expect(o.model.keeper.anchor?.text != slipped.text, "the slipped page's words are his anchor after the put-back")
     }
 
     @Test func aPageThatSlipsAfterTheFirstLookIsPutBack() async throws {
