@@ -94,9 +94,9 @@ struct ReaderScreen: View {
             // picture whose lift doesn't wait for it, and the picture covers the offer whole meanwhile.
             let slipOverCover = controlsOverCover
             ZStack(alignment: .topLeading) {
-                // A launch that missed drawing the page curl draws it here, under the paper, while the cover or the
-                // zoom from it is up (`CurlPrimer`); never in a book open behind the shelf.
-                CurlPrimerLayer(may: { !model.isWarming })
+                // A launch that missed drawing the page curl draws it here, under the paper, while the cover is up and
+                // only for curl turns (`CurlPrimer`).
+                CurlPrimerLayer(may: { CurlPrimer.mayDrawInReader(style: model.pageTurn, coverLifted: model.coverLifted) })
                 model.theme.background
 
                 page(layout, clearance: clearance)
