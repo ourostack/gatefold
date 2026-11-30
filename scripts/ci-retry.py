@@ -27,8 +27,8 @@ its gate red. A cancelled shard is one too when its log already shows a test cas
 main's run 46354781409 at 30d4fa79 failed RotationMidTransitionUITests.swift:462 in ipad-rotate-midturn, GitHub then
 cancelled the job from outside, and it was retried as if no test had run, so its retry passing would have hidden the
 assertion. A log GitHub won't give is retried, as before. A shard runs at most twice in a run: a retry is never
-retried. rerun-runner.yml reruns a run's failed jobs once, on its first attempt, only when every failure was the runner's (no app code ran, a lost runner, a cancel), so a
-starved shard whose retry failed too has had its 2 runs, and any shard has 3 at most. Nothing is retried in a run
+retried. rerun-runner.yml reruns a run's failed jobs once, on its first attempt, only when every failure was the
+runner's (no app code ran, a lost runner, a cancel), so a starved shard whose retry failed too has had its 2 runs, and any shard has 3 at most. Nothing is retried in a run
 someone cancelled (the jobs say `!cancelled()`), and a retry that is cancelled too is left to rerun-runner.yml.
 
 The retry's inputs come from the workflow's own matrix (scripts/ci-shards.py reads App's), so a shard or place has one
