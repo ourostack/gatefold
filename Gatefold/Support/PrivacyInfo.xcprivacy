@@ -14,7 +14,8 @@
 	<array/>
 	<key>NSPrivacyCollectedDataTypes</key>
 	<array>
-		<!-- Download and place-sync stages, status codes and error codes: why a download or a sync failed. -->
+		<!-- Download and place-sync stages, status codes and error codes: why a download or a sync failed. Whether a book
+		     handed over opened, and how many of a catalog page's books came with a picture. -->
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>
 			<string>NSPrivacyCollectedDataTypeOtherDiagnosticData</string>
@@ -27,7 +28,8 @@
 				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
 			</array>
 		</dict>
-		<!-- That a download was tapped, and the book's state then (downloaded, downloading, not yet), never which book. -->
+		<!-- That a download was tapped, and the book's state then (downloaded, downloading, not yet), never which book. Books
+		     added, a book handed over, and how the note about them ended. -->
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>
 			<string>NSPrivacyCollectedDataTypeProductInteraction</string>
@@ -72,6 +74,16 @@
 			<key>NSPrivacyAccessedAPITypeReasons</key>
 			<array>
 				<string>C617.1</string>
+			</array>
+		</dict>
+		<!-- How long a tap in the page's turn zones was held, to tell a tap from a press (TurnZoneTaps). Only the time
+		     between two touches; it never leaves the device. -->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategorySystemBootTime</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>35F9.1</string>
 			</array>
 		</dict>
 	</array>

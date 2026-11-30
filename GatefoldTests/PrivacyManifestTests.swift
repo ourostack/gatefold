@@ -21,7 +21,8 @@ struct PrivacyManifestTests {
         let types = try #require(try manifest()["NSPrivacyAccessedAPITypes"] as? [[String: Any]])
         let declared = Set(types.compactMap { $0["NSPrivacyAccessedAPIType"] as? String })
         #expect(declared.isSuperset(of: ["NSPrivacyAccessedAPICategoryUserDefaults",
-                                         "NSPrivacyAccessedAPICategoryFileTimestamp"]))
+                                         "NSPrivacyAccessedAPICategoryFileTimestamp",
+                                         "NSPrivacyAccessedAPICategorySystemBootTime"]))
     }
 
     /// Release builds send counts-only telemetry, so the manifest must say what goes out, none of it linked or tracking.

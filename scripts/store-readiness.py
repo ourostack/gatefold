@@ -86,6 +86,12 @@ TELEMETRY_EVENTS = {
     "gatefold_place_pull": {"NSPrivacyCollectedDataTypeOtherDiagnosticData"},
     "gatefold_download_tap": {"NSPrivacyCollectedDataTypeProductInteraction"},
     "gatefold_books_added": {"NSPrivacyCollectedDataTypeProductInteraction"},
+    # How the note about books that came aboard ended (timed out, closed, Read, replaced) and whether it offered Read.
+    "gatefold_arrival_note": {"NSPrivacyCollectedDataTypeProductInteraction"},
+    # A book handed over from Files or another app: that it happened, and whether the shelf opened it or showed the note.
+    "gatefold_hand_off": {"NSPrivacyCollectedDataTypeProductInteraction", "NSPrivacyCollectedDataTypeOtherDiagnosticData"},
+    # A catalog page's books and how many of them the catalog gave a picture: counts only.
+    "gatefold_catalog_covers": {"NSPrivacyCollectedDataTypeOtherDiagnosticData"},
     "gatefold_open": {"NSPrivacyCollectedDataTypePerformanceData"},
     "gatefold_jump": {"NSPrivacyCollectedDataTypePerformanceData"},
 }
