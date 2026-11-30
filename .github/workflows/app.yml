@@ -1035,9 +1035,10 @@ jobs:
             lane: 2
           - shard: duo-contents
             # Contents closes on a swipe down from its header or its list's top, and on a pull past the list's top, and
-            # never on flicks through the list, and opens on a tap as the controls come up (estimates until CI has run them)
+            # never on flicks through the list, and opens on a tap as the controls come up; a Contents jump's chapter that
+            # never places its page is reloaded and shown (estimates until CI has run them)
             tests: >-
-              ContentsCloseUITests ControlsTapUITests
+              ContentsCloseUITests ControlsTapUITests ChapterNeverPlacedUITests
             skip: ""
             pr_tests: none
             cold: false

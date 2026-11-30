@@ -270,6 +270,16 @@ enum LaunchOptions {
         nil
         #endif
     }
+    /// UI tests: the first jump to another chapter makes the page's spread for it lose its script's load messages
+    /// (`EPUBNavigatorViewController.losesSpreadLoadMessages`), so it loads but never places its page, as one did on CI's
+    /// Duo (run 46322979529).
+    static var loseChapterLoad: Bool {
+        #if DEBUG
+        defaults.bool(forKey: "GatefoldLoseChapterLoad")
+        #else
+        false
+        #endif
+    }
     /// UI tests: a Contents jump never comes back, a chapter load that never ends (gatefold#173).
     static var hangLinkJumps: Bool {
         #if DEBUG
