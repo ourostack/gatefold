@@ -22,6 +22,8 @@ import WebKit
     private let verdict: (CGPoint) -> TurnZoneCatch.Verdict
     /// WebKit taps already waiting on this one.
     private var bound = Set<ObjectIdentifier>()
+    /// When the touch the catch took went down (`UITouch.timestamp`, the system's uptime).
+    private var touchBegan: TimeInterval?
     private(set) var caughtCount = 0
     private(set) var pageCount = 0
     var onCount: (() -> Void)?
@@ -65,7 +67,7 @@ import WebKit
         let point = touch.location(in: gestureRecognizer.view)
         let verdict = verdict(point)
         switch verdict {
-        case .caught: return true
+        case .caught: touchBegan = touch.timestamp; return true
         case .page(.middle): return false
         case let .page(reason):
             pageCount += 1
@@ -73,6 +75,18 @@ import WebKit
             readerLog.notice("turn-zone tap: the page's (\(reason.rawValue, privacy: .public)) at x \(Int(point.x), privacy: .public) y \(Int(point.y), privacy: .public)")
             return false
         }
+    }
+
+    /// A tap recognizes as its finger lifts: one held as long as a long press is WebKit's (a selection), so the
+    /// catch fails and WebKit's own recognizers have it.
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let began = touchBegan else { return true }
+        let held = ProcessInfo.processInfo.systemUptime - began
+        guard TurnZoneCatch.isTap(heldFor: held) else {
+            readerLog.notice("turn-zone tap: a press held \(Int(held * 1000), privacy: .public) ms is the page's")
+            return false
+        }
+        return true
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {

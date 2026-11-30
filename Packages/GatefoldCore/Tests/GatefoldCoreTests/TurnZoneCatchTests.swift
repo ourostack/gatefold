@@ -58,4 +58,13 @@ import Testing
     @Test func aScrollingPageTurnsNothing() {
         #expect(verdict(450, scrolling: true) == .page(.scrolling))
     }
+
+    /// A press held as long as a long press is WebKit's (a selection, a link's menu), never a caught tap: probe run
+    /// 46368631650 caught a 1.2 s press that selected words.
+    @Test func aLongPressIsNoTap() {
+        #expect(TurnZoneCatch.isTap(heldFor: 0.1))
+        #expect(TurnZoneCatch.isTap(heldFor: 0.49))
+        #expect(!TurnZoneCatch.isTap(heldFor: 0.5))
+        #expect(!TurnZoneCatch.isTap(heldFor: 1.2))
+    }
 }

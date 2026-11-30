@@ -1,3 +1,4 @@
+import Foundation
 #if canImport(CoreGraphics)
 import CoreGraphics
 #else
@@ -29,6 +30,12 @@ public enum TurnZoneCatch {
 
     /// How far round a link a finger still lands on it: about half a fingertip.
     public static let slop: CGFloat = 12
+
+    /// A touch held this long is a long press, UIKit's and WebKit's (a selection, a link's menu), never a tap to catch.
+    public static let longPress: TimeInterval = 0.5
+
+    /// Whether a touch held down this long, then lifted, is a tap the catch may take.
+    public static func isTap(heldFor seconds: TimeInterval) -> Bool { seconds < longPress }
 
     public static func verdict(at point: CGPoint, viewWidth: CGFloat, spread: Bool, map: HitMap?, key: String?,
                                selecting: Bool, voiceOver: Bool, scrolling: Bool) -> Verdict {
