@@ -1,0 +1,103 @@
+import UIKit
+import XCTest
+
+/// A jump's chapter that loads but never places its page is reloaded, so the page is never left blank. On CI's Duo
+/// (run 46322979529) a Contents jump's spread never heard its script say it had loaded: Readium's spinner stopped on its
+/// timeout, the spread stayed hidden at its file's start, and the page was blank from then on. Here the jump's spread
+/// loses those messages on purpose (`-GatefoldLoseChapterLoad`). Judged by the screen itself: once no veil covers the
+/// page, its middle band shows ink.
+@MainActor
+final class ChapterNeverPlacedUITests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func setUp() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        app = XCUIApplication()
+    }
+
+    private func el(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
+
+    /// Reads of the app until `done`, each at least 0.2 s apart; the hang guard only catches a hang.
+    private func readsUntil(reads: Int, _ done: () -> Bool) -> (ok: Bool, reads: Int, hung: Bool) {
+        let guardEnds = Date().addingTimeInterval(HangGuard.seconds(reads: reads))
+        for read in 1...reads {
+            if done() { return (true, read, false) }
+            if Date() > guardEnds { return (false, read, true) }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        return (false, reads, false)
+    }
+
+    /// The share of dark (ink) pixels in the middle band of the page, sampled on a grid.
+    private func inkShare() -> Double {
+        let page = el("reader.page").frame
+        let shot = app.windows.firstMatch.screenshot().image
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let upright = UIGraphicsImageRenderer(size: shot.size, format: format).image { _ in shot.draw(at: .zero) }
+        guard let cg = upright.cgImage else { return 0 }
+        let w = cg.width, h = cg.height
+        var data = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &data, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return 0 }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let sx = CGFloat(w) / shot.size.width, sy = CGFloat(h) / shot.size.height
+        let x0 = Int((page.minX + page.width * 0.1) * sx), x1 = Int((page.maxX - page.width * 0.1) * sx)
+        let y0 = Int((page.minY + page.height * 0.25) * sy), y1 = Int((page.maxY - page.height * 0.25) * sy)
+        var dark = 0, all = 0
+        for y in stride(from: max(0, y0), to: min(h, y1), by: 3) {
+            for x in stride(from: max(0, x0), to: min(w, x1), by: 3) {
+                let i = (y * w + x) * 4
+                if (Int(data[i]) * 3 + Int(data[i + 1]) * 6 + Int(data[i + 2])) / 10 < 110 { dark += 1 }
+                all += 1
+            }
+        }
+        return all == 0 ? 0 : Double(dark) / Double(all)
+    }
+
+    func testAJumpsChapterThatNeverPlacesIsReloadedAndShown() {
+        app.launchArguments = [
+            "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES",
+            "-GatefoldSignedIn", "YES", "-GatefoldAllowReopen", "YES", "-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
+            "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.52", "-GatefoldLoseChapterLoad", "YES",
+        ]
+        app.launch()
+        _ = ReaderReads.settle(app, "the opened page") { print("NEVERPLACED \($0)") }
+        let opened = inkShare()
+        print("NEVERPLACED the opened page's ink: \(String(format: "%.3f", opened))")
+        XCTAssertGreaterThan(opened, 0.004, "the opened page shows its words")
+
+        for _ in 0..<4 where !app.buttons["reader.contents"].exists {
+            el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            _ = readsUntil(reads: 10) { app.buttons["reader.contents"].exists }
+        }
+        XCTAssertTrue(app.buttons["reader.contents"].exists, "the controls came up")
+        app.buttons["reader.contents"].tap()
+        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'contents.entry.'"))
+        let up = readsUntil(reads: 60) { rows.firstMatch.exists }
+        XCTAssertTrue(up.ok, "Contents opened\(up.hung ? " (hang guard)" : "")")
+        let window = app.windows.firstMatch.frame
+        // A row well inside the list, a few chapters from his: another file, never his own.
+        let inView = rows.allElementsBoundByIndex.filter { window.insetBy(dx: 0, dy: 120).contains($0.frame) }
+        guard let row = inView.last else { XCTFail("a chapter row in view"); return }
+        print("NEVERPLACED jumping to \(row.identifier)")
+        row.tap()
+
+        let lost = readsUntil(reads: 150) { el("reader.chapterLoadLost").exists }
+        XCTAssertTrue(lost.ok, "the jump's chapter lost its load messages\(lost.hung ? " (hang guard)" : "")")
+        print("NEVERPLACED \((el("reader.chapterLoadLost").value as? String) ?? "?") lost its load messages, read \(lost.reads)")
+
+        // The old page is gone by now (its spread was taken down for the jump's), so ink with no veil over the page
+        // is the jump's chapter itself.
+        var ink = 0.0
+        let shown = readsUntil(reads: 300) {
+            guard !el("reader.veil").exists else { return false }
+            ink = inkShare()
+            return ink > 0.004
+        }
+        print("NEVERPLACED the page's ink after the jump: \(String(format: "%.3f", ink)), read \(shown.reads); recovery: \((el("reader.neverPlaced").value as? String) ?? "none")")
+        XCTAssertTrue(shown.ok, "the jump's chapter showed its words; the page stayed blank (ink \(String(format: "%.3f", ink)))\(shown.hung ? " (hang guard)" : "")")
+        XCTAssertEqual(el("reader.neverPlaced").value as? String, "reloaded", "the page came back by the reload")
+    }
+}

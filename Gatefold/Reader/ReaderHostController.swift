@@ -3070,6 +3070,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     @discardableResult
     func go(to locator: Locator) async -> Bool {
+        jumpStarts(toward: locator)
         if LaunchOptions.holdJumpSends, weakModel?.isJumpingToPlace == true {
             holdLoadForTest(looks: 0)
             readerLog.notice("test: a jump to a place is held, never sent")
@@ -3114,8 +3115,56 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
             return
         }
+        nonisolated(unsafe) let publication = publication
+        if let target = await publication.locate(link) { jumpStarts(toward: target) }
         _ = await navigator.go(to: link, options: .init(animated: false))
     }
+
+    // MARK: A chapter that never places
+
+    /// A jump to another chapter begins. In UI tests (`-GatefoldLoseChapterLoad`), the first one's spread loses its
+    /// script's load messages.
+    private func jumpStarts(toward target: Locator) {
+        let file = Self.fileName(target.href.string)
+        guard file != navigator.currentLocation.map({ Self.fileName($0.href.string) }) else { return }
+        if LaunchOptions.isUITest, LaunchOptions.loseChapterLoad, !chapterLoadLost { loseLoadMessages(of: file) }
+    }
+
+    /// A resource's file name, as its web view's URL ends: no folders, no fragment.
+    private static func fileName(_ href: String) -> String {
+        let path = href.split(separator: "#").first.map(String.init) ?? href
+        return path.split(separator: "/").last.map(String.init) ?? path
+    }
+
+    /// UI tests: the page's spread for `file` loses its script's load messages, once
+    /// (`EPUBNavigatorViewController.losesSpreadLoadMessages`). A counter's or the standby page's spread never does.
+    private func loseLoadMessages(of file: String) {
+        EPUBNavigatorViewController.losesSpreadLoadMessages = { [weak self] navigator, href in
+            guard let self, navigator === self.navigator, !self.chapterLoadLost, Self.fileName(href) == file else { return false }
+            self.chapterLoadLost = true
+            EPUBNavigatorViewController.losesSpreadLoadMessages = nil
+            self.markForTest("reader.chapterLoadLost", file)
+            readerLog.notice("UI test: the jump's chapter \(file, privacy: .public) loses its load messages")
+            return true
+        }
+    }
+    private var chapterLoadLost = false
+
+    /// UI tests: a 1-point marker `id`, its value `value`, kept from then on.
+    private func markForTest(_ id: String, _ value: String) {
+        guard LaunchOptions.isUITest else { return }
+        let marker = testMarkers[id] ?? {
+            let marker = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+            marker.isAccessibilityElement = true
+            marker.isUserInteractionEnabled = false
+            marker.accessibilityIdentifier = id
+            view.addSubview(marker)
+            testMarkers[id] = marker
+            return marker
+        }()
+        marker.accessibilityValue = value
+    }
+    private var testMarkers: [String: UIView] = [:]
 
     /// UI tests (`-GatefoldHoldBackSends`): Back's sends still to be taken at their chapter's start, the
     /// load held meanwhile; armed by the first.
