@@ -1,0 +1,123 @@
+import Testing
+@testable import GatefoldCore
+
+/// gatefold#94, #783, #784: on CI a turn or jump into another chapter waited 50 to 80 s for its web view's page process.
+/// Whether readers wait a little of that is counted, bucketed: from his ask to the new chapter's words showing, and
+/// whether that chapter came in a web view made new or one reused from a spread taken down.
+struct ChapterArrivalTests {
+    final class View {}
+    final class Document {}
+    let old = View(), next = View()
+    let oldDocument = Document(), nextDocument = Document()
+
+    func look(_ ms: Int, _ view: View?, _ document: Document?, documents: Int, words: Bool) -> ChapterArrival.Look {
+        .init(ms: ms, view: view.map(ObjectIdentifier.init), document: document.map(ObjectIdentifier.init), documents: documents, words: words)
+    }
+
+    func asked(_ via: ChapterArrival.Via = .turn) -> ChapterArrival {
+        var arrival = ChapterArrival()
+        _ = arrival.ask(via, look: look(0, old, oldDocument, documents: 1, words: true))
+        return arrival
+    }
+
+    @Test func theBucketsAreTheOnesAsked() {
+        #expect(ChapterArrival.bucket(ms: 0) == "<250ms")
+        #expect(ChapterArrival.bucket(ms: 249) == "<250ms")
+        #expect(ChapterArrival.bucket(ms: 250) == "<500ms")
+        #expect(ChapterArrival.bucket(ms: 999) == "<1s")
+        #expect(ChapterArrival.bucket(ms: 1999) == "<2s")
+        #expect(ChapterArrival.bucket(ms: 4999) == "<5s")
+        #expect(ChapterArrival.bucket(ms: 5000) == ">=5s")
+        #expect(ChapterArrival.bucket(ms: 80_000) == ">=5s")
+    }
+
+    @Test func aTurnIntoANewWebViewIsTimedToItsWords() {
+        var a = asked()
+        #expect(a.moved(look(60, next, nil, documents: 0, words: false)) == nil)
+        #expect(a.isWatching)
+        #expect(a.look(look(300, next, nil, documents: 0, words: false)) == nil, "reported before its words showed")
+        let report = a.look(look(1400, next, nextDocument, documents: 1, words: true))
+        #expect(report == .init(via: .turn, bucket: "<2s", webView: .new))
+        #expect(!a.isWatching)
+        #expect(a.look(look(1500, next, nextDocument, documents: 1, words: true)) == nil, "reported twice")
+    }
+
+    @Test func aChapterInAReusedWebViewSaysSo() {
+        var a = asked(.jump)
+        _ = a.moved(look(40, next, oldDocument, documents: 1, words: false))
+        // Reused: it held the spread before's document, and its own load is the second it has had.
+        #expect(a.look(look(420, next, nextDocument, documents: 2, words: true)) == .init(via: .jump, bucket: "<500ms", webView: .reused))
+    }
+
+    @Test func aPreloadedChapterArrivesAtOnce() {
+        var a = asked()
+        #expect(a.moved(look(30, next, nextDocument, documents: 1, words: true)) == .init(via: .turn, bucket: "<250ms", webView: .new))
+    }
+
+    @Test func aTurnWithinTheChapterIsNotCounted() {
+        var a = asked()
+        #expect(a.moved(look(30, old, oldDocument, documents: 1, words: true)) == nil)
+        #expect(!a.isWatching)
+    }
+
+    @Test func aJumpThatReloadsTheSameWebViewIsAChapterArrival() {
+        // A far jump whose new spread took the very web view the old one gave up: same view, its own new document.
+        var a = asked(.jump)
+        _ = a.moved(look(50, old, nextDocument, documents: 2, words: false))
+        #expect(a.isWatching)
+        #expect(a.look(look(700, old, nextDocument, documents: 2, words: true)) == .init(via: .jump, bucket: "<1s", webView: .reused))
+    }
+
+    @Test func theOldChaptersWordsAreNotItsArrival() {
+        var a = asked()
+        _ = a.moved(look(30, next, nil, documents: 0, words: false))
+        #expect(a.look(look(200, next, oldDocument, documents: 1, words: true)) == nil, "the old chapter's words counted as the new one's")
+    }
+
+    @Test func fiveSecondsWithoutWordsIsReportedAsSlowOnceItsWebViewIsKnown() {
+        var a = asked()
+        _ = a.moved(look(30, next, nil, documents: 0, words: false))
+        #expect(a.look(look(4990, next, nil, documents: 0, words: false)) == nil)
+        // Nothing loaded in it yet: a new web view, whatever comes.
+        #expect(a.look(look(5010, next, nil, documents: 0, words: false)) == .init(via: .turn, bucket: ">=5s", webView: .new))
+        #expect(!a.isWatching)
+    }
+
+    @Test func aSlowWebViewThatCouldBeEitherWaitsForItsWords() {
+        // One document: a new web view whose load is in, or a reused one still on the document before.
+        var a = asked()
+        _ = a.moved(look(30, next, oldDocument, documents: 1, words: false))
+        #expect(a.look(look(6000, next, oldDocument, documents: 1, words: false)) == nil)
+        #expect(a.look(look(52_000, next, nextDocument, documents: 2, words: true)) == .init(via: .turn, bucket: ">=5s", webView: .reused))
+    }
+
+    @Test func aSlowArrivalCutShortIsReportedAsSlow() {
+        var a = asked()
+        _ = a.moved(look(30, next, oldDocument, documents: 1, words: false))
+        _ = a.look(look(6000, next, oldDocument, documents: 1, words: false))
+        #expect(a.end(ms: 9000) == .init(via: .turn, bucket: ">=5s", webView: .unknown))
+        #expect(!a.isWatching)
+    }
+
+    @Test func aQuickArrivalCutShortIsNotReported() {
+        // He turned again, or closed the book, before the words came and before 5 s: nothing honest to send.
+        var a = asked()
+        _ = a.moved(look(30, next, nil, documents: 0, words: false))
+        #expect(a.end(ms: 1200) == nil)
+    }
+
+    @Test func aNewAskEndsTheOneBefore() {
+        var a = asked()
+        _ = a.moved(look(30, next, nil, documents: 0, words: false))
+        let ended = a.ask(.jump, look: look(7000, next, nil, documents: 0, words: false))
+        #expect(ended == .init(via: .turn, bucket: ">=5s", webView: .new))
+    }
+
+    @Test func aWatchGivesUpAtItsLimit() {
+        var a = asked()
+        _ = a.moved(look(30, next, oldDocument, documents: 1, words: false))
+        #expect(a.look(look(ChapterArrival.limitMs, next, oldDocument, documents: 1, words: false))
+            == .init(via: .turn, bucket: ">=5s", webView: .unknown))
+        #expect(!a.isWatching)
+    }
+}

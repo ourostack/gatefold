@@ -222,6 +222,8 @@ final class GatefoldTelemetry: @unchecked Sendable {
          "ms_to_lift": .int(msBucket(msToLift))]
     }
 
+    static func chapterArrivalProperties(_ report: ChapterArrival.Report) -> [String: Value] { [:] }
+
     /// A book's first page as he saw it: how long from his tap (or, behind the shelf, from the open) until it
     /// showed, and whether it had to be forced past a load that never finished.
     static func openProperties(msToFirstPage: Int, behindShelf: Bool, forced: Bool) -> [String: Value] {
