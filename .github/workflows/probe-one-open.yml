@@ -119,5 +119,5 @@ jobs:
       pr_tests: none
       full: "true"
       cold: false
-      timeout: 40
+      timeout: 70
       lane: ${{ matrix.lane }}
