@@ -23,8 +23,11 @@ warning (scripts/ci-runner-faults.py's STARVED_TITLE: every failure in its resul
 terminate" or an XCUITest query that timed out) and no error but those and the step's exit code (`starved` below).
 Main's App run 46191591093 failed ipad-place-loading that way at load 354 to 406 with the app healthy throughout, and
 nothing ran it again, so TestFlight waited hours. Any other failure, an assertion above all, is not retried and keeps
-its gate red. A shard runs at most twice in a run: a retry is never retried. rerun-runner.yml reruns a run's failed jobs
-once, on its first attempt, only when every failure was the runner's (no app code ran, a lost runner, a cancel), so a
+its gate red. A cancelled shard is one too when its log already shows a test case that failed (`failed_test`):
+main's run 46354781409 at 30d4fa79 failed RotationMidTransitionUITests.swift:462 in ipad-rotate-midturn, GitHub then
+cancelled the job from outside, and it was retried as if no test had run, so its retry passing would have hidden the
+assertion. A log GitHub won't give is retried, as before. A shard runs at most twice in a run: a retry is never
+retried. rerun-runner.yml reruns a run's failed jobs once, on its first attempt, only when every failure was the runner's (no app code ran, a lost runner, a cancel), so a
 starved shard whose retry failed too has had its 2 runs, and any shard has 3 at most. Nothing is retried in a run
 someone cancelled (the jobs say `!cancelled()`), and a retry that is cancelled too is left to rerun-runner.yml.
 
@@ -68,9 +71,14 @@ def starved(annotations):
     return marked and all(FAULTS.EXIT_CODE.search(m) or FAULTS.fault(m, FAULTS.STARVED) for m in errors)
 
 
+# xcodebuild's line for a test that failed, as each test's result prints in the shard's step (ui-tests.yml).
+FAILED_TEST = re.compile(r"Test Case '-\[[^\]]+\]' failed \(")
+
+
 def failed_test(log):
-    """Not yet read: see the selftest's 30d4fa79 case."""
-    return False
+    """True when a cancelled shard's job log (None: unread) shows a test case that failed before the cancel. Such a shard
+    keeps its gate red and isn't retried: its retry passing would hide a real failure (main's run 46354781409)."""
+    return bool(log) and FAILED_TEST.search(log) is not None
 
 
 def _shards():
@@ -115,14 +123,19 @@ def real_places(text):
 
 
 def classify(jobs, prefixes, group=None):
-    """`jobs`: [{name, conclusion, starved?}] of one run (`starved`: a failed job's annotations pass `starved`).
+    """`jobs`: [{name, conclusion, starved?, failed_test?}] of one run (`starved`: a failed job's annotations pass
+    `starved`; `failed_test`: a cancelled job's log passes `failed_test`, and such a shard counts as failed).
     Returns ({job id: "ok" | "bad"}, [shards to retry]): a cancelled shard, or a failed one that is starved; with
     `group` (a job id of `prefixes`), only that group's shards are listed to retry."""
     first, retried = {}, {}
     for j in jobs:
         m = FIRST.match(j["name"]) or FIRST_PLACE.match(j["name"])
         if m and m["inner"] in ("Tests", "Place"):
-            again = j["conclusion"] == "cancelled" or (j["conclusion"] == "failure" and j.get("starved") is True)
+            cancelled = j["conclusion"] == "cancelled"
+            if cancelled and j.get("failed_test") is True:
+                first[m["shard"]] = (m["prefix"], "failure")
+                continue
+            again = cancelled or (j["conclusion"] == "failure" and j.get("starved") is True)
             first[m["shard"]] = (m["prefix"], "retry" if again else j["conclusion"])
             continue
         m = RETRY.match(j["name"])
@@ -337,7 +350,18 @@ def gh_jobs(run_id):
         m = FIRST.match(j["name"])  # App's shards only: Real unfold's places have no ci-failures.py mark
         if j["conclusion"] == "failure" and m and m["inner"] == "Tests":
             j["starved"] = starved(gh_lines(f"repos/{{owner}}/{{repo}}/check-runs/{j['id']}/annotations", ".[]|tojson"))
+        if j["conclusion"] == "cancelled" and m and m["inner"] == "Tests":
+            j["failed_test"] = failed_test(gh_log(j["id"]))
     return jobs
+
+
+def gh_log(job_id):
+    """A job's log (needs actions: read), or None when GitHub doesn't give it: an unread log is retried, as before."""
+    run = subprocess.run(["gh", "api", f"repos/{{owner}}/{{repo}}/actions/jobs/{job_id}/logs"], capture_output=True, text=True)
+    if run.returncode:
+        print(f"::warning::job {job_id}'s log couldn't be read, so its cancel is retried as one that ran no test")
+        return None
+    return run.stdout
 
 
 def emit(**kv):
@@ -372,6 +396,11 @@ def main(mode):
                 why[m["shard"]] = "cancelled" if j["conclusion"] == "cancelled" else "a starved runner failed it"
         print(f"Shards to retry{f' in {group}' if group else ''}: "
               f"{', '.join(f'{s} ({why.get(s)})' for s in again) or 'none'}")
+        held = [m["shard"] for j in jobs if j.get("failed_test") is True
+                for m in [FIRST.match(j["name"])] if m and (group is None or m["prefix"] == prefixes.get(group))]
+        for shard in held:
+            print(f"::error::{shard} was cancelled after a test had failed, so it stays red and isn't retried "
+                  "(its log names the test; scripts/ci-retry.py `failed_test`)")
         emit(matrix=json.dumps({"include": todo}, separators=(",", ":")), count=len(todo))
     else:
         print("\n".join(f"{job}: {v}" for job, v in verdict.items()))
