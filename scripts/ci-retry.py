@@ -594,6 +594,31 @@ def selftest():
     check(r[0] == {"unfold": "bad"}, "a retry that was cancelled too is bad")
     r = classify([u("0.12", "success"), u("0.31", "success")], groups)
     check(r == ({"unfold": "ok"}, []), "every place passed")
+    # A job whose runner dropped: main's Real unfold run 46419964540 at 5b2df8b6, "Unfold at 0.12" (job 141865828626),
+    # whose one annotation this is, as GitHub gave it. It counts as failed, not cancelled, so it wasn't retried, and
+    # rerun-runner skips a run a newer push replaced. A runner starved of memory can drop this way.
+    dropped = [{"annotation_level": "failure", "title": "", "message": "The hosted runner lost communication with the "
+                "server. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or "
+                "blocks its network access can cause this error."}]
+    check(lost_runner(dropped), "0.12's annotation: its runner was lost")
+    check(not lost_runner(unbooted) and not lost_runner(loading + [mark]), "no app code ran, or a starved runner: not lost")
+    check(not lost_runner(dropped + [assertion]), "an assertion beside it: a test failed before the drop, so not retried")
+    check(not lost_runner(dropped + [failed_case]), "a failed test case beside it: not retried")
+    lr = lambda name, extra={}: {**j(name, "failure"), "lost_runner": True, **extra}
+    r = classify([lr("Unfold at 0.12 / Place"), u("0.31", "success")], groups)
+    check(r == ({"unfold": "bad"}, ["0.12"]), f"a place whose runner was lost is retried, bad until it passes: {r}")
+    r = classify([lr("Unfold at 0.12 / Place"), j("Retry (0.12) / Place", "success")], groups)
+    check(r == ({"unfold": "ok"}, ["0.12"]), f"one that passed its retry is ok: {r}")
+    r = classify([lr("Unfold at 0.12 / Place"), lr("Retry (0.12) / Place")], groups)
+    check(r[0] == {"unfold": "bad"}, "a retry that lost its runner again is bad: one retry only")
+    r = classify([lr("Duo shard (d) / Tests"), j("Retry (d) / Tests", "success")], prefixes, "duo")
+    check(r == ({k: "ok" for k in prefixes}, ["d"]), f"an App shard whose runner was lost is retried: {r}")
+    r = classify([lr("Duo shard (d) / Tests", {"failed_test": True}), j("Retry (d) / Tests", "success")], prefixes, "duo")
+    check(r[0]["duo"] == "bad" and r[1] == [], f"one whose log shows a failed test is bad and never retried: {r}")
+    run = [lr("Unfold at 0.12 / Place"), lr("Retry (0.12) / Place"), lr("Build for testing"), u("0.31", "failure"),
+           {**j("Duo shard (d) / Tests", "failure"), "lost_runner": False}]
+    check(lost_jobs(run) == ["Unfold at 0.12 / Place", "Retry (0.12) / Place", "Build for testing"],
+          f"each job that lost its runner is counted, first tries, retries and builds: {lost_jobs(run)}")
     # App's proof job: judged by its needs, the required checks, never by the shard jobs under them.
     green = {n: "success" for n in PROOF_NEEDS}
     r = classify([t("iPad place", "a", "cancelled"), j("Retry (a) / Tests", "success")], prefixes)[0]
