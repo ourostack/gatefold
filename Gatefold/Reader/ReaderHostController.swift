@@ -150,6 +150,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         super.init(nibName: nil, bundle: nil)
         OpenScriptStall.arm()
         MoveAfterLoad.watch()
+        NativeScroll.watch()
         navigator.delegate = self
     }
 
@@ -4872,6 +4873,23 @@ enum MoveAfterLoad {
             guard navigator.delegate is ReaderHostController else { return }
             let file = href.split(separator: "/").last.map(String.init) ?? href
             readerLog.notice("spread: \(file, privacy: .public) goes after its load to \(place, privacy: .public)")
+        }
+    }
+}
+
+/// UI tests: what each reader spread's scroll view does while the spread loads and for a few seconds after each move
+/// (`EPUBNavigatorViewController.reportsNativeScroll`): its offset and content width before and after each change, the
+/// move running, whether he was touching, and where the page's script saw itself. A page that ends somewhere other than
+/// where it was sent then shows whether a move, the scroll view or a late layout put it there (gatefold#780, #790).
+@MainActor
+enum NativeScroll {
+    static func watch() {
+        guard LaunchOptions.isUITest, EPUBNavigatorViewController.reportsNativeScroll == nil else { return }
+        EPUBNavigatorViewController.reportsNativeScroll = { navigator, href, line in
+            // A counter's or a standby's spread isn't the reader's page.
+            guard navigator.delegate is ReaderHostController else { return }
+            let file = href.split(separator: "/").last.map(String.init) ?? href
+            readerLog.notice("scroll view: \(file, privacy: .public) \(line, privacy: .public)")
         }
     }
 }
