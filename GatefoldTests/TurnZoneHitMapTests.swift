@@ -76,8 +76,9 @@ struct TurnZoneHitMapTests {
         #expect(map.contains { $0.rect.minX == 350 && $0.rect.minY == 60 && !$0.inBook }, "read \(map)")
     }
 
-    /// Text that moves after the map is read (a picture that finishes loading above a link pushes it down): the page
-    /// says so, so the map on hand stops being trusted and is read again.
+    /// Text that moves after the map is read (here a block put in above the link from script, as a picture that
+    /// finishes loading would push it down): the page says so. What the host does with the word (a new key, a new
+    /// read) isn't tested here.
     @Test func aPageWhoseContentMovesSaysSo() async throws {
         let (window, web) = try await load("<p id='top'>words</p><p><a href='#there'>link</a></p>")
         defer { window.isHidden = true }
@@ -92,6 +93,25 @@ struct TurnZoneHitMapTests {
         """)
         for _ in 0..<60 where moves == 0 { try await Task.sleep(for: .milliseconds(50)) }
         #expect(moves > 0, "the link moved 60 pt down and the page never said so")
+    }
+
+    /// Every turn reads the same page's map again, with its handler still on: the second read neither fails nor
+    /// makes the page say it moved, and a move after it is still heard.
+    @Test func aSecondReadOfTheSamePageKeepsOneWatch() async throws {
+        let (window, web) = try await load("<p id='top'>words</p><p><a href='#there'>link</a></p>")
+        defer { window.isHidden = true }
+        var moves = 0
+        let watch = PageMoveWatch { _ in moves += 1 }
+        _ = try #require(await TurnZoneTaps.readHitMap(in: window, watch: watch))
+        _ = try #require(await TurnZoneTaps.readHitMap(in: window, watch: watch), "the second read of the same page")
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(moves == 0, "a page read twice, sitting still, said it moved \(moves) times")
+        _ = try? await web.evaluateJavaScript("""
+        const tall = document.createElement('div'); tall.style.height = '60px';
+        document.body.insertBefore(tall, document.getElementById('top')); 0
+        """)
+        for _ in 0..<60 where moves == 0 { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(moves > 0, "after a second read the page's move went unheard")
     }
 
     /// Readium hands a web view to the next chapter (`reusesWebView`) and takes every script handler off it first
