@@ -3090,8 +3090,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // A picture that came back bare or black (a page still loading, or a test's held load pictured
         // as one) is never held over the jump: the screen stays as it is beneath the veil instead.
         let paper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
-        let bare = (LaunchOptions.isUITest && LaunchOptions.holdOldPageLoadLooks != nil && heldLoadLooks > 0)
-            || PageSignature(old).map { $0.isBlack(paper: paper) || $0.isBare(paper: paper) } ?? true
+        let heldBare = LaunchOptions.isUITest && LaunchOptions.holdOldPageLoadLooks != nil && heldLoadLooks > 0
+        let oldSignature = heldBare ? nil : await PageSignature.of(old)
+        let bare = heldBare || oldSignature.map { $0.isBlack(paper: paper) || $0.isBare(paper: paper) } ?? true
         let hold = OldPagePicture.hold(bare: bare)
         if LaunchOptions.isUITest, LaunchOptions.holdOldPageLoadLooks != nil { heldLoadLooks = heldBefore }
         jumpStarting = false
@@ -3962,7 +3963,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             defer { attempt += 1 }
             let image = await snapshot()
             if attempt == 0 { firstLook = image }
-            guard let signature = PageSignature(image) else { return image }
+            guard let signature = await PageSignature.of(image) else { return image }
             // A test's held load (`holdOldPageLoadLooks`) pictures the old page as a bare one, the
             // way a page still loading looks, so the few tries and the fallback below are what run.
             let heldBare = !waitsForLoad && !afterChange && heldLoadLooks > 0
@@ -3979,7 +3980,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if attempts == 1, let firstLook { final = firstLook } else { final = await snapshot() }
         // A page pictured as it is never shows black under a jump's veil: an empty picture lets the
         // veil's paper show instead.
-        if !waitsForLoad, let signature = PageSignature(final), signature.isBlack(paper: paper) {
+        if !waitsForLoad, let signature = await PageSignature.of(final), signature.isBlack(paper: paper) {
             let color = weakModel?.theme.uiBackground ?? .white
             return UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { context in
                 color.setFill()
@@ -4025,6 +4026,17 @@ struct PageSignature {
 
     init?(_ image: UIImage) {
         guard let cg = image.cgImage else { return nil }
+        self.init(cg)
+    }
+
+    /// The signature drawn off the main thread. Scaling a full page's picture down to 24x32 took 52 to 82 ms of
+    /// main's longest hold in every jump (gatefold run 46305082924), while the page waited to move.
+    static func of(_ image: UIImage) async -> PageSignature? {
+        guard let cg = image.cgImage else { return nil }
+        return await Task.detached(priority: .userInitiated) { PageSignature(cg) }.value
+    }
+
+    init?(_ cg: CGImage) {
         let w = 24, h = 32
         var buffer = [UInt8](repeating: 0, count: w * h)
         guard let ctx = CGContext(data: &buffer, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
