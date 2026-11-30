@@ -2582,8 +2582,9 @@ final class ReaderModel {
         let movesNow = moves
         let stillWanted: @MainActor () -> Bool = { [weak self] in
             guard let self else { return false }
+            // Words no longer his anchor (the landing guard set his place in their stead) are not put back.
             return !self.isClosed && self.moves == movesNow && (afterRestore || !self.hasMoved)
-                && !self.touchedSinceLocation && self.keeper.reflowing == nil
+                && !self.touchedSinceLocation && self.keeper.reflowing == nil && self.keeper.anchor == anchor
         }
         Task { [weak self] in
             guard let after = await self?.page?.keepWordsOnPage(anchor, placing: afterRestore, stillWanted: stillWanted),
@@ -2784,6 +2785,11 @@ final class ReaderModel {
             guard let shown = await page.pageRange(), still(), keeper.reflowing == nil else { continue }
             guard !shown.contains(anchor) else { continue }
             readerLog.notice("landing guard: page at \(shown.href, privacy: .public) \(shown.start, privacy: .public)..\(shown.end, privacy: .public), his place \(Self.placeTag(place), privacy: .public), put back")
+            // Words read off his place are not his: taken as his anchor as the cover lifted, the next report kept them
+            // and its landing check put the page back on them (probe run 46475584623, round 3). His place stands in
+            // until the page is back on it, and his words are read there.
+            keeper.userSettled(on: anchor)
+            if keeper.anchor == anchor { anchorLocator = place }
             let held = page.holdLandingPicture()
             _ = await page.go(to: place)
             try? await Task.sleep(for: .milliseconds(160))
