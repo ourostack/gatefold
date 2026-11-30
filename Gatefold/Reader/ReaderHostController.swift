@@ -1669,7 +1669,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         var action = visible.map { model.keeper.reflowDidSettle(visible: $0) } ?? RestoreAction.none
         // No words held: the open's saved place, if the page settled elsewhere (gatefold#250).
         var reapplied: Locator?
-        if case .none = action, let visible, let (anchor, locator) = model.openPlaceToReapply(visible: visible) {
+        // Judged by the page's own columns, both ends (gatefold#780): `visible` starts at Readium's named place, and
+        // with Readium naming the file's start and the page's end on his spread it read 0..0.2258, seven spreads wide,
+        // which a page at the file's start passes too (probe run 46463715090).
+        var judged = visible
+        if case .none = action, visible != nil, model.holdsBarePlace {
+            judged = await ReaderModel.ownRange(of: self) ?? visible
+            guard current() else { return }
+        }
+        if case .none = action, let judged, let (anchor, locator) = model.openPlaceToReapply(visible: judged) {
             action = .jump(anchor)
             reapplied = locator
         }
