@@ -2,7 +2,7 @@ import XCTest
 
 /// A turn zone's tap is caught before WebKit's own tap, which made the page's web view first responder on every tap's
 /// turn (590 ms of main's time over six turns on CI's iPad, gatefold probe run 46350457539). The page keeps what is its
-/// own: a link the finger lands on in a turn zone opens, a long press in a turn zone selects, and a tap on a
+/// own: a link or a highlight the finger lands on in a turn zone opens, a long press in a turn zone selects, and a tap on a
 /// selection lets it go. Judged in the app's reports (`reader.turnZoneTaps`, `reader.turnPlacement`) and in reads,
 /// never in seconds. VoiceOver's activation is no touch a test can make; the catch stands aside whenever VoiceOver
 /// runs (`TurnZoneCatchTests.voiceOverKeepsEveryTap`).
@@ -149,6 +149,50 @@ final class TurnZoneTapUITests: XCTestCase {
         XCTAssertEqual(counts().caught, before.caught, "the selection's tap went to the page")
         // And the next turn-zone tap turns again.
         tapTurns("a tap after the selection")
+    }
+
+    /// A highlight the finger lands on in a turn zone opens its card, and turns no page: the hit map has the
+    /// highlight's box, so the catch leaves the tap to the page. On the Duo's page a line runs 60 pt into each turn
+    /// zone, so a word pressed well inside the zone is highlighted there; the iPad's text ends at its turn zones.
+    func testAHighlightInATurnZoneStillOpens() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "the iPad's text ends at its turn zones (PageMargins.share)")
+        openBook()
+        let (frame, edge) = page()
+        let zone = frame.maxX - edge
+        // Well inside the zone, where the Duo's lines still run, so the pressed word sits in it.
+        let x = zone + 24
+        var selected = false
+        for y in [0.45, 0.55, 0.35, 0.65] where !selected {
+            at(x, frame.minY + frame.height * y).press(forDuration: 1.2)
+            selected = readsUntil(reads: 100) { highlightOffered() }
+            say("long press at y \(y): Highlight offered \(selected)")
+        }
+        XCTAssertTrue(selected, "a long press in the turn zone offers Highlight")
+        (app.menuItems["Highlight"].exists ? app.menuItems["Highlight"] : app.buttons["Highlight"]).tap()
+        settle("after highlighting")
+        // The new highlight's box, in window points, once it is drawn (`reader.highlights`, measured 800 ms on).
+        var box: [Double] = []
+        XCTAssertTrue(readsUntil(reads: 200) {
+            box = (el("reader.highlights").value as? String ?? "").split(separator: ";")
+                .first { $0.hasPrefix("hereBox=") }
+                .map { $0.dropFirst("hereBox=".count).split(separator: ",").compactMap { Double($0) } } ?? []
+            return box.count == 4
+        }, "the new highlight is drawn: \(el("reader.highlights").value as? String ?? "")")
+        say("highlight box \(box), turn zone from x \(zone)")
+        // A spot on the highlight, a few points inside it and inside the zone.
+        let tapX = max(box[0] + 3, zone + 3)
+        XCTAssertLessThan(tapX, box[2] - 3, "the highlight reaches into the turn zone")
+        let before = counts()
+        let turnsBefore = landed()
+        at(tapX, (box[1] + box[3]) / 2).tap()
+        let card = el("highlight.provenance")
+        XCTAssertTrue(card.waitForExistence(timeout: 10), "tapping the highlight in the turn zone opens its card: \(counts())")
+        // "Highlighted here · just now" for its first minute; a loaded Duo can take longer than that to get here.
+        XCTAssertTrue(card.label.hasPrefix("Highlighted here · "), "the highlight's own card: \(card.label)")
+        settle("after the highlight's card")
+        XCTAssertEqual(counts().caught, before.caught, "the highlight's tap wasn't caught")
+        XCTAssertEqual(counts().page, before.page + 1, "the catch saw the tap in its zone and left it to the page")
+        XCTAssertEqual(landed(), turnsBefore, "the highlight's tap turned no page")
     }
 
     private func highlightOffered() -> Bool { app.menuItems["Highlight"].exists || app.buttons["Highlight"].exists }
