@@ -2881,6 +2881,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // UI tests: the leaf waits before it falls, so a turn of the iPad sent straight after the tap begins while
         // the turn is under way, every time (gatefold#534).
         if committed, let hold = LaunchOptions.holdTapTurnLanding { try? await Task.sleep(for: .seconds(hold)) }
+        // UI tests: the first turn's chapter loads as slowly as a cold page process on CI's simulator (gatefold#783).
+        if turnsPictured == 0, let looks = LaunchOptions.holdFirstTurnLoadLooks, looks > 0 { holdLoadForTest(looks: looks) }
         // Wait until the destination has painted and stopped changing (a spread lays out two
         // columns; caught halfway it ghosts).
         let pictureBeneath = turnSignposts.beginInterval("turn: picture the page beneath", id: turnPost)
