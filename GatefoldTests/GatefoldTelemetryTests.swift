@@ -1,5 +1,6 @@
 import Foundation
 import GatefoldCloud
+import GatefoldCore
 import Testing
 @testable import Gatefold
 
@@ -249,6 +250,16 @@ struct GatefoldPlaceTelemetryTests {
         #expect(p["ms_to_first_page"] == .int(16000))
         #expect(p["behind_shelf"] == .bool(true))
         #expect(p["forced"] == .bool(false))
+    }
+
+    /// A chapter's arrival (gatefold#94): how it was asked for, its bucketed wait for words and its web view's kind. No book,
+    /// chapter or place.
+    @Test func aChapterArrivalSendsOnlyItsBucketAndItsWebView() {
+        let p = GatefoldTelemetry.chapterArrivalProperties(.init(via: .jump, bucket: ChapterArrival.bucket(ms: 1400), webView: .reused))
+        #expect(Set(p.keys) == ["via", "time_to_words", "web_view"])
+        #expect(p["via"] == .string("jump"))
+        #expect(p["time_to_words"] == .string("<2s"))
+        #expect(p["web_view"] == .string("reused"))
     }
 
     @Test func aBucketIsTheBoundJustAbove() {
