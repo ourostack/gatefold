@@ -977,6 +977,7 @@ final class ReaderModel {
         if anchorPutOff { anchorPutOff = false; Task { await captureAnchor() } }
         if let owed = standbyOwed, !isClosed { standbyOwed = nil; page?.prepareStandby(at: owed) }
         foldOnceSeen()
+        page?.keepKeys()
         if reopenPicture == nil {
             pageShownAt = Date()
             // The words as the page comes up, read again: the last report can be from before Readium had loaded the

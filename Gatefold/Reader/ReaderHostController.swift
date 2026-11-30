@@ -65,6 +65,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             guard oldValue != isTurning else { return }
             // A turn's scripts go first; once it has landed, the pages either side of the new one are read.
             if isTurning { neighbourRead?.cancel() } else { readNeighboursSoon() }
+            if !isTurning { keepKeys() }
             if LaunchOptions.isUITest {
                 if isTurning { frames.start() } else { frames.stop(counting: counter != nil) }
                 // A test waits on the turn itself, not a count of reads: one into another chapter waits for that
@@ -148,6 +149,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        ReaderKeys.watchTyping()
         if let model = weakModel { readerLog.notice("open: host loads after \(Date().timeIntervalSince(model.openedAt), privacy: .public) s") }
         if LaunchOptions.isUITest || LaunchOptions.openTour != nil { traceWebViews() }
         if LaunchOptions.isUITest, let looks = LaunchOptions.holdOpeningLoadLooks, looks > 0 {
@@ -829,6 +831,45 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if let web = view as? WKWebView { return web }
         for sub in view.subviews { if let web = firstWebView(in: sub) { return web } }
         return nil
+    }
+
+    // MARK: Keys
+
+    // The reader's own keys (`ReaderKeys`): →, ← and space turn the page whoever inside the reader holds first
+    // responder, and give way while he types. Readium's key observers (`wire`) stay for a key the navigator hears
+    // first; a second turn while one is under way is the turn gate's to refuse.
+    override var canBecomeFirstResponder: Bool { true }
+
+    override var keyCommands: [UIKeyCommand]? {
+        guard model.pageTurn != .scroll else { return [] } // a scrolled book's arrows scroll it
+        // A panel over the page (Contents, Search, a note) has the keys: the page under it stays put.
+        var top = view.window?.rootViewController
+        while let shown = top?.presentedViewController { top = shown }
+        guard let top, view.isDescendant(of: top.view) else { return [] }
+        return ReaderKeys.commands(firstResponder: ReaderKeys.typingResponder, forward: #selector(keyTurnsForward(_:)), back: #selector(keyTurnsBack(_:)))
+    }
+
+    @objc private func keyTurnsForward(_ command: UIKeyCommand) { keyTurn(command, forward: true) }
+    @objc private func keyTurnsBack(_ command: UIKeyCommand) { keyTurn(command, forward: false) }
+
+    private func keyTurn(_ command: UIKeyCommand, forward: Bool) {
+        let key = command.input == " " ? (command.modifierFlags.contains(.shift) ? "shift-space" : "space") : (forward ? "right arrow" : "left arrow")
+        readerLog.notice("key: \(key, privacy: .public) turns \(forward ? "forward" : "back", privacy: .public)")
+        _ = turn(forward: forward)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        keepKeys()
+    }
+
+    /// With nothing holding first responder no key reaches the reader at all (the open on main's Readium pin, probe
+    /// run 46346664772), so the host takes it: a view controller's, which costs nothing like a web view's. Anything
+    /// that holds it already, the page's web view or a field he types in, keeps it.
+    func keepKeys() {
+        guard view.window != nil, ReaderKeys.firstResponder() == nil else { return }
+        let took = becomeFirstResponder()
+        readerLog.notice("keys: nothing held first responder; the reader took it \(took ? "" : "(refused)", privacy: .public)")
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
