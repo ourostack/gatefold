@@ -473,6 +473,13 @@ struct ReaderScreen: View {
                 .accessibilityIdentifier("reader.visibleText")
                 .accessibilityValue(model.visibleTextProbe)
                 .allowsHitTesting(false)
+            // Which reader this is, counted from launch: a book opened twice shows its second (main run 46317221335).
+            Text("reader number")
+                .font(.system(size: 1))
+                .opacity(0.01)
+                .accessibilityIdentifier("reader.number")
+                .accessibilityValue(String(model.readerNumber))
+                .allowsHitTesting(false)
             Text("words beneath")
                 .font(.system(size: 1))
                 .opacity(0.01)

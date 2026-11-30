@@ -203,6 +203,10 @@ final class MainThreadWatch: @unchecked Sendable {
     /// input views reload), the render server's synchronous snapshots, and SwiftUI rendering a layer on main.
     private static let profilePaths = ["-[UIResponder becomeFirstResponder]", "takeSnapshotWithConfiguration",
                                        "CARenderServerSnapshot (", "-[RBLayer display]"]
+    /// What these ran, for a hold that is mostly the system's: whose layout, which keyboard restore, which observers.
+    private static let profileBeneath = ["-[UIView(CALayerDelegate) layoutSublayersOfLayer:]",
+                                         "-[UIKeyboardSceneDelegate _restoreInputViewsWithId:animated:]",
+                                         "-[NSNotificationCenter postNotificationName:object:userInfo:]"]
     /// 60 s of samples at 2 ms; a profile that runs longer keeps its first minute.
     private static let profileCapacity = 30_000
     private var profileTimer: DispatchSourceTimer?
@@ -264,7 +268,8 @@ final class MainThreadWatch: @unchecked Sendable {
         let times = profileTimes
         profileDepths = []
         profileTimes = []
-        return StackProfile(samples: stacks, every: Self.profileEvery, times: times).text(top: 80, ours: "(Gatefold", holds: 3, paths: Self.profilePaths)
+        return StackProfile(samples: stacks, every: Self.profileEvery, times: times)
+            .text(top: 80, ours: "(Gatefold", holds: 3, paths: Self.profilePaths, beneath: Self.profileBeneath)
     }
 
     private static func describe(_ address: UInt, isReturn: Bool) -> String {

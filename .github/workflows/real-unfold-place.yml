@@ -168,6 +168,21 @@ jobs:
             out_of_time=1
             return 1
           }
+          # The host's state, written beside each mark: the time, its load averages, and vm_stat's free pages with its
+          # inactive (reclaimable) ones. The HALF OPEN stalls (runs 46310410155, 46209044288, 46320693949) ended with
+          # load 650 to 870 and the app's main thread held 195 s, and the stall's one sample couldn't say which came
+          # first; a mark per round shows the load climbing, or not, before the hold. Each read has 5 s, so a starved
+          # host can't hold the step here. It goes on the mark's own line: the steps below count marks.log's lines.
+          host() {
+            local load free
+            load="$(perl -e 'alarm shift; exec @ARGV' 5 sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | xargs || true)"
+            free="$(perl -e 'alarm shift; exec @ARGV' 5 vm_stat 2>/dev/null | awk '
+              /page size of/ { for (i = 1; i <= NF; i++) if ($i == "of") size = $(i + 1) }
+              /^Pages free:/ { gsub(/\./, "", $3); free = $3 }
+              /^Pages inactive:/ { gsub(/\./, "", $3); inactive = $3 }
+              END { if (size && free != "") printf "%d MB, inactive %d MB", free * size / 1048576, inactive * size / 1048576 }' || true)"
+            echo "(at $(date -u +%T), load ${load:-unread}, free ${free:-unread})"
+          }
           # Each press has 120 s and one retry (gatefold#149): a stall names its press and the app's latest main-thread
           # hold, never spends the job in silence. A press that answers late is named too.
           # At the first press that gives no answer, what each side was doing (gatefold#423): is Gatefold alive and
@@ -283,14 +298,14 @@ jobs:
             echo "  page ready in $took s"
             for round in $(seq 1 "$rounds"); do
               in_time || return 1
-              echo "UNFOLD place $place round $round" | tee -a "$out/marks.log"
+              echo "UNFOLD place $place round $round $(host)" | tee -a "$out/marks.log"
               move "Open" spread 14 || return 1
               xcrun simctl io "$udid" screenshot --display=3 "$out/shots/$place-$round-open.png" >/dev/null 2>&1 || true
               move "Closed" single 12 || return 1
             done
             # Half open, the spine upright as a book is held: the spread stays (gatefold#646), then flat again and folded.
             in_time || return 1
-            echo "HALF OPEN place $place" | tee -a "$out/marks.log"
+            echo "HALF OPEN place $place $(host)" | tee -a "$out/marks.log"
             move "Open" spread 12 || return 1
             move "Partially Open" spread 14 || return 1
             xcrun simctl io "$udid" screenshot --display=3 "$out/shots/$place-half.png" >/dev/null 2>&1 || true
@@ -309,7 +324,7 @@ jobs:
               || { echo "::error::the app's launch at $place failed"; failed=1; return 1; }
             took="$(page_ready "$ready" 60)"
             sleep 2
-            echo "EARLY UNFOLD place $place (page ready in $took s)" | tee -a "$out/marks.log"
+            echo "EARLY UNFOLD place $place (page ready in $took s) $(host)" | tee -a "$out/marks.log"
             echo "EARLY UNFOLD place $place" >> "$out/reader.log"
             move "Open" spread 16 || return 1
             xcrun simctl io "$udid" screenshot --display=3 "$out/shots/early-$place-$(grep -c "" "$out/marks.log")-$took.png" >/dev/null 2>&1 || true

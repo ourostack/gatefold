@@ -127,6 +127,20 @@ public struct StackProfile: Equatable, Sendable {
             .sorted { $0.samples != $1.samples ? $0.samples > $1.samples : $0.frames.joined() < $1.frames.joined() }
     }
 
+    /// The distinct runs of frames inside the innermost call of the first function whose name contains `mark`, from
+    /// it in `depth` frames at most, most common first: what it ran. The innermost call, so a layout pass nested in
+    /// another counts for the view whose own layout it was. Sixteen frames by default: SwiftUI's render takes nine of
+    /// them before it reaches a view of ours (probe run 46311878517's census).
+    public func beneath(_ mark: String, depth: Int = 16) -> [Path] {
+        var counts: [[String]: Int] = [:]
+        for stack in stacks {
+            guard let i = stack.firstIndex(where: { $0.contains(mark) }) else { continue }
+            counts[Array(stack[max(0, i - depth)...i].reversed()), default: 0] += 1
+        }
+        return counts.map { Path(frames: $0.key, samples: $0.value) }
+            .sorted { $0.samples != $1.samples ? $0.samples > $1.samples : $0.frames.joined() < $1.frames.joined() }
+    }
+
     /// `samples N busy M every X ms`, then the top `top` rows of each list as `  <samples> <ms> ms <name>`; with
     /// `ours` (a mark in the names of our own functions, such as their image), a list of those alone by inclusive
     /// time, so the app's work isn't lost under the system's frames.
@@ -135,7 +149,9 @@ public struct StackProfile: Equatable, Sendable {
     /// start) and its own
     /// rows, ours first, a third as many as the whole log's.
     /// Then, for each of `paths`, its 5 commonest paths as `  <samples> <ms> ms <frame> < <caller> < …`, 30 frames at most.
-    public func text(top: Int = 60, ours: String? = nil, holds holdCount: Int = 0, paths marks: [String] = []) -> String {
+    /// Then, for each of `beneath`, its 8 commonest runs inside it as `  <samples> <ms> ms <frame> > <callee> > …`.
+    public func text(top: Int = 60, ours: String? = nil, holds holdCount: Int = 0, paths marks: [String] = [],
+                     beneath inner: [String] = []) -> String {
         func lines(_ rows: [Row], _ top: Int) -> [String] {
             rows.prefix(top).map { "  \($0.samples) \(Int($0.ms.rounded())) ms \($0.name)" }
         }
@@ -154,6 +170,12 @@ public struct StackProfile: Equatable, Sendable {
             out.append("paths through \(mark)")
             out += paths(through: mark).prefix(5).map {
                 "  \($0.samples) \(Int((Double($0.samples) * every * 1000).rounded())) ms \($0.frames.prefix(30).joined(separator: " < "))"
+            }
+        }
+        for mark in inner {
+            out.append("beneath \(mark)")
+            out += beneath(mark).prefix(8).map {
+                "  \($0.samples) \(Int((Double($0.samples) * every * 1000).rounded())) ms \($0.frames.joined(separator: " > "))"
             }
         }
         return out.joined(separator: "\n") + "\n"

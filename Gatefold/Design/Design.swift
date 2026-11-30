@@ -139,6 +139,10 @@ enum LaunchOptions {
     /// a busy device, to show the old page holding until they paint.
     /// Tests only: every reflow's restore hangs after laying out, as a cold iPad's could; the page must still show.
     static var stallReflow: Bool { defaults.bool(forKey: "GatefoldStallReflow") }
+    /// Tests only: the first new look's reflow (the switch to Scroll) never has its first script back, so the 12 s
+    /// watchdog shows the page and starts the reflow again; the restart's script answers. As on main's starved iPad
+    /// (run 46300269134), where six swipes after that restart moved nothing.
+    static var stallFirstScript: Bool { isUITest && defaults.bool(forKey: "GatefoldStallFirstScript") }
     /// Tests only: the first reflow after his first move waits 120 s for its page to answer its first script, as
     /// CI's landscape spread did while its chapter loaded (gatefold#94, #133); every restore of it waits.
     static var slowRestorePage: Bool { isUITest && defaults.bool(forKey: "GatefoldSlowRestorePage") }
@@ -354,6 +358,9 @@ enum LaunchOptions {
     /// UI tests: the shelf's on-device count never opens the book asked for, as it failed to on CI (gatefold#432), so
     /// only the library's word that the book landed can open it (`AskedBookOpensUITests`).
     static var missCountOpen: Bool { defaults.bool(forKey: "GatefoldMissCountOpen") }
+    /// UI tests: the shelf's on-device count is heard inside the open of the book asked for, and opens it again, as it
+    /// did on main run 46317221335: two parses, two readers, and a page that never came up (`AskedBookOpensUITests`).
+    static var countInsideOpen: Bool { isUITest && defaults.bool(forKey: "GatefoldCountInsideOpen") }
     /// Fake Cloud only: each download takes this many seconds (a download under way, for tests and screenshots).
     static var downloadSeconds: Double? { defaults.object(forKey: "GatefoldDownloadSeconds") == nil ? nil : defaults.double(forKey: "GatefoldDownloadSeconds") }
     static var sheet: String? { defaults.string(forKey: "GatefoldSheet") }
