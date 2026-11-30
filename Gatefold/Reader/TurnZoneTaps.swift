@@ -1,0 +1,121 @@
+import GatefoldCore
+import UIKit
+import WebKit
+
+/// Catches a turn zone's tap before WebKit's own tap sees it (`TurnZoneCatch`). WebKit's single tap made the page's
+/// web view first responder on every tap's turn, 590 ms of main's time over six turns on CI's iPad (gatefold probe
+/// run 46350457539), and did nothing else a turn needs: the turn comes from the page's touches, which still reach
+/// the page and Readium's tap observer. Each web view's single tap waits on this one, which only takes a touch the
+/// page has no use for, so every other tap goes to WebKit as before.
+@MainActor final class TurnZoneTaps: NSObject, UIGestureRecognizerDelegate {
+    private(set) lazy var recognizer: UITapGestureRecognizer = {
+        let tap = UITapGestureRecognizer(target: self, action: #selector(caught(_:)))
+        // It only stands in front of WebKit's own tap: the page's touches go on to the page.
+        tap.cancelsTouchesInView = false
+        tap.delaysTouchesBegan = false
+        tap.delaysTouchesEnded = false
+        tap.delegate = self
+        return tap
+    }()
+
+    /// What a touch at this point in the recognizer's view is.
+    private let verdict: (CGPoint) -> TurnZoneCatch.Verdict
+    /// WebKit taps already waiting on this one.
+    private var bound = Set<ObjectIdentifier>()
+    private(set) var caughtCount = 0
+    private(set) var pageCount = 0
+    var onCount: (() -> Void)?
+
+    init(verdict: @escaping (CGPoint) -> TurnZoneCatch.Verdict) {
+        self.verdict = verdict
+    }
+
+    /// Makes the single tap of every web view under `root` wait on this one. Readium makes a web view for each
+    /// chapter as it comes near, so this runs as each page comes up.
+    func bindWebViews(in root: UIView) {
+        var found = 0
+        func walk(_ view: UIView) {
+            if String(describing: type(of: view)).hasPrefix("WKContentView") {
+                for tap in view.gestureRecognizers ?? [] where Self.isWebKitsSingleTap(tap) {
+                    found += 1
+                    guard bound.insert(ObjectIdentifier(tap)).inserted else { continue }
+                    tap.require(toFail: recognizer)
+                }
+                return
+            }
+            view.subviews.forEach(walk)
+        }
+        walk(root)
+        if found == 0, !root.subviews.isEmpty, !warnedNoTap {
+            warnedNoTap = true
+            readerLog.notice("turn-zone taps: no WebKit single tap found; WebKit keeps every tap")
+        }
+    }
+
+    private var warnedNoTap = false
+
+    /// WebKit's single tap, the one that makes its page first responder (`-[WKContentView _singleTapRecognized:]`).
+    static func isWebKitsSingleTap(_ recognizer: UIGestureRecognizer) -> Bool {
+        String(describing: type(of: recognizer)) == "WKSyntheticTapGestureRecognizer"
+    }
+
+    // MARK: UIGestureRecognizerDelegate
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        let point = touch.location(in: gestureRecognizer.view)
+        let verdict = verdict(point)
+        switch verdict {
+        case .caught: return true
+        case .page(.middle): return false
+        case let .page(reason):
+            pageCount += 1
+            onCount?()
+            readerLog.notice("turn-zone tap: the page's (\(reason.rawValue, privacy: .public)) at x \(Int(point.x), privacy: .public) y \(Int(point.y), privacy: .public)")
+            return false
+        }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        // Alongside everything but WebKit's single tap, which waits on it.
+        !Self.isWebKitsSingleTap(other)
+    }
+
+    @objc private func caught(_ tap: UITapGestureRecognizer) {
+        guard tap.state == .ended else { return }
+        caughtCount += 1
+        onCount?()
+        let point = tap.location(in: tap.view)
+        readerLog.notice("turn-zone tap: caught before WebKit's at x \(Int(point.x), privacy: .public) y \(Int(point.y), privacy: .public)")
+    }
+}
+
+extension TurnZoneTaps {
+    /// The page's links and highlights on screen, from each visible web view, in `host`'s coordinates: what a finger
+    /// in a turn zone must still reach, each with whether it is a link to a place in the book. Nil when a page can't be
+    /// read (a zoomed fixed-layout page, a script that fails).
+    static func readHitMap(in host: UIView) async -> [(rect: CGRect, inBook: Bool)]? {
+        var webs: [WKWebView] = []
+        func walk(_ v: UIView) {
+            if let web = v as? WKWebView {
+                if !web.isHidden, web.alpha > 0.01, web.convert(web.bounds, to: host).intersects(host.bounds) { webs.append(web) }
+                return
+            }
+            v.subviews.forEach(walk)
+        }
+        walk(host)
+        guard !webs.isEmpty else { return nil }
+        var rects: [(rect: CGRect, inBook: Bool)] = []
+        for web in webs {
+            // Client rects are in CSS pixels; only an unzoomed page's are its points.
+            guard abs(web.scrollView.zoomScale - 1) < 0.001,
+                  let json = (try? await web.evaluateJavaScript(ReaderJS.hitMap)) as? String,
+                  let quads = try? JSONDecoder().decode([[Double]].self, from: Data(json.utf8)) else { return nil }
+            for q in quads where q.count == 5 {
+                let p0 = web.convert(CGPoint(x: q[0], y: q[1]), to: host)
+                let p1 = web.convert(CGPoint(x: q[2], y: q[3]), to: host)
+                rects.append((CGRect(x: p0.x, y: p0.y, width: p1.x - p0.x, height: p1.y - p0.y), q[4] == 1))
+            }
+        }
+        return rects
+    }
+}

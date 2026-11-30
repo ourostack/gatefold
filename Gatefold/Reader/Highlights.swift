@@ -218,6 +218,7 @@ final class HighlightStore {
                                                                                    here: ours.contains(item.id))))
         }
         host.navigator.apply(decorations: decorations, in: Self.group)
+        host.decorationsChanged()
         measureSoon()
     }
 
