@@ -130,6 +130,19 @@ struct StackProfileTests {
         #expect(text.contains("holds over 50 ms: 1, 110 ms: not run 98, Readium move 4, other 4, reader screen render 4"))
     }
 
+    /// A phase can name frames that don't count for it: every sample runs through the app's own entry point, so
+    /// "ours" that matched it would take every sample no earlier phase took (the census in run 46324053788).
+    @Test func aPhasesExceptionsDontLabelASample() {
+        let main = "$s8Gatefold0A3AppV5$mainyyFZ (Gatefold.debug.dylib)"
+        let commit = ["memcpy", "_ZN2CA11Transaction6commitEv (QuartzCore)", main]
+        let ours = ["memcpy", "$s8Gatefold11ReaderModelC2go (Gatefold.debug.dylib)", main]
+        let p = StackProfile(samples: [idle, commit, commit, ours, idle], every: 0.002)
+        let phases = [StackProfile.Phase("ours (other)", ["(Gatefold"], except: ["$main", "_entry_point"]),
+                      StackProfile.Phase("Core Animation commit", ["CA11Transaction6commit"])]
+        let hold = try! #require(p.holds.first)
+        #expect(p.parts(of: hold, phases) == [.init(name: "Core Animation commit", ms: 4), .init(name: "ours (other)", ms: 2)])
+    }
+
     /// With each sample's time, a hold is as long as the clock says: when the whole process isn't run (a loaded
     /// machine), the sampler isn't either, and the samples on either side of that stall are one hold, as long as it.
     @Test func aHoldWithTimesIsAsLongAsTheClockSays() {
