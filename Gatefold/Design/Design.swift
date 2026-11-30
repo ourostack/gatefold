@@ -189,6 +189,13 @@ enum LaunchOptions {
     /// Debug only: a jump's chapter counts as still loading (Readium's spinner up) for this many looks,
     /// so a test can hold the load open as a slow device does and watch the veil (#38).
     static var holdChapterLoadLooks: Int? { defaults.object(forKey: "GatefoldHoldChapterLoad") == nil ? nil : defaults.integer(forKey: "GatefoldHoldChapterLoad") }
+    /// UI tests only: the first turn's page beneath counts as still loading (Readium's spinner up) for this many looks,
+    /// as a new chapter's page process can take most of a minute to start on CI's simulator (gatefold#783, #94). A turn's
+    /// wait reads it twice a look, so 2200 holds about 1100 of the turn's 1200 looks; past 2400 the hold outlasts that
+    /// wait and spills into later reads of the load.
+    static var holdFirstTurnLoadLooks: Int? {
+        isUITest && defaults.object(forKey: "GatefoldHoldFirstTurnLoad") != nil ? defaults.integer(forKey: "GatefoldHoldFirstTurnLoad") : nil
+    }
     /// UI tests only: a jump of his to a place (the scrubber) is never sent to the page, as a chapter that
     /// never finishes loading: Readium never reports it, and he leaves on the page before (gatefold#279).
     static var holdJumpSends: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldJumpSends") }
@@ -268,6 +275,16 @@ enum LaunchOptions {
         defaults.object(forKey: "GatefoldCounters") == nil ? nil : defaults.integer(forKey: "GatefoldCounters")
         #else
         nil
+        #endif
+    }
+    /// UI tests: the first jump to another chapter makes the page's spread for it lose its script's load messages
+    /// (`EPUBNavigatorViewController.losesSpreadLoadMessages`), so it loads but never places its page, as one did on CI's
+    /// Duo (run 46322979529).
+    static var loseChapterLoad: Bool {
+        #if DEBUG
+        defaults.bool(forKey: "GatefoldLoseChapterLoad")
+        #else
+        false
         #endif
     }
     /// UI tests: a Contents jump never comes back, a chapter load that never ends (gatefold#173).

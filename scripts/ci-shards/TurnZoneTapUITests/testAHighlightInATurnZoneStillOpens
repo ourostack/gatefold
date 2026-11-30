@@ -1,0 +1,4 @@
+main|iPad Pro 13-inch
+main|iPhone Duo
+iPad Pro 13-inch	5	# skips: the iPad's text never reaches a turn zone
+iPhone Duo	390	# probe run 46425666886 passed it in 189 s and 388 s on the Duo

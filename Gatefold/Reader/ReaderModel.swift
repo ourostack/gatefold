@@ -207,6 +207,11 @@ final class ReaderModel {
     var turnPlacement = "none"
     /// For UI tests: "appeared <n>", how often a standby page has come up under the page (the host's).
     var standbyProbe = ""
+    /// For UI tests: turn-zone taps caught before WebKit's, those left to the page, and links followed
+    /// ("caught <n> page <n> followed <n>"), from the host.
+    var turnZoneProbe = ""
+    /// For UI tests: a spot on one of the book's own links that lies in a turn zone, as fractions of the window ("x y"), or "".
+    var turnZoneLinkProbe = ""
     /// UI tests: a turn is under way, from its start until it lands or springs back (the host's `isTurning`).
     var turningProbe = false
     /// UI tests: "<turn> <looks>": the newest turn, and how many looks it waited for the page beneath to paint.
@@ -976,6 +981,7 @@ final class ReaderModel {
         // Shown with no restore under way: nothing pending to put the open's bare place back.
         if keeper.reflowing == nil { openedOnBarePlace = nil }
         withAnimation(.easeOut(duration: 0.3)) { pageReady = true } completion: { [weak self] in self?.coverLifted = true }
+        if LaunchOptions.isUITest { host?.notePageWebView() }
         if anchorPutOff { anchorPutOff = false; Task { await captureAnchor() } }
         if let owed = standbyOwed, !isClosed { standbyOwed = nil; page?.prepareStandby(at: owed) }
         foldOnceSeen()
@@ -1489,6 +1495,11 @@ final class ReaderModel {
     /// still shows half a second after it landed; or the page moved again after the veil had lifted, or the veil lifted
     /// onto a page without the match (gatefold#653).
     private(set) var jumpLandingProbe = ""
+
+    /// UI tests (`reader.pageWebView`): the page's file and which web view shows it, numbered as each is first seen, as
+    /// the page first showed and as each jump arrived. A jump to another chapter that kept its web view kept its page
+    /// process, already running; a new web view waited seconds on a cold one (run 46342268336).
+    var pageWebViewProbe = ""
 
     private func watchUnderline() {
         guard LaunchOptions.isUITest else { return }
@@ -2747,12 +2758,16 @@ final class ReaderModel {
         guard let bare = openedOnBarePlace else { return nil }
         guard keeper.anchor == nil, hisMoves == 0, !touchedSinceLocation, page?.isTurning != true,
               underCover ? keeper.reflowing == nil && !pageReady : keeper.restoreMayMove(move: hisMoves), !isClosed else {
+            readerLog.notice("reflow: the open's place (no words) not put back: anchor \(self.keeper.anchor != nil, privacy: .public), moves \(self.hisMoves, privacy: .public), touched \(self.touchedSinceLocation, privacy: .public), closed \(self.isClosed, privacy: .public)")
             openedOnBarePlace = nil
             return nil
         }
         openedOnBarePlace = nil
         let anchor = ReadingAnchor(href: bare.href.string, progression: bare.locations.progression ?? 0, text: nil)
-        guard !visible.contains(anchor) else { return nil }
+        guard !visible.contains(anchor) else {
+            readerLog.notice("reflow: the open's place (no words) is on screen at \(visible.start, privacy: .public)..\(visible.end, privacy: .public); left there")
+            return nil
+        }
         readerLog.notice("reflow: the open's place (no words) is off screen at \(visible.start, privacy: .public)..\(visible.end, privacy: .public); put back once at \(anchor.progression, privacy: .public)")
         return (anchor, bare)
     }
@@ -2944,6 +2959,7 @@ final class ReaderModel {
             // keep: the words on screen are his, or nothing takes any until he moves, and a change of posture then
             // has no place to keep (main's run 46206398808: 3 minutes on, still "no-anchor 1").
             if keeper.anchor == nil {
+                await host?.notePageAgainstReport("location after reflow, no anchor")
                 await captureAnchor()
                 readerLog.notice("location after reflow; no anchor to keep, \(self.keeper.anchor == nil ? "none taken" : "his words taken", privacy: .public) (reported \(Self.placeTag(locator), privacy: .public))")
             } else {

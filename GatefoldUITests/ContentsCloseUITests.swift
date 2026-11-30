@@ -139,14 +139,30 @@ final class ContentsCloseUITests: XCTestCase {
     }
 
     /// A fast swipe down that starts on the header, the list still on his chapter part way down: Contents goes.
+    /// On a starved runner (load 366 on 3 cores) the swipe once never reached the app: its screen recording shows
+    /// nothing move for 20 s after it (gatefold#772, App run 46375442556). The app counts the touches that begin in
+    /// it, so a swipe it never received is sent again, at most twice, and said so; one it received must close
+    /// Contents the first time.
     func testAFastSwipeDownFromTheHeaderClosesContents() {
         let before = open()
         openContents()
         let header = el("contents.header")
         XCTAssertTrue(header.exists, "Contents' header")
-        let from = header.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))
-        from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 220)), withVelocity: swipe, thenHoldForDuration: 0)
+        let touches = el("contents.touchesBegan")
+        XCTAssertTrue(touches.exists, "the app's count of touches begun, shown with Contents in UI tests")
+        func begun() -> Int { Int((touches.value as? String) ?? "") ?? -1 }
+        var swipes = 0
+        while true {
+            let counted = begun()
+            let from = header.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))
+            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 220)), withVelocity: swipe, thenHoldForDuration: 0)
+            swipes += 1
+            let gone = readsUntil(reads: 30) { !contentsRows.firstMatch.exists && !list.exists }
+            if gone.ok || swipes == 3 || !touches.exists || begun() != counted { break }
+            print("CONTENTSCLOSE swipe \(swipes) never reached the app (touches begun still \(counted)); sent again")
+        }
         expectContentsClosed("a fast swipe down from the header")
+        print("CONTENTSCLOSE a fast swipe down from the header: \(swipes) swipes sent")
         expectSamePage(as: before, "a fast swipe down from the header")
     }
 
@@ -209,12 +225,26 @@ final class ContentsCloseUITests: XCTestCase {
     /// Every panel over the page closes one way: a Close button with an X at its top trailing corner. The review panel
     /// of 2026-11-22 found five: a filled X on Contents, a grey X on Your Page's leading side, Done on the iPad's Search
     /// and an outlined X on the Duo's. Fine-Tune, a level pushed inside Your Page, keeps its back chevron.
+    /// One launch opens all three in turn: a launch for each, ended each time, met CI's starved runners' "Failed to
+    /// terminate" (gatefold#363) in 11 of about 220 Contents shard runs from 25 to 30 November 2026, each costing the
+    /// shard a second run.
     func testEveryPanelClosesTheSameWay() {
         continueAfterFailure = true
+        app.launchArguments = common + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES", "-GatefoldNoLatency", "YES",
+                                        "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldSheet", "contents"]
+        app.launch()
         for (sheet, id) in [("contents", "contents.close"), ("search", "search.close"), ("appearance", "appearance.close")] {
-            app.launchArguments = common + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES", "-GatefoldNoLatency", "YES",
-                                            "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldSheet", sheet]
-            app.launch()
+            if sheet != "contents" {
+                // The next panel from the controls, as he opens it.
+                let button = app.buttons["reader.\(sheet)"]
+                for _ in 0..<4 where !button.exists {
+                    el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                    _ = readsUntil(reads: 10) { button.exists }
+                }
+                XCTAssertTrue(button.exists, "the controls came up with reader.\(sheet)")
+                guard button.exists else { continue }
+                button.tap()
+            }
             let close = app.buttons[id].firstMatch
             let up = readsUntil(reads: 300) { close.exists && close.isHittable }
             let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
@@ -222,7 +252,7 @@ final class ContentsCloseUITests: XCTestCase {
             shot.lifetime = .keepAlways
             add(shot)
             XCTAssertTrue(up.ok, "\(sheet) has its Close button, \(id)")
-            guard up.ok else { app.terminate(); continue }
+            guard up.ok else { continue }
             let window = app.windows.firstMatch.frame
             let frame = close.frame
             XCTAssertEqual(close.label, "Close", "\(sheet)'s close button is named Close")
@@ -230,7 +260,6 @@ final class ContentsCloseUITests: XCTestCase {
             XCTAssertEqual(frame.width, frame.height, accuracy: 1, "\(sheet)'s Close is a round X, not a word (\(frame))")
             close.tap()
             XCTAssertTrue(readsUntil(reads: 50) { !close.exists }.ok, "\(sheet)'s Close closes it")
-            app.terminate()
         }
     }
 }
