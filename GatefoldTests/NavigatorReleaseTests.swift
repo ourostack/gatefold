@@ -105,6 +105,12 @@ import WebKit
         return Double(changed) / Double(p.count / 4)
     }
 
+    /// The page's web views as a failure finds them: still loading, and what they hold.
+    private static func pageState(_ webs: [WKWebView]) -> String {
+        "web views " + webs.map { "[loading \($0.isLoading), progress \(Int($0.estimatedProgress * 100))%, \($0.url?.lastPathComponent ?? "no page")]" }
+            .joined(separator: " ")
+    }
+
     private static func webViews(in view: UIView) -> [WKWebView] {
         if let web = view as? WKWebView { return [web] }
         return view.subviews.flatMap(webViews)
@@ -258,20 +264,22 @@ import WebKit
             releases.watch(webs)
             // The first round films the close's own frame: the page drawn, then the picture in its place.
             var before: CGImage?
-            if round == 0 {
-                // Until the page has drawn and holds still (two shots in a row agree, so no fade is caught
-                // midway); 2 min on the clock is only a hang guard.
+            if round == 0, let model {
+                // Until the reader says its page is shown (`pageReady`, its own signal, not a guess from pixels): on a
+                // starved runner the shots before it came back blank and ran out the guard (main 504762c8, run
+                // 46337663533: 12 shots, 12 blank, with WebKit's page process 10.2 s to launch and then unresponsive).
+                // 2 min on the clock is only a hang guard.
+                let shown = HangGuard()
+                while !model.pageReady, !shown.hasPassed { try await Task.sleep(for: .milliseconds(100)) }
+                try #require(model.pageReady, "the reader showed its page before the close: \(Self.pageState(webs))\(starved)")
+                // Then until two shots in a row agree, so no fade is caught midway: the page is up, so this is the
+                // page settling, not the page loading.
                 var last: CGImage?
-                // What the shots saw, for a failure: none rendered, rendered blank, or inked but never still.
-                var shots = 0, blank = 0, inked = 0, slowest: Duration = .zero, leastChange = 1.0
+                var shots = 0, blank = 0, leastChange = 1.0
                 let still = HangGuard()
                 while !still.hasPassed {
-                    let t = ContinuousClock.now
-                    let shot = Self.render(host.view)
-                    slowest = max(slowest, ContinuousClock.now - t)
                     shots += 1
-                    if let shot, Self.ink(shot) > 0.005 {
-                        inked += 1
+                    if let shot = Self.render(host.view), Self.ink(shot) > 0.005 {
                         if let last {
                             let change = Self.change(last, shot)
                             leastChange = min(leastChange, change)
@@ -279,12 +287,12 @@ import WebKit
                         }
                         last = shot
                     } else {
-                        if shot != nil { blank += 1 }
+                        blank += 1
                         last = nil
                     }
                     try await Task.sleep(for: .milliseconds(100))
                 }
-                try #require(before != nil, "the reader drew its page, and it held still, before the close: \(shots) shots, \(shots - blank - inked) not rendered, \(blank) blank, \(inked) inked, least change \(String(format: "%.3f", leastChange)), slowest render \(slowest)\(starved)")
+                try #require(before != nil, "the shown page drew and held still before the close: \(shots) shots, \(blank) blank or not rendered, least change \(String(format: "%.3f", leastChange)); \(Self.pageState(webs))\(starved)")
             }
             // As the app closes it: the model first, then SwiftUI takes the reader off screen.
             model?.close()
