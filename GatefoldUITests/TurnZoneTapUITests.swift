@@ -187,9 +187,11 @@ final class TurnZoneTapUITests: XCTestCase {
         at(tapX, (box[1] + box[3]) / 2).tap()
         let card = el("highlight.provenance")
         XCTAssertTrue(card.waitForExistence(timeout: 10), "tapping the highlight in the turn zone opens its card: \(counts())")
-        XCTAssertEqual(card.label, "Highlighted here · just now")
+        // "Highlighted here · just now" for its first minute; a loaded Duo can take longer than that to get here.
+        XCTAssertTrue(card.label.hasPrefix("Highlighted here · "), "the highlight's own card: \(card.label)")
         settle("after the highlight's card")
         XCTAssertEqual(counts().caught, before.caught, "the highlight's tap wasn't caught")
+        XCTAssertEqual(counts().page, before.page + 1, "the catch saw the tap in its zone and left it to the page")
         XCTAssertEqual(landed(), turnsBefore, "the highlight's tap turned no page")
     }
 
