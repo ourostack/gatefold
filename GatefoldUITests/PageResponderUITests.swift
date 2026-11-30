@@ -37,9 +37,22 @@ final class PageResponderUITests: XCTestCase {
 
     private func isTurning() -> Bool { (el("reader.turning").value as? String) == "1" }
 
-    /// Waits for a turn begun after `before` landings to land and the page to settle.
+    /// Reads a turn under way may take to land: as long as the turn's own wait for its page beneath, which holds the
+    /// old page while the next chapter loads for up to 1200 looks of at least 50 ms (`ReaderHostController.loadingLooks`),
+    /// at a tenth of a second or more a read, and its landing after. On CI's simulator a new chapter's page process can
+    /// take most of a minute to start (gatefold#94, #783).
+    private static let turnLandReads = 1500
+
+    /// Waits for a turn begun after `before` landings to land: a key that starts no turn fails within 300 reads; a turn
+    /// under way gets as long as its own wait for the page beneath.
+    private func turnLands(after before: Int, _ what: String) {
+        XCTAssertTrue(readsUntil(reads: 300) { landed() > before || isTurning() }, "\(what): no turn began, landed \(landed()), had \(before)")
+        XCTAssertTrue(readsUntil(reads: Self.turnLandReads) { landed() > before && !isTurning() }, "\(what): landed \(landed()), had \(before)")
+    }
+
+    /// Waits for a turn begun after `before` landings to land (`turnLands`) and the page to settle.
     private func lands(after before: Int, _ what: String) {
-        XCTAssertTrue(readsUntil(reads: 300) { landed() > before && !isTurning() }, "\(what): landed \(landed()), had \(before)")
+        turnLands(after: before, what)
         _ = ReaderReads.settle(app, what, say: { print("RESPONDER \($0)") })
     }
 
@@ -153,7 +166,7 @@ final class PageResponderUITests: XCTestCase {
         // A long press right after a turn selects a word and offers Highlight.
         before = landed()
         app.typeKey(.rightArrow, modifierFlags: [])
-        XCTAssertTrue(readsUntil(reads: 300) { landed() > before && !isTurning() }, "the turn before the long press lands")
+        turnLands(after: before, "the turn before the long press")
         XCTAssertTrue(select("right after a turn"), "a long press right after a turn offers Highlight")
     }
 
