@@ -10,9 +10,29 @@ on:
     branches: ["probe/quiet-during-boot"]
 permissions:
   contents: read
+  actions: read
 jobs:
+  # Yields to main: waits while main's App or Real unfold push runs have a job waiting for a Mac (checked each minute,
+  # up to 5 h), as probe-cover-loop.yml does. Each round checks again on its Mac and gives the Mac back at once if main
+  # is waiting by then (that round fails as "yielded" and is rerun later).
+  yield:
+    name: Wait for main's queued App and Real unfold jobs
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          while :; do
+            q=$(bash scripts/probe-yield.sh)
+            [ "$q" = 0 ] && { echo "$(date -u +%T) main has no App or Real unfold job queued: going"; break; }
+            echo "$(date -u +%T) main has $q jobs queued: waiting"
+            sleep 60
+          done
   probe:
     name: ${{ matrix.arm }} ${{ matrix.round }}
+    needs: yield
     runs-on: xcode-27
     continue-on-error: true
     timeout-minutes: 40
@@ -37,6 +57,13 @@ jobs:
     steps:
       - run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
+      - name: Give the Mac back if main is waiting for one
+        id: mac
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          q=$(bash scripts/probe-yield.sh)
+          [ "$q" = 0 ] || { echo "PROBE ${{ matrix.arm }} ${{ matrix.round }}: yielded, main has $q jobs queued" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
       - uses: ./.github/actions/select-xcode
         with:
           xcode: "27.2"
@@ -57,7 +84,7 @@ jobs:
           rest=$(( JOB_START + 900 - $(date +%s) ))
           [ "$rest" -gt 0 ] && sleep "$rest" || true
       - name: Verdict
-        if: always()
+        if: always() && steps.mac.outcome == 'success'
         run: |
           pkill -f ci-load-sample.sh || true
           python3 -I - "$RUNNER_TEMP/load.log" "$JOB_START" <<'EOF' | tee -a "$GITHUB_STEP_SUMMARY"
@@ -78,7 +105,7 @@ jobs:
           EOF
           grep -h "^PROBE" "$RUNNER_TEMP/early-quiet.log" 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY" || true
           grep -h -E "bootstatus finished|booted, and|Simulator did not boot|quiet|removed" "$RUNNER_TEMP/wait.log" | tail -6 | sed 's/^/PROBE wait: /' | tee -a "$GITHUB_STEP_SUMMARY" || true
-      - if: always()
+      - if: always() && steps.mac.outcome == 'success'
         uses: actions/upload-artifact@v4
         continue-on-error: true
         with:
