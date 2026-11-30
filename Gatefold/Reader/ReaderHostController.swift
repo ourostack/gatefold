@@ -882,12 +882,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     }
 
     /// Probe only: every web view's life through a jump, in ms since it began: made, its URL, loading, its web process.
-    private func traceWebViewsThroughJump(_ jump: Int, since began: Date) {
+    private func traceWebViewsThroughJump(_ jump: Int, since began: ContinuousClock.Instant) {
         Task { @MainActor [weak self] in
             struct Seen { var url: String; var loading: Bool; var pid: Int; var progress: Int }
             var seen: [ObjectIdentifier: Seen] = [:]
             var names: [ObjectIdentifier: Int] = [:]
-            func ms() -> Int { Int(Date().timeIntervalSince(began) * 1000) }
+            func ms() -> Int { let d = ContinuousClock.now - began; return Int(d.components.seconds * 1000 + d.components.attoseconds / 1_000_000_000_000_000) }
             for _ in 0..<750 {
                 guard let self else { return }
                 var webs: [WKWebView] = []
