@@ -117,6 +117,8 @@ struct GatefoldApp: App {
 /// How long the app took from its process starting to its first frame, in the log for measuring launches.
 @MainActor
 enum LaunchClock {
+    /// Whether the app's first frame is up.
+    static var firstFrameShown: Bool { logged }
     private static var logged = false
     /// When this process started, from the kernel.
     static let processStarted: Date? = {

@@ -42,8 +42,15 @@ struct CurlPrimer: UIViewRepresentable {
         Self.place(in: holder, size: size, done: done)
     }
 
-    /// Puts the curls in `holder` at `size` unless this process has drawn them, or there is no size yet.
-    @MainActor static func place(in holder: UIView, size: CGSize, done: @escaping @MainActor () -> Void) {
+    /// Whether the launch's primer may draw. (Not yet decided: always.)
+    @MainActor static var mayDrawUnderTheShelf: Bool { true }
+
+    /// A turn has begun. (Not yet heard.)
+    @MainActor static func turnBegan() {}
+
+    /// Puts the curls in `holder` at `size` unless this process has drawn them, or there is no size yet. (`may` is not
+    /// yet heard.)
+    @MainActor static func place(in holder: UIView, size: CGSize, may: Bool = true, done: @escaping @MainActor () -> Void) {
         guard holder.subviews.isEmpty, let view = view(size: size, done: done) else { return }
         holder.addSubview(view)
     }
@@ -114,6 +121,23 @@ struct CurlPrimer: UIViewRepresentable {
             let done = self.done
             self.done = nil
             done?()
+        }
+    }
+}
+
+/// The primer, taken away once it says it has been drawn, or after 5 s in case it never had a size to draw at. (`may`
+/// is not yet heard.)
+struct CurlPrimerLayer: View {
+    let may: Bool
+    @State private var on = CurlPrimer.wanted
+
+    var body: some View {
+        if on {
+            GeometryReader { CurlPrimer(size: $0.size) { on = false } }
+                .task {
+                    try? await Task.sleep(for: .seconds(5))
+                    on = false
+                }
         }
     }
 }
