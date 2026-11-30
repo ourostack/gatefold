@@ -1,0 +1,4 @@
+main|iPad Pro 13-inch
+main|iPhone Duo
+iPad Pro 13-inch	5	# skips: the iPad's text never reaches a turn zone
+iPhone Duo	400	# an estimate: probe run 46374261961 took 60 to 80 s a turn on a loaded Duo, and Alice's contents is a few turns in

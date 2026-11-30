@@ -43,24 +43,26 @@ final class TurnZoneTapUITests: XCTestCase {
 
     private func settle(_ what: String) { _ = ReaderReads.settle(app, what, say: say) }
 
-    private func openBook() {
+    private func openBook(_ book: String = "gutenberg-pride-and-prejudice", _ extra: [String] = []) {
         app.launchArguments = [
             "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldReset", "YES", "-GatefoldSkipWelcome", "YES",
             "-GatefoldSignedIn", "YES", "-GatefoldDownloadAll", "YES",
-            "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldForcePosture", "single",
-        ]
+            "-GatefoldOpenBook", book, "-GatefoldForcePosture", "single",
+        ] + extra
         app.launch()
         XCTAssertTrue(readsUntil(reads: 600) { (el("reader.pageReady").value as? String) == "1" }, "the page came up")
         // A first open lands on the cover picture, which has no words to settle on: tap on to words (each test
-        // counts its own taps from where it starts).
-        var turns = 0
-        while app.readerVisibleText.isEmpty, turns < 4 {
-            turns += 1
+        // counts its own taps from where it starts). A page forced ready under a slow open can still be under the
+        // open's cover, which takes the tap (probe run 46374261961), so a tap that turns nothing is made again.
+        var taps = 0
+        while app.readerVisibleText.isEmpty, taps < 6 {
+            taps += 1
             let (frame, edge) = page()
             let before = landed()
             at(frame.maxX - edge / 2, frame.midY).tap()
-            XCTAssertTrue(readsUntil(reads: 300) { landed() > before && !isTurning() }, "past the cover, turn \(turns)")
+            readsUntil(reads: 150) { landed() > before && !isTurning() }
         }
+        XCTAssertFalse(app.readerVisibleText.isEmpty, "past the cover in \(taps) taps")
         settle("the first page of words")
     }
 
@@ -99,9 +101,12 @@ final class TurnZoneTapUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(end.caught - start.caught, 3, "most turn-zone taps are caught before WebKit's tap")
     }
 
-    /// A link the finger lands on in a turn zone opens, and turns no page.
-    func testALinkInATurnZoneStillOpens() {
-        openBook()
+    /// A link the finger lands on in a turn zone opens, and turns no page. On the Duo's page a line runs 60 pt into
+    /// each turn zone; Alice's contents, its type a size up so the table fills the line, put a chapter's link there.
+    /// The iPad's page keeps 9.65% of its width as margin, 87 pt, against an 88 pt zone, so no link reaches one.
+    func testALinkInATurnZoneStillOpens() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "the iPad's text ends at its turn zones (PageMargins.share)")
+        openBook("gutenberg-alice-in-wonderland", ["-GatefoldFontScale", "1.4"])
         var turns = 0
         while (el("reader.turnZoneTaps").value as? String ?? "").isEmpty, turns < 16 {
             turns += 1
