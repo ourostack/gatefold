@@ -89,6 +89,9 @@ jobs:
           python3 -I scripts/ci-simulator.py settle "$runtime"
           udid="$(.github/scripts/boot-sim.sh gatefold-duo com.apple.CoreSimulator.SimDeviceType.iPhone-Duo "$runtime")"
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
+          # The boot only disables the first-boot jobs, which doesn't keep them off; removing them does (gatefold#209).
+          # Bounded, and never fails the job: a device it couldn't quiet is tested as before.
+          python3 -I scripts/ci-simulator.py quiet "$udid" || true
       # Before the build lands: DeviceHub drives the simulator's hinge, not the app.
       - name: Open DeviceHub
         run: |
