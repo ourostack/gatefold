@@ -1,3 +1,4 @@
+import GatefoldCore
 import Observation
 import SwiftUI
 import Testing
@@ -88,37 +89,71 @@ import UIKit
         let was = CurlPrimer.drawn
         defer { CurlPrimer.drawn = was }
         CurlPrimer.drawn = false
-        // As this test's host app does (once only, whichever comes first).
-        LaunchClock.firstFrame()
-        #expect(LaunchClock.firstFrameShown)
+        let shown = LaunchClock.firstFrameShown
+        defer { LaunchClock.firstFrameShown = shown }
+        LaunchClock.firstFrameShown = false
+        #expect(CurlPrimer.mayDrawUnderTheShelf, "under the first frame")
+        LaunchClock.firstFrameShown = true
         #expect(!CurlPrimer.mayDrawUnderTheShelf, "the shelf is live once the first frame is up")
         let holder = UIView()
-        CurlPrimer.place(in: holder, size: CGSize(width: 393, height: 852), may: false) {}
+        CurlPrimer.place(in: holder, size: CGSize(width: 393, height: 852), may: { false }) {}
         #expect(holder.subviews.isEmpty, "nothing drawn where it may not")
         #expect(!CurlPrimer.drawn, "so a reader opened later still draws it")
     }
 
-    /// A book opened when the launch didn't draw it (a warm one off the shelf, or one opened from the welcome) draws
-    /// it under its cover: the reader's own paper lies over it. A book open behind the shelf never does.
-    @Test func aReaderDrawsItUnderItsCoverButNotWhileWarm() async throws {
+    /// A book opened when the launch didn't draw it draws it under its cover: the reader's own paper lies over it. Where
+    /// it may not (the cover lifted, or turns that aren't curls), it doesn't.
+    @Test func aReaderDrawsItUnderItsCoverOnlyWhereItMay() async throws {
         let was = CurlPrimer.drawn
         defer { CurlPrimer.drawn = was }
         CurlPrimer.drawn = false
         let size = CGSize(width: 393, height: 852)
-        let warm = UIHostingController(rootView: CurlPrimerLayer(may: false))
+        let lifted = UIHostingController(rootView: CurlPrimerLayer(may: { false }))
         let window = UIWindow(frame: CGRect(origin: .zero, size: size))
-        window.rootViewController = warm
+        window.rootViewController = lifted
         window.isHidden = false
         defer { window.isHidden = true }
-        for _ in 0..<10 { warm.view.layoutIfNeeded(); try await Task.sleep(for: .milliseconds(20)) }
-        #expect(!CurlPrimer.drawn, "a book warming behind the shelf doesn't draw it")
+        for _ in 0..<10 { lifted.view.layoutIfNeeded(); try await Task.sleep(for: .milliseconds(20)) }
+        #expect(primers(in: lifted.view) == 0, "nothing drawn where it may not")
         let reader = UIHostingController(rootView: ReaderPrimed(paper: true))
         window.rootViewController = reader
-        for _ in 0..<100 where !CurlPrimer.drawn {
+        var seen = 0
+        for _ in 0..<100 where seen == 0 {
             reader.view.layoutIfNeeded()
+            seen = primers(in: reader.view)
             try await Task.sleep(for: .milliseconds(20))
         }
-        #expect(CurlPrimer.drawn, "an opened reader draws it")
+        #expect(seen == 1, "an opened reader draws it under its paper")
+        CurlPrimer.turnBegan(style: .curl)  // so its display link is done with before the test ends
+    }
+
+    /// A reader draws it only while its cover is up, and only when its turns are curls.
+    @Test func aReaderMayDrawItOnlyUnderItsCoverWithCurls() {
+        #expect(CurlPrimer.mayDrawInReader(style: .curl, coverLifted: false))
+        #expect(!CurlPrimer.mayDrawInReader(style: .curl, coverLifted: true), "never once the page can be touched")
+        for style in [PageTurnStyle.slide, .scroll, .fade] {
+            #expect(!CurlPrimer.mayDrawInReader(style: style, coverLifted: false), "\(style) turns build no curl")
+        }
+    }
+
+    /// The shelf's gate is read as it draws, not when the root view was last built: a size that comes after the first
+    /// frame is up, with nothing building the root view again, draws nothing behind the live shelf.
+    @Test func aSizeAfterTheGateClosesDrawsNothing() async throws {
+        let was = CurlPrimer.drawn
+        defer { CurlPrimer.drawn = was }
+        CurlPrimer.drawn = false
+        let gate = Gate()
+        let host = UIHostingController(rootView: CurlPrimerLayer(may: { gate.open }))
+        let window = UIWindow(frame: .zero)
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        gate.open = false
+        window.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        for _ in 0..<20 { host.view.layoutIfNeeded(); try await Task.sleep(for: .milliseconds(20)) }
+        #expect(primers(in: host.view) == 0, "the gate closed before it had a size")
+        #expect(!CurlPrimer.drawn)
     }
 
     /// Turned before it has been drawn for its frames (a rotation, or a fold opened), it is taken away and drawn again
@@ -129,16 +164,18 @@ import UIKit
         CurlPrimer.drawn = false
         let portrait = CGSize(width: 393, height: 852), landscape = CGSize(width: 852, height: 393)
         let holder = UIView()
-        CurlPrimer.place(in: holder, size: portrait) {}
-        CurlPrimer.place(in: holder, size: landscape) {}
+        CurlPrimer.place(in: holder, size: portrait, may: { true }) {}
+        CurlPrimer.place(in: holder, size: landscape, may: { true }) {}
         #expect(holder.subviews.count == 1)
         #expect(holder.subviews.first?.bounds.size == landscape, "drawn again at the new size")
         let shelf = UIView()
         CurlPrimer.drawn = false
-        CurlPrimer.place(in: shelf, size: portrait) {}
-        CurlPrimer.place(in: shelf, size: landscape, may: false) {}
+        var done = 0
+        CurlPrimer.place(in: shelf, size: portrait, may: { true }) { done += 1 }
+        CurlPrimer.place(in: shelf, size: landscape, may: { false }) { done += 1 }
         #expect(shelf.subviews.isEmpty, "taken away")
         #expect(!CurlPrimer.drawn, "and left for the next reader")
+        #expect(done == 1, "its owner hears it is done, and takes its layer away")
     }
 
     /// A turn builds the curl itself: one that begins while the primer is drawing takes it away at once (two curls'
@@ -154,16 +191,30 @@ import UIKit
         window.isHidden = false
         defer { window.isHidden = true }
         window.addSubview(view)
-        CurlPrimer.turnBegan()
+        for style in [PageTurnStyle.slide, .scroll, .fade] { CurlPrimer.turnBegan(style: style) }
+        #expect(calls == 0 && !view.subviews.isEmpty, "a slide, a scroll or a fade builds no curl, and leaves it be")
+        CurlPrimer.turnBegan(style: .curl)
         #expect(calls == 1, "its owner hears it is done")
         #expect(view.subviews.isEmpty, "its curls are gone")
         try await Task.sleep(for: .milliseconds(200))
         #expect(calls == 1, "and hears it once")
         CurlPrimer.drawn = false
-        CurlPrimer.turnBegan()
-        #expect(CurlPrimer.view(size: size) == nil, "a turn before any primer leaves none to draw")
+        CurlPrimer.turnBegan(style: .slide)
+        #expect(!CurlPrimer.drawn, "a slide leaves it to draw")
+        CurlPrimer.turnBegan(style: .curl)
+        #expect(CurlPrimer.view(size: size) == nil, "a curl turn before any primer leaves none to draw")
         view.removeFromSuperview()
     }
+}
+
+/// How many primers are in `view`'s tree.
+@MainActor private func primers(in view: UIView) -> Int {
+    (String(describing: type(of: view)).contains("PrimerView") ? 1 : 0) + view.subviews.reduce(0) { $0 + primers(in: $1) }
+}
+
+/// A gate the hosted view never observes, as the first frame's isn't.
+@MainActor private final class Gate {
+    var open = true
 }
 
 /// A reader's paper over its primer, as `ReaderScreen` lays them.
@@ -171,7 +222,7 @@ private struct ReaderPrimed: View {
     let paper: Bool
     var body: some View {
         ZStack {
-            CurlPrimerLayer(may: true)
+            CurlPrimerLayer(may: { true })
             if paper { Color.white }
         }
     }

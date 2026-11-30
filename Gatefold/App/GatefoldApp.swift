@@ -118,8 +118,7 @@ struct GatefoldApp: App {
 @MainActor
 enum LaunchClock {
     /// Whether the app's first frame is up.
-    static var firstFrameShown: Bool { logged }
-    private static var logged = false
+    static var firstFrameShown = false
     /// When this process started, from the kernel.
     static let processStarted: Date? = {
         var info = kinfo_proc()
@@ -134,8 +133,8 @@ enum LaunchClock {
     static var sinceLaunch: Double { processStarted.map { Date().timeIntervalSince($0) } ?? -1 }
 
     static func firstFrame() {
-        guard !logged else { return }
-        logged = true
+        guard !firstFrameShown else { return }
+        firstFrameShown = true
         guard let started = processStarted else { return }
         readerLog.notice("launch: first frame \(Date().timeIntervalSince(started), privacy: .public) s after the process started")
     }
@@ -264,7 +263,7 @@ struct RootView: View {
             }
         }
         // The page curl drawn beneath the first frame, unseen, and never once the shelf can be touched (`CurlPrimer`).
-        .background { CurlPrimerLayer(may: CurlPrimer.mayDrawUnderTheShelf).ignoresSafeArea() }
+        .background { CurlPrimerLayer(may: { CurlPrimer.mayDrawUnderTheShelf }).ignoresSafeArea() }
         .overlay {
             if let picture = reopenPicture, reader?.reopenPicture != nil || reader == nil {
                 ReopenPictureView(image: picture.image, leaf: picture.meta.navigatorFrame, isSpread: picture.meta.columns == 2,

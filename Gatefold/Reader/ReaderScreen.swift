@@ -96,7 +96,7 @@ struct ReaderScreen: View {
             ZStack(alignment: .topLeading) {
                 // A launch that missed drawing the page curl draws it here, under the paper, while the cover or the
                 // zoom from it is up (`CurlPrimer`); never in a book open behind the shelf.
-                CurlPrimerLayer(may: !model.isWarming)
+                CurlPrimerLayer(may: { !model.isWarming })
                 model.theme.background
 
                 page(layout, clearance: clearance)

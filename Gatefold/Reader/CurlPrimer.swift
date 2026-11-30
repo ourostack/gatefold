@@ -1,3 +1,4 @@
+import GatefoldCore
 import SwiftUI
 import UIKit
 
@@ -23,7 +24,7 @@ import UIKit
 struct CurlPrimer: UIViewRepresentable {
     let size: CGSize
     /// Whether it may draw now (`CurlPrimerLayer`).
-    var may = true
+    var may: @MainActor () -> Bool = { true }
     /// Called once the curls have been on screen for `frames` frames, or at once if there's nothing to draw.
     let done: @MainActor () -> Void
 
@@ -57,6 +58,12 @@ struct CurlPrimer: UIViewRepresentable {
 
     /// A turn has begun, and builds the curl itself: a primer still drawing is taken away at once (two curls' first
     /// builds would hold the turn's frames), and none is drawn after it.
+    /// (Not yet: any style.)
+    @MainActor static func turnBegan(style: PageTurnStyle) { turnBegan() }
+
+    /// (Not yet: always.)
+    @MainActor static func mayDrawInReader(style: PageTurnStyle, coverLifted: Bool) -> Bool { true }
+
     @MainActor static func turnBegan() {
         drawn = true
         guard let primer = live else { return }
@@ -67,7 +74,9 @@ struct CurlPrimer: UIViewRepresentable {
     /// Puts the curls in `holder` at `size` unless this process has drawn them, or there is no size yet.
     /// A new size before they have been drawn (a rotation, or a fold opened) takes them away; they are drawn again at
     /// the new size if `may`, and otherwise left for the next reader to draw. Nothing is drawn where `may` is false.
-    @MainActor static func place(in holder: UIView, size: CGSize, may: Bool = true, done: @escaping @MainActor () -> Void) {
+    @MainActor static func place(in holder: UIView, size: CGSize, may gate: @MainActor () -> Bool = { true },
+                                 done: @escaping @MainActor () -> Void) {
+        let may = gate()
         if let primer = holder.subviews.first as? PrimerView {
             guard primer.isDrawing, primer.bounds.size != size else { return }
             readerLog.notice("curl primer: a new size before it had been drawn; \(may ? "drawn again at it" : "left for the reader", privacy: .public)")
@@ -174,12 +183,13 @@ struct CurlPrimer: UIViewRepresentable {
 /// says it has been drawn, or after 5 s in case it never had a size to draw at.
 struct CurlPrimerLayer: View {
     /// Whether it may draw now: never behind a shelf that can be touched, or a book open behind it.
-    let may: Bool
+    let may: @MainActor () -> Bool
     @State private var on = CurlPrimer.wanted
 
     var body: some View {
         if on {
-            GeometryReader { CurlPrimer(size: $0.size, may: may) { on = false } }
+            let gate = may()  // (not yet read as it draws)
+            GeometryReader { CurlPrimer(size: $0.size, may: { gate }) { on = false } }
                 .task {
                     try? await Task.sleep(for: .seconds(5))
                     on = false
