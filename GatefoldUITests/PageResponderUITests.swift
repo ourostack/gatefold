@@ -118,6 +118,15 @@ final class PageResponderUITests: XCTestCase {
         keyTurns(.leftArrow, "an arrow back")
     }
 
+    /// A key's turn into a chapter still loading lands once the chapter has loaded, within the turn's own allowance
+    /// (`ReaderHostController.loadingLooks`). On CI's simulator a new chapter's page process can take most of a minute
+    /// to start (gatefold#94), and three runs gave up on the first turn past the cover while it was still under way
+    /// (gatefold#783). Here that turn's chapter is held loading for about 1100 of its 1200 looks.
+    func testAKeysTurnLandsAfterASlowChapter() {
+        openBook(["-GatefoldHoldFirstTurnLoad", "2200"])
+        keyTurns(.rightArrow, "an arrow after the slow chapter")
+    }
+
     func testThePageAnswersKeysSelectionAndVoiceOverThroughTurns() throws {
         openBook()
 
