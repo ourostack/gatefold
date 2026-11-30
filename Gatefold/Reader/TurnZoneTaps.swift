@@ -20,9 +20,11 @@ import WebKit
 
     /// What a touch at this point in the recognizer's view is.
     private let verdict: (CGPoint) -> TurnZoneCatch.Verdict
-    /// WebKit taps already waiting on this one.
-    private var bound = Set<ObjectIdentifier>()
-    /// When the touch the catch took went down (`UITouch.timestamp`, the system's uptime).
+    /// WebKit taps already waiting on this one, held weakly: a chapter's web view goes, and a new one's tap may take
+    /// its address.
+    private let bound = NSHashTable<UIGestureRecognizer>.weakObjects()
+    /// The touch the catch took, and when it went down (`UITouch.timestamp`, the system's uptime).
+    private weak var touch: UITouch?
     private var touchBegan: TimeInterval?
     private(set) var caughtCount = 0
     private(set) var pageCount = 0
@@ -40,7 +42,8 @@ import WebKit
             if String(describing: type(of: view)).hasPrefix("WKContentView") {
                 for tap in view.gestureRecognizers ?? [] where Self.isWebKitsSingleTap(tap) {
                     found += 1
-                    guard bound.insert(ObjectIdentifier(tap)).inserted else { continue }
+                    guard !bound.contains(tap) else { continue }
+                    bound.add(tap)
                     tap.require(toFail: recognizer)
                 }
                 return
@@ -67,8 +70,11 @@ import WebKit
         let point = touch.location(in: gestureRecognizer.view)
         let verdict = verdict(point)
         switch verdict {
-        case .caught: touchBegan = touch.timestamp; return true
-        case .page(.middle): return false
+        case .caught:
+            self.touch = touch
+            touchBegan = touch.timestamp
+            return true
+        case .page(.middle), .page(.scrolling): return false
         case let .page(reason):
             pageCount += 1
             onCount?()
@@ -81,7 +87,9 @@ import WebKit
     /// catch fails and WebKit's own recognizers have it.
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard let began = touchBegan else { return true }
-        let held = ProcessInfo.processInfo.systemUptime - began
+        // From down to lift: the touch's timestamp is its last phase's, so a busy main thread that reaches this late
+        // doesn't make a quick tap look held.
+        let held = (touch?.timestamp ?? ProcessInfo.processInfo.systemUptime) - began
         guard TurnZoneCatch.isTap(heldFor: held) else {
             readerLog.notice("turn-zone tap: a press held \(Int(held * 1000), privacy: .public) ms is the page's")
             return false
@@ -122,7 +130,7 @@ extension TurnZoneTaps {
         for web in webs {
             // Client rects are in CSS pixels; only an unzoomed page's are its points.
             guard abs(web.scrollView.zoomScale - 1) < 0.001,
-                  let json = (try? await web.evaluateJavaScript(ReaderJS.hitMap)) as? String,
+                  let json = (try? await web.callAsyncJavaScript(ReaderJS.hitMap, contentWorld: .page)) as? String,
                   let quads = try? JSONDecoder().decode([[Double]].self, from: Data(json.utf8)) else { return nil }
             for q in quads where q.count == 5 {
                 let p0 = web.convert(CGPoint(x: q[0], y: q[1]), to: host)

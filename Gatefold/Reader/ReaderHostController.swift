@@ -2591,17 +2591,25 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         neighbourKey(width: navigator.view.bounds.width).map { "\($0) d\(decorationSerial)" }
     }
 
-    /// Highlights or an underline came or went: what a tap must reach has moved.
+    /// Highlights or an underline came or went: what a tap must reach has moved. The map on hand no longer matches
+    /// (its key has the old serial), so the page keeps every tap until the new one is read. Readium draws the change
+    /// from a task of its own; the read waits for that task's scripts to be sent, and then (in the page) for its frame.
     func decorationsChanged() {
         decorationSerial += 1
-        refreshHitMap()
+        hitMapRead?.cancel()
+        hitMapRead = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled else { return }
+            self?.refreshHitMap()
+        }
     }
 
     /// Reads where the page's links and highlights are, once the page is still, and makes each web view's single
     /// tap wait on the turn zones' (a chapter's web view is new as it comes near).
     private func refreshHitMap() {
         hitMapRead?.cancel()
-        guard !isTurning, let key = hitMapKey() else { return }
+        // A scrolled book's taps turn nothing, so its map is never asked for.
+        guard !isTurning, weakModel?.pageTurn != .scroll, let key = hitMapKey() else { return }
         hitMapRead = Task { [weak self] in
             guard let self else { return }
             let rects = await TurnZoneTaps.readHitMap(in: self.navigator.view)
