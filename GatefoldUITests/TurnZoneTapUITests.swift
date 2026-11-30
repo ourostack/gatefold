@@ -56,7 +56,9 @@ final class TurnZoneTapUITests: XCTestCase {
         XCTAssertTrue(readsUntil(reads: 600) { (el("reader.pageReady").value as? String) == "1" }, "the page came up")
         // A first open lands on the cover picture, which has no words to settle on: tap on to words (each test
         // counts its own taps from where it starts). A page forced ready under a slow open can still be under the
-        // open's cover, which takes the tap (probe run 46374261961), so a tap that turns nothing is made again.
+        // open's cover, which takes the tap (probe run 46374261961), so a tap that turns nothing is made again. A tap
+        // whose turn begins is waited out as long as the turn's own wait for a chapter still loading, then the next
+        // tap is made: a tap during the turn turns nothing, and six of them gave up on one slow chapter (gatefold#784).
         coverTaps = 0
         var taps = 0
         while app.readerVisibleText.isEmpty, taps < 6 {
@@ -65,7 +67,9 @@ final class TurnZoneTapUITests: XCTestCase {
             let before = landed()
             at(frame.maxX - edge / 2, frame.midY).tap()
             coverTaps += 1
-            readsUntil(reads: 150) { landed() > before && !isTurning() }
+            if readsUntil(reads: 150, { landed() > before || isTurning() }) {
+                readsUntil(reads: ReaderReads.turnLandReads) { landed() > before && !isTurning() }
+            }
         }
         XCTAssertFalse(app.readerVisibleText.isEmpty, "past the cover in \(taps) taps")
         settle("the first page of words")
