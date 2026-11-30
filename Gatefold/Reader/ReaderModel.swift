@@ -916,7 +916,9 @@ final class ReaderModel {
         guard openedOnBarePlace != nil, keeper.reflowing == nil, !barePutBackGoing, !pageReady, let page else { return }
         barePutBackGoing = true
         Task { [weak self] in
-            let first = await page.visibleRange()
+            // The page's own columns, both ends (gatefold#780): `visibleRange` starts at Readium's named place, and with
+            // Readium naming the file's start and an end read on his spread, a page at the start passed as on his place.
+            let first = await Self.ownRange(of: page)
             guard let self else { return }
             defer { self.barePutBackGoing = false }
             guard let first, !self.pageReady, !self.isClosed, self.keeper.reflowing == nil,
@@ -928,12 +930,19 @@ final class ReaderModel {
                 tries += 1
                 _ = await page.go(to: bare)
                 try? await Task.sleep(for: .milliseconds(160))
-                landed = await page.visibleRange()?.contains(anchor) == true
+                landed = await Self.ownRange(of: page)?.contains(anchor) == true
             }
             // The cover lifts on a loaded page, never a spinner (#38).
             await self.host?.waitWhileLoading()
             readerLog.notice("open: the bare place \(landed ? "put back" : "not reached", privacy: .public) under the cover in \(tries, privacy: .public) tries, no reflow having come")
         }
+    }
+
+    /// What the page itself shows, both ends from its own columns (`pageRange`); Readium's named place and the page's
+    /// end (`visibleRange`) only when its columns can't be read. A bare place is judged by it (gatefold#780).
+    static func ownRange(of page: ReaderPage) async -> VisibleRange? {
+        if let own = await page.pageRange() { return own }
+        return await page.visibleRange()
     }
 
     /// The cover stays while a reopen's place is still owed (gatefold#310). On CI's starved iPad, Readium put a
@@ -2751,6 +2760,8 @@ final class ReaderModel {
     /// The saved place this reader opened on when it had no words (`init`): until the open's restore has
     /// landed or he has moved, a restore that finds the page elsewhere puts him back on it, once.
     @ObservationIgnored private var openedOnBarePlace: Locator?
+    /// The open's place with no words is still to be judged by a restore (`openPlaceToReapply`).
+    var holdsBarePlace: Bool { openedOnBarePlace != nil }
 
     /// The open's saved place when it had no words (`init`), for the landing guard. Kept past the restore's own
     /// put-back, which clears `openedOnBarePlace`; taken by the guard's one run.
