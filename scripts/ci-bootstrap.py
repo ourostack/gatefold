@@ -2,7 +2,8 @@
 """CI only: did a UI test run fail before any test started, for a reason in the machine, not the app?
 
     python3 -I scripts/ci-bootstrap.py why <ui.log>   # prints the reason and exits 0 if so; exits 1 if not
-    python3 -I scripts/ci-bootstrap.py crash <.ips>   # exits 0 if the crash is the runner's disk (below); 1 if not
+    python3 -I scripts/ci-bootstrap.py crash <.ips>   # exits 0 if the crash is the runner's disk or Apple's
+                                                      # accessibility monitor (below); 1 if not
     python3 -I scripts/ci-bootstrap.py lost <simdiskimaged.log> <.ips>   # exits 0 if the iOS runtime's disk went
                                                                          # away as the app crashed (below); 1 if not
     python3 -I scripts/ci-bootstrap.py --selftest
@@ -23,7 +24,8 @@ import os
 import re
 import sys
 
-STARTED = re.compile(r"^Test Case '-\[\S+ \S+\]' started\.", re.M)
+# A test that started: XCTest's case line, or Swift Testing's, which the unit tests (GatefoldTests) use.
+STARTED = re.compile(r"^(?:Test Case '-\[\S+ \S+\]' started\.|\u25c7 (?:Test|Suite) .+ started\.)", re.M)
 
 # What xcodebuild says when the runner never got going: scripts/ci-runner-faults.py's XCODEBUILD, the one list.
 def _faults():
@@ -66,6 +68,38 @@ def disk_fault(report):
     return f"{exc['subtype']} in a mapped file: the runner could not read it back"
 
 
+# The queue Apple's accessibility runtime scans the process's loaded images on, and its code.
+MONITOR_QUEUE = "AXBinaryMonitorQueue"
+MONITOR = "AXBinaryMonitor"
+
+
+def accessibility_fault(report):
+    """The reason, when a crash report is Apple's accessibility image monitor crashing on its own queue: the crashing
+    thread is on AXBinaryMonitorQueue, runs AXBinaryMonitor's code, and neither it nor the exception it threw has a frame
+    in the app (gatefold#695). It reads dyld's image paths without copying them and scans them on that queue, and the
+    images changed under it: an NSRangeException from characterAtIndex: (run 46175055588) or a wild pointer in CFRetain
+    (run 43737992755). It runs only with accessibility on, as XCUITest keeps it. Any other crash is None: it stays the
+    app's."""
+    try:
+        d = json.loads(report.split("\n", 1)[1])
+        images = d.get("usedImages") or []
+        thread = next(t for t in d.get("threads") or [] if t.get("triggered"))
+    except (IndexError, ValueError, StopIteration, AttributeError):
+        return None
+    if thread.get("queue") != MONITOR_QUEUE:
+        return None
+    frames = (thread.get("frames") or []) + (d.get("lastExceptionBacktrace") or [])
+
+    def image(frame):
+        i = frame.get("imageIndex")
+        return (images[i].get("name") or "") if isinstance(i, int) and 0 <= i < len(images) else ""
+    if any(image(f).startswith("Gatefold") for f in frames):
+        return None
+    if not any(MONITOR in (f.get("symbol") or "") for f in frames):
+        return None
+    return f"Apple's accessibility code ({MONITOR}) crashed on its own queue, with no app frame"
+
+
 # simdiskimaged's line when a mounted runtime image goes away without being asked to (an unmount it was asked for
 # logs "Disk unmount requested" first, and only "Volume at ... is gone"). Only an iOS runtime counts: the runner image
 # unmounts watchOS and tvOS runtimes on its own while the tests run.
@@ -103,7 +137,24 @@ def selftest():
     started = "Test Case '-[GatefoldUITests.FineTuneTapUITests testATapOnTheRowsNameChangesItsSwitch]' started.\n"
     failed = ("/x/ReviewerChecksUITests.swift:355: error: -[GatefoldUITests.ReviewerChecksUITests "
               "testPageNumbersAreOnOrOffInEveryBook] : XCTAssertTrue failed\n")
+    # Main's App run 46238422178, Unit tests (job 141273691229): the end of its log, as xcodebuild wrote it.
+    unit = ("2026-11-29 08:00:37.072 xcodebuild[44293:112237] [MT] IDELaunchReport: f282378276616240:f282378276616a00:"
+            "Launching GatefoldTests Finished with error: The operation couldn\u2019t be completed. (Mach error -308 - "
+            "(ipc/mig) server died)\nTesting failed:\n\tThe operation couldn\u2019t be completed. (Mach error -308 - "
+            "(ipc/mig) server died)\n\tGatefold encountered an error (Failed to install or launch the test runner. "
+            "(Underlying Error: The operation couldn\u2019t be completed. (Mach error -308 - (ipc/mig) server died)))\n\n"
+            "** TEST EXECUTE FAILED **\n\nTesting started\n")
+    # Swift Testing's lines (main's run 46231132252, job 141248439117).
+    swift = "\u25c7 Test aTurnIntoTheNextChapterWithNoWordsReadPutsBackItsStart() started.\n"
+    swift_failed = ("\u2718 Test aTurnIntoTheNextChapterWithNoWordsReadPutsBackItsStart() recorded an issue at "
+                    "PlaceTests.swift:40:9: Expectation failed\n\u2718 Test run with 1 test failed\n")
     cases = [
+        (unit, "the test runner could not be installed or launched"),
+        # The unit tests' strict rule: once any test has started, whether XCTest's or Swift Testing's, a failure is the
+        # test's and is never retried, whatever follows it.
+        (swift + unit, None),
+        (swift + swift_failed + "** TEST FAILED **\n", None),
+        (swift + swift_failed, None),
         (launch, "the test runner could not be installed or launched"),
         (boot, "the test runner never finished starting"),
         (stalled, "the test runner timed out while starting"),
@@ -181,7 +232,45 @@ def selftest():
         if bool(runtime_lost(log, report)) != want:
             bad += 1
             print(f"FAIL: lost {report[-60:]!r} with {log[-90:]!r}: want {want}")
-    total = len(cases) + len(crashes) + len(losses)
+    # gatefold#695: Apple's accessibility image monitor crashing on its own queue, trimmed to what is read.
+    def monitor(queue, frames, thrown=()):
+        images = [{"name": "CoreFoundation"}, {"name": "Foundation"}, {"name": "AXCoreUtilities"},
+                  {"name": "libdispatch.dylib"}, {"name": "Gatefold.debug.dylib"}, {}]
+        index = {i.get("name"): n for n, i in enumerate(images)}
+        def stack(names):
+            return [{"imageIndex": index.get(image, 5), "symbol": symbol} if symbol else {"imageIndex": index.get(image, 5)}
+                    for image, symbol in names]
+        body = {"exception": {"type": "EXC_CRASH", "signal": "SIGABRT"}, "usedImages": images,
+                "threads": [{"queue": "com.apple.main-thread", "frames": stack([("Gatefold.debug.dylib", "main")])},
+                            {"triggered": True, "queue": queue, "frames": stack(frames)}]}
+        if thrown:
+            body["lastExceptionBacktrace"] = stack(thrown)
+        return '{"app_name":"Gatefold"}\n' + json.dumps(body)
+    block = ("AXCoreUtilities", "__52-[AXBinaryMonitor _processLoadedImagesMatchingName:]_block_invoke")
+    drain = ("libdispatch.dylib", "_dispatch_lane_serial_drain")
+    # Gatefold-2026-11-28-190032.ips, run 46175055588: an NSRangeException thrown out of the scan.
+    ranged = [("CoreFoundation", "-[__NSCFString characterAtIndex:]"),
+              ("AXCoreUtilities", "-[AXBinaryMonitor _loadedImagePathsMatchingName:]"), block, drain]
+    # Gatefold-2026-11-15-173605.ips, run 43737992755: a wild pointer in the same block.
+    wild = [("CoreFoundation", "CFRetain"), ("CoreFoundation", "CFStringCreateMutableWithExternalCharactersNoCopy"),
+            ("Foundation", "-[NSString commonPrefixWithString:options:]"), block, drain]
+    monitors = [
+        (monitor("AXBinaryMonitorQueue", [("libc++abi.dylib", "__cxa_throw")] + ranged, thrown=ranged), True),
+        (monitor("AXBinaryMonitorQueue", wild), True),
+        (monitor("AXBinaryMonitorQueue", [(None, None)] + wild), True),  # an unsymbolicated Apple frame
+        # Any app frame on the crashing thread, or in what it threw, keeps it the app's.
+        (monitor("AXBinaryMonitorQueue", wild[:3] + [("Gatefold.debug.dylib", "ReaderModel.captureAnchor()")] + wild[3:]), False),
+        (monitor("AXBinaryMonitorQueue", ranged, thrown=[("Gatefold.debug.dylib", "closure #1 in ReaderModel.load()")] + ranged), False),
+        (monitor("com.apple.main-thread", wild), False),  # the monitor's code, but not on its queue
+        (monitor("AXBinaryMonitorQueue", [("CoreFoundation", "CFRetain"), drain]), False),  # its queue, not its code
+        (ips(bus, mapped), False),
+        ("not a report", False),
+    ]
+    for report, want in monitors:
+        if bool(accessibility_fault(report)) != want:
+            bad += 1
+            print(f"FAIL: accessibility {report[-120:]!r}: want {want}")
+    total = len(cases) + len(crashes) + len(losses) + len(monitors)
     print(f"{total - bad} of {total} passed")
     return 1 if bad else 0
 
@@ -203,7 +292,8 @@ def main(argv):
     if len(argv) == 2 and argv[0] == "crash":
         try:
             with open(argv[1], errors="replace") as f:
-                reason = disk_fault(f.read())
+                report = f.read()
+                reason = disk_fault(report) or accessibility_fault(report)
         except OSError:
             return 1
         if reason:

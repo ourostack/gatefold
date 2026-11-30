@@ -16,7 +16,12 @@ struct GatefoldApp: App {
         let entered = LaunchClock.sinceLaunch
         #if DEBUG
         MainThreadWatch.startIfUITest()
+        ViewAnimationLedger.startIfUITest()
+        TouchCount.startIfUITest()
+        FrameLog.startIfAsked()
         #endif
+        // Readium's own log lines (its end hold's stops among them) go to the reader log.
+        ReadiumLog.enable()
         // Counts-only download telemetry (TestFlight and release builds only).
         GatefoldTelemetry.shared.start()
         let model = AppModel()
@@ -34,7 +39,7 @@ struct GatefoldApp: App {
                 // A book opened in Gatefold from Files, Mail, Safari or any share sheet ("Open in", "Copy to").
                 .onOpenURL { url in
                     guard url.isFileURL else { return }
-                    Task { await app.receive([url], source: .shared) }
+                    app.handOver(url)
                 }
                 .task { await app.start() }
                 .task { LaunchClock.firstFrame(); await WebWarmup.startUnlessABookOpens() }
@@ -79,6 +84,8 @@ struct GatefoldApp: App {
                 }
                 app.library.flushPushes()
             case .background:
+                // He left the app: a book still downloading lands Ready, never opened in his absence.
+                app.library.leftShelf()
                 // Finish sending the place even if the app is suspended mid-request.
                 // iOS ends the grace period if the network hangs; whichever comes first ends the task once.
                 let finish = BackgroundTaskEnd()
@@ -136,7 +143,7 @@ enum LaunchClock {
 /// instead of paying for the process launch behind the cover.
 @MainActor
 enum WebWarmup {
-    private static var view: WKWebView?
+    private(set) static var view: WKWebView?
     /// A book opening (behind the shelf, or the reader's own at launch) starts WebKit itself, and
     /// sooner; the warm-up would only hold the main thread and start a second page process beside it.
     static var bookIsOpening = false
@@ -168,12 +175,20 @@ enum WebWarmup {
         web.isUserInteractionEnabled = false
         ReaderHostController.sealed(web, true)
         window?.insertSubview(web, at: 0)
+        // Then out again, kept so the page process stays warm. Left in the window, its scroll view re-insets in
+        // UIKit's animation each time the status bar shows or hides with the reader's controls, and a UI test's
+        // taps wait on those animations (one that never stopped held every tap after it 60 s).
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(500))
+            web.removeFromSuperview()
+        }
     }
 }
 
 struct RootView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
     @Namespace private var covers
     @State private var reader: ReaderModel?
     @State private var openError: String?
@@ -200,6 +215,7 @@ struct RootView: View {
                     }
             } else if app.hasOnboarded {
                 LibraryView(namespace: covers) { book in open(book) }
+                    .environment(\.shelfInView, reader == nil && scenePhase == .active)
                     .transition(.opacity)
             } else {
                 WelcomeView()
@@ -240,10 +256,14 @@ struct RootView: View {
                     .allowsHitTesting(false)
             }
         }
+        #if DEBUG
+        .overlay(alignment: .topLeading) { if LaunchOptions.animationCensus { AnimationCensusProbe().frame(width: 1, height: 1) } }
+        #endif
         .task(id: warmKeys) { await warmUp() }
         .task {
             if let tour = LaunchOptions.openTour { await openTour(tour) }
         }
+        .onChange(of: reader == nil, initial: true) { _, none in app.readerShowing = !none }
         .fullScreenCover(item: $reader) { model in
             ReaderScreen(model: model) { closeReader(model) }
             // Zooms from its cover, except when reopening onto his page's picture: a zoom there drew a
@@ -263,9 +283,41 @@ struct RootView: View {
             if let id {
                 readerLog.notice("open: on-device count \(count, privacy: .public); asked \(id, privacy: .public), listed \(book != nil, privacy: .public), on device \(book?.isOnDevice ?? false, privacy: .public), reader \(reader?.bookID ?? "none", privacy: .public), opening \(opening, privacy: .public)")
             }
+            if LaunchOptions.missCountOpen { return }
             if reader == nil, !opening, let book, book.isOnDevice {
                 open(book)
             }
+        }
+        // The book asked for before it was here opens as it lands, heard from the library itself: the count above
+        // can miss the last landing (gatefold#432). Whichever comes first opens it; the other finds it opening.
+        .task {
+            for await id in app.library.landings() {
+                guard id == app.openBookID, reader == nil, !opening, let book = app.library.book(id) else { continue }
+                readerLog.notice("open: \(id, privacy: .public) landed; opening the book asked for")
+                open(book)
+            }
+        }
+        // A book he tapped in the Cloud landed while he waited on the shelf: it opens, with no second tap.
+        .onChange(of: app.library.openRequest) { _, request in
+            guard let request else { return }
+            app.library.openRequest = nil
+            let (id, handOff) = { let asked = app.asked(request); return (asked.id, asked.handOff) }()
+            let book = app.library.book(id)
+            let step = AppModel.openStep(id: id, handOff: handOff, known: book != nil, opening: opening, reading: reader?.bookID, sheetUp: ShelfFront.hasSheet)
+            readerLog.notice("open: \(id, privacy: .public) asked for (\(handOff ? "handed over" : "landed while he waited", privacy: .public)): \(String(describing: step), privacy: .public)")
+            switch step {
+            case .open, .replace:
+                if let reader { closeReader(reader) }
+                let opened = book.map { open($0) } ?? false
+                if handOff { app.handOffDone(opened: opened) }
+            case .keep: app.handOffDone(opened: true)
+            case .note: app.handOffDone(opened: false)
+            case .wait, .skip: break
+            }
+        }
+        // A book handed over while another was opening: its turn comes once that one is up.
+        .onChange(of: opening) { _, now in
+            if !now, let waiting = app.handedOver { app.library.openRequest = waiting.bookID }
         }
         .alert("Couldn't Open Book", isPresented: .constant(openError != nil)) {
             Button("OK") { openError = nil }
@@ -325,6 +377,8 @@ struct RootView: View {
     /// How long a warm open waits, in tenths of a second, for the one before it to show its page.
     private static let warmWait = 600
     private static var tappedSinceLaunch = false
+    /// `LaunchOptions.countInsideOpen` has opened the book once more, inside its open.
+    private static var countHeardInsideOpen = false
 
     private var warmKeys: [String] {
         // A book asked for by name (a link, a test's launch) opens first: warming others on the way
@@ -368,10 +422,23 @@ struct RootView: View {
         }
     }
 
-    private func open(_ book: LibraryBook) {
+    /// False when the book can't be opened now (another is opening, or its file is gone).
+    @discardableResult
+    private func open(_ book: LibraryBook) -> Bool {
         guard !opening, let url = app.library.fileURL(of: book) else {
             readerLog.notice("open: \(book.id, privacy: .public) refused (opening \(opening, privacy: .public))")
-            return
+            return false
+        }
+        // Taken before anything that can be heard: noting the open can set off the shelf's on-device count, whose
+        // handler opens the book asked for, inside this call. It found nothing opening, and the book was parsed twice
+        // into two readers (main run 46317221335: the second replaced the first, whose page never came up).
+        opening = true
+        app.library.noteOpened(book)
+        // Tests only: the count's open, heard inside this one.
+        if LaunchOptions.countInsideOpen, !Self.countHeardInsideOpen {
+            Self.countHeardInsideOpen = true
+            readerLog.notice("open: the on-device count heard inside the open, for the test (GatefoldCountInsideOpen)")
+            open(book)
         }
         let asked = Date()
         if !Self.tappedSinceLaunch {
@@ -382,14 +449,14 @@ struct RootView: View {
         }
         if let ready = warm.first(where: { $0.bookID == book.id }), !ready.isClosed {
             readerLog.notice("open: \(book.id, privacy: .public) from its warm page (page ready \(ready.pageReady, privacy: .public))")
+            opening = false
             warm.removeAll { $0 === ready }
             reader = ready
             app.activeReader = ready
             app.openBookID = book.id
             ready.activate()
-            return
+            return true
         }
-        opening = true
         WebWarmup.bookIsOpening = true
         // Its start and its end, so an open that hangs in the parse is told from one that never began (gatefold#432).
         readerLog.notice("open: \(book.id, privacy: .public) parsing (no warm page)")
@@ -428,6 +495,7 @@ struct RootView: View {
                 openError = FriendlyError.message(for: error)
             }
         }
+        return true
     }
 }
 

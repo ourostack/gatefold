@@ -130,11 +130,12 @@ jobs:
     needs: plan
     if: needs.plan.outputs.render == 'true'
     runs-on: xcode-27
-    # PR lane (gatefold#286): see "macOS lanes" at the top of app.yml. Never cancel-in-progress.
+    # PR lane (gatefold#286): `misc`, shared with Duo tour, the cloud package and the screenshots' build and shots; see
+    # "macOS lanes" at the top of app.yml. Never cancel-in-progress.
     concurrency:
       group: >-
         ${{ github.event_name == 'pull_request'
-        && 'gatefold-macos-pr-lane-screenshots-build-0'
+        && 'gatefold-macos-pr-lane-misc-0'
         || format('screenshots-build-{0}-{1}', github.run_id, github.run_attempt) }}
       queue: max
     timeout-minutes: 40
@@ -174,11 +175,12 @@ jobs:
     name: Shots (${{ matrix.device }})
     needs: [plan, build]
     runs-on: xcode-27
-    # PR lane (gatefold#286): see "macOS lanes" at the top of app.yml. Never cancel-in-progress.
+    # PR lane (gatefold#286): `misc`, shared with Duo tour, the cloud package and the screenshots' build and shots; see
+    # "macOS lanes" at the top of app.yml. Never cancel-in-progress.
     concurrency:
       group: >-
         ${{ github.event_name == 'pull_request'
-        && 'gatefold-macos-pr-lane-screenshots-shots-0'
+        && 'gatefold-macos-pr-lane-misc-0'
         || format('screenshots-shots-{0}-{1}-{2}', github.run_id, github.run_attempt, strategy.job-index) }}
       queue: max
     # About 1.5 times the slowest measured or estimated (gatefold#150). iPhone and Duo: 32 min, job 131135005824 (a
@@ -209,7 +211,26 @@ jobs:
           name="$(python3 -I scripts/screenshots/capture.py device --device "$DEVICE")"
           echo "SIM_NAME=$name" >> "$GITHUB_ENV"
           python3 -I scripts/ci-simulator.py start "listing-$DEVICE" "$name"
-      - uses: actions/download-artifact@v4
+      - id: fetch
+        # The artifact store can stall a download (gatefold#144): one cut off at 4 min tries once more.
+        uses: actions/download-artifact@v4
+        timeout-minutes: 4
+        continue-on-error: true
+        with:
+          name: listing-build-${{ github.run_id }}
+          path: ${{ runner.temp }}
+      - id: whole
+        # A download can report success and still end truncated ("truncated gzip input" at the unpack; gatefold#89,
+        # and Shots (ipad) on gatefold#639, job 140775676796). scripts/ci-downloads.py checks every unpack has this.
+        name: The download is whole (gzip -t)
+        if: steps.fetch.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: gzip -t "$RUNNER_TEMP/products.tgz"
+      - name: Download the build again (the first try failed, ran past 4 min or came truncated; gatefold#144, gatefold#89)
+        if: steps.fetch.outcome != 'success' || steps.whole.outcome != 'success'
+        uses: actions/download-artifact@v4
+        timeout-minutes: 6
         with:
           name: listing-build-${{ github.run_id }}
           path: ${{ runner.temp }}

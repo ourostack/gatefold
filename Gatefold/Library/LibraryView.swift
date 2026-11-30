@@ -22,7 +22,16 @@ struct LibraryView: View {
     @State private var pickingFolder = false
     /// A drop of books hovering over the shelf.
     @State private var dropTargeted = false
-    @Environment(\.ouroToast) private var toast
+    /// What just came aboard, said under the title; `noteShown` folds it in and away.
+    @State private var note: ArrivalWords?
+    @State private var noteShown = false
+    @State private var noteClosing: Task<Void, Never>?
+    /// A note that came while a book was open: shown, but its clock and the scroll up wait for the shelf.
+    @State private var noteWaitsForShelf = false
+    /// Bumped to scroll the shelf back to its top, where a note shows.
+    @State private var scrollToTop = 0
+    /// The classics are being copied onto the shelf (a second or so for seven books).
+    @State private var addingSamples = false
     @State private var confirmSignOut = false
     @State private var reconnecting = false
     /// How far the header moves down so the cover screen's camera and status column never sit on it.
@@ -54,181 +63,201 @@ struct LibraryView: View {
 
     var body: some View {
         let library = app.library
-        NavigationStack {
-            // The screen's safe area, measured outside the scroll view: its size is the safe size and its
-            // insets the system's own, however the hardware reports them.
-            GeometryReader { outer in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    header
-                    if let greeting {
-                        Text(greeting)
-                            .font(.subheadline)
-                            .foregroundStyle(Color.ink.opacity(0.85))
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, metrics.gutter)
-                            .padding(.bottom, 4)
-                            .transition(.opacity)
-                            .accessibilityIdentifier("library.greeting")
-                    }
-                    if !library.books.isEmpty {
-                        SyncStatusLine()
-                            .padding(.horizontal, metrics.gutter)
-                    }
-                    switch shelfState {
-                    case .books:
-                        shelves
-                    case .waiting:
-                        Color.clear.frame(height: 200)
-                    case .dusting:
-                        DustingShelf(metrics: metrics)
-                            .transition(.opacity)
-                    case let .empty(signedIn):
-                        EmptyShelf(signedIn: signedIn, onImport: { importing = true }, onAppleBooks: { appleBooksGuide = true }, onConnect: { app.hasOnboarded = false })
-                            .padding(.top, 48)
-                            .transition(.opacity)
-                    case let .unreachable(problem):
-                        UnreachableShelf(problem: problem, onRetry: { Task { await app.refresh() } }, onImport: { importing = true })
-                            .padding(.top, 48)
-                            .transition(.opacity)
-                    }
+        // No NavigationStack: the shelf pushes nothing (Catalogs and sign-in bring their own), and a stack's hidden
+        // bar stayed laid out under the reader, where a slide UIKit gave it held XCTest's count open (ShelfStackTests).
+        // The title and buttons live in the page, so nothing floats over the covers in any posture.
+        // The screen's safe area, measured outside the scroll view: its size is the safe size and its
+        // insets the system's own, however the hardware reports them.
+        GeometryReader { outer in
+        // Scrolls the shelf back to its top when a note comes, so it's seen.
+        ScrollViewReader { proxy in
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                header
+                    .id(Self.topID)
+                arrivalNote
+                if let greeting {
+                    Text(greeting)
+                        .font(.subheadline)
+                        .foregroundStyle(Color.ink.opacity(0.85))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, metrics.gutter)
+                        .padding(.bottom, 4)
+                        .transition(.opacity)
+                        .accessibilityIdentifier("library.greeting")
                 }
-                // Exactly the safe width, placed by the shelf itself from `outer`: on the folded
-                // Duo the hardware reports its status column differently from the simulator, and a frame
-                // taken from the scroll view's container ran wider than the safe area, shoving the shelf
-                // off the left edge (build 13, on Ari's device). Placing it from the measured insets holds
-                // whatever the system reports.
-                .frame(width: outer.size.width > 0 ? outer.size.width : nil, alignment: .leading)
-                .padding(.leading, outer.safeAreaInsets.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                // Nothing shows until the shelf knows its width, so the header never flies in from a zero-wide layout.
-                .opacity(width > 0 ? 1 : 0)
-                .animation(.easeOut(duration: 0.3), value: shelfState)
+                if !library.books.isEmpty {
+                    SyncStatusLine()
+                        .padding(.horizontal, metrics.gutter)
+                }
+                switch shelfState {
+                case .books:
+                    shelves
+                case .waiting:
+                    Color.clear.frame(height: 200)
+                case .dusting:
+                    DustingShelf(metrics: metrics)
+                        .transition(.opacity)
+                case let .empty(signedIn):
+                    EmptyShelf(signedIn: signedIn, onImport: { importing = true }, onAppleBooks: { appleBooksGuide = true },
+                               onConnect: { app.hasOnboarded = false },
+                               addingSamples: addingSamples,
+                               onSamples: {
+                                   guard !addingSamples else { return }
+                                   addingSamples = true
+                                   Task {
+                                       if await !library.addSampleShelf().added.isEmpty { importedCount += 1 }
+                                       addingSamples = false
+                                   }
+                               })
+                        .padding(.top, 48)
+                        .transition(.opacity)
+                case let .unreachable(problem):
+                    UnreachableShelf(problem: problem, onRetry: { Task { await app.refresh() } }, onImport: { importing = true })
+                        .padding(.top, 48)
+                        .transition(.opacity)
+                }
             }
-            // The scroll view spans the whole width and adds no horizontal margins of its own; the shelf
-            // places itself inside the safe area, and the scroll bar keeps clear of a side column.
-            .contentMargins(.horizontal, 0, for: .scrollContent)
-            .contentMargins(.leading, outer.safeAreaInsets.leading, for: .scrollIndicators)
-            .contentMargins(.trailing, outer.safeAreaInsets.trailing, for: .scrollIndicators)
-            .ignoresSafeArea(.container, edges: .horizontal)
-            .background(Color.paper)
+            // Exactly the safe width, placed by the shelf itself from `outer`: on the folded
+            // Duo the hardware reports its status column differently from the simulator, and a frame
+            // taken from the scroll view's container ran wider than the safe area, shoving the shelf
+            // off the left edge (build 13, on Ari's device). Placing it from the measured insets holds
+            // whatever the system reports.
+            .frame(width: outer.size.width > 0 ? outer.size.width : nil, alignment: .leading)
+            .padding(.leading, outer.safeAreaInsets.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // Nothing shows until the shelf knows its width, so the header never flies in from a zero-wide layout.
+            .opacity(width > 0 ? 1 : 0)
+            .animation(.easeOut(duration: 0.3), value: shelfState)
+        }
+        // The scroll view spans the whole width and adds no horizontal margins of its own; the shelf
+        // places itself inside the safe area, and the scroll bar keeps clear of a side column.
+        .contentMargins(.horizontal, 0, for: .scrollContent)
+        .contentMargins(.leading, outer.safeAreaInsets.leading, for: .scrollIndicators)
+        .contentMargins(.trailing, outer.safeAreaInsets.trailing, for: .scrollIndicators)
+        .ignoresSafeArea(.container, edges: .horizontal)
+        .background(Color.paper)
+        #if DEBUG
+        // UI tests: the side insets the shelf keeps clear of, as it measured them (verbatim, so an
+        // iPad's 1032 isn't grouped as "1,032").
+        .overlay(alignment: .topLeading) {
+            if LaunchOptions.isUITest {
+                Text("shelf insets")
+                    .font(.system(size: 1))
+                    .opacity(0.01)
+                    .accessibilityIdentifier("library.safeInsets")
+                    .accessibilityLabel(Text(verbatim: "leading \(Int(outer.safeAreaInsets.leading)) trailing \(Int(outer.safeAreaInsets.trailing)) width \(Int(outer.size.width))"))
+                    .allowsHitTesting(false)
+                // How many books the shelf holds, however many of them are scrolled into view.
+                Text("shelf count")
+                    .font(.system(size: 1))
+                    .opacity(0.01)
+                    .accessibilityIdentifier("library.bookCount")
+                    .accessibilityLabel(Text(verbatim: "\(library.books.count)"))
+                    .allowsHitTesting(false)
+            }
+        }
+        #endif
+        .modifier(HeldUnderCover(width: width) {
+            // The header's band: the camera at the cover screen's top corner, in the safe area's own
+            // space, where the header row runs from 0 to the safe width. A status column beside the
+            // safe area isn't in the row and doesn't move it.
+            let occlusions = FoldReader.occlusions(in: outer)
+            return [ChromeClearance.headerDrop(occlusions: occlusions, band: 60, width: outer.size.width),
+                    outer.size.width, outer.safeAreaInsets.trailing, CGFloat(occlusions.count)]
+        } apply: { values in
+            // Measurements arrive after the first layout (the camera band later still): apply them
+            // without animation, and until the system has reported its regions, start from the band
+            // this screen width had last time. (Versioned: build 13 measured some bands too low.)
+            let key = "GatefoldHeaderDrop2-\(Int(values[1]))"
+            var drop = values[0]
+            if values[3] > 0 { UserDefaults.standard.set(Double(drop), forKey: key) }
+            else { drop = CGFloat(UserDefaults.standard.double(forKey: key)) }
             #if DEBUG
-            // UI tests: the side insets the shelf keeps clear of, as it measured them (verbatim, so an
-            // iPad's 1032 isn't grouped as "1,032").
-            .overlay(alignment: .topLeading) {
-                if LaunchOptions.isUITest {
-                    Text("shelf insets")
-                        .font(.system(size: 1))
-                        .opacity(0.01)
-                        .accessibilityIdentifier("library.safeInsets")
-                        .accessibilityLabel(Text(verbatim: "leading \(Int(outer.safeAreaInsets.leading)) trailing \(Int(outer.safeAreaInsets.trailing)) width \(Int(outer.size.width))"))
-                        .allowsHitTesting(false)
-                    // How many books the shelf holds, however many of them are scrolled into view.
-                    Text("shelf count")
-                        .font(.system(size: 1))
-                        .opacity(0.01)
-                        .accessibilityIdentifier("library.bookCount")
-                        .accessibilityLabel(Text(verbatim: "\(library.books.count)"))
-                        .allowsHitTesting(false)
-                }
-            }
+            readerLog.notice("shelf header: drop \(drop, privacy: .public) from \(Int(values[3]), privacy: .public) occlusions")
             #endif
-            .onGeometryChange(for: [CGFloat].self) { _ in
-                // The header's band: the camera at the cover screen's top corner, in the safe area's own
-                // space, where the header row runs from 0 to the safe width. A status column beside the
-                // safe area isn't in the row and doesn't move it.
-                let occlusions = FoldReader.occlusions(in: outer)
-                return [ChromeClearance.headerDrop(occlusions: occlusions, band: 60, width: outer.size.width),
-                        outer.size.width, outer.safeAreaInsets.trailing, CGFloat(occlusions.count)]
-            } action: { values in
-                // Measurements arrive after the first layout (the camera band later still): apply them
-                // without animation, and until the system has reported its regions, start from the band
-                // this screen width had last time. (Versioned: build 13 measured some bands too low.)
-                let key = "GatefoldHeaderDrop2-\(Int(values[1]))"
-                var drop = values[0]
-                if values[3] > 0 { UserDefaults.standard.set(Double(drop), forKey: key) }
-                else { drop = CGFloat(UserDefaults.standard.double(forKey: key)) }
-                #if DEBUG
-                readerLog.notice("shelf header: drop \(drop, privacy: .public) from \(Int(values[3]), privacy: .public) occlusions")
-                #endif
-                var quiet = Transaction()
-                quiet.disablesAnimations = true
-                withTransaction(quiet) {
-                    headerDrop = drop
-                    width = values[1]
-                    trailingReserved = values[2] > 0
-                }
+            var quiet = Transaction()
+            quiet.disablesAnimations = true
+            withTransaction(quiet) {
+                headerDrop = drop
+                width = values[1]
+                trailingReserved = values[2] > 0
             }
-            .sensoryFeedback(.impact(weight: .light, intensity: 0.4), trigger: arrivalTaps)
-            .onChange(of: library.books.count, initial: true) { _, _ in dropIn() }
-            .onChange(of: library.isRefreshing) { _, _ in dropIn() }
-            // The title and buttons live in the page, so nothing floats over the covers in any posture
-            // (on the Duo's cover screen the system would move bar buttons to the side edge, over the shelf).
-            .toolbar(.hidden, for: .navigationBar)
-            .refreshable { await app.refresh() }
-            .confirmationDialog("Sign out of PocketBook Cloud?", isPresented: $confirmSignOut, titleVisibility: .visible) {
-                Button("Sign Out", role: .destructive) { Task { await app.signOut() } }
-            } message: {
-                Text("Books you've downloaded, and your place in each, stay right here.")
+        })
+        .sensoryFeedback(.impact(weight: .light, intensity: 0.4), trigger: arrivalTaps)
+        .onChange(of: library.books.count, initial: true) { _, _ in dropIn() }
+        .onChange(of: library.isRefreshing) { _, _ in dropIn() }
+        .refreshable { await app.refresh() }
+        .confirmationDialog("Sign out of PocketBook Cloud?", isPresented: $confirmSignOut, titleVisibility: .visible) {
+            Button("Sign Out", role: .destructive) { Task { await app.signOut() } }
+        } message: {
+            Text("Books you've downloaded, and your place in each, stay right here.")
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: pickingFolder ? [.folder] : UTType.bookTypes,
+                      allowsMultipleSelection: !pickingFolder) { result in
+            let watch = pickingFolder
+            pickingFolder = false
+            guard case let .success(urls) = result else { return }
+            if watch, let folder = urls.first {
+                Task { await app.watchFolder(folder) }
+            } else {
+                Task { await app.receive(urls, source: .files) }
             }
-            .fileImporter(isPresented: $importing, allowedContentTypes: pickingFolder ? [.folder] : UTType.bookTypes,
-                          allowsMultipleSelection: !pickingFolder) { result in
-                let watch = pickingFolder
-                pickingFolder = false
-                guard case let .success(urls) = result else { return }
-                if watch, let folder = urls.first {
-                    Task { await app.watchFolder(folder) }
-                } else {
-                    Task { await app.receive(urls, source: .files) }
-                }
+        }
+        // Books dragged in from Files or another app (iPad, and a Mac).
+        .dropDestination(for: IncomingBook.self) { items, _ in
+            Task { await app.receive(items.map(\.url), source: .dropped) }
+            return !items.isEmpty
+        } isTargeted: { dropTargeted = $0 }
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .strokeBorder(Color.ribbon, style: StrokeStyle(lineWidth: 3, dash: [10, 8]))
+                    .padding(8)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
-            // Books dragged in from Files or another app (iPad, and a Mac).
-            .dropDestination(for: IncomingBook.self) { items, _ in
-                Task { await app.receive(items.map(\.url), source: .dropped) }
-                return !items.isEmpty
-            } isTargeted: { dropTargeted = $0 }
-            .overlay {
-                if dropTargeted {
-                    RoundedRectangle(cornerRadius: 28, style: .continuous)
-                        .strokeBorder(Color.ribbon, style: StrokeStyle(lineWidth: 3, dash: [10, 8]))
-                        .padding(8)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-            }
-            .onChange(of: app.lastArrival) { _, arrival in announce(arrival) }
-            // A book opened in Gatefold at launch can arrive before the shelf is up to hear of it.
-            .onAppear { announce(app.lastArrival) }
-            .sensoryFeedback(.success, trigger: importedCount)
-            .sheet(isPresented: $browsingCatalogs, onDismiss: {
-                if let book = readAfterCatalogs { readAfterCatalogs = nil; onOpen(book) }
-            }) {
-                CatalogsView(shelf: app.catalogs, onRead: { book in
-                    readAfterCatalogs = book
-                    browsingCatalogs = false
-                }, onDone: { browsingCatalogs = false })
-                .ouroTheme(.gatefold)
-            }
-            .ouroSheet(isPresented: $appleBooksGuide, title: "Books from Apple Books", detents: [.large]) {
-                AppleBooksGuide()
-            } footer: {
-                OuroButton("Choose from Files", systemImage: "folder", size: .lg, fullWidth: true) { appleBooksGuide = false; importing = true }
-                    .accessibilityIdentifier("appleBooks.chooseFiles")
-            }
-            .alert("Couldn't Add That", isPresented: .constant(library.lastError != nil)) {
-                Button("OK") { library.lastError = nil }
-            } message: {
-                Text(library.lastError ?? "")
-            }
-            .sheet(isPresented: $reconnecting) {
-                NavigationStack { SignInFlow(prefilledEmail: app.needsReconnect, onDone: { reconnecting = false }) }
-            }
-            #if DEBUG
-            .onGeometryChange(for: [CGFloat].self) { _ in [outer.size.width, outer.safeAreaInsets.leading, outer.safeAreaInsets.trailing] } action: { v in
-                readerLog.notice("shelf placement: safe width \(v[0], privacy: .public) leading \(v[1], privacy: .public) trailing \(v[2], privacy: .public)")
-            }
-            #endif
-            }
+        }
+        .onChange(of: app.readerShowing) { _, showing in if !showing, noteWaitsForShelf { noteIsSeen() } }
+        .onChange(of: app.lastArrival) { _, arrival in announce(arrival) }
+        // A book opened in Gatefold at launch can arrive before the shelf is up to hear of it.
+        .onAppear { announce(app.lastArrival) }
+        .sensoryFeedback(.success, trigger: importedCount)
+        .sheet(isPresented: $browsingCatalogs, onDismiss: {
+            if let book = readAfterCatalogs { readAfterCatalogs = nil; onOpen(book) }
+        }) {
+            CatalogsView(shelf: app.catalogs, onRead: { book in
+                readAfterCatalogs = book
+                browsingCatalogs = false
+            }, onDone: { browsingCatalogs = false })
+            .ouroTheme(.gatefold)
+        }
+        .ouroSheet(isPresented: $appleBooksGuide, title: "Books from Apple Books", detents: [.large]) {
+            AppleBooksGuide()
+        } footer: {
+            OuroButton("Choose from Files", systemImage: "folder", size: .lg, fullWidth: true) { appleBooksGuide = false; importing = true }
+                .accessibilityIdentifier("appleBooks.chooseFiles")
+        }
+        .alert("Couldn't Add That", isPresented: .constant(library.lastError != nil)) {
+            Button("OK") { library.lastError = nil }
+        } message: {
+            Text(library.lastError ?? "")
+        }
+        .sheet(isPresented: $reconnecting) {
+            NavigationStack { SignInFlow(prefilledEmail: app.needsReconnect, onDone: { reconnecting = false }) }
+        }
+        // Gone to something else: a book downloading lands Ready instead of opening over it.
+        .onChange(of: importing || confirmSignOut || reconnecting) { _, away in if away { library.leftShelf() } }
+        .onDisappear { library.leftShelf() }
+        #if DEBUG
+        .onGeometryChange(for: [CGFloat].self) { _ in [outer.size.width, outer.safeAreaInsets.leading, outer.safeAreaInsets.trailing] } action: { v in
+            readerLog.notice("shelf placement: safe width \(v[0], privacy: .public) leading \(v[1], privacy: .public) trailing \(v[2], privacy: .public)")
+        }
+        #endif
+        .onChange(of: scrollToTop) {
+            withOuroAnimation(.layout, reduceMotion: reduceMotion) { proxy.scrollTo(Self.topID, anchor: .top) }
+        }
+        }
         }
     }
 
@@ -314,20 +343,68 @@ struct LibraryView: View {
         .padding(.bottom, 2)
     }
 
-    /// Says what just came aboard, with Read when it was one book.
+    /// Says what just came aboard, with Read when it was one book. In the page, under the title, so it covers
+    /// nothing: as a toast over the top it hid the title and Add while it showed. The shelf scrolls back up to it.
     private func announce(_ arrival: AppModel.Arrival?) {
         guard let arrival, arrival.id != announced,
               let words = arrival.watching.map({ ArrivalWords.watching($0, result: arrival.result) }) ?? ArrivalWords(arrival.result)
         else { return }
         announced = arrival.id
         if !arrival.result.added.isEmpty || arrival.result.linkedToCloud > 0 { importedCount += 1 }
-        // The shelf's own open path, as a tap on the cover takes.
-        nonisolated(unsafe) let open = onOpen
-        let library = app.library
-        let read = words.bookID.map { id in
-            OuroToastAction("Read") { if let book = library.book(id) { open(book) } }
+        noteClosing?.cancel()
+        if noteShown { report(.replaced) }
+        note = words
+        withOuroAnimation(.layout, reduceMotion: reduceMotion) { noteShown = true }
+        // Behind an open book the shelf keeps its place, and the note waits there to be seen.
+        if app.readerShowing { noteWaitsForShelf = true } else { noteIsSeen() }
+    }
+
+    /// The shelf is showing: scroll up to the note and start its clock. Like a toast, a note with nothing to do goes
+    /// after a few seconds; one with Read stays until it's used or closed, and so does any note while VoiceOver or
+    /// Switch Control is on (the toast held its clock for them too).
+    private func noteIsSeen() {
+        noteWaitsForShelf = false
+        scrollToTop += 1
+        guard note?.bookID == nil, !LaunchOptions.holdNotes, !Self.assistiveTechOn else { return }
+        noteClosing = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(OuroToastMetrics.defaultSeconds))
+            // VoiceOver or Switch Control turned on meanwhile: the note stays for them.
+            guard !Task.isCancelled, !Self.assistiveTechOn else { return }
+            closeNote(.timed)
         }
-        toast(words.message, description: words.description, tone: .success, systemImage: "books.vertical", action: read)
+    }
+
+    private func closeNote(_ end: GatefoldTelemetry.NoteEnd) {
+        noteClosing?.cancel()
+        noteWaitsForShelf = false
+        guard noteShown else { return }
+        withOuroAnimation(.layout, reduceMotion: reduceMotion) { noteShown = false }
+        report(end)
+    }
+
+    private func report(_ end: GatefoldTelemetry.NoteEnd) {
+        GatefoldTelemetry.shared.capture("gatefold_arrival_note", properties: GatefoldTelemetry.noteProperties(end: end, hadRead: note?.bookID != nil))
+    }
+
+    private static let topID = "library.top"
+    private static var assistiveTechOn: Bool { UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning }
+
+    /// The arrival note, folded away to nothing until books come aboard.
+    private var arrivalNote: some View {
+        OuroBanner(note?.message ?? "", description: note?.description, tone: .success, icon: .system("books.vertical"),
+                   dismissLabel: "Close", onDismiss: { closeNote(.closed) }, isPresented: noteShown) {
+            if let id = note?.bookID {
+                OuroButton("Read", tone: .success, variant: .soft, size: .sm) {
+                    closeNote(.read)
+                    if let book = app.library.book(id) { onOpen(book) }
+                }
+                .accessibilityIdentifier("library.arrival.read")
+            }
+        }
+        .accessibilityIdentifier("library.arrival")
+        .padding(.horizontal, metrics.gutter)
+        .padding(.top, noteShown ? 4 : 0)
+        .padding(.bottom, noteShown ? 8 : 0)
     }
 
     /// The order covers drop in: Reading Now left to right, then the rest of the shelf.
@@ -519,10 +596,12 @@ struct BookTile: View {
         Button {
             switch state {
             case .onDevice: onOpen(book)
-            case .cloudOnly, .failed:
+            // One tap reads it: it downloads, then opens if he is still here (`OpenAfterDownload`).
+            case .cloudOnly, .failed: app.library.tapToRead(book)
+            // A tap on a book on its way stops it, as a tap on a download does in the App Store.
+            case .downloading:
                 app.library.noteDownloadTap(book)
-                Task { await app.library.download(book) }
-            case .downloading: app.library.noteDownloadTap(book)
+                app.library.stopDownload(book)
             }
         } label: {
             VStack(alignment: .leading, spacing: 8) {
@@ -548,6 +627,9 @@ struct BookTile: View {
         }
         .buttonStyle(PressScale())
         .contextMenu {
+            if state == .downloading {
+                Button("Stop Download", systemImage: "stop.circle") { app.library.stopDownload(book) }
+            }
             if state == .onDevice {
                 Button("Read", systemImage: "book") { onOpen(book) }
                 Button("Remove from This \(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone")", systemImage: "trash", role: .destructive) {
@@ -558,7 +640,7 @@ struct BookTile: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(book.title), \(book.author)")
         .accessibilityValue(accessibilityValue(state))
-        .accessibilityHint(state == .onDevice ? "Opens the book" : "Downloads the book")
+        .accessibilityHint(accessibilityHint(state))
         .accessibilityIdentifier("book.\(book.id)")
     }
 
@@ -567,7 +649,14 @@ struct BookTile: View {
     private func footer(_ state: DownloadState) -> some View {
         let p = book.displayProgression
         HStack(spacing: 6) {
-            if book.isFinished {
+            if state == .downloading {
+                // How far the download has got, where the Cloud can say; a sliding bar where it can't. The bar is the
+                // whole line (a word beside it didn't fit a narrow cover), on a line as tall as the words it replaces.
+                Text(verbatim: " ").frame(width: 0).hidden()
+                OuroProgress("Downloading", value: app.library.downloadProgress[book.id].map { $0 * 100 }, hideLabel: true)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityHidden(true)
+            } else if book.isFinished {
                 // On the Finished shelf the shelf's own title says it.
                 if shelf != .finished { Text("Finished") }
             } else if p > 0.001 {
@@ -585,17 +674,19 @@ struct BookTile: View {
                     .accessibilityHidden(true)
                 if p <= 0.001, !book.isFinished { Text("In Cloud") }
             case .downloading:
-                Image(systemName: "arrow.down.circle.dotted")
-                    .symbolEffect(.pulse, options: .repeating)
-                    .accessibilityHidden(true)
-                if p <= 0.001, !book.isFinished { Text("Fetching…") }
+                EmptyView()
             case .failed:
                 Image(systemName: "arrow.clockwise")
                     .foregroundStyle(Color.ribbon)
                     .accessibilityHidden(true)
                 Text("Try again").foregroundStyle(Color.ribbon)
             case .onDevice:
-                if p <= 0.001, !book.isFinished { Text(book.arrivalLabel) }
+                // Downloaded while he was elsewhere, after he asked for it: waiting for his tap.
+                if app.library.isReady(book), !book.isFinished {
+                    Text("Ready").foregroundStyle(Color.ribbon)
+                } else if p <= 0.001, !book.isFinished {
+                    Text(book.arrivalLabel)
+                }
             }
         }
         .font(.caption)
@@ -610,11 +701,21 @@ struct BookTile: View {
         if book.isFinished { parts.append("finished") } else if book.displayProgression > 0.001 { parts.append("\(book.displayPercent) percent read") }
         switch state {
         case .cloudOnly: parts.append("in PocketBook Cloud")
-        case .downloading: parts.append("downloading")
+        case .downloading:
+            parts.append("downloading")
+            if let f = app.library.downloadProgress[book.id] { parts.append("\(Int((f * 100).rounded(.down))) percent downloaded") }
         case .failed: parts.append("download failed")
-        case .onDevice: break
+        case .onDevice: if app.library.isReady(book) { parts.append("ready") }
         }
         return parts.joined(separator: ", ")
+    }
+
+    private func accessibilityHint(_ state: DownloadState) -> String {
+        switch state {
+        case .onDevice: "Opens the book"
+        case .downloading: "Stops the download"
+        case .cloudOnly, .failed: "Downloads and opens the book"
+        }
     }
 }
 
@@ -670,7 +771,7 @@ struct CoverView: View {
     }
 
     @Environment(\.colorScheme) private var scheme
-    private static let shape = UnevenRoundedRectangle(topLeadingRadius: 3, bottomLeadingRadius: 3, bottomTrailingRadius: 6, topTrailingRadius: 6, style: .continuous)
+    private static let shape = CoverShape()
 }
 
 /// Add's glass button, a squircle; beside the cover screen's reserved column, the account badge's size, so the two
@@ -693,6 +794,7 @@ private struct AddButtonStyle: ViewModifier {
 private struct PendingCover: View {
     let title: String
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.shelfInView) private var inView
     @State private var lit = false
 
     var body: some View {
@@ -722,18 +824,26 @@ private struct PendingCover: View {
         }
         .clipped()
         .accessibilityHidden(true)
-        .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: false)) { lit = true }
+        // Only while the shelf is in view (`shelfInView`).
+        .onChange(of: !reduceMotion && inView, initial: true) { _, moving in
+            if moving {
+                withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: false)) { lit = true }
+            } else {
+                withTransaction(\.disablesAnimations, true) { lit = false }
+            }
         }
+        .censusNote("pending cover's light", running: lit && !reduceMotion)
     }
 }
 
-private struct GeneratedCover: View {
+/// A cover made from a book's title and author, for a book without one: on the shelf, and in a catalog's rows.
+struct GeneratedCover: View {
     /// Muted cloth: slate, moss, umber, indigo and stone, a well-kept linen library.
     static let cloth: [UInt32] = [0x3E4A5C, 0x4E5D52, 0x5C5048, 0x46506A, 0x6A6460]
     let title: String
     let author: String
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.legibilityWeight) private var legibility
 
     var body: some View {
         let palette = Self.cloth
@@ -741,20 +851,22 @@ private struct GeneratedCover: View {
         let hue = palette[Int(title.unicodeScalars.reduce(0) { ($0 &* 31 &+ $1.value) % 9973 }) % palette.count]
         ZStack {
             Color(hex: hue)
-            VStack(spacing: 10) {
-                Rectangle().fill(.white.opacity(0.5)).frame(width: 30, height: 1)
-                Text(title)
-                    .font(.system(.headline, design: .serif))  // the one serif moment, like a colophon
-                    .multilineTextAlignment(.center)
-                    .minimumScaleFactor(0.6)
-                Text(author.uppercased())
-                    .font(.system(size: 9, weight: .medium))
-                    .tracking(1.2)
-                    .opacity(0.8)
-                Rectangle().fill(.white.opacity(0.5)).frame(width: 30, height: 1)
+            GeometryReader { space in
+                let bold = legibility == .bold
+                let set = CoverLettering.layout(title: title, author: author, cover: space.size, typeSize: typeSize, bold: bold)
+                VStack(spacing: CoverLettering.spacing) {
+                    Rectangle().fill(.white.opacity(0.5)).frame(width: 30, height: CoverLettering.rule)
+                    CoverLines(setting: set.title, font: CoverLettering.font(.title, typeSize, bold: bold), tracking: CoverLettering.tracking(.title))
+                    if let byline = set.author {
+                        CoverLines(setting: byline, font: CoverLettering.font(.author, typeSize, bold: bold), tracking: CoverLettering.tracking(.author))
+                            .opacity(0.8)
+                    }
+                    Rectangle().fill(.white.opacity(0.5)).frame(width: 30, height: CoverLettering.rule)
+                }
+                .foregroundStyle(.white)
+                .padding(CoverLettering.padding)
+                .frame(width: space.size.width, height: space.size.height)
             }
-            .foregroundStyle(.white)
-            .padding(12)
         }
     }
 }
@@ -764,8 +876,12 @@ private struct GeneratedCover: View {
 private struct DustingShelf: View {
     let metrics: ShelfMetrics
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.shelfInView) private var inView
     @State private var breathe = false
     @State private var patient = false
+
+    /// Only while the shelf is in view (`shelfInView`).
+    private var moving: Bool { !reduceMotion && inView }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
@@ -789,11 +905,16 @@ private struct DustingShelf: View {
         .padding(.top, 18)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Fetching your books")
+        .censusNote("dusting shelf's breath", running: breathe && !reduceMotion)
+        .onChange(of: moving, initial: true) { _, moving in
+            if moving {
+                withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { breathe = true }
+            } else {
+                withTransaction(\.disablesAnimations, true) { breathe = false }
+            }
+        }
         .task {
             // A quick fetch shows only the outline; a slower one says what's going on.
-            if !reduceMotion {
-                withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { breathe = true }
-            }
             try? await Task.sleep(for: .milliseconds(600))
             withAnimation(.easeOut(duration: 0.4)) { patient = true }
         }
@@ -802,16 +923,19 @@ private struct DustingShelf: View {
     private func ghost(_ i: Int) -> some View {
         RoundedRectangle(cornerRadius: 5, style: .continuous)
             .fill(Color.ink.opacity(breathe ? 0.09 : 0.05))
-            .animation(reduceMotion ? nil : .easeInOut(duration: 1.1).repeatForever(autoreverses: true).delay(Double(i) * 0.12), value: breathe)
+            .animation(moving ? .easeInOut(duration: 1.1).repeatForever(autoreverses: true).delay(Double(i) * 0.12) : nil, value: breathe)
     }
 }
 
-/// Signed out with nothing on the shelf, or the Cloud really did come back empty.
+/// Signed out with nothing on the shelf, or the Cloud really did come back empty. Signed out, it also offers the
+/// classics that ship in the app, so there is something to read before any account (`LibraryStore.sampleShelf`).
 private struct EmptyShelf: View {
     let signedIn: Bool
     var onImport: () -> Void
     var onAppleBooks: () -> Void
     var onConnect: () -> Void
+    var addingSamples = false
+    var onSamples: () -> Void
 
     var body: some View {
         OuroEmptyState(
@@ -819,10 +943,17 @@ private struct EmptyShelf: View {
             systemImage: "books.vertical",
             description: signedIn
                 ? "Books you add to PocketBook Cloud will land here. EPUBs from Files are welcome too."
-                : "Slip in an EPUB from Files or iCloud Drive, open one in Gatefold from any app, or connect PocketBook Cloud to bring your e-reader's books along."
+                : "Start with a few classics, slip in an EPUB from Files or iCloud Drive, open one in Gatefold from any app, or connect PocketBook Cloud to bring your e-reader's books along."
         ) {
             VStack(spacing: 8) {
-                OuroButton("Add Books from Files", systemImage: "folder", size: .lg, action: onImport)
+                if !signedIn {
+                    OuroButton("Try a Few Classics", systemImage: "book", size: .lg, loading: addingSamples,
+                               loadingLabel: "Adding the classics", action: onSamples)
+                        .accessibilityIdentifier("library.sampleShelf")
+                        .accessibilityHint("Adds seven public-domain books that come with the app.")
+                }
+                OuroButton("Add Books from Files", systemImage: "folder", variant: signedIn ? .solid : .soft,
+                           size: signedIn ? .lg : .md, action: onImport)
                 OuroButton("From Apple Books", variant: .plain, action: onAppleBooks)
                     .accessibilityIdentifier("library.empty.appleBooks")
                 if !signedIn {
@@ -898,12 +1029,13 @@ private struct AccountBadge: View {
 private struct SyncStatusLine: View {
     @Environment(AppModel.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.shelfInView) private var inView
     @State private var reconnecting = false
 
     private var health: SyncHealth? {
         let library = app.library
         guard app.account != nil || (!app.hasStarted && app.accountInitial != nil) else { return nil }
-        if library.isRefreshing || !app.hasStarted { return .checking }
+        if library.isRefreshing || !app.hasStarted || LaunchOptions.holdSyncCheck { return .checking }
         if library.syncProblem == .offline { return .offline(lastSynced: library.lastSynced) }
         if let last = library.lastSynced, library.syncProblem == nil { return .upToDate(last) }
         return nil
@@ -924,6 +1056,7 @@ private struct SyncStatusLine: View {
                 .sheet(isPresented: $reconnecting) {
                     NavigationStack { SignInFlow(prefilledEmail: email, onDone: { reconnecting = false }) }
                 }
+                .onChange(of: reconnecting) { _, away in if away { app.library.leftShelf() } }
             } else if case let .other(message)? = app.library.syncProblem, app.account != nil {
                 // Always the reader's words (`FriendlyError`), with a way to try again.
                 OuroBanner(message, tone: .warning, icon: .system("exclamationmark.icloud")) {
@@ -970,7 +1103,9 @@ private struct SyncStatusLine: View {
         switch health {
         case .checking:
             Image(systemName: "arrow.triangle.2.circlepath")
-                .symbolEffect(.rotate, options: .repeating, isActive: !reduceMotion)
+                // Only while the shelf is in view (`shelfInView`).
+                .symbolEffect(.rotate, options: .repeating, isActive: !reduceMotion && inView)
+                .censusNote("sync line's turning arrows", running: !reduceMotion && inView)
         case .upToDate:
             Image(systemName: "checkmark.circle").foregroundStyle(Color.ribbon)
         case .offline:
@@ -1056,3 +1191,41 @@ struct FinishedColophon: View {
     }
 }
 
+extension EnvironmentValues {
+    /// The shelf is what he sees: no reader over it, and the app in the foreground. Its repeating animations (a
+    /// cover's light, the dusting shelf's breath, the sync line's arrows) run only then: under the reader's
+    /// full-screen cover the sync line's arrows went on turning for good (`NothingAnimatesUnseenUITests`).
+    @Entry var shelfInView = true
+}
+
+/// The shelf header's measurements (`[drop, width, trailing inset, occlusions]`), held while a book covers the shelf
+/// (`shelfInView` false) and applied once it shows again: each time the reader's controls brought the status bar in
+/// or out, the new drop re-laid out the whole shelf under the book. A new width applies at once, so the close's zoom
+/// lands on a shelf laid out at the screen's size. A modifier, so only it (not the shelf) is re-evaluated when the
+/// shelf goes in and out of view.
+private struct HeldUnderCover: ViewModifier {
+    let width: CGFloat
+    let measure: () -> [CGFloat]
+    let apply: ([CGFloat]) -> Void
+    @Environment(\.shelfInView) private var inView
+    /// A reference, so holding a value doesn't invalidate anything.
+    @State private var hold = Hold()
+
+    init(width: CGFloat, measure: @escaping () -> [CGFloat], apply: @escaping ([CGFloat]) -> Void) {
+        self.width = width
+        self.measure = measure
+        self.apply = apply
+    }
+
+    private final class Hold { var held = HeldWhileCovered<[CGFloat]>() }
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: [CGFloat].self) { _ in measure() } action: { values in
+                if let now = hold.held.offer(values, shown: inView, resized: values[1] != width) { apply(now) }
+            }
+            .onChange(of: inView) { _, shown in
+                if shown, let waited = hold.held.revealed() { apply(waited) }
+            }
+    }
+}

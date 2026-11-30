@@ -73,7 +73,7 @@ struct ReaderScreen: View {
             let barTop = max(safeTop, clearance.top)
             // An open "ahead" offer gets its own band: the page slides down below it, its foot fading
             // at the screen's edge, and slides back when the offer folds. No line sits under the slip.
-            let aheadOpen = model.slip != nil && model.slipKind == .ahead && !model.slipFolded && !model.chromeVisible && layout.deck == nil
+            let aheadOpen = model.slip != nil && model.slipKind == .ahead && !model.slipFolded && !model.chromeVisible
             // A slip hangs below the camera as well as the status bar's room: with the status bar hidden,
             // a Dynamic Island leaves the safe area but stays among the occlusions (the 6.9" iPhone's
             // island sat on the catch-up offer). On an iPhone the island isn't an occlusion, so the slip
@@ -126,16 +126,10 @@ struct ReaderScreen: View {
                         }
                     }
 
-                runningHead(layout: layout, proxy: proxy, clearance: clearance, hidden: aheadOpen || (model.chromeVisible && layout.deck == nil))
-                    .task(id: headState(layout: layout, proxy: proxy, clearance: clearance, hidden: aheadOpen || (model.chromeVisible && layout.deck == nil))) {
-                        readerLog.notice("running head: \(headState(layout: layout, proxy: proxy, clearance: clearance, hidden: aheadOpen || (model.chromeVisible && layout.deck == nil)), privacy: .public)")
+                runningHead(layout: layout, proxy: proxy, clearance: clearance, hidden: aheadOpen || model.chromeVisible)
+                    .task(id: headState(layout: layout, proxy: proxy, clearance: clearance, hidden: aheadOpen || model.chromeVisible)) {
+                        readerLog.notice("running head: \(headState(layout: layout, proxy: proxy, clearance: clearance, hidden: aheadOpen || model.chromeVisible), privacy: .public)")
                     }
-
-                if let deck = layout.deck {
-                    TabletopDeck(model: model, showAppearance: $showAppearance, showContents: $showContents)
-                        .frame(width: deck.width, height: deck.height)
-                        .offset(x: deck.minX, y: deck.minY)
-                }
 
                 ReaderChrome(
                     model: model,
@@ -148,7 +142,7 @@ struct ReaderScreen: View {
                     showContents: $showContents,
                     showSearch: $showSearch
                 )
-                .frame(width: proxy.size.width, height: layout.deck == nil ? proxy.size.height : layout.pageFrame.height)
+                .frame(width: proxy.size.width, height: proxy.size.height)
                 // Above the opening cover while the first page loads: a tap on the cover brings them up,
                 // and Close works however long the load takes (#104; a stuck load took every tap for a minute).
                 // They stay above it through its fade, so controls already up don't blink under it.
@@ -212,15 +206,23 @@ struct ReaderScreen: View {
                     .zIndex(slipOverCover ? 3.6 : 2)
                 }
 
-                if Self.showsSignInSlip(needsReconnect: app.needsReconnect != nil, later: signInLater, offerUp: model.slip != nil,
-                                        pageReady: model.pageReady, atTheEnd: model.endLeaf != nil) {
+                if signInAsked, model.chromeVisible {
                     // Ari, build 53: the Cloud wanted him to sign in again while he read, and only the shelf said so.
-                    // His places stayed on the phone. The reader says it too, in the offer's band.
+                    // His places stayed on the phone. The reader says it too: the whole notice under the top bar while
+                    // the controls are up, and while he reads a tab in the top margin (`signInTab`), never on a line
+                    // (gatefold#654: the notice stood over the first line of every page).
                     SignInSlipView(theme: model.theme) { reconnecting = true } onLater: { signInLater = true }
                         .frame(width: slipWidth)
-                        .offset(x: slipX, y: model.chromeVisible ? barTop + 8 + ReaderChrome.topBarHeight : slipTop)
-                        .animation(Motion.chrome, value: model.chromeVisible)
+                        .offset(x: slipX, y: barTop + 8 + ReaderChrome.topBarHeight)
                         .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                        .zIndex(2)
+                }
+                if signInAsked, !model.chromeVisible {
+                    let at = signInTabPlace(layout: layout, proxy: proxy, clearance: clearance, slipTop: slipTop)
+                    SignInTab(theme: model.theme) { reconnecting = true } onLater: { signInLater = true }
+                        .frame(width: at.frame.width, height: at.frame.height, alignment: at.alignment)
+                        .offset(x: at.frame.minX, y: at.frame.minY)
+                        .transition(.opacity)
                         .zIndex(2)
                 }
 
@@ -242,6 +244,9 @@ struct ReaderScreen: View {
                         .zIndex(4)
                 }
 
+                postureSwitches(layout)
+                    .zIndex(10)
+
                 probes(layout)
                     .task(id: "\(model.chromeVisible)-\(model.location?.locations.progression ?? -1)-\(model.pageReady)-\(proxy.size.width)x\(proxy.size.height)") {
                         guard LaunchOptions.lineFramesProbe else { return }
@@ -257,6 +262,10 @@ struct ReaderScreen: View {
                     }
             }
             .sensoryFeedback(.success, trigger: model.slipCount) { _, _ in model.slipKind == .landed }
+            // Once as the ask comes, whichever of its forms shows (a tab or the whole notice).
+            .onChange(of: signInAsked) { _, asked in
+                if asked { AccessibilityNotification.Announcement(SignInSlipView.title).post() }
+            }
             // Once a status column has sat under the controls at this size, the status bar stays hidden with
             // the controls up there. Without the memory, hiding it took the column away, which brought the
             // status bar back, which brought the column back, several times a second (Ari, build 39).
@@ -266,10 +275,10 @@ struct ReaderScreen: View {
                 coverScreen = now.taken || StatusColumn.seen(at: now.size)
             }
             .onChange(of: occlusions(in: proxy), initial: true) { _, new in
-                readerLog.notice("occlusions \(new.map { "\($0)" }.joined(separator: " "), privacy: .public) safe top \(proxy.safeAreaInsets.top, privacy: .public) status bar \(statusBarHidden ? "hidden" : "shown", privacy: .public) size \(proxy.size.width, privacy: .public)x\(proxy.size.height, privacy: .public)")
+                readerLog.notice("occlusions \(LogText.rects(new), privacy: .public) safe top \(proxy.safeAreaInsets.top, privacy: .public) status bar \(statusBarHidden ? "hidden" : "shown", privacy: .public) size \(proxy.size.width, privacy: .public)x\(proxy.size.height, privacy: .public)")
             }
             .onChange(of: input, initial: true) { _, new in
-                readerLog.notice("layout input \(new.containerSize.width, privacy: .public)x\(new.containerSize.height, privacy: .public) fold \(new.division.map { "\($0.frame) active \($0.isActive)" } ?? "none", privacy: .public) hinge \(String(describing: new.hinge), privacy: .public)")
+                readerLog.notice("layout input \(new.containerSize.width, privacy: .public)x\(new.containerSize.height, privacy: .public) fold \(new.division.map { "\(LogText.rect($0.frame)) active \($0.isActive)" } ?? "none", privacy: .public) hinge \(String(describing: new.hinge), privacy: .public)")
             }
             .onChange(of: layout, initial: true) { old, new in
                 // Set from the input this very layout came from, before anything reads it (gatefold#537).
@@ -277,9 +286,11 @@ struct ReaderScreen: View {
                 let reason: ReflowReason = old.posture != new.posture ? .posture : .rotation
                 withAnimation(Motion.reflow) { model.updateLayout(new, reason: reason) }
                 if old.posture != .spread, new.posture == .spread { unfold() }
-                // Folding shuts the right page over the left; a turned iPad has no leaf to shut (gatefold#537).
-                if old.posture == .spread, new.posture != .spread, model.hasFold { fold() }
+                // Folding shuts the right page over the left; a turned iPad has no leaf to shut (gatefold#537), and
+                // neither has a spread bending half open, nor a scrolling page (`PostureLeaf`).
+                if model.postureLeaf == .fold, old.posture == .spread, new.posture != .spread { fold() }
             }
+            .onChange(of: pillRoom(proxy: proxy, layout: layout), initial: true) { _, room in model.setFootRoom(room) }
         }
         .ignoresSafeArea()
         // Behind the reader and not ignoring the safe area, so it reads the screen's own (the controls stand in it).
@@ -290,6 +301,9 @@ struct ReaderScreen: View {
         }
         .observingHinge($hinge)
         .onChange(of: hinge) { old, new in
+            // The hinge moving opens or shuts the book, and only that plays a leaf (`PostureLeaf`). Its first report
+            // (from none, as the screen appears) is no movement.
+            if old != .none, old != new { model.noteHingeMoved() }
             // The hinge has started to move: hold a picture of the page before a Duo moves the app
             // to its other screen, so the unfold swings from the page he was reading.
             if model.layout.posture != .spread, old != new { model.host?.holdPageForUnfold() }
@@ -388,8 +402,8 @@ struct ReaderScreen: View {
     }
 
     /// The theme's own paper under a slip, so it never sits on text: at the top under an "ahead" offer shown with the
-    /// controls up, fading to clear over 24 pt, and at the foot under the Back pill alone or a "landed" slip. Never for
-    /// the controls themselves: they stand in the bands beside the page, and the page shows whole under them
+    /// controls up, fading to clear over 24 pt, and at the foot under a "landed" slip. Never for the Back pill or the
+    /// controls themselves: they stand in the bands beside the page, and the page shows whole under them
     /// (gatefold build 53, where this paper hid half the page).
     @ViewBuilder
     private func scrims(proxy: GeometryProxy, layout: ReaderLayout, safeTop: CGFloat, barTop: CGFloat) -> some View {
@@ -422,16 +436,21 @@ struct ReaderScreen: View {
         }
     }
 
-    /// How much of the screen's foot the bottom paper must cover (0: none).
+    /// How much of the screen's foot the bottom paper must cover (0: none): only under a "landed" slip, itself paper.
+    /// Never under the Back pill: it is Liquid Glass, floating over the page, and the words run on under it and show
+    /// around it. Paper laid under it took the page's last lines away (Ari, 2026-11-27).
     private func footerNeed(proxy: GeometryProxy, layout: ReaderLayout) -> CGFloat {
-        let landedSlip = model.slip != nil && model.slipKind == .landed
-        let backAlone = model.showJumpBack && !model.chromeVisible && layout.deck == nil && model.backLocator != nil
-        guard landedSlip || backAlone else { return 0 }
-        return max(
-            // After a Jump the Back pill gets its own paper footer: it never sits on a line.
-            backAlone ? max(proxy.safeAreaInsets.bottom, 12) + 52 : 0,
-            landedSlip ? slipBottomBand(proxy) + slipHeight + 16 : 0
-        )
+        guard model.slip != nil, model.slipKind == .landed else { return 0 }
+        return slipBottomBand(proxy) + slipHeight + 16
+    }
+
+    /// The room a scrolling page keeps at its foot while the Back pill stands alone over it, so its last line can
+    /// scroll up clear of the pill: from the screen's foot to a gap above the pill (`ReaderChrome.backButton`).
+    private func pillRoom(proxy: GeometryProxy, layout: ReaderLayout) -> CGFloat {
+        // Not under a pill moved to the top, clear of a search match low on the page (gatefold#652).
+        let backAlone = model.showJumpBack && !model.chromeVisible && model.backLocator != nil && model.backEdge == .foot
+        guard backAlone, model.scrollsReflowable else { return 0 }
+        return max(proxy.safeAreaInsets.bottom, 12) + 8 + 44 + 8
     }
 
     /// Measures the line the bottom paper would reach, whenever the paper or the page changes.
@@ -453,6 +472,13 @@ struct ReaderScreen: View {
                 .opacity(0.01)
                 .accessibilityIdentifier("reader.visibleText")
                 .accessibilityValue(model.visibleTextProbe)
+                .allowsHitTesting(false)
+            // Which reader this is, counted from launch: a book opened twice shows its second (main run 46317221335).
+            Text("reader number")
+                .font(.system(size: 1))
+                .opacity(0.01)
+                .accessibilityIdentifier("reader.number")
+                .accessibilityValue(String(model.readerNumber))
                 .allowsHitTesting(false)
             Text("words beneath")
                 .font(.system(size: 1))
@@ -503,6 +529,9 @@ struct ReaderScreen: View {
                 .accessibilityIdentifier("reader.turning")
                 .accessibilityValue(model.turningProbe ? "1" : "0")
                 .allowsHitTesting(false)
+            #if DEBUG
+            if LaunchOptions.animationCensus { AnimationCensusProbe().frame(width: 1, height: 1).allowsHitTesting(false) }
+            #endif
             Text("counting shown")
                 .font(.system(size: 1))
                 .opacity(0.01)
@@ -520,6 +549,12 @@ struct ReaderScreen: View {
                 .opacity(0.01)
                 .accessibilityIdentifier("reader.leafStoodFrames")
                 .accessibilityValue(String(model.leafStoodFramesProbe))
+                .allowsHitTesting(false)
+            Text("posture leaves")
+                .font(.system(size: 1))
+                .opacity(0.01)
+                .accessibilityIdentifier("reader.postureLeaves")
+                .accessibilityValue(String(model.postureLeavesProbe))
                 .allowsHitTesting(false)
             Text("turn frames")
                 .font(.system(size: 1))
@@ -563,6 +598,24 @@ struct ReaderScreen: View {
                 .accessibilityIdentifier("reader.underline")
                 .accessibilityValue(model.underlineProbe)
                 .allowsHitTesting(false)
+            Text("page web view")
+                .font(.system(size: 1))
+                .opacity(0.01)
+                .accessibilityIdentifier("reader.pageWebView")
+                .accessibilityValue(model.pageWebViewProbe)
+                .allowsHitTesting(false)
+            Text("jump landing")
+                .font(.system(size: 1))
+                .opacity(0.01)
+                .accessibilityIdentifier("reader.jumpLanding")
+                .accessibilityValue(model.jumpLandingProbe)
+                .allowsHitTesting(false)
+            Text("match frame")
+                .font(.system(size: 1))
+                .opacity(0.01)
+                .accessibilityIdentifier("reader.matchFrame")
+                .accessibilityValue(model.matchProbe)
+                .allowsHitTesting(false)
             Text("saved words")
                 .font(.system(size: 1))
                 .opacity(0.01)
@@ -600,6 +653,18 @@ struct ReaderScreen: View {
                 .accessibilityIdentifier("reader.turnPlacement")
                 .accessibilityLabel(model.turnPlacement)
                 .allowsHitTesting(false)
+            Text("standby")
+                .font(.system(size: 1))
+                .opacity(0.01)
+                .accessibilityIdentifier("reader.standby")
+                .accessibilityLabel(model.standbyProbe)
+            Text("turn zone taps")
+                .font(.system(size: 1))
+                .opacity(0.01)
+                .accessibilityIdentifier("reader.turnZoneTaps")
+                .accessibilityLabel(model.turnZoneProbe)
+                .accessibilityValue(model.turnZoneLinkProbe)
+                .allowsHitTesting(false)
             Text("status bar")
                 .font(.system(size: 1))
                 .opacity(0.01)
@@ -618,26 +683,32 @@ struct ReaderScreen: View {
                 .accessibilityIdentifier("reader.posture")
                 .accessibilityLabel(layout.posture.rawValue)
                 .allowsHitTesting(false)
-            // UI tests switch posture at runtime, so one test can walk every posture. Top-centre, at the
-            // top of the page frame: never in a turn zone, where they swallowed a test's edge taps on
-            // a short spread (the unfolded Duo's mid-height sat inside them). Only for a test that asks:
-            // anywhere else they took a tap in the page's top margin (gatefold#303).
+        }
+    }
+
+    /// UI tests switch posture at runtime, so one test can walk every posture. Top-centre, at the top of the page
+    /// frame: never in a turn zone, where they swallowed a test's edge taps on a short spread (the unfolded Duo's
+    /// mid-height sat inside them). Only for a test that asks: anywhere else they took a tap in the page's top margin
+    /// (gatefold#303). They stand in for the hinge, which nothing on screen holds, so they sit above everything,
+    /// the opening cover included: under it, a test's tap as the cover faded brought nothing (main's run 46217287486).
+    @ViewBuilder
+    private func postureSwitches(_ layout: ReaderLayout) -> some View {
+        if LaunchOptions.postureSwitches {
             let switches = TestPostureSwitches.frame(pageFrame: layout.pageFrame, count: Posture.allCases.count)
-            if LaunchOptions.postureSwitches {
-                HStack(spacing: 0) {
-                    ForEach(Posture.allCases, id: \.self) { posture in
-                        Button {
-                            readerLog.notice("debug posture \(posture.rawValue, privacy: .public)")
-                            forced = posture
-                        } label: {
-                            Color.clear.frame(width: TestPostureSwitches.button, height: TestPostureSwitches.button).contentShape(Rectangle())
-                        }
-                        .accessibilityLabel(posture.rawValue)
-                        .accessibilityIdentifier("debug.posture.\(posture.rawValue)")
+            HStack(spacing: 0) {
+                ForEach(Posture.allCases, id: \.self) { posture in
+                    Button {
+                        readerLog.notice("debug posture \(posture.rawValue, privacy: .public)")
+                        model.noteHingeMoved()
+                        forced = posture
+                    } label: {
+                        Color.clear.frame(width: TestPostureSwitches.button, height: TestPostureSwitches.button).contentShape(Rectangle())
                     }
+                    .accessibilityLabel(posture.rawValue)
+                    .accessibilityIdentifier("debug.posture.\(posture.rawValue)")
                 }
-                .offset(x: switches.minX, y: switches.minY)
             }
+            .offset(x: switches.minX, y: switches.minY)
         }
     }
 
@@ -673,7 +744,7 @@ struct ReaderScreen: View {
         let camera = occlusions(in: proxy).filter { $0.height <= 120 && $0.minY < 80 }.min { $0.minY < $1.minY }
         let textTop = layout.pageFrame.minY + pageTopClearance(layout, clearance: clearance)
         if model.pageTurn == .scroll { return "none (scrolling)" }
-        guard layout.deck == nil, let camera else { return "none (no camera band)" }
+        guard let camera else { return "none (no camera band)" }
         if textTop - camera.maxY < -camera.height / 2 || textTop < 40 { return "none (text top \(Int(textTop)), camera \(Int(camera.minY))-\(Int(camera.maxY)))" }
         if hidden { return "hidden (chrome or slip)" }
         if !model.pageReady { return "hidden (page not ready)" }
@@ -688,7 +759,7 @@ struct ReaderScreen: View {
         // Scrolling text runs up through the top band, so nothing is drawn over it there.
         if model.pageTurn == .scroll {
             EmptyView()
-        } else if layout.deck == nil, let camera, textTop - camera.maxY >= -camera.height / 2, textTop >= 40,
+        } else if let camera, textTop - camera.maxY >= -camera.height / 2, textTop >= 40,
            let words = model.runningHead ?? Optional(model.title) {
             // Clear of the folded "read on" tab, which hangs at the page's leading edge in this band.
             let tab: CGFloat = model.aheadTab != nil && model.slipFolded && model.slip != nil ? 16 + 112 : 0
@@ -703,7 +774,8 @@ struct ReaderScreen: View {
                 .truncationMode(.tail)
                 .frame(width: max(0, end - start), height: camera.height, alignment: .leading)
                 .offset(x: start, y: camera.minY)
-                .opacity(hidden || !model.pageReady ? 0 : 1)
+                // The sign-in tab stands in its place while it is up (`signInTabFrame`).
+                .opacity(hidden || !model.pageReady || signInTabShows ? 0 : 1)
                 .animation(.easeOut(duration: 0.25), value: hidden)
                 // Quick enough to finish as a riffle's last leaf does (`riffleLeaves`).
                 .animation(.easeOut(duration: 0.18), value: words)
@@ -711,7 +783,7 @@ struct ReaderScreen: View {
                 .accessibilityIdentifier("reader.runningHead")
                 .accessibilityLabel(words)
             pageNumbers(pages: [layout.pageFrame], hidden: hidden, shown: !hidden && model.pageReady)
-        } else if layout.deck == nil {
+        } else {
             pageFurniture(layout: layout, hidden: hidden)
         }
     }
@@ -791,6 +863,8 @@ struct ReaderScreen: View {
         ZStack(alignment: .topLeading) {
             ForEach(Array(pages.enumerated()), id: \.offset) { i, r in
                 Text(heads[i])
+                    // The sign-in tab stands in the last page's head while it is up (`signInTabFrame`).
+                    .opacity(i == pages.count - 1 && signInTabShows ? 0 : 1)
                     .font(model.tabletBands.map { .system(size: $0.headSize) } ?? .caption)
                     .foregroundStyle(model.theme.head)
                     .lineLimit(1)
@@ -809,6 +883,24 @@ struct ReaderScreen: View {
     }
 
     private var catchUpTabShowing: Bool { model.aheadTab != nil && model.slipFolded && model.slip != nil }
+
+    /// The Cloud wants him to sign in again, and the reader says so (`showsSignInSlip`).
+    private var signInAsked: Bool {
+        Self.showsSignInSlip(needsReconnect: app.needsReconnect != nil, later: signInLater, offerUp: model.slip != nil,
+                             pageReady: model.pageReady, atTheEnd: model.endLeaf != nil)
+    }
+    /// The ask stands as a tab in the top margin: while he reads, with the controls down.
+    private var signInTabShows: Bool { signInAsked && !model.chromeVisible }
+
+    /// Where the sign-in tab stands while he reads (`SignInTabPlace`).
+    private func signInTabPlace(layout: ReaderLayout, proxy: GeometryProxy, clearance: ChromeClearance, slipTop: CGFloat) -> (frame: CGRect, alignment: Alignment) {
+        let camera = occlusions(in: proxy).filter { $0.height <= 120 && $0.minY < 80 }.min { $0.minY < $1.minY }
+        let at = SignInTabPlace.place(
+            layout: layout, camera: camera, textTop: layout.pageFrame.minY + pageTopClearance(layout, clearance: clearance),
+            headBand: model.textBand.top, scrolling: model.pageTurn == .scroll, screenWidth: proxy.size.width,
+            slipTop: slipTop, tabHeight: SignInTab.height)
+        return (at.frame, at.alignment == .leading ? .leading : .center)
+    }
     private var statusBarHidden: Bool { !model.chromeVisible || coverScreen || catchUpTabShowing }
 
     func pageTopClearance(_ layout: ReaderLayout, clearance: ChromeClearance) -> CGFloat {
@@ -822,7 +914,6 @@ struct ReaderScreen: View {
     /// so the text runs up to the top as it scrolls (`PageSafeArea.placing`).
     static func placed(_ input: LayoutInput, fontScale: Double, proxy: GeometryProxy, occlusions: [CGRect], bare: Bool, scrolling: Bool) -> ReaderLayout {
         let layout = measured(ReaderLayoutResolver.resolve(input), fontScale: fontScale)
-        guard layout.deck == nil else { return layout }
         // The status column's taller report belongs to the status bar, which a bare page hides.
         let occlusions = occlusions.filter { $0.height <= 120 }
         let fresh = PageSafeArea.clearingTop(layout, safeTop: proxy.safeAreaInsets.top, occlusions: occlusions).pageFrame.minY - layout.pageFrame.minY
@@ -847,6 +938,7 @@ struct ReaderScreen: View {
     }
 
     private func fold() {
+        model.postureLeavesProbe += 1
         leafFolding = true
         leafAngle = 0
         leafOpacity = 1
@@ -872,6 +964,7 @@ struct ReaderScreen: View {
         Task {
             if next == .spread { await model.host?.holdPage() }
             hinge = next == .tabletop ? .partiallyOpen(angleDegrees: 110) : .none
+            model.noteHingeMoved()
             forced = next
         }
     }
@@ -896,9 +989,11 @@ struct ReaderScreen: View {
         guard let after = LaunchOptions.flipAfter else { return }
         let before = forced
         try? await Task.sleep(for: .seconds(after))
+        model.noteHingeMoved()
         forced = LaunchOptions.flipTo
         guard let back = LaunchOptions.flipBackAfter else { return }
         try? await Task.sleep(for: .seconds(back))
+        model.noteHingeMoved()
         forced = before ?? .single
     }
 }

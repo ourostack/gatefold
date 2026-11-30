@@ -11,6 +11,11 @@ import WebKit
 /// processes. Every typography reflow retires the 6 page counters; when their web views stayed alive, one
 /// Fine-Tune test left 187 web content processes (4.8 GB) on a 7 GB runner, and its UI queries timed out (#28).
 @MainActor @Suite(.serialized) struct NavigatorReleaseTests {
+    /// When this test began (Swift Testing makes the suite anew for each test): a failure that gave up on WebKit
+    /// says whether the log since then shows the machine starving it.
+    private let began = Date()
+    private var starved: String { ProcessLog.starvedNote(since: began) }
+
     private final class Held {
         weak var web: UIView?
         init(_ web: UIView) { self.web = web }
@@ -100,6 +105,12 @@ import WebKit
         return Double(changed) / Double(p.count / 4)
     }
 
+    /// The page's web views as a failure finds them: still loading, and what they hold.
+    private static func pageState(_ webs: [WKWebView]) -> String {
+        "web views " + webs.map { "[loading \($0.isLoading), progress \(Int($0.estimatedProgress * 100))%, \($0.url?.lastPathComponent ?? "no page")]" }
+            .joined(separator: " ")
+    }
+
     private static func webViews(in view: UIView) -> [WKWebView] {
         if let web = view as? WKWebView { return [web] }
         return view.subviews.flatMap(webViews)
@@ -126,16 +137,17 @@ import WebKit
             host.view.addSubview(navigator.view)
             navigator.didMove(toParent: host)
             var webs: [WKWebView] = []
-            for _ in 0..<1200 where webs.isEmpty { // until it has one; 2 min is only a hang guard
+            let made = HangGuard() // until it has one; 2 min on the clock is only a hang guard
+            while webs.isEmpty, !made.hasPassed {
                 try await Task.sleep(for: .milliseconds(100))
                 webs = Self.webViews(in: navigator.view)
             }
-            try #require(!webs.isEmpty, "the navigator made a web view")
+            try #require(!webs.isEmpty, "the navigator made a web view\(starved)")
             releases.watch(webs)
             ReaderHostController.retire(navigator)
         }
         let alive = await releases.alive()
-        #expect(alive == 0, "\(alive) of \(releases.held.count) retired web views are still alive")
+        #expect(alive == 0, "\(alive) of \(releases.held.count) retired web views are still alive\(starved)")
     }
 
     private final class Flag { var done = false }
@@ -160,11 +172,12 @@ import WebKit
             host.view.addSubview(navigator.view)
             navigator.didMove(toParent: host)
             var webs: [WKWebView] = []
-            for _ in 0..<24000 where webs.isEmpty { // until it has one; 2 min is only a hang guard
+            let made = HangGuard() // until it has one; 2 min on the clock is only a hang guard
+            while webs.isEmpty, !made.hasPassed {
                 try await Task.sleep(for: .milliseconds(5))
                 webs = Self.webViews(in: navigator.view)
             }
-            try #require(!webs.isEmpty, "the navigator made a web view")
+            try #require(!webs.isEmpty, "the navigator made a web view\(starved)")
             releases.watch(webs)
             let flag = Flag()
             Task { @MainActor in
@@ -178,7 +191,7 @@ import WebKit
         // A page that loaded before its script asked proves nothing about the waiter.
         try #require(waited > 0, "no script was left waiting on a page still loading")
         let alive = await releases.alive()
-        #expect(alive == 0, "\(alive) of \(releases.held.count) web views retired mid-load are still alive (\(waited) waited)")
+        #expect(alive == 0, "\(alive) of \(releases.held.count) web views retired mid-load are still alive (\(waited) waited)\(starved)")
     }
 
     /// #275: a reader closed before its page has been drawn even once still leaves a picture in the page's place.
@@ -242,28 +255,44 @@ import WebKit
             root.view.addSubview(host.view)
             host.didMove(toParent: root)
             var webs: [WKWebView] = []
-            for _ in 0..<1200 where webs.isEmpty { // until it has one; 2 min is only a hang guard
+            let made = HangGuard() // until it has one; 2 min on the clock is only a hang guard
+            while webs.isEmpty, !made.hasPassed {
                 try await Task.sleep(for: .milliseconds(100))
                 webs = Self.webViews(in: host.view)
             }
-            try #require(!webs.isEmpty, "the reader made a web view")
+            try #require(!webs.isEmpty, "the reader made a web view\(starved)")
             releases.watch(webs)
             // The first round films the close's own frame: the page drawn, then the picture in its place.
             var before: CGImage?
-            if round == 0 {
-                // Until the page has drawn and holds still (two shots in a row agree, so no fade is caught
-                // midway); 2 min is only a hang guard.
+            if round == 0, let model {
+                // Until the reader says its page is shown (`pageReady`, its own signal, not a guess from pixels): on a
+                // starved runner the shots before it came back blank and ran out the guard (main 504762c8, run
+                // 46337663533: 12 shots, 12 blank, with WebKit's page process 10.2 s to launch and then unresponsive).
+                // 2 min on the clock is only a hang guard.
+                let shown = HangGuard()
+                while !model.pageReady, !shown.hasPassed { try await Task.sleep(for: .milliseconds(100)) }
+                try #require(model.pageReady, "the reader showed its page before the close: \(Self.pageState(webs))\(starved)")
+                // Then until two shots in a row agree, so no fade is caught midway: the page is up, so this is the
+                // page settling, not the page loading.
                 var last: CGImage?
-                for _ in 0..<1200 {
+                var shots = 0, blank = 0, leastChange = 1.0
+                let still = HangGuard()
+                while !still.hasPassed {
+                    shots += 1
                     if let shot = Self.render(host.view), Self.ink(shot) > 0.005 {
-                        if let last, Self.change(last, shot) < 0.01 { before = shot; break }
+                        if let last {
+                            let change = Self.change(last, shot)
+                            leastChange = min(leastChange, change)
+                            if change < 0.01 { before = shot; break }
+                        }
                         last = shot
                     } else {
+                        blank += 1
                         last = nil
                     }
                     try await Task.sleep(for: .milliseconds(100))
                 }
-                try #require(before != nil, "the reader drew its page, and it held still, before the close")
+                try #require(before != nil, "the shown page drew and held still before the close: \(shots) shots, \(blank) blank or not rendered, least change \(String(format: "%.3f", leastChange)); \(Self.pageState(webs))\(starved)")
             }
             // As the app closes it: the model first, then SwiftUI takes the reader off screen.
             model?.close()
@@ -287,7 +316,7 @@ import WebKit
             model = nil
         }
         let alive = await releases.alive()
-        #expect(alive == 0, "\(alive) of \(releases.held.count) closed readers' web views are still alive")
+        #expect(alive == 0, "\(alive) of \(releases.held.count) closed readers' web views are still alive\(starved)")
         withExtendedLifetime(models) {}
         // Then the readers go, and with them the pictures that stood in for their pages.
         try #require(!pictures.held.isEmpty, "a closed reader on screen put a picture in its page's place")

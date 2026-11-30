@@ -177,4 +177,88 @@ private final class ColdPage {
                                             reported: { nil }, beat: {})
         #expect(!landed)
     }
+
+    /// A veil's limit is a few seconds on the clock, never the half-minute "panel I can't dismiss" (Ari): 5 s,
+    /// from CI's healthy jump veils scaled to a device (see `JumpLanding.veilLimit`).
+    @Test func aVeilsLimitIsAFewSeconds() {
+        #expect(JumpLanding.veilLimit == .seconds(5))
+    }
+
+    /// A veil's limit is on the clock: beats a second long (a device under load stretches a 200 ms beat)
+    /// reach it at 5 s, not at 150 beats.
+    @Test func aVeilsLimitIsReachedOnTheClockWhenBeatsStretch() {
+        let start = ContinuousClock.now
+        var beats = 0
+        let limit = JumpLanding.VeilLimit(now: { start + .seconds(beats) })
+        while !limit.reached(beats: beats) { beats += 1 }
+        #expect(beats == 5, "reached after \(beats) beats of a second each")
+        #expect(limit.heldSeconds == "5.0")
+    }
+
+    /// Beats that take no time (tests' yields) still reach it, at `reads` of them.
+    @Test func aVeilsLimitIsReachedAtItsReadsWhenBeatsTakeNoTime() {
+        let start = ContinuousClock.now
+        let limit = JumpLanding.VeilLimit(now: { start })
+        #expect(!limit.reached(beats: JumpLanding.reads - 1))
+        #expect(limit.reached(beats: JumpLanding.reads))
+    }
+
+    /// 200 ms beats, a device's quickest: the clock comes first, at 25 beats, long before the 150 reads.
+    @Test func aVeilsLimitInDeviceBeatsComesOnTheClock() {
+        let start = ContinuousClock.now
+        var beats = 0
+        let limit = JumpLanding.VeilLimit(now: { start + .milliseconds(200 * beats) })
+        while !limit.reached(beats: beats) { beats += 1 }
+        #expect(beats == 25)
+    }
+
+    /// A main thread held for 9 s between two looks lets the veil go 9 s late. The look before the one
+    /// that reached the limit says whether the veil let go at its first look past the limit (a test's
+    /// witness), however late that look came.
+    @Test func aVeilSaysWhereItsLookBeforeTheLimitWas() {
+        let start = ContinuousClock.now
+        var at: Duration = .zero
+        let limit = JumpLanding.VeilLimit(now: { start + at })
+        for step in [Duration.milliseconds(200), .seconds(1), .seconds(9)] {
+            at += step
+            if limit.reached(beats: 1) { break }
+        }
+        #expect(limit.heldSeconds == "10.2")
+        #expect(limit.beforeSeconds == "1.2")
+        #expect(limit.letGo == "10.2 after 1.2")
+    }
+
+    /// The look before is rounded down, so one just under the limit never reads as the limit.
+    @Test func aVeilsLookBeforeTheLimitIsRoundedDown() {
+        let start = ContinuousClock.now
+        var at: Duration = .zero
+        let limit = JumpLanding.VeilLimit(now: { start + at })
+        at = .milliseconds(4960)
+        #expect(!limit.reached(beats: 1))
+        at = .milliseconds(5170)
+        #expect(limit.reached(beats: 2))
+        #expect(limit.letGo == "5.2 after 4.9")
+    }
+
+    /// His tap reaches the limit at once, says so, and a tap from before the veil's watch began doesn't count.
+    @Test func aTapOnAVeilReachesItsLimitAtOnce() {
+        let start = ContinuousClock.now
+        var taps = 1
+        let atStart = taps
+        var at: Duration = .zero
+        let limit = JumpLanding.VeilLimit(now: { start + at }, tapped: { taps > atStart })
+        at = .milliseconds(1300)
+        #expect(!limit.reached(beats: 1), "a tap from before the watch began let the veil go")
+        taps += 1
+        #expect(limit.reached(beats: 2))
+        #expect(limit.byTap)
+        #expect(limit.letGo == "tap after 1.3")
+    }
+
+    /// A limit with its reads taken away (a UI test's own limit) is reached on the clock or by a tap only.
+    @Test func aVeilWithNoReadsLimitIsReachedOnlyOnTheClock() {
+        let start = ContinuousClock.now
+        let limit = JumpLanding.VeilLimit(now: { start }, limit: .seconds(600), reads: .max)
+        #expect(!limit.reached(beats: JumpLanding.reads * 10))
+    }
 }

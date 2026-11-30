@@ -39,13 +39,14 @@ permissions:
   contents: read
   actions: read
 
-# Each push to main has a group of its own, as App's does, so every main commit gets its own verdict and TestFlight's
-# gate (which needs this workflow and App green on the commit) has one to read. Its places wait in a main lane each on
-# main pushes (real-unfold-place.yml), so overlapping main runs hold at most five of those Macs.
+# Main's pushes share one group, as App's do (see app.yml's `concurrency`): one runs, one waits, a newer push replaces
+# the waiting one, and the run in progress is never cancelled. Both workflows get every push at once, so the one waiting
+# in each is the same newest commit, and TestFlight's gate (which needs this workflow and App green on the commit) reads
+# it. On main pushes its places wait in main's 3 place lanes (`main_lane`; real-unfold-place.yml).
 concurrency:
   group: >-
     real-unfold-${{ github.event_name == 'pull_request' && github.ref
-    || github.event_name == 'push' && format('main-{0}', github.sha) || github.sha }}
+    || github.event_name == 'push' && 'main' || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -94,10 +95,27 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.event.after }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
           # A dispatch, a new branch (no base) or a base the checkout can't read unfolds, as before.
           if [ "$EVENT" = workflow_dispatch ] || [ -z "${BASE//0/}" ] || ! git diff --name-only "$BASE...$HEAD" > changed.txt; then echo "reader=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          # A main push skips only when the push before it passed Real unfold (its job "Real unfold", the required
+          # check, ended success in a push run there). Main's pushes share one group and a newer push replaces the one
+          # waiting, so a replaced push's changes are judged here or never: #762 changed real-unfold-place.yml and merged
+          # as 0708ba5f, whose run 46349907823 was replaced while it waited, and de1fcc01 after it touched no reader file
+          # and passed on skipped places. A push red on Real unfold, or one GitHub can't read, unfolds here too.
+          if [ "$EVENT" = push ]; then
+            passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/real-unfold.yml/runs?head_sha=$BASE&event=push&per_page=100" \
+              --jq '.workflow_runs[].id' 2>/dev/null | while read -r run; do
+                gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" \
+                  --jq '.jobs[] | select(.name == "Real unfold" and .conclusion == "success") | .id' 2>/dev/null || echo unread
+              done || echo unread)
+            if [ -z "$passed" ] || echo "$passed" | grep -qx unread; then
+              echo "::notice::The push before this one (${BASE:0:8}) didn't pass Real unfold, or GitHub couldn't say, so its changes unfold here."
+              echo "reader=true" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          fi
           # The reader, the fold and the app shell it runs in; GatefoldCore; the Readium link; the project; the hinge driver.
           if grep -E '^(\.github/(workflows/real-unfold(-place)?\.yml|scripts/duo/|scripts/boot-sim\.sh|actions/)|Gatefold/(Reader|Duo|App)/|Packages/GatefoldCore/|Packages/GatefoldCloud/(Package\.(swift|resolved)$|Sources/GatefoldCloudReadium/)|project\.yml$)' changed.txt; then
             echo "reader=true" >> "$GITHUB_OUTPUT"
@@ -166,26 +184,33 @@ jobs:
       matrix:
         include:
           # Five places in the book, and the eight early unfolds spread over them (0.12, 0.31 and 0.47 get two).
+          # `lane` is a pull request's (1 to 2) and `main_lane` a main push's (1 to 3), longest place first: on main run
+          # 46244925124 they took 29.6 (0.12), 22.9 (0.47), 21.8 (0.66), 19.3 (0.83) and 13.6 min (0.31).
           - place: "0.12"
             early: "0.12 0.12"
             timeout: 77
             lane: 1
+            main_lane: 1
           - place: "0.31"
             early: "0.31 0.31"
             timeout: 77
             lane: 2
+            main_lane: 2
           - place: "0.47"
             early: "0.47 0.47"
             timeout: 77
-            lane: 3
+            lane: 2
+            main_lane: 2
           - place: "0.66"
             early: "0.66"
             timeout: 77
-            lane: 4
+            lane: 2
+            main_lane: 3
           - place: "0.83"
             early: "0.83"
             timeout: 77
-            lane: 5
+            lane: 1
+            main_lane: 3
     # Read: the build's artifact (await-build). Write: the merge queue's fail-fast cancels (.github/actions/fail-fast).
     permissions:
       contents: read
@@ -197,6 +222,7 @@ jobs:
       rounds: ${{ inputs.rounds || '3' }}
       timeout: ${{ matrix.timeout }}
       lane: ${{ matrix.lane }}
+      main_lane: ${{ matrix.main_lane }}
 
   # A place GitHub cancelled from outside (during the simulator's first boot; gatefold#404, as App's shards) unfolds
   # again in this run, on a fresh runner, as soon as every place has ended. A run with a cancelled job ends "cancelled"
@@ -238,6 +264,7 @@ jobs:
       rounds: ${{ inputs.rounds || '3' }}
       timeout: ${{ matrix.timeout }}
       lane: ${{ matrix.lane }}
+      main_lane: ${{ matrix.main_lane }}
       try: "-retry"
 
   retry-verdict:

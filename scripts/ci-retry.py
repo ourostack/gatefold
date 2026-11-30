@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""CI only: retry a shard (or Real unfold place) that GitHub cancelled, in the same run (gatefold#404).
+"""CI only: retry a shard (or Real unfold place) that GitHub cancelled, or that a starved runner failed, in the same run
+(gatefold#404, #363).
 
     python3 -I scripts/ci-retry.py plan      # GH_TOKEN, GH_REPO, RUN_ID set; writes matrix= and count= to $GITHUB_OUTPUT
-                                             # GROUP=<job id> plans only that group's cancelled shards
+                                             # GROUP=<job id> plans only that group's shards
     python3 -I scripts/ci-retry.py verdict   # writes <job id>=ok|bad for each UI shard job to $GITHUB_OUTPUT
     python3 -I scripts/ci-retry.py proof     # RESULTS = toJSON(needs) of App's proof job; fails unless each passed
 
@@ -15,9 +16,20 @@ canceled", no test ran). A run with a cancelled job ends "cancelled" however the
 only rerun it after the whole run has ended, so each cancel cost an hour. This runs only the cancelled shards again as
 soon as its own group of shards has ended (`retry-plan-<group>`, `retry-<group>`; a group is one `uses:` job of
 app.yml), still in the same run, on fresh runners (app.yml's `retry` job); `verdict` then
-reports each shard job's group as ok when every shard passed, or was cancelled and passed on its retry. Only a cancelled
-shard is retried: a failed one, a test failure above all, stays failed and keeps its gate red. Nothing is retried in a
-run someone cancelled (the jobs say `!cancelled()`), and a retry that is cancelled too is left to rerun-runner.yml.
+reports each shard job's group as ok when every shard passed, or was retried and passed on its retry.
+
+A failed shard is retried too when a starved runner failed it: its job's annotations carry scripts/ci-failures.py's
+warning (scripts/ci-runner-faults.py's STARVED_TITLE: every failure in its result bundle was #363's "Failed to
+terminate" or an XCUITest query that timed out) and no error but those and the step's exit code (`starved` below).
+Main's App run 46191591093 failed ipad-place-loading that way at load 354 to 406 with the app healthy throughout, and
+nothing ran it again, so TestFlight waited hours. Any other failure, an assertion above all, is not retried and keeps
+its gate red. A cancelled shard is one too when its log already shows a test case that failed (`failed_test`):
+main's run 46354781409 at 30d4fa79 failed RotationMidTransitionUITests.swift:462 in ipad-rotate-midturn, GitHub then
+cancelled the job from outside, and it was retried as if no test had run, so its retry passing would have hidden the
+assertion. A log GitHub won't give is retried, as before. A shard runs at most twice in a run: a retry is never
+retried. rerun-runner.yml reruns a run's failed jobs once, on its first attempt, only when every failure was the
+runner's (no app code ran, a lost runner, a cancel), so a starved shard whose retry failed too has had its 2 runs, and any shard has 3 at most. Nothing is retried in a run
+someone cancelled (the jobs say `!cancelled()`), and a retry that is cancelled too is left to rerun-runner.yml.
 
 The retry's inputs come from the workflow's own matrix (scripts/ci-shards.py reads App's), so a shard or place has one
 definition.
@@ -40,6 +52,35 @@ FIRST_PLACE = re.compile(r"^(?P<prefix>Unfold) at (?P<shard>[^/]+?) / (?P<inner>
 PASSED = {"success", "skipped"}
 
 
+def _faults():
+    spec = importlib.util.spec_from_file_location("ci_runner_faults", os.path.join(HERE, "ci-runner-faults.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+FAULTS = _faults()
+
+
+def starved(annotations):
+    """`annotations`: [{annotation_level, title, message}] of one failed job. True when ci-failures.py marked it as a
+    starved runner's and every error it shows is a starved runner's or a step's exit code: a crash, a memory kill, an
+    assertion or a job out of time keeps it failed."""
+    marked = any(a.get("annotation_level") == "warning" and a.get("title") == FAULTS.STARVED_TITLE for a in annotations)
+    errors = [a.get("message", "") for a in annotations if a.get("annotation_level") == "failure"]
+    return marked and all(FAULTS.EXIT_CODE.search(m) or FAULTS.fault(m, FAULTS.STARVED) for m in errors)
+
+
+# xcodebuild's line for a test that failed, as each test's result prints in the shard's step (ui-tests.yml).
+FAILED_TEST = re.compile(r"Test Case '-\[[^\]]+\]' failed \(")
+
+
+def failed_test(log):
+    """True when a cancelled shard's job log (None: unread) shows a test case that failed before the cancel. Such a shard
+    keeps its gate red and isn't retried: its retry passing would hide a real failure (main's run 46354781409)."""
+    return bool(log) and FAILED_TEST.search(log) is not None
+
+
 def _shards():
     spec = importlib.util.spec_from_file_location("ci_shards", os.path.join(HERE, "ci-shards.py"))
     module = importlib.util.module_from_spec(spec)
@@ -48,7 +89,8 @@ def _shards():
 
 
 def app_shards(text):
-    """([{shard, device, sim, tests, skip, cold, timeout, lane}], {job id: its name's prefix, "iPad place"})."""
+    """([{shard, device, sim, tests, skip, cold, lane}], {job id: its name's prefix, "iPad place"}). A retry's limit is
+    its shard's, which its caller reads from `changes` (scripts/ci-shards.py `timeouts`), as the first try's does."""
     ci = _shards()
     entries, prefixes = [], {}
     for job, lines in ci.jobs(text).items():
@@ -63,30 +105,38 @@ def app_shards(text):
             entries.append({
                 "shard": e["shard"], "device": ci.scalar(device.group(1)), "sim": ci.scalar(sim.group(1)),
                 "tests": e.get("tests", "").strip(), "skip": e.get("skip", "").strip(),
-                "cold": e.get("cold") == "true", "timeout": int(e["timeout"]), "lane": int(e["lane"]),
+                "cold": e.get("cold") == "true", "lane": int(e["lane"]),
             })
     return entries, prefixes
 
 
 def real_places(text):
-    """([{place, early, timeout, lane}], {"unfold": "Unfold"}) for Real unfold's `unfold` matrix."""
+    """([{place, early, timeout, lane, main_lane}], {"unfold": "Unfold"}) for Real unfold's `unfold` matrix."""
     block = "\n".join(_shards().jobs(text)["unfold"])
     block = block.split("\n    permissions:")[0]
     entries = []
     for part in re.split(r"^ {10}- ", block, flags=re.M)[1:]:
-        e = dict(re.findall(r"^\s*(place|early|timeout|lane):\s*\"?([^\"\n#]+?)\"?\s*(?:#.*)?$", part, re.M))
-        entries.append({"place": e["place"], "early": e["early"], "timeout": int(e["timeout"]), "lane": int(e["lane"])})
+        e = dict(re.findall(r"^\s*(place|early|timeout|lane|main_lane):\s*\"?([^\"\n#]+?)\"?\s*(?:#.*)?$", part, re.M))
+        entries.append({"place": e["place"], "early": e["early"], "timeout": int(e["timeout"]), "lane": int(e["lane"]),
+                        "main_lane": int(e["main_lane"])})
     return entries, {"unfold": "Unfold"}
 
 
 def classify(jobs, prefixes, group=None):
-    """`jobs`: [{name, conclusion}] of one run. Returns ({job id: "ok" | "bad"}, [shards to retry]); with `group` (a
-    job id of `prefixes`), only that group's cancelled shards are listed to retry."""
+    """`jobs`: [{name, conclusion, starved?, failed_test?}] of one run (`starved`: a failed job's annotations pass
+    `starved`; `failed_test`: a cancelled job's log passes `failed_test`, and such a shard counts as failed).
+    Returns ({job id: "ok" | "bad"}, [shards to retry]): a cancelled shard, or a failed one that is starved; with
+    `group` (a job id of `prefixes`), only that group's shards are listed to retry."""
     first, retried = {}, {}
     for j in jobs:
         m = FIRST.match(j["name"]) or FIRST_PLACE.match(j["name"])
         if m and m["inner"] in ("Tests", "Place"):
-            first[m["shard"]] = (m["prefix"], j["conclusion"])
+            cancelled = j["conclusion"] == "cancelled"
+            if cancelled and j.get("failed_test") is True:
+                first[m["shard"]] = (m["prefix"], "failure")
+                continue
+            again = cancelled or (j["conclusion"] == "failure" and j.get("starved") is True)
+            first[m["shard"]] = (m["prefix"], "retry" if again else j["conclusion"])
             continue
         m = RETRY.match(j["name"])
         if m and m["inner"] in ("Tests", "Place"):
@@ -94,11 +144,11 @@ def classify(jobs, prefixes, group=None):
     out = {job: "ok" for job in prefixes}
     byprefix = {prefix: job for job, prefix in prefixes.items()}
     for shard, (prefix, conclusion) in first.items():
-        if conclusion in PASSED or (conclusion == "cancelled" and retried.get(shard) == "success"):
+        if conclusion in PASSED or (conclusion == "retry" and retried.get(shard) == "success"):
             continue
         if prefix in byprefix:
             out[byprefix[prefix]] = "bad"
-    return out, sorted(s for s, (p, c) in first.items() if c == "cancelled" and (group is None or p == prefixes.get(group)))
+    return out, sorted(s for s, (p, c) in first.items() if c == "retry" and (group is None or p == prefixes.get(group)))
 
 
 # App's proof job ("Full suite passed on tree <tree>") needs exactly the required checks, which judge the shards after
@@ -123,10 +173,195 @@ def proof_job(text):
             "python3 -I scripts/ci-retry.py proof" in block)
 
 
-def gh_jobs(run_id):
-    out = subprocess.run(["gh", "api", "--paginate", f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/jobs?filter=latest",
-                          "--jq", ".jobs[]|{name, conclusion}|tojson"], check=True, capture_output=True, text=True).stdout
+# Unit tests' one retry (app.yml's `unit-retry`): only when the first try's tests never started, for a reason in the
+# machine (scripts/ci-bootstrap.py `why`), never after any test started. Main's App run 46238422178 (job 141273691229)
+# failed Unit tests on "Mach error -308 - (ipc/mig) server died" as GatefoldTests launched, and nothing ran it again.
+UNIT_RETRY_IF = "${{ !cancelled() && needs.unit.result == 'failure' && needs.unit.outputs.launch == 'true' }}"
+UNIT_GATE = "UNIT: ${{ needs.unit.result == 'failure' && needs.unit-retry.result || needs.unit.result }}"
+
+
+def unit_retry_problems(text):
+    """What is wrong with app.yml's Unit tests retry, as written: [] when it holds."""
+    jobs = _shards().jobs(text)
+    unit, retry, gate = ("\n".join(jobs.get(j, [])) for j in ("unit", "unit-retry", "app"))
+    problems = []
+    if "      launch: ${{ steps.launch.outputs.launch }}" not in unit:
+        problems.append("unit must output `launch` from its step `launch`")
+    if "    steps: &unit-steps" not in unit or "    steps: *unit-steps" not in retry:
+        problems.append("unit-retry must run unit's own steps (`steps: *unit-steps`)")
+    step = re.search(r"^      - name: Did any test start\?.*\n((?:        .*\n)+)", unit + "\n", re.M)
+    body = step.group(1) if step else ""
+    if not re.search(r"^        id: launch$", body, re.M) or not re.search(
+            r'if why=\$\(python3 -I scripts/ci-bootstrap\.py why "\$RUNNER_TEMP/unit\.log"\); then\n\s+echo "launch=true"', body):
+        problems.append("unit's step `launch` must write launch=true only when ci-bootstrap.py finds no test started")
+    if body.count("launch=true") != 1:
+        problems.append("unit's step `launch` writes launch=true in one place only")
+    cond = re.search(r"^    if: (.*)$", retry, re.M)
+    if not cond or cond.group(1) != UNIT_RETRY_IF:
+        problems.append(f"unit-retry's `if` must be {UNIT_RETRY_IF}: {cond.group(1) if cond else 'none'}")
+    needs = re.search(r"^    needs: \[(.*)\]$", gate, re.M)
+    if not needs or "unit-retry" not in [n.strip() for n in needs.group(1).split(",")] or UNIT_GATE not in gate:
+        problems.append(f"the gate `app` must need unit-retry and read {UNIT_GATE}")
+    return problems
+
+
+# The required check `Build and unit-test the app` (app.yml's job `app`), run as written: its env's expressions are
+# evaluated (a small GitHub expression evaluator, below) against a run's job results and `changes` outputs, and its
+# script runs under bash. gatefold#733's pull request run 46262271049 changed Gatefold/Support/AnimationCensus.swift and
+# GatefoldTests/ViewAnimationLedgerTests.swift with a failing unit test, the unit tests were skipped (`native` false, #531)
+# and the gate passed on Build for testing alone, so the failing test merged and main went red.
+RUN_733 = {  # run 46262271049's jobs that the gate reads, as GitHub reported them
+    "build": "success", "release": "skipped", "unit": "skipped", "unit-retry": "skipped",
+}
+RUN_733_CHANGES = {"app": "true", "native": "false", "compile": "true", "proven": "", "proof": ""}
+
+
+def _tokens(expr):
+    return re.findall(r"\s*(\|\||&&|==|!=|!|\(|\)|'[^']*'|[A-Za-z_][\w.-]*(?:\(\))?)", expr)
+
+
+def evaluate(expr, ctx):
+    """A GitHub Actions expression (`${{ }}` stripped): ||, &&, ==, !=, !, parentheses, 'strings', property paths,
+    always(), cancelled(), success(). `&&` and `||` return an operand, as GitHub's do; a missing value is ''."""
+    toks, i = _tokens(expr), 0
+    if "".join(toks) != re.sub(r"\s+", "", expr):
+        raise ValueError(f"can't read {expr!r}")
+
+    def peek():
+        return toks[i].strip() if i < len(toks) else None
+
+    def take():
+        nonlocal i
+        i += 1
+        return toks[i - 1].strip()
+
+    def truthy(v):
+        return v not in ("", False, None, "false", 0)
+
+    def atom():
+        t = take()
+        if t == "!":
+            return not truthy(atom())
+        if t == "(":
+            v = either()
+            take()
+            return v
+        if t.startswith("'"):
+            return t[1:-1]
+        if t in ("always()", "success()", "cancelled()", "failure()"):
+            return ctx.get(t[:-2], t != "cancelled()" and t != "failure()")
+        if t in ("true", "false"):
+            return t == "true"
+        return ctx.get(t, "")
+
+    def compare():
+        v = atom()
+        while peek() in ("==", "!="):
+            op, w = take(), atom()
+            v = (str(v).lower() == str(w).lower()) == (op == "==")
+        return v
+
+    def both():
+        v = compare()
+        while peek() == "&&":
+            take()
+            w = compare()
+            v = w if truthy(v) else v
+        return v
+
+    def either():
+        v = both()
+        while peek() == "||":
+            take()
+            w = both()
+            v = v if truthy(v) else w
+        return v
+
+    v = either()
+    if i != len(toks):
+        raise ValueError(f"can't read {expr!r} past {toks[i]!r}")
+    return v
+
+
+def _ctx(results, changes, event):
+    ctx = {f"needs.{j}.result": r for j, r in results.items()}
+    ctx.update({f"needs.changes.outputs.{k}": v for k, v in changes.items()})
+    ctx["github.event_name"] = event
+    return ctx
+
+
+def job_runs(text, job, results, changes, event):
+    """Whether app.yml's `job` runs, by its `if:`, given the results of the jobs it needs and `changes`' outputs."""
+    block = "\n".join(_shards().jobs(text).get(job, []))
+    cond = re.search(r"^    if: (?:>-\n((?:      .*\n?)+)|(.*)$)", block, re.M)  # one line, or folded (>-)
+    expr = " ".join((cond.group(1) or cond.group(2)).split()) if cond else "success()"
+    expr = re.sub(r"^\$\{\{\s*|\s*\}\}$", "", expr)
+    return bool(evaluate(expr, _ctx(results, changes, event)) not in ("", False, "false"))
+
+
+def build_uploads(text, changes, event):
+    """Whether Build for testing packs (env TESTS) and uploads (its upload step's `if`) the build the unit tests download."""
+    block = "\n".join(_shards().jobs(text)["build"])
+    tests = re.search(r"^          TESTS: \$\{\{\s*(.*?)\s*\}\}$", block, re.M)
+    upload = re.search(r"^      - uses: actions/upload-artifact@v4\n        if: (.*)\n        with:\n          name: \$\{\{ steps\.name\.outputs\.artifact \}\}", block, re.M)
+    packs = 'if [ "$TESTS" = true ]; then tar' in block
+    ctx = _ctx({}, changes, event)
+    return bool(tests and upload and packs and evaluate(tests.group(1), ctx) is True and evaluate(upload.group(1), ctx) is True)
+
+
+def app_gate(text, results, changes, event):
+    """The gate's exit code and output, from its env and script as app.yml writes them."""
+    block = _shards().jobs(text)["app"]
+    env, script, where = {}, [], None
+    for line in block:
+        if re.match(r"^      - env:$", line):
+            where = "env"
+        elif where == "env" and re.match(r"^          [A-Z_]+: ", line):
+            k, v = line.strip().split(": ", 1)
+            env[k] = v
+        elif re.match(r"^        run: \|$", line):
+            where = "run"
+        elif where == "run" and (line.startswith("          ") or not line.strip()):
+            script.append(line[10:])
+        elif where == "env" and re.match(r"^          #", line):
+            continue
+        elif where == "env" and not line.startswith("          "):
+            where = None
+    ctx = _ctx(results, changes, event)
+    vals = {}
+    for k, v in env.items():
+        m = re.fullmatch(r"\$\{\{\s*(.*?)\s*\}\}", v)
+        out = evaluate(m.group(1), ctx) if m else v
+        vals[k] = "true" if out is True else "false" if out is False else str(out)
+    run = subprocess.run(["bash", "-e", "-c", "\n".join(script)], env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), **vals},
+                         capture_output=True, text=True)
+    return run.returncode, run.stdout + run.stderr, vals
+
+
+def gh_lines(path, jq):
+    out = subprocess.run(["gh", "api", "--paginate", path, "--jq", jq], check=True, capture_output=True, text=True).stdout
     return [json.loads(line) for line in out.splitlines() if line.strip()]
+
+
+def gh_jobs(run_id):
+    """The run's latest jobs; a first try that failed also gets `starved`, from its annotations (needs checks: read)."""
+    jobs = gh_lines(f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/jobs?filter=latest", ".jobs[]|{id, name, conclusion}|tojson")
+    for j in jobs:
+        m = FIRST.match(j["name"])  # App's shards only: Real unfold's places have no ci-failures.py mark
+        if j["conclusion"] == "failure" and m and m["inner"] == "Tests":
+            j["starved"] = starved(gh_lines(f"repos/{{owner}}/{{repo}}/check-runs/{j['id']}/annotations", ".[]|tojson"))
+        if j["conclusion"] == "cancelled" and m and m["inner"] == "Tests":
+            j["failed_test"] = failed_test(gh_log(j["id"]))
+    return jobs
+
+
+def gh_log(job_id):
+    """A job's log (needs actions: read), or None when GitHub doesn't give it: an unread log is retried, as before."""
+    run = subprocess.run(["gh", "api", f"repos/{{owner}}/{{repo}}/actions/jobs/{job_id}/logs"], capture_output=True, text=True)
+    if run.returncode:
+        print(f"::warning::job {job_id}'s log couldn't be read, so its cancel is retried as one that ran no test")
+        return None
+    return run.stdout
 
 
 def emit(**kv):
@@ -151,10 +386,21 @@ def main(mode):
     key = "place" if real else "shard"
     jobs = gh_jobs(os.environ["RUN_ID"])
     group = os.environ.get("GROUP") or None
-    verdict, cancelled = classify(jobs, prefixes, group)
+    verdict, again = classify(jobs, prefixes, group)
     if mode == "plan":
-        todo = [e for e in entries if e[key] in cancelled]
-        print(f"Cancelled shards to retry{f' in {group}' if group else ''}: {', '.join(cancelled) or 'none'}")
+        todo = [e for e in entries if e[key] in again]
+        why = {}
+        for j in jobs:
+            m = FIRST.match(j["name"]) or FIRST_PLACE.match(j["name"])
+            if m and m["shard"] in again:
+                why[m["shard"]] = "cancelled" if j["conclusion"] == "cancelled" else "a starved runner failed it"
+        print(f"Shards to retry{f' in {group}' if group else ''}: "
+              f"{', '.join(f'{s} ({why.get(s)})' for s in again) or 'none'}")
+        held = [m["shard"] for j in jobs if j.get("failed_test") is True
+                for m in [FIRST.match(j["name"])] if m and (group is None or m["prefix"] == prefixes.get(group))]
+        for shard in held:
+            print(f"::error::{shard} was cancelled after a test had failed, so it stays red and isn't retried "
+                  "(its log names the test; scripts/ci-retry.py `failed_test`)")
         emit(matrix=json.dumps({"include": todo}, separators=(",", ":")), count=len(todo))
     else:
         print("\n".join(f"{job}: {v}" for job, v in verdict.items()))
@@ -178,7 +424,7 @@ def selftest():
     check(any(e["cold"] for e in entries) and any(not e["cold"] for e in entries), "cold is read as a boolean")
     places, groups = real_places(open(REAL).read())
     check([p["place"] for p in places] == ["0.12", "0.31", "0.47", "0.66", "0.83"] and groups == {"unfold": "Unfold"}, f"places: {places}")
-    check(all(p["early"] and p["timeout"] == 77 and 1 <= p["lane"] <= 5 for p in places), f"each place has its inputs: {places}")
+    check(all(p["early"] and p["timeout"] == 77 and 1 <= p["lane"] <= 2 and 1 <= p["main_lane"] <= 3 for p in places), f"each place has its inputs: {places}")
     j = lambda name, c: {"name": name, "conclusion": c}
     t = lambda p, s, c: j(f"{p} shard ({s}) / Tests", c)
     check(classify([t("iPad place", "a", "success"), j("iPad (place)", "success")], prefixes)[0]["ipad-place"] == "ok", "a passed shard")
@@ -196,6 +442,84 @@ def selftest():
     check(r[1] == [] and r[0]["ipad-taps"] == "bad", "a failed shard is not planned for retry in its group")
     r = classify([t("iPad taps", "a", "failure"), j("Retry (a) / Tests", "success")], prefixes)
     check(r[0]["ipad-taps"] == "bad" and r[1] == [], "a failed shard is never retried or excused")
+    # A starved runner's failure (gatefold#363): main's run 46191591093, ipad-place-loading (job 141138175635), whose
+    # annotations these are, as GitHub gave them.
+    loading = [
+        {"annotation_level": "warning", "title": "", "message": "Node.js 20 is deprecated. The following actions ..."},
+        {"annotation_level": "failure", "title": "NavigationPlaceUITests/testAJumpFromAPageStillLoadingStartsAtOnce()",
+         "message": "Failed to terminate bot.ouro.gatefold:11653: Failed to terminate bot.ouro.gatefold:0"},
+        {"annotation_level": "failure", "title": "CountingPlaceholderUITests/testAFreshOpenOnItsSideNeverLeavesTheNumbersSlotBlank()",
+         "message": "Failed to get matching snapshots: Timed out while evaluating UI query."},
+        {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 65."},
+    ]
+    # The mark as GitHub stores it from ci-failures.py's own line, not as this file spells it: the line's title once
+    # carried an unescaped comma, GitHub stored "The runner was starved", and no starved shard was ever retried.
+    failures = FAULTS.load("ci-failures.py")
+    line = failures.starved_line([(a["title"], a["message"]) for a in loading[1:3]], False)
+    mark = {"annotation_level": "warning", "title": FAULTS.stored_title(line),
+            "message": line.split("::", 2)[2]}
+    check(starved(loading + [mark]), f"the starved run's annotations, with ci-failures.py's mark as stored: starved ({mark['title']!r})")
+    # gatefold#667's run 46235938225, ipad-reviewer-rest (job 141261903952): its annotations as GitHub gave them, its
+    # mark's title as ci-failures.py's line now has GitHub store it.
+    reviewer = [
+        {"annotation_level": "warning", "title": "", "message": "Node.js 20 is deprecated. The following actions ..."},
+        {"annotation_level": "warning", "title": FAULTS.stored_title(failures.starved_line([("ControlsOverPageUITests/x()",
+         "Failed to terminate bot.ouro.gatefold:18013: Failed to terminate bot.ouro.gatefold:0")], False)),
+         "message": "Every one of the 1 failure(s) is a starved runner's (#363's Failed to terminate), and none is an "
+                    "assertion, so scripts/ci-retry.py runs this shard once more (gatefold#363)."},
+        {"annotation_level": "failure", "title": "ControlsOverPageUITests/testShowingTheControlsLeavesEveryLineTurningPages()",
+         "message": "Failed to terminate bot.ouro.gatefold:18013: Failed to terminate bot.ouro.gatefold:0"},
+        {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 65."},
+    ]
+    check(starved(reviewer), f"#667's starved ipad-reviewer-rest, its mark as GitHub stores it: starved ({reviewer[1]['title']!r})")
+    check(not starved(loading), "the same without the mark (the bundle had more, or was unread): not starved")
+    assertion = {"annotation_level": "failure", "title": "PlaceUndoUITests/testATap()", "message": "XCTAssertEqual failed (text withheld)"}
+    check(not starved(loading + [mark, assertion]), "a real assertion next to them: not starved")
+    crash = {"annotation_level": "failure", "title": "", "message": "The app crashed during the tests: Gatefold.ips"}
+    check(not starved(loading + [mark, crash]), "an app crash next to them: not starved")
+    late = {"annotation_level": "failure", "title": "", "message": "The job has exceeded the maximum execution time of 1h17m0s"}
+    check(not starved(loading + [mark, late]), "a job out of time: not starved")
+    s = lambda p, n, st: {**t(p, n, "failure"), "starved": st}
+    r = classify([s("iPad place", "ipad-place-loading", True), t("iPad place", "b", "success")], prefixes, "ipad-place")
+    check(r == ({**{k: "ok" for k in prefixes}, "ipad-place": "bad"}, ["ipad-place-loading"]),
+          f"a starved shard is planned for retry, and is bad until it passes: {r}")
+    r = classify([s("iPad place", "ipad-place-loading", True), j("Retry (ipad-place-loading) / Tests", "success")], prefixes)
+    check(r == ({k: "ok" for k in prefixes}, ["ipad-place-loading"]), f"a starved shard that passed its retry is ok: {r}")
+    r = classify([s("iPad place", "ipad-place-loading", True), j("Retry (ipad-place-loading) / Tests", "failure")], prefixes)
+    check(r[0]["ipad-place"] == "bad", "a starved shard whose retry failed too is bad, and its retry is never retried")
+    r = classify([s("iPad place", "a", False), j("Retry (a) / Tests", "success")], prefixes, "ipad-place")
+    check(r[0]["ipad-place"] == "bad" and r[1] == [], "a failure with an assertion is never retried or excused")
+    r = classify([{**t("iPad place", "a", "success"), "starved": True}], prefixes, "ipad-place")
+    check(r == ({k: "ok" for k in prefixes}, []), "only a failed job is ever starved")
+    # A shard cancelled after a test had failed (main's run 46354781409 at 30d4fa79, ipad-rotate-midturn, job
+    # 141637903358): RotationMidTransitionUITests.swift:462 failed at 05:16, then GitHub cancelled the job from outside
+    # at 05:23:54, 18 min into its 97-min step. Its annotations kept only "The operation was canceled.", and it was
+    # retried as if no test had run, so a passing retry would have hidden a real assertion.
+    midturn = (
+        "2026-11-30T05:13:05.6455690Z Test Case '-[GatefoldUITests.RotationMidTransitionUITests testATurnBackIntoAChapterWhoseParagraphsComeLateLandsOnItsLastSpread]' started.\n"
+        "2026-11-30T05:16:18.9707820Z /Users/runner/work/gatefold/gatefold/GatefoldUITests/RotationMidTransitionUITests.swift:462: error: -[GatefoldUITests.RotationMidTransitionUITests testATurnBackIntoAChapterWhoseParagraphsComeLateLandsOnItsLastSpread] : XCTAssertEqual failed\n"
+        "2026-11-30T05:16:36.5435130Z Test Case '-[GatefoldUITests.RotationMidTransitionUITests testATurnBackIntoAChapterWhoseParagraphsComeLateLandsOnItsLastSpread]' failed (207.180 seconds).\n"
+        "2026-11-30T05:23:54.3771060Z ##[error]The operation was canceled.\n")
+    booting = ("2026-11-30T05:02:31.2171360Z waiting for the build: 4 min\n"
+               "2026-11-30T05:12:31.2171360Z ##[error]The operation was canceled.\n")
+    passed = ("2026-11-30T05:13:05.4155150Z Test Case '-[GatefoldUITests.RotationMidTransitionUITests testATurnBackIntoAChapterThatLaysOutLateLandsOnItsLastSpread]' passed (118.062 seconds).\n"
+              "2026-11-30T05:23:54.3771060Z ##[error]The operation was canceled.\n")
+    check(failed_test(midturn), "a log with a failed test case shows a failed test")
+    check(not failed_test(booting), "a log cancelled while the simulator booted shows none")
+    check(not failed_test(passed), "a log whose tests passed before the cancel shows none")
+    check(not failed_test(None), "an unread log shows none (the cancel is retried, as before)")
+    f = lambda p, n, ft: {**t(p, n, "cancelled"), "failed_test": ft}
+    r = classify([f("iPad place", "ipad-rotate-midturn", True), t("iPad place", "b", "success")], prefixes, "ipad-place")
+    check(r == ({**{k: "ok" for k in prefixes}, "ipad-place": "bad"}, []),
+          f"a cancelled shard whose log shows a failed test is bad and never retried: {r}")
+    r = classify([f("iPad place", "ipad-rotate-midturn", True), j("Retry (ipad-rotate-midturn) / Tests", "success")], prefixes)
+    check(r[0]["ipad-place"] == "bad", "a retry that passed doesn't excuse a test that failed before the cancel")
+    r = classify([f("iPad place", "a", False), j("Retry (a) / Tests", "success")], prefixes, "ipad-place")
+    check(r == ({k: "ok" for k in prefixes}, ["a"]), f"a cancelled shard with no failed test is retried as before: {r}")
+    for job in re.findall(r"^  (retry-(?:plan|verdict)-[\w-]+):", text, re.M):
+        block = "\n".join(_shards().jobs(text)[job])
+        check(re.search(r"^    permissions:\n(?:      \w+: \w+\n)*      checks: read$", block, re.M),
+              f"{job} may read a failed shard's annotations (checks: read)")
     r = classify([t("Duo", "d", "success"), t("iPad taps", "a", "cancelled"), j("Retry (a) / Tests", "success")], prefixes)
     check(r[0]["duo"] == "ok" and r[0]["ipad-taps"] == "ok", "groups are judged apart")
     r = classify([j("iPad place shard (a) / Main only", "success"), j("Build for testing", "success")], prefixes)
@@ -220,6 +544,56 @@ def selftest():
     check(not proof_ok({**green, "ipad-taps-gate": "skipped"})[0], "a skipped gate: the proof is red")
     check(not proof_ok({**green, "app": "cancelled"})[0], "a cancelled check: the proof is red")
     check(not proof_ok({k: v for k, v in green.items() if k != "core"})[0], "a missing check: the proof is red")
+    # Unit tests' retry: fires only on a launch the machine failed before any test started, and a passed retry passes
+    # the gate. Each break below must be caught.
+    check(unit_retry_problems(text) == [], f"Unit tests' retry is wired: {unit_retry_problems(text)}")
+    breaks = {
+        "a retry on any failure": text.replace(UNIT_RETRY_IF, "${{ !cancelled() && needs.unit.result == 'failure' }}"),
+        "a gate that ignores the retry": text.replace(UNIT_GATE, "UNIT: ${{ needs.unit.result }}"),
+        "launch on any failure": text.replace('if why=$(python3 -I scripts/ci-bootstrap.py why "$RUNNER_TEMP/unit.log"); then\n            echo "launch=true" >> "$GITHUB_OUTPUT"',
+                                              'echo "launch=true" >> "$GITHUB_OUTPUT"\n          if why=$(python3 -I scripts/ci-bootstrap.py why "$RUNNER_TEMP/unit.log"); then'),
+        "a retry with steps of its own": text.replace("    steps: *unit-steps", "    steps:\n      - run: true"),
+        "no retry at all": re.sub(r"^  unit-retry:\n(?:(?:    .*|\s*)\n)+?(?=^  \S)", "", text, flags=re.M),
+    }
+    for what, broken in breaks.items():
+        check(broken != text and unit_retry_problems(broken), f"{what} is caught")
+    # The required check `Build and unit-test the app`, run as written on #733's pull request run 46262271049: it changed
+    # app and unit-test code, the unit tests were skipped, and the gate must not pass.
+    code, out, env = app_gate(text, RUN_733, RUN_733_CHANGES, "pull_request")
+    check(code != 0, f"#733's run: unit tests skipped on a pull request that changes app code, the gate is red: {env} {out.strip()}")
+    check(job_runs(text, "unit", {}, RUN_733_CHANGES, "pull_request"), "#733's run: the unit tests run on a pull request that changes app code")
+    check(build_uploads(text, RUN_733_CHANGES, "pull_request"), "#733's run: Build for testing uploads the build its unit tests download")
+    check(not build_uploads(text, RUN_733_CHANGES, "merge_group"), "the merge queue's build uploads nothing")
+    check(build_uploads(text, {"app": "true", "native": "true"}, "push"), "main's build uploads the build")
+    green = {"build": "success", "release": "skipped", "unit": "success", "unit-retry": "skipped"}
+    code, out, env = app_gate(text, green, RUN_733_CHANGES, "pull_request")
+    check(code == 0, f"a pull request whose app compiled and unit tests passed: the gate is green: {env} {out.strip()}")
+    fails = {"unit": "failure", "unit-retry": "skipped"}, {"unit": "failure", "unit-retry": "failure"}, {"unit": "cancelled"}
+    for r in fails:
+        code, out, env = app_gate(text, green | r, RUN_733_CHANGES, "pull_request")
+        check(code != 0, f"a pull request whose unit tests didn't pass ({r}): the gate is red: {out.strip()}")
+    code, out, env = app_gate(text, green | {"unit": "failure", "unit-retry": "success"}, RUN_733_CHANGES, "pull_request")
+    check(code == 0, f"a pull request whose unit tests passed on their one retry: the gate is green: {out.strip()}")
+    code, out, env = app_gate(text, green | {"build": "failure"}, RUN_733_CHANGES, "pull_request")
+    check(code != 0, "a pull request that doesn't compile: the gate is red")
+    docs = {"app": "true", "native": "false", "compile": "false", "proven": ""}
+    skipped = {"build": "skipped", "release": "skipped", "unit": "skipped", "unit-retry": "skipped"}
+    code, out, env = app_gate(text, skipped, docs, "pull_request")
+    check(code == 0, f"a pull request the build never reads (scripts, docs): the gate is green: {out.strip()}")
+    check(not job_runs(text, "unit", {}, docs, "pull_request"), "...and runs no unit tests")
+    md = {"app": "false", "native": "false", "compile": "true", "proven": ""}  # e.g. Gatefold/Notes.md alone
+    code, out, env = app_gate(text, skipped, md, "pull_request")
+    check(code == 0 and not job_runs(text, "unit", {}, md, "pull_request"), f"a Markdown-only pull request: green, no tests: {out.strip()}")
+    # The merge queue only compiles: the pull request's own run tested its merge with main, and main tests it again.
+    check(not job_runs(text, "unit", {}, RUN_733_CHANGES, "merge_group"), "the merge queue runs no unit tests")
+    code, out, env = app_gate(text, RUN_733 | {"unit": "skipped"}, RUN_733_CHANGES, "merge_group")
+    check(code == 0, f"the merge queue's gate is green when the build compiled: {out.strip()}")
+    main = {"app": "true", "native": "true", "compile": "", "proven": ""}
+    check(job_runs(text, "unit", {}, main, "push"), "main runs the unit tests")
+    code, out, env = app_gate(text, {"build": "success", "release": "success", "unit": "skipped", "unit-retry": "skipped"}, main, "push")
+    check(code != 0, f"main with its unit tests skipped: the gate is red: {out.strip()}")
+    check(evaluate("a == 'x' && b || 'y'", {"a": "x", "b": "z"}) == "z" and evaluate("!(a == 'x')", {"a": "x"}) is False
+          and evaluate("a != 'false' && c", {"a": "", "c": ""}) == "", "the expression evaluator")
     cond, needs, runs = proof_job(text)
     check(cond.startswith("${{ always() && ") and "success()" not in cond and "cancelled()" not in cond,
           f"the proof job runs on always(), so a cancelled job under a gate can't skip it: {cond}")

@@ -3,41 +3,82 @@
     python3 -I scripts/ci-lanes.py check
     python3 -I scripts/ci-lanes.py --selftest
 
-The Ouro Labs enterprise has 50 macOS slots, and every org in it draws on them, spoonjoy included. Gatefold's pull
-requests cap themselves with job-level lanes (`concurrency` with `queue: max`): a lane runs one job at a time, across
-every open pull request, first come first served. See "macOS lanes" at the top of app.yml. This fails when
+The Ouro Labs enterprise has 50 macOS slots, and every org in it draws on them, spoonjoy included. GitHub's queue has
+no priority, so main gets its Macs by reservation: every laned macOS job waits in a lane (`concurrency` with
+`queue: max`, one job at a time, first come first served), and main's lanes and pull requests' lanes are two pools
+that never share one. See "macOS lanes" at the top of app.yml. This fails when
   - a job that runs on macOS (`runs-on` names macos or xcode-) has no lane and isn't exempt below,
   - a lane can cancel a job (`cancel-in-progress`), or doesn't queue (`queue: max`),
   - a lane applies to dispatch or any other event: those runs need a group of their own, from `github.run_id`,
-  - one of App's or Real unfold's laned jobs lets main pushes skip the lanes, or a main push waits anywhere but this
-    job's own main lane (`gatefold-macos-main-lane-<name>`, one per shard or place): each main commit has a run of
-    its own (MAIN_LANED), so overlapping runs would hold a full set of Macs each (gatefold#246),
+  - one of App's or Real unfold's laned jobs (MAIN_LANED) lets main pushes skip the lanes, or a main push waits
+    anywhere but this job's own main lane (`gatefold-macos-main-lane-<name>`; the shards' MAIN_SHARD_POOL by
+    `inputs.lane`, the places' MAIN_PLACE_LANES by `inputs.main_lane`),
   - App's or Real unfold's run-level group lets a later push to main replace a waiting one (it must be per commit),
-  - two jobs share a lane name, so one would wait on the other's lanes,
-  - a shard caller doesn't pass `lane: ${{ matrix.lane }}`, or a shard has no `lane` between 1 and SHARD_LANES,
-  - the lanes add up to more than BUDGET.
+  - two jobs share a lane name, so one would wait on the other's lanes, unless SHARED lists them (they count once),
+  - a pull request's shard doesn't wait in the one shared pool of SHARD_POOL lanes, or its caller doesn't pass the
+    lane `changes` picked (PICKED, scripts/ci-lane-pick.py, falling back to `matrix.lane`), or the picker's POOL differs,
+  - a shard has no `lane` between 1 and SHARD_LANES (its fallback, and what balances the lanes when nothing is busy),
+  - one shard lane's limits (scripts/ci-shards.py `timeouts`, from the store) add up to more than LANE_SHARE times
+    the mean lane's,
+  - main's lanes add up to more than MAIN_POOL, the pull requests' to more than PR_POOL, or the two and HEADROOM to
+    more than SLOTS.
 Reads only; no dependencies beyond python3. It runs in the job `CI scripts, offline`, which `GatefoldCore tests` (a
 required check) stands for.
 """
+import importlib.util
 import os
 import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKFLOWS = os.path.join(ROOT, ".github", "workflows")
-SHARD_LANES = 18
-# Odd and even pull requests each get their own set of the shard lanes (the last-digit parity in ui-tests.yml's group).
-SHARD_SETS = 2
-# Real unfold's places: the lanes 1 to 5 its caller's matrix gives them (real-unfold.yml; real-unfold-place.yml waits in them).
-PLACE_LANES = 5
-# Lanes in all, a hard cap on laned jobs: the 36 shard lanes (18 for each parity), 3 each for Release build and Unit
-# tests, 1 each for Duo tour, the cloud package and the two screenshot jobs. Builds for testing aren't laned (see
-# EXEMPT): one runs per pull request being pushed. Raised from 28 on 2026-11-13 while spoonjoy is outside the
-# enterprise, so ourostack has all 50 of its macOS slots; if spoonjoy rejoins, set SHARD_SETS back to 1 and BUDGET to 28.
-# Plus 5 for Real unfold's places on pull requests that touch the reader (2026-11-17). From 2026-11-15 to 11-17 the
-# organization's macOS jobs peaked at 82 at once (gatefold, ouro-ui-apple, ouro-md, ouro-ui-core), so 50 is not a hard
-# ceiling, but main's unlaned shards waited 5 to 34 min whenever about 50 to 65 ran: the pool is busy, not idle.
-BUDGET = 51
+# The matrix lanes, each shard's fallback when the picker writes nothing: within the pull requests' pool.
+SHARD_LANES = 16
+# Pull requests' shards share one pool of lanes, and `changes` picks each shard's lane from the ones free now
+# (scripts/ci-lane-pick.py, POOL). Until 2026-11-28 odd and even pull requests each had 18 fixed lanes: on 11-28 about
+# 35 shards waited in lane 2 of each set while the other 34 lanes, and about 40 Macs, sat idle.
+SHARD_POOL = 16
+# Main pushes' shards: main's own lanes, `changes` laying them out longest first (scripts/ci-lane-pick.py, MAIN_POOL).
+MAIN_SHARD_POOL = 19
+# What every shard caller passes as `lane`: the lane `changes` picked for it, or its matrix lane (1 to SHARD_LANES)
+# when the picker wrote nothing (a main push, dispatch, the merge queue, or a picker that failed).
+PICKED = "${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}"
+PICKER = os.path.join(ROOT, "scripts", "ci-lane-pick.py")
+
+
+def _shards():
+    spec = importlib.util.spec_from_file_location("ci_shards", os.path.join(ROOT, "scripts", "ci-shards.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+# A full-list run takes as long as its busiest shard lane, so no lane's shard limits may add up to more than this
+# times the mean lane's (each limit is 2x measured time plus a fixed margin, derived from scripts/ci-shards/). On 2026-11-27 lane 2 summed 475 min
+# of timeouts against a mean of 227 (2.1x), and 113 min of main's measured shard time against 53; after moving six
+# shards the busiest is 285 (1.26x), 60 min measured.
+LANE_SHARE = 1.4
+# Real unfold's five places: `lane` 1 to 2 on a pull request and `main_lane` 1 to 3 on a main push, from its caller's
+# matrix (real-unfold.yml; real-unfold-place.yml waits in them).
+PLACE_LANES = 2
+MAIN_PLACE_LANES = 3
+# The 50 slots, split so main never waits behind pull requests for a Mac. GitHub's hosted queue has no priority and
+# never takes a Mac back, so from 2026-11-27 17:30 to 11-28 18:02 main's shards waited a median of 32 min for one,
+# behind pull-request shards that held them, while pull requests' 51 lanes alone could fill all 50 and main's (one per
+# job) were uncapped. Main's App run is in flight 95% of the day, so a fixed split costs little: main's pool is
+# MAIN_POOL lanes (19 shards, Release build, Unit tests, Real unfold's 3), the pull requests' PR_POOL (16 shards, 2 Unit
+# tests, Release build, the shared misc lane, Real unfold's 2), and HEADROOM is for what isn't laned: Builds for testing
+# (EXEMPT; one per run being pushed), main's warm-sim and App Intents jobs, merge-queue and dispatch runs, and the
+# other ourostack repos (a median of 5 Macs that day). If spoonjoy rejoins the enterprise, shrink PR_POOL first.
+SLOTS = 50
+MAIN_POOL = 24
+PR_POOL = 22
+HEADROOM = 4
+# Lanes that several jobs wait in on purpose, counted once: a retry of the unit tests runs only after its first try
+# ended, and Duo tour, the cloud package and the screenshots run seldom (their paths) and briefly.
+SHARED = {
+    "unit": {("app.yml", "unit"), ("app.yml", "unit-retry")},
+    "misc": {("duo-tour.yml", "duo-tour"), ("cloud-package.yml", "test"), ("screenshots.yml", "build"),
+             ("screenshots.yml", "shots")},
+}
 EXEMPT = {
     # The shards and Unit tests wait for this run's build inside their own jobs, so a laned build would spend their
     # setup budget. One runs per pull request being pushed.
@@ -67,16 +108,22 @@ PR_NUMBER = r"endsWith\(format\('\{0\}', github\.event\.pull_request\.number\), 
 LINK = re.compile(r"\(" + PR_NUMBER + r"(?: \|\| " + PR_NUMBER.replace("(\\d)", "\\d") + r")*\) && '(\d)' \|\| ")
 GROUP = re.compile(r"^\$\{\{ github\.event_name == 'pull_request' && (?P<pr>.+) \|\| (?P<off>format\('[^']*', .+\)) \}\}$")
 PUSH = " || github.event_name == 'push' && "
-# Workflows whose laned jobs must lane main pushes too: each main commit has an App and a Real unfold run of its own
-# (their run-level group is per commit), so without lanes a burst of merges would start a full set of Macs per commit.
+# Workflows whose laned jobs must lane main pushes too: main's runs share one group per workflow, and a lane per job
+# still lines up each job behind the one before it, as it did when each main commit had a run of its own.
 MAIN_LANED = {"app.yml", "ui-tests.yml", "real-unfold-place.yml"}
-# The run-level groups that must be per commit on main pushes, never shared ('main'), or a later merge replaces a
-# waiting run and its commit gets no verdict (fast-honest-ci 2.7; 10 of 18 main runs on 2026-11-22).
+# The run-level groups main's pushes share, one per workflow, never cancelling the run in progress: one runs, one
+# waits, and a newer push replaces the waiting one. A group per commit (2026-11-22 to 11-27) queued one full run per
+# merge, 13 App runs of about 430 Mac minutes each on 2026-11-27, and TestFlight, which publishes only the newest green
+# commit, waited from build 67 on 2026-11-23. A replaced commit is covered by the newer one's verdict; auto-revert
+# reads a red range of commits (ourostack/.github tools/red-main).
 PER_COMMIT = {"app.yml": "app-", "real-unfold.yml": "real-unfold-"}
-# A main push's lane: this job's own name, alone or one per shard, place or matrix leg; never a pull request's lane.
-# Main's lanes are outside BUDGET: together they hold one main run's worth of Macs, as one batched run did.
-MAIN_LANE = re.compile(r"'gatefold-macos-main-lane-(?P<a>[a-z0-9-]+)'"
-                       r"|format\('gatefold-macos-main-lane-(?P<b>[a-z0-9-]+)-\{0\}', (?:inputs\.shard|inputs\.lane|matrix\.lane)\)")
+# A main push's lane: this job's own name, one lane; the shards' and places' are a pool of main's own (MAIN_POOLS).
+# Never a pull request's lane.
+MAIN_LANE = re.compile(r"'gatefold-macos-main-lane-(?P<a>[a-z0-9-]+)'")
+MAIN_POOLS = {
+    "shard": ("format('gatefold-macos-main-lane-shard-{0}', inputs.lane)", MAIN_SHARD_POOL),
+    "unfold": ("format('gatefold-macos-main-lane-unfold-{0}', inputs.main_lane)", MAIN_PLACE_LANES),
+}
 
 
 def jobs(text):
@@ -143,18 +190,11 @@ def lane(pr, block=None):
     m = re.fullmatch(r"'gatefold-macos-pr-lane-([a-z0-9-]+)-0'", pr)
     if m:
         return m.group(1), 1
-    m = re.fullmatch(r"format\('gatefold-macos-pr-lane-shard-\{0\}-\{1\}', inputs\.lane, (.+)\)", pr)
-    if m:
-        rest, picked = m.group(1), {"0"}
-        while True:
-            link = LINK.match(rest)
-            if not link:
-                break
-            picked.add(link.groups()[-1])
-            rest = rest[link.end():]
-        if rest != "'0'" or len(picked) != SHARD_SETS:
-            return None, f"the shard lane's {{1}} must be the last-digit chain picking {SHARD_SETS} sets, ending || '0'"
-        return "shard", SHARD_LANES * SHARD_SETS
+    if pr == "format('gatefold-macos-pr-lane-shard-{0}', inputs.lane)":
+        return "shard", SHARD_POOL
+    if pr.startswith("format('gatefold-macos-pr-lane-shard-"):
+        return None, (f"pull requests' shards share one pool of {SHARD_POOL} lanes, "
+                      "format('gatefold-macos-pr-lane-shard-{0}', inputs.lane), picked at run time (scripts/ci-lane-pick.py)")
     # Real unfold's place workflow: one lane per place, 1 to PLACE_LANES (the caller's matrix names them).
     m = re.fullmatch(r"'gatefold-macos-pr-lane-unfold-\{0\}', inputs\.lane", pr.removeprefix("format(").removesuffix(")"))
     if m:
@@ -183,9 +223,10 @@ def lane(pr, block=None):
     return m.group(1), len(picked)
 
 
-def check(files):
-    """files: {filename: text}. Returns a list of errors."""
-    errors, names, total = [], {}, 0
+def check(files, limits, totals=None):
+    """files: {filename: text}; limits: {shard: its job limit in minutes} (scripts/ci-shards.py `timeouts`). Returns a
+    list of errors, and fills `totals` with {"main": lanes, "pr": lanes}."""
+    errors, names, total, mains, main_total = [], {}, 0, {}, 0
     for fname in sorted(files):
         text = files[fname]
         on = re.search(r"^on:(.*?)(?=^\S)", text + "\nend:", re.M | re.S)
@@ -232,29 +273,45 @@ def check(files):
             if name is None:
                 errors.append(f"{where}: {lanes}")
                 continue
+            sharers = SHARED.get(name, set())
             if push is not None:
                 m = MAIN_LANE.fullmatch(push)
-                if name == "shard" and push != "format('gatefold-macos-main-lane-shard-{0}', inputs.shard)":
-                    errors.append(f"{where}: on main pushes a shard waits in a lane of its own, one per shard "
-                                  "(inputs.shard), not one of the 18 numbered lanes, which would hold a lone run to its "
-                                  "busiest lane")
-                elif not m or (m.group("a") or m.group("b")) != name:
+                if name in MAIN_POOLS:
+                    want, count = MAIN_POOLS[name]
+                    if push != want:
+                        errors.append(f"{where}: on main pushes it waits in main's own {count} {name} lanes, {want}, "
+                                      f"laid out when the run begins, not {push}")
+                        count = 0
+                elif not m or m.group("a") != name:
                     errors.append(f"{where}: a main push must wait in this job's own main lane, "
-                                  f"'gatefold-macos-main-lane-{name}' (or a format of it by shard, place or leg), not {push}")
-            if name in names:
-                errors.append(f"{where}: lane {name} is also {names[name]}'s")
-            names[name] = where
-            total += lanes
+                                  f"'gatefold-macos-main-lane-{name}', not {push}")
+                    count = 0
+                else:
+                    count = 1
+                if name not in mains:
+                    main_total += count
+                mains.setdefault(name, where)
+            if name in names and (fname, job) not in sharers:
+                errors.append(f"{where}: lane {name} is also {names[name][0]}'s")
+            elif name in names and names[name][1] != lanes:
+                errors.append(f"{where}: shares lane {name} with {names[name][0]} but names {lanes} lanes to its {names[name][1]}")
+            if name not in names:
+                total += lanes
+                names[name] = (where, lanes)
     for fname, prefix in PER_COMMIT.items():
         text = files.get(fname)
         if text is None:
             continue
         top = re.search(r"^concurrency:\n  group: >-\n((?:    .*\n)+)", text, re.M)
         group = " ".join(l.strip() for l in top.group(1).splitlines()) if top else ""
-        if f"{prefix}${{{{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && format('main-{{0}}', github.sha) ||" not in group:
-            errors.append(f"{fname}: the run's group must give each push to main its own, "
-                          "format('main-{0}', github.sha), so a later merge never replaces it")
-    errors += check_shards(files.get("app.yml", ""), files.get("ui-tests.yml", ""))
+        if f"{prefix}${{{{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && 'main' ||" not in group:
+            errors.append(f"{fname}: the run's group must have main's pushes share one group, 'main', so one runs, "
+                          "one waits and a newer push replaces the waiting one")
+        cancel = re.search(r"^  cancel-in-progress: (.+)$", text, re.M)
+        if not cancel or cancel.group(1).strip() != "${{ github.event_name == 'pull_request' }}":
+            errors.append(f"{fname}: cancel-in-progress must be ${{{{ github.event_name == 'pull_request' }}}}, so a "
+                          "newer push never cancels main's run in progress")
+    errors += check_shards(files.get("app.yml", ""), files.get("ui-tests.yml", ""), limits)
     errors += check_places(files.get("real-unfold.yml", ""), files.get("real-unfold-place.yml", ""))
     for fname in ("real-unfold.yml", "real-unfold-place.yml"):
         for job, block in jobs(files.get(fname, "")):
@@ -262,20 +319,50 @@ def check(files):
             timeout = re.search(r"^    timeout-minutes: (\S+)", block, re.M)
             if limit and (not timeout or timeout.group(1) != limit.group(1).strip('"')):
                 errors.append(f"{fname}: {job}: env LIMIT must equal timeout-minutes, or the unfolds stop by the wrong clock")
-    if total > BUDGET:
-        errors.append(f"the lanes add up to {total}, over the budget of {BUDGET} (see BUDGET in scripts/ci-lanes.py)")
+    if totals is not None:
+        totals.update(main=main_total, pr=total)
+    if total > PR_POOL:
+        errors.append(f"the pull requests' lanes add up to {total}, over their pool of {PR_POOL} (PR_POOL in scripts/ci-lanes.py)")
+    if main_total > MAIN_POOL:
+        errors.append(f"main's lanes add up to {main_total}, over its pool of {MAIN_POOL} (MAIN_POOL in scripts/ci-lanes.py)")
+    if MAIN_POOL + PR_POOL + HEADROOM > SLOTS:
+        errors.append(f"main's {MAIN_POOL} lanes, the pull requests' {PR_POOL} and {HEADROOM} to spare add up to "
+                      f"{MAIN_POOL + PR_POOL + HEADROOM}, over the {SLOTS} slots: main would wait behind pull requests")
     return errors
 
 
-def check_shards(app, ui):
-    errors = []
+def check_shards(app, ui, limits):
+    errors, lanes = [], {}
     if not re.search(r"^      lane:\n(?:        .*\n)*?        required: true", ui, re.M):
         errors.append("ui-tests.yml: the `lane` input must be required, so a caller can't drop it")
+    if any("uses: ./.github/workflows/ui-tests.yml" in b for _, b in jobs(app)):
+        changes = dict(jobs(app)).get("changes", "")
+        step = re.search(r"^      - id: lanes\n((?:        .*\n)+)", changes + "\n", re.M)
+        if not re.search(r"^      lanes: \$\{\{ steps\.lanes\.outputs\.lanes \}\}\s*$", changes, re.M) or not step \
+                or "run: python3 -I scripts/ci-lane-pick.py pick" not in step.group(1):
+            errors.append("app.yml: changes must pick the shards' lanes (`python3 -I scripts/ci-lane-pick.py pick` in "
+                          "step `lanes`) and output them as `lanes: ${{ steps.lanes.outputs.lanes }}`")
+        elif not all(f"github.event_name == '{e}'" in (re.search(r"^        if: (.*)$", step.group(1), re.M) or [""])[0]
+                     for e in ("pull_request", "push")):
+            errors.append("app.yml: changes' step `lanes` must run on pull requests and main pushes "
+                          "(`if: (github.event_name == 'pull_request' || github.event_name == 'push') ...`)")
+        elif not re.search(r"^          EVENT: \$\{\{ github\.event_name \}\}\s*$", step.group(1), re.M):
+            errors.append("app.yml: changes' step `lanes` needs `EVENT: ${{ github.event_name }}`, or a main push picks "
+                          "from the pull requests' lanes")
+        # The picker finds each run's picks on its job of this name, as annotations it reads with `checks: read`.
+        if not re.search(r"^    name: What this change touches\s*$", changes, re.M):
+            errors.append("app.yml: changes must keep its name, 'What this change touches': scripts/ci-lane-pick.py "
+                          "reads the other runs' picks from the job of that name")
+        if not re.search(r"^      checks: read\s*$", changes, re.M):
+            errors.append("app.yml: changes needs `checks: read`, or it can't read the other runs' picks (annotations)")
     for job, block in jobs(app):
         if "uses: ./.github/workflows/ui-tests.yml" not in block:
             continue
-        if not re.search(r"^      lane: \$\{\{ matrix\.lane \}\}\s*$", block, re.M):
-            errors.append(f"app.yml: {job} must pass `lane: ${{{{ matrix.lane }}}}` to ui-tests.yml")
+        if not re.search(r"^      lane: " + re.escape(PICKED) + r"\s*$", block, re.M):
+            errors.append(f"app.yml: {job} must pass `lane: {PICKED}` to ui-tests.yml")
+        needs = re.search(r"^    needs: (\[.*\]|\S+)\s*$", block, re.M)
+        if not needs or "changes" not in re.split(r"[\[\],\s]+", needs.group(1)):
+            errors.append(f"app.yml: {job} must need `changes`, which picks its lanes")
         for entry in re.split(r"^          - ", block, flags=re.M)[1:]:
             shard = re.match(r"shard: (\S+)", entry)
             if not shard:
@@ -283,25 +370,42 @@ def check_shards(app, ui):
             lane = re.search(r"^            lane: (\d+)\s*$", entry, re.M)
             if not lane or not 1 <= int(lane.group(1)) <= SHARD_LANES:
                 errors.append(f"app.yml: {job} shard {shard.group(1)} needs `lane:` from 1 to {SHARD_LANES}")
+                continue
+            if shard.group(1) not in limits:
+                errors.append(f"app.yml: {job} shard {shard.group(1)} has no limit from `python3 -I scripts/ci-shards.py "
+                              "timeouts`, which weighs its lane")
+                continue
+            lanes.setdefault(int(lane.group(1)), []).append((limits[shard.group(1)], shard.group(1)))
+    # Fewer shards than lanes can't be balanced; the real matrix has three per lane.
+    if sum(len(v) for v in lanes.values()) >= SHARD_LANES:
+        mean = sum(t for v in lanes.values() for t, _ in v) / SHARD_LANES
+        for n, v in sorted(lanes.items()):
+            if sum(t for t, _ in v) > LANE_SHARE * mean:
+                errors.append(f"app.yml: shard lane {n}'s limits add up to {sum(t for t, _ in v)} min, over "
+                              f"{LANE_SHARE} x the mean lane's {mean:.0f} ({', '.join(s for _, s in v)}): a full-list run "
+                              "waits on its busiest lane, so move a shard to the lightest one")
     return errors
 
 
 def check_places(real, place):
-    """Real unfold's `unfold` and `retry` callers pass every input the place workflow needs, and its `lane` is required."""
+    """Real unfold's `unfold` and `retry` callers pass every input the place workflow needs, its `lane` and `main_lane`
+    are required, and the places fill each pool's lanes."""
     if not place:
         return []
     errors = []
-    if not re.search(r"^      lane:\n(?:        .*\n)*?        required: true", place, re.M):
-        errors.append("real-unfold-place.yml: the `lane` input must be required, so a caller can't drop it")
-    for job, block in jobs(real):
-        if "uses: ./.github/workflows/real-unfold-place.yml" not in block:
-            continue
-        if not re.search(r"^      lane: \$\{\{ matrix\.lane \}\}\s*$", block, re.M):
-            errors.append(f"real-unfold.yml: {job} must pass `lane: ${{{{ matrix.lane }}}}` to real-unfold-place.yml")
-        if job == "unfold":
-            lanes = re.findall(r"^            lane: (\d+)\s*$", block, re.M)
-            if sorted(lanes) != sorted(str(i) for i in range(1, PLACE_LANES + 1)):
-                errors.append(f"real-unfold.yml: unfold's places need `lane:` 1 to {PLACE_LANES}, one each: {lanes}")
+    for key, count in (("lane", PLACE_LANES), ("main_lane", MAIN_PLACE_LANES)):
+        if not re.search(r"^      " + key + r":\n(?:        .*\n)*?        required: true", place, re.M):
+            errors.append(f"real-unfold-place.yml: the `{key}` input must be required, so a caller can't drop it")
+        for job, block in jobs(real):
+            if "uses: ./.github/workflows/real-unfold-place.yml" not in block:
+                continue
+            if not re.search(r"^      " + key + r": \$\{\{ matrix\." + key + r" \}\}\s*$", block, re.M):
+                errors.append(f"real-unfold.yml: {job} must pass `{key}: ${{{{ matrix.{key} }}}}` to real-unfold-place.yml")
+            if job == "unfold":
+                lanes = re.findall(r"^            " + key + r": (\d+)\s*$", block, re.M)
+                if len(lanes) != 5 or {int(n) for n in lanes} != set(range(1, count + 1)):
+                    errors.append(f"real-unfold.yml: unfold's five places each need a `{key}:` from 1 to {count}, "
+                                  f"every one of them used: {lanes}")
     return errors
 
 
@@ -311,9 +415,10 @@ def read():
 
 
 def top(prefix):
-    """A run-level group that gives each main push its own."""
+    """A run-level group that main's pushes share, never cancelling the one in progress."""
     return (f"concurrency:\n  group: >-\n    {prefix}${{{{ github.event_name == 'pull_request' && github.ref\n"
-            "    || github.event_name == 'push' && format('main-{0}', github.sha) || github.sha }}\n")
+            "    || github.event_name == 'push' && 'main' || github.sha }}\n"
+            "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n")
 
 
 GOOD_JOB = """jobs:
@@ -341,8 +446,8 @@ jobs:
     concurrency:
       group: >-
         ${{ github.event_name == 'pull_request'
-        && format('gatefold-macos-pr-lane-shard-{0}-{1}', inputs.lane, (endsWith(format('{0}', github.event.pull_request.number), '1') || endsWith(format('{0}', github.event.pull_request.number), '3') || endsWith(format('{0}', github.event.pull_request.number), '5') || endsWith(format('{0}', github.event.pull_request.number), '7') || endsWith(format('{0}', github.event.pull_request.number), '9')) && '1' || '0')
-        || github.event_name == 'push' && format('gatefold-macos-main-lane-shard-{0}', inputs.shard)
+        && format('gatefold-macos-pr-lane-shard-{0}', inputs.lane)
+        || github.event_name == 'push' && format('gatefold-macos-main-lane-shard-{0}', inputs.lane)
         || format('ui-tests-{0}-{1}-{2}', github.run_id, github.run_attempt, inputs.shard) }}
       queue: max
 """
@@ -370,6 +475,10 @@ GOOD_PLACE = """on:
         description: x
         type: number
         required: true
+      main_lane:
+        description: x
+        type: number
+        required: true
 jobs:
   place:
     runs-on: xcode-27
@@ -377,7 +486,7 @@ jobs:
       group: >-
         ${{ github.event_name == 'pull_request'
         && format('gatefold-macos-pr-lane-unfold-{0}', inputs.lane)
-        || github.event_name == 'push' && format('gatefold-macos-main-lane-unfold-{0}', inputs.lane)
+        || github.event_name == 'push' && format('gatefold-macos-main-lane-unfold-{0}', inputs.main_lane)
         || format('real-unfold-{0}-{1}-{2}{3}', github.run_id, github.run_attempt, inputs.place, inputs.try) }}
       queue: max
     timeout-minutes: ${{ inputs.timeout }}
@@ -385,24 +494,49 @@ jobs:
       LIMIT: ${{ inputs.timeout }} # the timeout
 """
 GOOD_PLACES = "jobs:\n  unfold:\n    strategy:\n      matrix:\n        include:\n" + "".join(
-    f'          - place: "p{i}"\n            lane: {i}\n' for i in range(1, 6)) + (
-    "    uses: ./.github/workflows/real-unfold-place.yml\n    with:\n      lane: ${{ matrix.lane }}\n")
+    f'          - place: "p{i}"\n            lane: {1 + i % 2}\n            main_lane: {1 + i % 3}\n' for i in range(1, 6)) + (
+    "    uses: ./.github/workflows/real-unfold-place.yml\n    with:\n      lane: ${{ matrix.lane }}\n"
+    "      main_lane: ${{ matrix.main_lane }}\n")
 GOOD_CALLER = """
+  changes:
+    name: What this change touches
+    runs-on: ubuntu-latest
+    outputs:
+      lanes: ${{ steps.lanes.outputs.lanes }}
+    permissions:
+      checks: read
+    steps:
+      - id: lanes
+        if: (github.event_name == 'pull_request' || github.event_name == 'push')
+        env:
+          EVENT: ${{ github.event_name }}
+        run: python3 -I scripts/ci-lane-pick.py pick
   duo:
+    needs: changes
     strategy:
       matrix:
         include:
           - shard: duo-a
-            timeout: 30
             lane: 3
     uses: ./.github/workflows/ui-tests.yml
     with:
       shard: ${{ matrix.shard }}
-      lane: ${{ matrix.lane }}
+      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
 """
 
 
+def spread():
+    """A shard caller with one 30-minute shard in each of the 18 lanes."""
+    return GOOD_CALLER.replace("          - shard: duo-a\n            lane: 3\n", "".join(
+        f"          - shard: duo-{i}\n            lane: {i}\n" for i in range(1, SHARD_LANES + 1)))
+
+
+# Every selftest shard's limit: 30 min each.
+LIMITS = {"duo-a": 30, **{f"duo-{i}": 30 for i in range(1, SHARD_LANES + 1)}}
+
+
 def selftest():
+    global PR_POOL
     app = top("app-")
     good = {"app.yml": app + GOOD_JOB + GOOD_CALLER, "ui-tests.yml": GOOD_UI}
     unit_push = "        || github.event_name == 'push' && 'gatefold-macos-main-lane-unit'\n"
@@ -416,9 +550,34 @@ def selftest():
                           "group of their own"),
         "shared name": ({**good, "app.yml": app + GOOD_JOB + GOOD_JOB.replace("jobs:\n  unit:", "  release:") + GOOD_CALLER},
                         "also"),
-        "caller drops lane": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("      lane: ${{ matrix.lane }}\n", "")},
+        "caller drops lane": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace(f"      lane: {PICKED}\n", "")},
                               "must pass"),
+        # 2026-11-28: lanes fixed in the matrix queued about 35 shards in lane 2 while 34 lanes sat empty.
+        "caller ignores the pick": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace(f"      lane: {PICKED}\n", "      lane: ${{ matrix.lane }}\n")},
+                                    "must pass"),
+        "caller doesn't need changes": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("    needs: changes\n", "")},
+                                        "must need `changes`"),
+        "nothing picks": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("python3 -I scripts/ci-lane-pick.py pick", "true")},
+                          "changes must pick"),
+        "pick in another step": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("      - id: lanes\n", "      - id: other\n")},
+                                 "changes must pick"),
+        "pick never on pull requests": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("if: (github.event_name == 'pull_request' || github.event_name == 'push')", "if: false")},
+                                        "must run on pull requests"),
+        # Main's shards fall back to the matrix lanes, 16 of main's 19, when nothing lays them out.
+        "pick never on main pushes": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace(" || github.event_name == 'push')", ")")},
+                                      "and main pushes"),
+        "main push picks from the pull requests' pool": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("        env:\n          EVENT: ${{ github.event_name }}\n", "")},
+                                                         "EVENT"),
+        "picks unreadable": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("      checks: read\n", "      contents: read\n")},
+                             "checks: read"),
+        "changes renamed": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("name: What this change touches", "name: Changes")},
+                            "keep its name"),
         "shard has no lane": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("            lane: 3\n", "")}, "needs `lane:`"),
+        "balanced lanes": ({**good, "app.yml": app + GOOD_JOB + spread()}, None),
+        "a lane carries double": ({**good, "app.yml": app + GOOD_JOB + spread().replace("lane: 2\n", "lane: 1\n")}, "shard lane 1's limits"),
+        # The weights are the limits scripts/ci-shards.py derives from the store, not a number in app.yml.
+        "a long shard weighs its lane": ({**good, "app.yml": app + GOOD_JOB + spread()}, "shard lane 1's limits", {**LIMITS, "duo-1": 90}),
+        "shard has no limit": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER}, "has no limit", {}),
         "lane out of range": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("lane: 3", "lane: 19")}, "needs `lane:`"),
         "optional input": ({**good, "ui-tests.yml": GOOD_UI.replace("required: true", "required: false")}, "must be required"),
         "unbounded lane": ({**good, "app.yml": app + GOOD_JOB.replace("(endsWith(format('{0}', github.event.pull_request.number), '1') || endsWith(format('{0}', github.event.pull_request.number), '4')) && '1' || '0'", "github.event.pull_request.number") + GOOD_CALLER}, "last-digit chain"),
@@ -437,37 +596,71 @@ def selftest():
         "condition in a step": ({**good, "cloud-canary.yml": "jobs:\n  canary:\n    if: always()\n    runs-on: xcode-27\n    steps:\n      - if: github.event_name != 'pull_request'\n"}, "exempt only while"),
         "testflight inline on": ({**good, "testflight.yml": "on: [workflow_run, pull_request]\njobs:\n  publish:\n    runs-on: xcode-27\n"}, "testflight.yml runs on pull requests"),
         "exempt build": ({**good, "app.yml": app + GOOD_JOB + "  build:\n    runs-on: xcode-27\n" + GOOD_CALLER}, None),
-        "one shard set": ({**good, "ui-tests.yml": re.sub(r"format\('gatefold-macos-pr-lane-shard-\{0\}-\{1\}', inputs\.lane, .*\)\n", "format('gatefold-macos-pr-lane-shard-{0}-{1}', inputs.lane, '0')\n", GOOD_UI)}, "shard lane's {1}"),
+        "fixed sets by parity": ({**good, "ui-tests.yml": GOOD_UI.replace("format('gatefold-macos-pr-lane-shard-{0}', inputs.lane)", "format('gatefold-macos-pr-lane-shard-{0}-{1}', inputs.lane, (endsWith(format('{0}', github.event.pull_request.number), '1')) && '1' || '0')")}, "one pool"),
         "place workflow": ({**good, "real-unfold.yml": top("real-unfold-") + GOOD_PLACES, "real-unfold-place.yml": GOOD_PLACE}, None),
-        "main shares a run group": ({**good, "app.yml": good["app.yml"].replace("format('main-{0}', github.sha)", "github.run_attempt == 1 && 'main'")}, "its own, format('main-{0}'"),
+        # 2026-11-27: one run per main commit queued 13 App runs of about 430 Mac minutes each, and TestFlight, which
+        # publishes the newest green commit, waited from build 67 on 2026-11-23.
+        "main gets a run per commit": ({**good, "app.yml": good["app.yml"].replace("&& 'main' ||", "&& format('main-{0}', github.sha) ||")}, "share one group, 'main'"),
+        "main cancels in progress": ({**good, "app.yml": good["app.yml"].replace("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", "cancel-in-progress: true")}, "never cancels main's run in progress"),
+        "unfold cancels in progress": ({**good, "real-unfold.yml": top("real-unfold-").replace("cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n", "") + GOOD_PLACES, "real-unfold-place.yml": GOOD_PLACE}, "real-unfold.yml: cancel-in-progress"),
         "unfold shares a run group": ({**good, "real-unfold.yml": GOOD_PLACES, "real-unfold-place.yml": GOOD_PLACE}, "real-unfold.yml: the run's group"),
         "main skips the lanes": ({**good, "app.yml": good["app.yml"].replace(unit_push, "")}, "must wait in a main lane too"),
-        "main shard skips the lanes": ({**good, "ui-tests.yml": GOOD_UI.replace("        || github.event_name == 'push' && format('gatefold-macos-main-lane-shard-{0}', inputs.shard)\n", "")}, "must wait in a main lane too"),
+        "main shard skips the lanes": ({**good, "ui-tests.yml": GOOD_UI.replace("        || github.event_name == 'push' && format('gatefold-macos-main-lane-shard-{0}', inputs.lane)\n", "")}, "must wait in a main lane too"),
         "main in a pull request's lane": ({**good, "app.yml": good["app.yml"].replace("'gatefold-macos-main-lane-unit'\n", "'gatefold-macos-pr-lane-unit-0'\n")}, "own main lane"),
         "main in another job's lane": ({**good, "app.yml": good["app.yml"].replace("'gatefold-macos-main-lane-unit'\n", "'gatefold-macos-main-lane-release'\n")}, "own main lane"),
-        "main shards share numbered lanes": ({**good, "ui-tests.yml": GOOD_UI.replace("format('gatefold-macos-main-lane-shard-{0}', inputs.shard)", "format('gatefold-macos-main-lane-shard-{0}', inputs.lane)")}, "one per shard"),
+        # Until this split a main push's shards each had a lane of their own, 56 of them, uncapped, so main and pull
+        # requests together asked for over 100 of the 50 slots.
+        "a main lane per shard": ({**good, "ui-tests.yml": GOOD_UI.replace("format('gatefold-macos-main-lane-shard-{0}', inputs.lane)", "format('gatefold-macos-main-lane-shard-{0}', inputs.shard)")}, "main's own 19 shard lanes"),
+        "a main lane per place": ({**good, "real-unfold.yml": top("real-unfold-") + GOOD_PLACES, "real-unfold-place.yml": GOOD_PLACE.replace("inputs.main_lane)", "inputs.lane)")}, "main's own 3 unfold lanes"),
+        "place drops main_lane": ({**good, "real-unfold.yml": top("real-unfold-") + GOOD_PLACES.replace("      main_lane: ${{ matrix.main_lane }}\n", ""), "real-unfold-place.yml": GOOD_PLACE}, "must pass `main_lane"),
+        "places leave a main lane empty": ({**good, "real-unfold.yml": top("real-unfold-") + GOOD_PLACES.replace("main_lane: 3", "main_lane: 2"), "real-unfold-place.yml": GOOD_PLACE}, "every one of them used"),
+        "unit retry shares unit's lanes": ({**good, "app.yml": app + GOOD_JOB + GOOD_JOB.replace("jobs:\n  unit:", "  unit-retry:") + GOOD_CALLER}, None),
+        "misc shared": ({**good, **{f: "jobs:\n  " + j + ":\n    runs-on: xcode-27\n    concurrency:\n      group: >-\n        ${{ github.event_name == 'pull_request'\n        && 'gatefold-macos-pr-lane-misc-0'\n        || format('x-{0}-{1}', github.run_id, github.run_attempt) }}\n      queue: max\n" for f, j in (("duo-tour.yml", "duo-tour"), ("cloud-package.yml", "test"))}}, None),
         "main lane per run is no lane": ({**good, "app.yml": good["app.yml"].replace("'gatefold-macos-main-lane-unit'\n", "format('gatefold-macos-main-lane-unit-{0}', github.sha)\n")}, "own main lane"),
         "other workflows need no main lane": ({**good, "duo-tour.yml": "jobs:\n  tour:\n    runs-on: xcode-27\n    concurrency:\n      group: >-\n        ${{ github.event_name == 'pull_request'\n        && 'gatefold-macos-pr-lane-duo-tour-0'\n        || format('duo-tour-{0}-{1}', github.run_id, github.run_attempt) }}\n      queue: max\n"}, None),
         "place drops lane": ({**good, "real-unfold.yml": GOOD_PLACES.replace("      lane: ${{ matrix.lane }}\n", ""), "real-unfold-place.yml": GOOD_PLACE}, "must pass"),
-        "place lane missing": ({**good, "real-unfold.yml": GOOD_PLACES.replace("lane: 5", "lane: 4"), "real-unfold-place.yml": GOOD_PLACE}, "1 to 5"),
+        "place lane missing": ({**good, "real-unfold.yml": GOOD_PLACES.replace("            lane: 2\n", "            lane: 1\n"), "real-unfold-place.yml": GOOD_PLACE}, "every one of them used"),
         "place retries share a group": ({**good, "real-unfold.yml": GOOD_PLACES, "real-unfold-place.yml": GOOD_PLACE.replace("{2}{3}', github.run_id, github.run_attempt, inputs.place, inputs.try", "{2}', github.run_id, github.run_attempt, inputs.place")}, "group of their own"),
         "place limit drifts": ({**good, "real-unfold.yml": GOOD_PLACES, "real-unfold-place.yml": GOOD_PLACE.replace("LIMIT: ${{ inputs.timeout }}", "LIMIT: 60")}, "must equal"),
         "linux": ({**good, "app.yml": app + GOOD_JOB + "  core:\n    runs-on: ubuntu-latest\n" + GOOD_CALLER}, None),
     }
     failed = 0
-    for name, (files, want) in cases.items():
-        errs = check(files)
+    for name, (files, want, *limits) in cases.items():
+        errs = check(files, limits[0] if limits else LIMITS)
         ok = (not errs) if want is None else any(want in e for e in errs)
         print(("ok   " if ok else "FAIL ") + name + ("" if ok else f": {errs}"))
         failed += not ok
-    many = "".join(
-        f"  r{i}:\n    runs-on: xcode-27\n    concurrency:\n      group: >-\n"
-        f"        ${{{{ github.event_name == 'pull_request'\n        && 'gatefold-macos-pr-lane-r{i}-0'\n"
-        f"        || format('r-{{0}}-{{1}}', github.run_id, github.run_attempt) }}}}\n      queue: max\n"
-        for i in range(BUDGET))
-    over = check({"app.yml": app + GOOD_JOB + many + GOOD_CALLER, "ui-tests.yml": GOOD_UI})
-    ok = any("over the budget" in e for e in over)
-    print(("ok   " if ok else "FAIL ") + "over budget")
+    def many(n, main):
+        return "".join(
+            f"  r{i}:\n    runs-on: xcode-27\n    concurrency:\n      group: >-\n"
+            f"        ${{{{ github.event_name == 'pull_request'\n        && 'gatefold-macos-pr-lane-r{i}-0'\n"
+            + (f"        || github.event_name == 'push' && 'gatefold-macos-main-lane-r{i}'\n" if main else "")
+            + f"        || format('r-{{0}}-{{1}}', github.run_id, github.run_attempt) }}}}\n      queue: max\n"
+            for i in range(n))
+    totals = {}
+    errs = check(good, LIMITS, totals)
+    ok = not errs and totals == {"main": 1 + MAIN_SHARD_POOL, "pr": 2 + SHARD_POOL}
+    print(("ok   " if ok else "FAIL ") + f"each pool counts its lanes once: {totals}")
+    failed += not ok
+    # The fixture's shard pool, unit's 2 and r0.. fill the pull requests' pool; one more is over it.
+    over = check({**good, "other.yml": "jobs:\n" + many(PR_POOL - SHARD_POOL - 1, False)}, LIMITS)
+    under = check({**good, "other.yml": "jobs:\n" + many(PR_POOL - SHARD_POOL - 2, False)}, LIMITS)
+    ok = not under and any("over their pool" in e for e in over)
+    print(("ok   " if ok else "FAIL ") + f"the pull requests' pool holds {PR_POOL}, not one more: {over}")
+    failed += not ok
+    under = check({**good, "app.yml": app + GOOD_JOB + many(MAIN_POOL - MAIN_SHARD_POOL - 1, True) + GOOD_CALLER}, LIMITS)
+    over = check({**good, "app.yml": app + GOOD_JOB + many(MAIN_POOL - MAIN_SHARD_POOL, True) + GOOD_CALLER}, LIMITS)
+    ok = not [e for e in under if "main's lanes" in e] and any("over its pool" in e for e in over)
+    print(("ok   " if ok else "FAIL ") + f"main's pool holds {MAIN_POOL}, not one more: {over}")
+    failed += not ok
+    # The split itself: main, pull requests and the spare must fit the 50 slots, or main waits behind pull requests.
+    saved, PR_POOL = PR_POOL, SLOTS - MAIN_POOL - HEADROOM + 1
+    try:
+        errs = check(good, LIMITS)
+    finally:
+        PR_POOL = saved
+    ok = any("over the 50 slots" in e for e in errs)
+    print(("ok   " if ok else "FAIL ") + f"main, pull requests and the spare must fit the slots: {errs}")
     failed += not ok
     print(f"{failed} failed")
     return 1 if failed else 0
@@ -477,11 +670,21 @@ def main(argv):
     if argv[1:] == ["--selftest"]:
         return selftest()
     if argv[1:] == ["check"]:
-        errors = check(read())
+        totals = {}
+        errors = check(read(), {s: v[0] for s, v in _shards().timeouts().items()}, totals)
+        picker = open(PICKER, encoding="utf-8").read()
+        for key, want in (("POOL", SHARD_POOL), ("MAIN_POOL", MAIN_SHARD_POOL)):
+            pool = re.search(rf"^{key} = (\d+)$", picker, re.M)
+            if not pool or int(pool.group(1)) != want:
+                errors.append(f"scripts/ci-lane-pick.py's {key} must be {want}, the shard lanes ui-tests.yml's group can name")
+        if '\nCHANGES = "What this change touches"\n' not in picker:
+            errors.append("scripts/ci-lane-pick.py's CHANGES must be app.yml's changes job name, 'What this change touches'")
         for e in errors:
             print(f"::error::{e}")
         if not errors:
-            print("Every pull-request macOS job waits in a lane, App's and Real unfold's wait in a main lane each on main pushes, each main push has a run of its own, and the pull-request lanes fit the budget")
+            print(f"Every pull-request macOS job waits in a lane, App's and Real unfold's in main's own on main pushes, main's "
+                  f"pushes share one group that never cancels its run in progress, and the lanes fit: main {totals['main']} "
+                  f"of {MAIN_POOL}, pull requests {totals['pr']} of {PR_POOL}, {HEADROOM} to spare, {SLOTS} slots")
         return 1 if errors else 0
     print(__doc__)
     return 2

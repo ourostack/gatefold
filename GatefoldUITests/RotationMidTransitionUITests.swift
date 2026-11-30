@@ -306,13 +306,25 @@ final class RotationMidTransitionUITests: XCTestCase {
     /// unfinished layout showed: back upright he was on the page before the turn, a page behind it, or in the
     /// previous chapter, and the reopen kept it (gatefold#534). Judged by hash; no book text is printed.
     func testATurnOfThePageThenOnItsSideAtOnceKeepsThePageHeTurnedTo() throws {
+        try turnThenOnItsSideAtOnce()
+    }
+
+    /// The same, with the page he turned to answering late: #706's run 46244752711, on a cold simulator, read it 2.3 s
+    /// after the tap, with the iPad already turning ("the page it reaches read before it moves: none"), so the restore
+    /// put back the page he turned from and the place kept had no words. Its words are known before the tap, read as
+    /// the page sat still.
+    func testATurnOfThePageThenOnItsSideAtOnceKeepsThePageHeTurnedToWhenItsPageAnswersLate() throws {
+        try turnThenOnItsSideAtOnce(["-GatefoldHoldTurnedToRead", "2"])
+    }
+
+    private func turnThenOnItsSideAtOnce(_ more: [String] = []) throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "a spread on rotation is an iPad path")
         // Every tap's leaf holds 2 s on the page beneath before it lands (its words already read), so the turn of the
         // iPad sent straight after the tap always begins while the turn is under way, the order build 46's review hit
         // at 0.12, 0.31 and 0.47. On a slow runner the rotation can still begin before the page beneath answers
         // (main's run for #565: 170 ms after the turn moved); the words read before the turn moved are put back then
         // (TurnUnderReflowTests).
-        launch(["-GatefoldHoldTapTurnLanding", "2"])
+        launch(["-GatefoldHoldTapTurnLanding", "2"] + more)
         let page = settle(30)
         let savedProbe = el("reader.savedWords")
         var saved: String { (savedProbe.value as? String) ?? "" }
@@ -402,6 +414,52 @@ final class RotationMidTransitionUITests: XCTestCase {
         XCTAssertEqual(uprightFile, nextFile, "upright, he is in the chapter he turned to")
         XCTAssertEqual(savedFile, nextFile, "the place kept is in the chapter he turned to")
         XCTAssertEqual(hash(head(back)), hash(head(next)), "on its side again, the spread he turned to")
+    }
+
+    /// A turn back from a chapter's first spread lands on the last spread of the chapter before, even when that
+    /// chapter lays out late. Main's run 46211919223 (and #586's): on a starved iPad, Readium went to the end of the
+    /// chapter it was loading before its columns were laid out, so the end was its first page, and he landed there.
+    /// Here every chapter loads late once his first turn has landed (`-GatefoldLateLayout`). Judged by hash and file
+    /// name; no book text is printed.
+    func testATurnBackIntoAChapterThatLaysOutLateLandsOnItsLastSpread() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "a spread across chapters is an iPad path")
+        try turnBackIntoALateChapter(["-GatefoldLateLayout", "2"])
+    }
+
+    /// As above, but the chapter's paragraphs come late rather than its whole page: it lays out the first half of its
+    /// paragraphs as it loads and the rest 2 s later (`-GatefoldLateParagraphs`). Its end as it loads is a page with
+    /// words halfway in, so the scroll Readium sends there moves the page; the fork's end hold heard that scroll arrive a moment
+    /// later and took it for someone else's move, and stopped (every hold in probe run 46282960241 stopped 100 to
+    /// 333 ms after it started), so a chapter that then grew left him a page short of its end (gatefold#586).
+    func testATurnBackIntoAChapterWhoseParagraphsComeLateLandsOnItsLastSpread() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "a spread across chapters is an iPad path")
+        try turnBackIntoALateChapter(["-GatefoldLateParagraphs", "2"])
+    }
+
+    /// Opens a few pages before chapter VIII's file ends with `arguments`, turns forward a spread at a time into the
+    /// next file, then back once: he is on the chapter before's last spread. Judged by hash and file name.
+    private func turnBackIntoALateChapter(_ arguments: [String]) throws {
+        // 0.477 is a few pages before chapter VIII's file ends (it ends at 0.4799 of the book).
+        launch(arguments, at: "0.477")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        _ = readsUntil(reads: 100) { el("reader.posture").label == "spread" }
+        _ = settle(30)
+        // Forward a spread at a time until the next turn crosses into the next file.
+        var next = "", nextFile = "", page = "", pageFile = ""
+        for _ in 0..<8 {
+            page = settle(20); pageFile = shownFile
+            turn()
+            _ = readsUntil(reads: 150) { let now = words; return !now.isEmpty && now != page }
+            next = settle(20); nextFile = shownFile
+            if nextFile != pageFile { break }
+        }
+        XCTAssertNotEqual(nextFile, pageFile, "a turn crossed into the next file")
+        el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5)).tap()
+        _ = readsUntil(reads: 300) { words == page }
+        let back = settle(20), backFile = shownFile
+        print("BACKLATE pageHead=\(hash(head(page))) nextHead=\(hash(head(next))) backHead=\(hash(head(back))) backFile=\(backFile == pageFile ? "tapped-into" : backFile == nextFile ? "tapped-from" : "other") shown=[\((el("reader.shownPlace").value as? String).map { String($0.split(separator: "/").last ?? "") } ?? "")]")
+        XCTAssertEqual(backFile, pageFile, "back in the chapter before")
+        XCTAssertEqual(hash(head(back)), hash(head(page)), "on that chapter's last spread, where he turned from")
     }
 
     func testTurningDuringAPageTurn() throws {

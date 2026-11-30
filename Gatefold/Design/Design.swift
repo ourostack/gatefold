@@ -73,6 +73,20 @@ struct Squircle: Shape {
     }
 }
 
+/// A book's cover, a squircle: continuous corners, tighter at the spine (the leading edge) than at the fore-edge, as a
+/// bound book's are. Every cover Gatefold shows, made or real, is clipped to it: on the shelf, in a catalog row, and on
+/// the reader's opening and end leaf. Ouro UI has no cover radius of its own, so this is the one.
+struct CoverShape: Shape {
+    static let spine: CGFloat = 3
+    static let foreEdge: CGFloat = 6
+
+    func path(in rect: CGRect) -> Path {
+        let (spine, fore) = (Self.spine, Self.foreEdge)
+        return UnevenRoundedRectangle(topLeadingRadius: spine, bottomLeadingRadius: spine, bottomTrailingRadius: fore, topTrailingRadius: fore, style: .continuous)
+            .path(in: rect)
+    }
+}
+
 extension Font {
     /// Chrome titles: SF, like the rest of the room. Serif lives in the book.
     static func display(_ style: Font.TextStyle, weight: Font.Weight = .bold) -> Font {
@@ -101,6 +115,13 @@ enum LaunchOptions {
     /// postures asks for them: anywhere else a tap in the page's top margin (a review driver's, gatefold#303)
     /// landed on the spread switch and laid a one-page screen out as two columns for the rest of the open.
     static var postureSwitches: Bool { isUITest && defaults.bool(forKey: "GatefoldPostureSwitches") }
+    /// Tests only: an element listing every animation running in the app's windows (`app.animations`), on the shelf
+    /// and in the reader, read as the test reads it.
+    static var animationCensus: Bool { isUITest && defaults.bool(forKey: "GatefoldAnimationCensus") }
+    /// UI tests only: the Cloud's covers never arrive, so every cloud book on the shelf shows its pending cover.
+    static var holdCovers: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldCovers") }
+    /// UI tests only: the shelf's sync line says it is checking the Cloud for as long as the app runs.
+    static var holdSyncCheck: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldSyncCheck") }
     /// UI tests only: `reader.columns` reports the web view's own count of the text columns on screen.
     static var columnsProbe: Bool { isUITest && defaults.bool(forKey: "GatefoldColumnsProbe") }
     /// UI tests only: the reader is told of a status column at its top trailing corner (144 x 82 pt) while the status
@@ -118,9 +139,17 @@ enum LaunchOptions {
     /// a busy device, to show the old page holding until they paint.
     /// Tests only: every reflow's restore hangs after laying out, as a cold iPad's could; the page must still show.
     static var stallReflow: Bool { defaults.bool(forKey: "GatefoldStallReflow") }
+    /// Tests only: the first new look's reflow (the switch to Scroll) never has its first script back, so the 12 s
+    /// watchdog shows the page and starts the reflow again; the restart's script answers. As on main's starved iPad
+    /// (run 46300269134), where six swipes after that restart moved nothing.
+    static var stallFirstScript: Bool { isUITest && defaults.bool(forKey: "GatefoldStallFirstScript") }
     /// Tests only: the first reflow after his first move waits 120 s for its page to answer its first script, as
     /// CI's landscape spread did while its chapter loaded (gatefold#94, #133); every restore of it waits.
     static var slowRestorePage: Bool { isUITest && defaults.bool(forKey: "GatefoldSlowRestorePage") }
+    /// Tests only: each jump of a reflow's restore lands on the page before his, as on the starved Duo whose text-size
+    /// change left the restore's budget spent on the page before his (gatefold#686). The landing after the budget
+    /// (`RestoreLanding.landLate`) is not made short.
+    static var restoreLandsShort: Bool { isUITest && defaults.bool(forKey: "GatefoldRestoreLandsShort") }
     /// Tests only: a new column count reaches Readium only once the reflow's restore has finished, so Readium lays
     /// the page out again after the restore's verdict every time, as CI's loaded iPad did turned back upright: it
     /// kept its own place, a page before or after his (merge-queue runs 44355208879, 44371614305 and 44378147938,
@@ -167,11 +196,37 @@ enum LaunchOptions {
     /// position), as on a device that suspends or ends Gatefold a moment after he leaves, before the write it
     /// had under way lands (gatefold#301). Other writes (the launch jump's) land as ever.
     static var holdTurnWrites: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldTurnWrites") }
+    /// UI tests only: once his first turn has landed, every chapter that loads lays its page out this many seconds
+    /// after it has loaded (`BookStyle.layingOutLate`), as on CI's starved iPad, where a turn back into the chapter
+    /// before went to its end while its columns were not laid out yet and landed on its first page (main's run
+    /// 46211919223, gatefold#586). The open's own chapter lays out as ever.
+    static var lateLayout: Double? {
+        guard isUITest, defaults.object(forKey: "GatefoldLateLayout") != nil else { return nil }
+        return defaults.double(forKey: "GatefoldLateLayout")
+    }
+    /// UI tests only: as `lateLayout`, but each chapter lays out the first half of its paragraphs as it loads and the rest
+    /// this many seconds after (`BookStyle.layingOutParagraphsLate`): the page is never bare, and a load sent to the
+    /// chapter's end finds its first page there (gatefold#586).
+    static var lateParagraphs: Double? {
+        guard isUITest, defaults.object(forKey: "GatefoldLateParagraphs") != nil else { return nil }
+        return defaults.double(forKey: "GatefoldLateParagraphs")
+    }
+    /// UI tests only: a brush's leaf waits a second before it lays back, so Readium has reported the page beneath, and
+    /// Readium's reports for the second after it lays back are lost: the report of the page put back never comes, as on
+    /// main's starved iPad (run 46302878010: the place stayed on the page beneath while the page he sees was put back).
+    static var loseLayBackReport: Bool { isUITest && defaults.bool(forKey: "GatefoldLoseLayBackReport") }
     /// UI tests only: a tap's turn holds this many seconds once Readium is on the page beneath, before its leaf
     /// falls and it lands, so a turn of the iPad straight after the tap always begins under the turn (gatefold#534).
     static var holdTapTurnLanding: Double? {
         guard isUITest, defaults.object(forKey: "GatefoldHoldTapTurnLanding") != nil else { return nil }
         return defaults.double(forKey: "GatefoldHoldTapTurnLanding")
+    }
+    /// UI tests only: a tap's turn reads the page it reaches only this many seconds after the tap, as a cold runner's
+    /// page answered 2.3 s after the tap, the iPad already turning (#706's run 46244752711), so the turn of the iPad
+    /// sent straight after the tap always begins before that read answers.
+    static var holdTurnedToRead: Double? {
+        guard isUITest, defaults.object(forKey: "GatefoldHoldTurnedToRead") != nil else { return nil }
+        return defaults.double(forKey: "GatefoldHoldTurnedToRead")
     }
     /// UI tests only: the leave's ordinary place write never lands (it holds before it maps its position), as
     /// when the jump's chapter still loading holds that write's read of the page until iOS has ended Gatefold
@@ -184,6 +239,15 @@ enum LaunchOptions {
     static var holdBackSends: Int? {
         #if DEBUG
         defaults.object(forKey: "GatefoldHoldBackSends") == nil ? nil : defaults.integer(forKey: "GatefoldHoldBackSends")
+        #else
+        nil
+        #endif
+    }
+    /// Debug only: a veil's limit in seconds in place of `JumpLanding.veilLimit`, so a UI test can tap a
+    /// veil still up however slow the runner is.
+    static var veilLimitSeconds: Int? {
+        #if DEBUG
+        defaults.object(forKey: "GatefoldVeilLimitSeconds") == nil ? nil : defaults.integer(forKey: "GatefoldVeilLimitSeconds")
         #else
         nil
         #endif
@@ -204,6 +268,16 @@ enum LaunchOptions {
         defaults.object(forKey: "GatefoldCounters") == nil ? nil : defaults.integer(forKey: "GatefoldCounters")
         #else
         nil
+        #endif
+    }
+    /// UI tests: the first jump to another chapter makes the page's spread for it lose its script's load messages
+    /// (`EPUBNavigatorViewController.losesSpreadLoadMessages`), so it loads but never places its page, as one did on CI's
+    /// Duo (run 46322979529).
+    static var loseChapterLoad: Bool {
+        #if DEBUG
+        defaults.bool(forKey: "GatefoldLoseChapterLoad")
+        #else
+        false
         #endif
     }
     /// UI tests: a Contents jump never comes back, a chapter load that never ends (gatefold#173).
@@ -227,6 +301,10 @@ enum LaunchOptions {
     /// Tests only: the first page counts as still loading until the page beneath has reported its words, the
     /// test has read the screen a few times since, and for this many looks after, so the opening cover stays up
     /// as it does on a slow device or a stuck load (#94), and a test can tap through it (#104).
+    /// Tests only: seconds after the open a standby page comes up under the page (`-GatefoldStandbyAfter 2`).
+    static var standbyAfter: Double? { defaults.object(forKey: "GatefoldStandbyAfter") == nil ? nil : defaults.double(forKey: "GatefoldStandbyAfter") }
+    /// Tests only: a standby page, once loaded, goes and comes back under the page, appearing again.
+    static var standbyReappears: Bool { defaults.bool(forKey: "GatefoldStandbyReappears") }
     static var holdOpeningLoadLooks: Int? { defaults.object(forKey: "GatefoldHoldOpeningLoad") == nil ? nil : defaults.integer(forKey: "GatefoldHoldOpeningLoad") }
     /// Tests only: seconds an unanswered offer waits before it folds into its tab (10 by default), so
     /// a test on a slow host can tap Catch up without racing the fold.
@@ -281,6 +359,24 @@ enum LaunchOptions {
     static var showChrome: Bool { defaults.bool(forKey: "GatefoldShowChrome") }
     static var noLatency: Bool { defaults.bool(forKey: "GatefoldNoLatency") }
     static var downloadAll: Bool { defaults.bool(forKey: "GatefoldDownloadAll") }
+    /// UI tests: sample books (resource names, comma-separated) arrive once the app has started, as if chosen in
+    /// Files, so the shelf's arrival note shows without the picker.
+    static var arrive: [String]? {
+        guard isUITest, let names = defaults.string(forKey: "GatefoldArrive") else { return nil }
+        return names.split(separator: ",").map(String.init)
+    }
+    /// UI tests: the arrival note stays until closed, so a slow runner still finds it.
+    static var holdNotes: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldNotes") }
+    /// How long after the start they arrive (`GatefoldArriveAfter`, seconds), so a test can be watching first.
+    static var arriveAfter: Double { defaults.double(forKey: "GatefoldArriveAfter") }
+    /// UI tests: the shelf's on-device count never opens the book asked for, as it failed to on CI (gatefold#432), so
+    /// only the library's word that the book landed can open it (`AskedBookOpensUITests`).
+    static var missCountOpen: Bool { defaults.bool(forKey: "GatefoldMissCountOpen") }
+    /// UI tests: the shelf's on-device count is heard inside the open of the book asked for, and opens it again, as it
+    /// did on main run 46317221335: two parses, two readers, and a page that never came up (`AskedBookOpensUITests`).
+    static var countInsideOpen: Bool { isUITest && defaults.bool(forKey: "GatefoldCountInsideOpen") }
+    /// Fake Cloud only: each download takes this many seconds (a download under way, for tests and screenshots).
+    static var downloadSeconds: Double? { defaults.object(forKey: "GatefoldDownloadSeconds") == nil ? nil : defaults.double(forKey: "GatefoldDownloadSeconds") }
     static var sheet: String? { defaults.string(forKey: "GatefoldSheet") }
     /// Screenshots and UI tests: switch the forced posture to `GatefoldFlipTo` (default spread) after
     /// this many seconds, and back after `GatefoldFlipBackAfter` more, to film the unfold.

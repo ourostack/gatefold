@@ -11,7 +11,9 @@
 #                         ci-bootstrap.py crash), the error says the runner failed, so rerun-runner.yml reruns the
 #                         shard. So does a report from within 30 s of the simulator's iOS runtime disk disappearing
 #                         (simdiskimaged.log in the result bundle's diagnostics, kept beside the reports; ci-bootstrap.py
-#                         lost; gatefold#440). One report of any other kind keeps them all the app's
+#                         lost; gatefold#440), and one from Apple's accessibility image monitor crashing on its own
+#                         queue with no app frame (ci-bootstrap.py crash; gatefold#695). One report of any other kind
+#                         keeps them all the app's
 set -eu
 mark="$RUNNER_TEMP/crash-mark"
 reports="$HOME/Library/Logs/DiagnosticReports"
@@ -70,6 +72,7 @@ case "${1:-}" in
         why="$(runner_why "$f")"
         case "$why" in
           *"runtime disk disappeared"*) tail="The simulator's runtime disk disappeared; rerun it on a fresh runner (gatefold#440)." ;;
+          *"accessibility code"*) tail="Apple's accessibility code crashed, not the app; rerun it (gatefold#695)." ;;
           *) tail="The runner's disk failed; rerun it on a fresh runner (gatefold#135)." ;;
         esac
         echo "::error title=The runner, not the app::$(basename "$f"): $why. $tail"

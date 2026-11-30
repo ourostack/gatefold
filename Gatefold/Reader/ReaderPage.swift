@@ -27,6 +27,8 @@ protocol ReaderPage: AnyObject {
     func currentAnchor() async -> (ReadingAnchor, Locator)?
     /// The same words, read only: nothing on screen (the running head) takes them up.
     func wordsOnPage() async -> Locator?
+    /// The page is up: the reader makes sure a key reaches it (`ReaderHostController.keepKeys`).
+    func keepKeys()
     /// The first words on the page beneath a turn that has just moved, at that page's own start (`ReaderHostController`).
     func wordsBeneath(chapters: [String]) async -> Locator?
     /// Starts loading `locator`'s page out of sight, so a jump there later is quick.
@@ -61,6 +63,7 @@ protocol ReaderPage: AnyObject {
 }
 
 extension ReaderPage {
+    func keepKeys() {}
     func keepWordsOnPage(_ anchor: ReadingAnchor, placing: Bool, stillWanted: @escaping @MainActor () -> Bool) async -> VisibleRange? { nil }
     func settleLanding(_ anchor: ReadingAnchor, stillWanted: @escaping @MainActor () -> Bool) async -> Bool { false }
     var isLoadingChapter: Bool { false }

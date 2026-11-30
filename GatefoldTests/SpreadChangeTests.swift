@@ -22,6 +22,13 @@ import WebKit
         return view.subviews.flatMap(webViews)
     }
 
+    private static func file(_ href: String) -> String { (href as NSString).lastPathComponent }
+
+    /// Whether a web view's document, loaded or loading, is this chapter's.
+    private static func shows(_ web: WKWebView, _ chapter: ReadiumShared.Link) -> Bool {
+        web.url.map { $0.lastPathComponent == file(chapter.href) } ?? false
+    }
+
     /// What the reader's page holds, in counts only (never the book's words), for a precondition that fails.
     private static func state(of host: ReaderHostController) async -> String {
         let webs = webViews(in: host.navigator.view)
@@ -60,34 +67,51 @@ import WebKit
             host.removeFromParent()
         }
 
-        // The book opens on its cover, a picture with no words: first a chapter with words. 2 min is only a hang guard.
+        // The book opens on its cover, a picture with no words: first a chapter with words. 2 min is only a hang
+        // guard, kept on the clock: counted in turns of a loop, a starved runner stretched it (gatefold#751).
+        var deadline = ContinuousClock.now + .seconds(120)
         var shown = false
-        for _ in 0..<1200 where !shown {
+        while !shown, ContinuousClock.now < deadline {
             shown = host.navigator.currentLocation != nil && !Self.webViews(in: host.navigator.view).contains { $0.isLoading }
             if !shown { try await Task.sleep(for: .milliseconds(100)) }
         }
         let notShown = shown ? "" : await Self.state(of: host)
         try #require(shown, "the first page loaded: \(notShown)")
         _ = await host.navigator.go(to: order[3], options: .init(animated: false))
+        deadline = ContinuousClock.now + .seconds(120)
         var opened = false
-        for _ in 0..<1200 where !opened {
+        while !opened, ContinuousClock.now < deadline {
             opened = await host.currentAnchor()?.0.text != nil
             if !opened { try await Task.sleep(for: .milliseconds(100)) }
         }
         let notOpened = opened ? "" : await Self.state(of: host)
         try #require(opened, "a chapter's page answered with its words: \(notOpened)")
+        // The reader is still opening until its first page is ready (it waits out Readium's loading and the settle,
+        // then lifts the cover). A jump sent before that raced the opening: on 2026-11-29 both of gatefold#746's
+        // unit runs saw the reader become ready 4.6 and 7.4 s into the jump and never saw the jump's page; of 9
+        // passing runs that day, 4 were ready before the jump and 5 not until after the test. So the jumps start
+        // once the reader has opened, as his would.
+        deadline = ContinuousClock.now + .seconds(120)
+        while !model.pageReady, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(100)) }
+        let notReady = model.pageReady ? "" : await Self.state(of: host)
+        try #require(model.pageReady, "the reader finished opening its first page: \(notReady)")
 
         // A jump to a chapter, and the anchor asked while its page is still loading (only the page on
-        // screen is loaded here, so the jump makes a new one).
-        let before = Set(Self.webViews(in: host.navigator.view).map(ObjectIdentifier.init))
-        Task { _ = await host.navigator.go(to: order[6], options: .init(animated: false)) }
+        // screen is loaded here, so the jump loads a new one).
+        // The jump's page is told by the chapter it loads, never by being a new web view: our Readium fork loads a
+        // jump in the web view of the spread it took down (ourostack/swift-toolkit#11), and a set of web view
+        // identifiers let a page the jump freed give its address to the jump's new page.
+        let jumpedTo = order[6], replacedBy = order[10]
+        Task { _ = await host.navigator.go(to: jumpedTo, options: .init(animated: false)) }
         var loading: WKWebView?
-        for _ in 0..<24000 where loading == nil { // until the jump's page exists; 2 min is only a hang guard
+        deadline = ContinuousClock.now + .seconds(120) // until the jump's page exists; 2 min is only a hang guard
+        while loading == nil, ContinuousClock.now < deadline {
             await Task.yield()
-            loading = Self.webViews(in: host.navigator.view).first { !before.contains(ObjectIdentifier($0)) }
+            loading = Self.webViews(in: host.navigator.view).first { $0.isLoading && Self.shows($0, jumpedTo) }
             if loading == nil { try await Task.sleep(for: .milliseconds(5)) }
         }
-        let first = try #require(loading, "the jump made a new page")
+        let noPage = loading == nil ? await Self.state(of: host) : ""
+        let first = try #require(loading, "the jump loaded its chapter's page: \(noPage)")
         let asked = Asked()
         let (answered, signal) = AsyncStream<Void>.makeStream()
         Task { @MainActor in
@@ -99,7 +123,7 @@ import WebKit
         // A page that loaded before the second jump proves nothing about a replaced one.
         try #require(first.isLoading && !asked.done, "the anchor's script was waiting on a page still loading")
         // A second jump replaces that page while the anchor's script waits on it.
-        let second = Task { await host.navigator.go(to: order[10], options: .init(animated: false)) }
+        let second = Task { await host.navigator.go(to: replacedBy, options: .init(animated: false)) }
 
         // On stock Readium the script waits forever: 2 min is only a hang guard.
         let hangGuard = Task { try? await Task.sleep(for: .seconds(120)); signal.finish() }
@@ -108,7 +132,7 @@ import WebKit
         #expect(asked.done, "the anchor came back")
         let jumped = await second.value
         #expect(jumped, "the second jump went through")
-        #expect(!Self.webViews(in: host.navigator.view).contains(first), "so the page the anchor waited on was replaced")
+        #expect(!Self.webViews(in: host.navigator.view).contains { Self.shows($0, jumpedTo) }, "so the page the anchor waited on was replaced")
         #expect(asked.anchor?.text != nil, "with words, from the page that replaced the one it waited on")
     }
 }

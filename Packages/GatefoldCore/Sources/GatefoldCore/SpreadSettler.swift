@@ -33,14 +33,15 @@ public protocol SpreadSurface: AnyObject {
     /// false when no picture could be taken.
     func hold() async -> Bool
     /// Takes the picture away. `landed`: onto the page as the moves left it, as one change; otherwise
-    /// (the settle was overtaken) at once, so the reader's own move is never hidden under it.
-    func release(landed: Bool) async
+    /// (the settle was overtaken) at once, so the reader's own move is never hidden under it. `current`: the settle
+    /// is still wanted, asked again while the page beneath paints (`SettlePicture.letGo`).
+    func release(landed: Bool, current: () -> Bool) async
 }
 
 public extension SpreadSurface {
     var isCovered: Bool { true }
     func hold() async -> Bool { true }
-    func release(landed: Bool) async {}
+    func release(landed: Bool, current: () -> Bool) async {}
 }
 
 /// Brings a spread opened on a place so the place's words start its left page. Every move is judged by
@@ -60,23 +61,76 @@ public enum SpreadSettler {
     /// past the reflow's 12 s watchdog, which started the restore (and this) again, three times an open.
     public static let readBudget = 32
 
-    /// Waits until two reads of `stillness` agree, up to `reads` reads.
+    /// How many reads a landing may spend waiting for a spread still loading to answer (`settleOnLeft`'s `loadReads`),
+    /// on top of `readBudget`. On CI a Cloud place's page took 4.7 s and 18.8 s to load (#660's run 46131982061);
+    /// the app's beat is 120 ms, so 100 reads wait 12 s or more. A landing that judged the page before it loaded
+    /// left it wherever Readium's load put it, a spread from the one the same place lands on otherwise (gatefold#29).
+    public static let landingLoadReads = 100
+
+    /// Reads the page until it answers, up to `reads` reads. Returns how many went unanswered.
     @MainActor
-    /// Returns how many reads it made.
+    private static func waitForAnswer(_ s: SpreadSurface, current: () -> Bool, reads: Int) async -> Int {
+        var unanswered = 0
+        while unanswered < reads, current() {
+            if await s.stillness() != nil { return unanswered }
+            unanswered += 1
+            await s.beat()
+        }
+        return unanswered
+    }
+
+    /// Waits until two reads of `stillness` agree, up to `reads` reads. Returns how many reads it made.
+    @MainActor
     @discardableResult
     static func waitStill(_ s: SpreadSurface, current: () -> Bool, reads: Int = 12) async -> Int {
-        guard reads > 0 else { return 0 }
+        await wait(s, current: current, reads: reads).reads
+    }
+
+    /// Waits until the page stands still, as every settle here judges it: two reads of `stillness` in a row agree, a
+    /// read with no answer (a page still loading) never counting as still. At most `reads` reads, the hard limit: true
+    /// when the page stood still within them, false when it ran out of reads or `current` went false.
+    @MainActor
+    public static func waitUntilStill(stillness: @MainActor () async -> String?, beat: @MainActor () async -> Void,
+                                      current: () -> Bool, reads: Int) async -> Bool {
+        guard reads > 1, current() else { return false }
+        var last = await stillness()
+        for _ in 1..<reads {
+            await beat()
+            guard current() else { return false }
+            let now = await stillness()
+            if let now, now == last { return true }
+            last = now
+        }
+        return false
+    }
+
+    /// The wait, and whether the page answered its last two reads. A read with no answer (a spread still
+    /// loading, where a script never runs) never agrees with another: two of them are not a still page, and a
+    /// wait that ends on one, or on a first answer after them, has not seen the page loaded (gatefold#29).
+    @MainActor
+    private static func wait(_ s: SpreadSurface, current: () -> Bool, reads: Int) async -> (reads: Int, answered: Bool) {
+        guard reads > 0 else { return (0, false) }
         var last = await s.stillness()
+        var before: String?
         var made = 1
         while made < reads {
             await s.beat()
-            guard current() else { return made }
+            guard current() else { return (made, last != nil && before != nil) }
             let now = await s.stillness()
             made += 1
-            if now == last { return made }
+            if let now, now == last { return (made, true) }
+            before = last
             last = now
         }
-        return made
+        return (made, last != nil && before != nil)
+    }
+
+    /// How a settle ended: `moved` as `keepOnLeft` returns it, and whether it ended on a measurement of the page,
+    /// as it answered, that found the words starting the left page. False when it ran out of reads or passes, the
+    /// words were not found, or the page never answered: a landing then says nothing about the words on top.
+    public struct Settled: Sendable, Equatable {
+        public let moved: Bool?
+        public let wordsOnLeft: Bool
     }
 
     /// True when the page was moved, nil when the words were already right or are not here.
@@ -98,32 +152,51 @@ public enum SpreadSettler {
     @MainActor
     public static func keepOnLeft(_ s: SpreadSurface, current: () -> Bool, maxPasses: Int = 8,
                                   purpose: Purpose) async -> Bool? {
+        await settleOnLeft(s, current: current, maxPasses: maxPasses, purpose: purpose).moved
+    }
+
+    /// `keepOnLeft`, and whether it ended with the words judged on the left page (`Settled`). `loadReads`: reads it may
+    /// also spend, before a pass, waiting for a page that doesn't answer (a spread still loading) to answer
+    /// (`landingLoadReads`); none by default, since a reflow's restore has its own 12 s watchdog.
+    @MainActor
+    public static func settleOnLeft(_ s: SpreadSurface, current: () -> Bool, maxPasses: Int = 8,
+                                    purpose: Purpose, loadReads: Int = 0) async -> Settled {
         var held = false
-        let result = await settle(s, current: current, maxPasses: maxPasses, breaksColumns: purpose == .restore) {
+        let result = await settle(s, current: current, maxPasses: maxPasses, breaksColumns: purpose == .restore,
+                                  loadReads: loadReads) {
             // Before every move: a cover that was up when the settle began may have lifted since.
             guard !held, !s.isCovered else { return }
             held = await s.hold()
         }
-        if held { await s.release(landed: current()) }
+        if held { await s.release(landed: current(), current: current) }
         return result
     }
 
     @MainActor
     private static func settle(_ s: SpreadSurface, current: () -> Bool, maxPasses: Int, breaksColumns: Bool,
-                               beforeMove: () async -> Void) async -> Bool? {
+                               loadReads: Int, beforeMove: () async -> Void) async -> Settled {
         var moved = false
         var pinTried = false
         var confirmed = false
         var readsLeft = readBudget
+        var loadLeft = loadReads
         for _ in 0..<maxPasses {
-            guard current(), readsLeft > 0 else { return current() && moved ? true : nil }
-            readsLeft -= await waitStill(s, current: current, reads: min(12, readsLeft))
-            guard current(), let side = await s.wordsSide() else { return moved ? true : nil }
+            guard current(), readsLeft > 0 else { return Settled(moved: current() && moved ? true : nil, wordsOnLeft: false) }
+            // A spread still loading answers no script, the words' side's included: waited for first, from its own reads.
+            if loadLeft > 0 { loadLeft -= await waitForAnswer(s, current: current, reads: loadLeft) }
+            guard current() else { return Settled(moved: nil, wordsOnLeft: false) }
+            let waited = await wait(s, current: current, reads: min(12, readsLeft))
+            readsLeft -= waited.reads
+            guard current(), let side = await s.wordsSide() else { return Settled(moved: moved ? true : nil, wordsOnLeft: false) }
             switch side {
             case .before, .after:
                 await beforeMove()
                 await s.goToWords()
             case .left, .right:
+                // Words read on a page that never answered may be a spread still loading, which Readium then
+                // puts back where the jump sent it (gatefold#29), and a column break tried there fails and is
+                // never tried again: look again.
+                guard waited.answered else { continue }
                 if !pinTried {
                     pinTried = true
                     if breaksColumns {
@@ -138,7 +211,7 @@ public enum SpreadSettler {
                     }
                 }
                 if side == .left {
-                    if !moved || confirmed { return moved ? true : nil }
+                    if !moved || confirmed { return Settled(moved: moved ? true : nil, wordsOnLeft: true) }
                     confirmed = true
                     continue
                 }
@@ -150,6 +223,29 @@ public enum SpreadSettler {
             moved = true
             confirmed = false
         }
-        return moved ? true : nil
+        return Settled(moved: moved ? true : nil, wordsOnLeft: false)
+    }
+}
+
+/// The picture a settle holds over a spread he is reading (`SpreadSurface.hold`), let go once the page beneath it has
+/// painted as the moves left it.
+public enum SettlePicture {
+    public enum LetGo: Equatable {
+        /// Faded onto the page beneath: one change.
+        case fade
+        /// Taken away at once: a move of his came while the page painted, and nothing may stand over his page.
+        case drop
+        /// Already taken by something else (a reflow made it its cover, or a newer settle's replaced it).
+        case gone
+    }
+
+    /// How the picture is let go. `painted` waits for the page beneath to paint, ending early once `current` is
+    /// false; `current` says the settle is still wanted (no move or touch of his, no reflow, no close); `held` says
+    /// the picture is still the one up.
+    @MainActor
+    public static func letGo(painted: () async -> Void, current: () -> Bool, held: () -> Bool) async -> LetGo {
+        await painted()
+        guard held() else { return .gone }
+        return current() ? .fade : .drop
     }
 }
