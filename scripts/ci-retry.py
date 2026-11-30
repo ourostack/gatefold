@@ -68,6 +68,11 @@ def starved(annotations):
     return marked and all(FAULTS.EXIT_CODE.search(m) or FAULTS.fault(m, FAULTS.STARVED) for m in errors)
 
 
+def failed_test(log):
+    """Not yet read: see the selftest's 30d4fa79 case."""
+    return False
+
+
 def _shards():
     spec = importlib.util.spec_from_file_location("ci_shards", os.path.join(HERE, "ci-shards.py"))
     module = importlib.util.module_from_spec(spec)
@@ -457,6 +462,31 @@ def selftest():
     check(r[0]["ipad-place"] == "bad" and r[1] == [], "a failure with an assertion is never retried or excused")
     r = classify([{**t("iPad place", "a", "success"), "starved": True}], prefixes, "ipad-place")
     check(r == ({k: "ok" for k in prefixes}, []), "only a failed job is ever starved")
+    # A shard cancelled after a test had failed (main's run 46354781409 at 30d4fa79, ipad-rotate-midturn, job
+    # 141637903358): RotationMidTransitionUITests.swift:462 failed at 05:16, then GitHub cancelled the job from outside
+    # at 05:23:54, 18 min into its 97-min step. Its annotations kept only "The operation was canceled.", and it was
+    # retried as if no test had run, so a passing retry would have hidden a real assertion.
+    midturn = (
+        "2026-11-30T05:13:05.6455690Z Test Case '-[GatefoldUITests.RotationMidTransitionUITests testATurnBackIntoAChapterWhoseParagraphsComeLateLandsOnItsLastSpread]' started.\n"
+        "2026-11-30T05:16:18.9707820Z /Users/runner/work/gatefold/gatefold/GatefoldUITests/RotationMidTransitionUITests.swift:462: error: -[GatefoldUITests.RotationMidTransitionUITests testATurnBackIntoAChapterWhoseParagraphsComeLateLandsOnItsLastSpread] : XCTAssertEqual failed\n"
+        "2026-11-30T05:16:36.5435130Z Test Case '-[GatefoldUITests.RotationMidTransitionUITests testATurnBackIntoAChapterWhoseParagraphsComeLateLandsOnItsLastSpread]' failed (207.180 seconds).\n"
+        "2026-11-30T05:23:54.3771060Z ##[error]The operation was canceled.\n")
+    booting = ("2026-11-30T05:02:31.2171360Z waiting for the build: 4 min\n"
+               "2026-11-30T05:12:31.2171360Z ##[error]The operation was canceled.\n")
+    passed = ("2026-11-30T05:13:05.4155150Z Test Case '-[GatefoldUITests.RotationMidTransitionUITests testATurnBackIntoAChapterThatLaysOutLateLandsOnItsLastSpread]' passed (118.062 seconds).\n"
+              "2026-11-30T05:23:54.3771060Z ##[error]The operation was canceled.\n")
+    check(failed_test(midturn), "a log with a failed test case shows a failed test")
+    check(not failed_test(booting), "a log cancelled while the simulator booted shows none")
+    check(not failed_test(passed), "a log whose tests passed before the cancel shows none")
+    check(not failed_test(None), "an unread log shows none (the cancel is retried, as before)")
+    f = lambda p, n, ft: {**t(p, n, "cancelled"), "failed_test": ft}
+    r = classify([f("iPad place", "ipad-rotate-midturn", True), t("iPad place", "b", "success")], prefixes, "ipad-place")
+    check(r == ({**{k: "ok" for k in prefixes}, "ipad-place": "bad"}, []),
+          f"a cancelled shard whose log shows a failed test is bad and never retried: {r}")
+    r = classify([f("iPad place", "ipad-rotate-midturn", True), j("Retry (ipad-rotate-midturn) / Tests", "success")], prefixes)
+    check(r[0]["ipad-place"] == "bad", "a retry that passed doesn't excuse a test that failed before the cancel")
+    r = classify([f("iPad place", "a", False), j("Retry (a) / Tests", "success")], prefixes, "ipad-place")
+    check(r == ({k: "ok" for k in prefixes}, ["a"]), f"a cancelled shard with no failed test is retried as before: {r}")
     for job in re.findall(r"^  (retry-(?:plan|verdict)-[\w-]+):", text, re.M):
         block = "\n".join(_shards().jobs(text)[job])
         check(re.search(r"^    permissions:\n(?:      \w+: \w+\n)*      checks: read$", block, re.M),
