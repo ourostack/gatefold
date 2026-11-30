@@ -3171,7 +3171,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             width: Double(scroll.contentSize.width), height: Double(scroll.contentSize.height),
             x: Double(scroll.contentOffset.x), y: Double(scroll.contentOffset.y),
             webView: ObjectIdentifier(web).hashValue,
-            place: navigator.currentLocation.map { "\(Self.fileName($0.href.string)) @\($0.locations.progression ?? -1)" })
+            place: navigator.currentLocation.map { "\(Self.fileName($0.href.string)) @\($0.locations.progression ?? -1)" },
+            reflowing: weakModel?.keeper.reflowing != nil || reflowCover != nil)
     }
 
     /// Reloads a jump's chapter that never placed its page: a new navigator at the jump's place, swapped in once it

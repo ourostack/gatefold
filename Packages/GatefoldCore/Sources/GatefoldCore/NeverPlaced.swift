@@ -30,10 +30,11 @@ public struct NeverPlaced {
         public var reflowing = false
 
         public init(file: String?, hidden: Bool, spinner: Bool, loading: Bool, progress: Double,
-                    width: Double, height: Double, x: Double, y: Double, webView: Int, place: String?) {
+                    width: Double, height: Double, x: Double, y: Double, webView: Int, place: String?,
+                    reflowing: Bool = false) {
             self.file = file; self.hidden = hidden; self.spinner = spinner; self.loading = loading
             self.progress = progress; self.width = width; self.height = height; self.x = x; self.y = y
-            self.webView = webView; self.place = place
+            self.webView = webView; self.place = place; self.reflowing = reflowing
         }
     }
 
@@ -65,6 +66,11 @@ public struct NeverPlaced {
     /// The verdict at `now` on the page as `look` shows it.
     public mutating func note(_ look: Look, at now: ContinuousClock.Instant) -> Verdict {
         if !look.hidden { return look.file == file ? .placed : .waiting }
+        // Hidden on purpose until the reflow lays it out: no clock runs, and its end is a change that starts one.
+        if look.reflowing {
+            still = (look, now)
+            return .waiting
+        }
         guard let still, still.look == look else {
             self.still = (look, now)
             return .waiting
