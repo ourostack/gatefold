@@ -112,14 +112,19 @@ import WebKit
 }
 
 extension TurnZoneTaps {
+    /// Whether `web` shows in `host`: shown, not faded out, and over some of it.
+    static func isOnScreen(_ web: WKWebView, in host: UIView) -> Bool {
+        !web.isHidden && web.alpha > 0.01 && web.isDescendant(of: host) && web.convert(web.bounds, to: host).intersects(host.bounds)
+    }
+
     /// The page's links and highlights on screen, from each visible web view, in `host`'s coordinates: what a finger
     /// in a turn zone must still reach, each with whether it is a link to a place in the book. Nil when a page can't be
     /// read (a zoomed fixed-layout page, a script that fails).
-    static func readHitMap(in host: UIView) async -> [(rect: CGRect, inBook: Bool)]? {
+    static func readHitMap(in host: UIView, watch: PageMoveWatch? = nil) async -> [(rect: CGRect, inBook: Bool)]? {
         var webs: [WKWebView] = []
         func walk(_ v: UIView) {
             if let web = v as? WKWebView {
-                if !web.isHidden, web.alpha > 0.01, web.convert(web.bounds, to: host).intersects(host.bounds) { webs.append(web) }
+                if isOnScreen(web, in: host) { webs.append(web) }
                 return
             }
             v.subviews.forEach(walk)
@@ -128,9 +133,11 @@ extension TurnZoneTaps {
         guard !webs.isEmpty else { return nil }
         var rects: [(rect: CGRect, inBook: Bool)] = []
         for web in webs {
+            watch?.watch(web)
             // Client rects are in CSS pixels; only an unzoomed page's are its points.
             guard abs(web.scrollView.zoomScale - 1) < 0.001,
-                  let json = (try? await web.callAsyncJavaScript(ReaderJS.hitMap, contentWorld: .page)) as? String,
+                  let json = (try? await web.callAsyncJavaScript(ReaderJS.hitMap, arguments: ["watch": watch != nil],
+                                                                 contentWorld: .page)) as? String,
                   let quads = try? JSONDecoder().decode([[Double]].self, from: Data(json.utf8)) else { return nil }
             for q in quads where q.count == 5 {
                 let p0 = web.convert(CGPoint(x: q[0], y: q[1]), to: host)
@@ -139,5 +146,40 @@ extension TurnZoneTaps {
             }
         }
         return rects
+    }
+}
+
+/// Hears a page say its content moved after its hit map was read: a picture or a font that loads late, or a script
+/// that changes the page, can move a link without changing anything the map's key holds. The page says so from
+/// observers the map's read leaves behind (`ReaderJS.hitMap`), once a frame at most.
+@MainActor final class PageMoveWatch: NSObject, WKScriptMessageHandler {
+    static let name = "gatefoldMoved"
+    private let onMove: (WKWebView) -> Void
+
+    init(onMove: @escaping (WKWebView) -> Void) {
+        self.onMove = onMove
+    }
+
+    /// Lets `web`'s page say it moved, at every read: Readium hands a web view to the next chapter with every handler
+    /// taken off (`prepareForReuse`), so one added once is gone by the next chapter. A name added twice throws, so the
+    /// old one goes first (taking off a name that isn't there does nothing).
+    func watch(_ web: WKWebView) {
+        let controller = web.configuration.userContentController
+        controller.removeScriptMessageHandler(forName: Self.name, contentWorld: .page)
+        // The controller holds its handler strongly; the handler holds nothing of the page.
+        controller.add(WeakHandler(self), contentWorld: .page, name: Self.name)
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let web = message.webView else { return }
+        onMove(web)
+    }
+
+    private final class WeakHandler: NSObject, WKScriptMessageHandler {
+        weak var target: PageMoveWatch?
+        init(_ target: PageMoveWatch) { self.target = target }
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            MainActor.assumeIsolated { target?.userContentController(controller, didReceive: message) }
+        }
     }
 }

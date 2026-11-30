@@ -46,6 +46,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var inBookLinks: [CGRect] = []
     /// Counts each new set of highlights or underlines, which moves what a tap must reach without moving the page.
     private var decorationSerial = 0
+    /// Counts the page's own word that its content moved (`PageMoveWatch`): a map read before the last move isn't trusted.
+    private var moveSerial = 0
+    private lazy var pageMoveWatch = PageMoveWatch { [weak self] web in self?.pageMoved(web) }
     /// For UI tests: the book's own links he has followed.
     private var linksFollowed = 0
 
@@ -2609,7 +2612,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// The page a hit map was read on: the place, the width and the reflow (`neighbourKey`), and the highlights.
     private func hitMapKey() -> String? {
-        neighbourKey(width: navigator.view.bounds.width).map { "\($0) d\(decorationSerial)" }
+        neighbourKey(width: navigator.view.bounds.width).map { "\($0) d\(decorationSerial) m\(moveSerial)" }
+    }
+
+    /// A page on screen says its content moved: links may stand elsewhere. The page keeps every tap until a new map is
+    /// read, as after a highlight's change. A page off screen (a chapter loading beside this one) changes no map.
+    private func pageMoved(_ web: WKWebView) {
+        guard TurnZoneTaps.isOnScreen(web, in: navigator.view) else { return }
+        moveSerial += 1
+        readHitMapSoon()
     }
 
     /// Highlights or an underline came or went: what a tap must reach has moved. The map on hand no longer matches
@@ -2617,6 +2628,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// from a task of its own; the read waits for that task's scripts to be sent, and then (in the page) for its frame.
     func decorationsChanged() {
         decorationSerial += 1
+        readHitMapSoon()
+    }
+
+    /// Reads the map again once Readium's or the page's own change has been drawn.
+    private func readHitMapSoon() {
         hitMapRead?.cancel()
         hitMapRead = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(100))
@@ -2633,7 +2649,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard !isTurning, weakModel?.pageTurn != .scroll, let key = hitMapKey() else { return }
         hitMapRead = Task { [weak self] in
             guard let self else { return }
-            let rects = await TurnZoneTaps.readHitMap(in: self.navigator.view)
+            let rects = await TurnZoneTaps.readHitMap(in: self.navigator.view, watch: self.pageMoveWatch)
             guard !Task.isCancelled, !self.isTurning, self.hitMapKey() == key else { return }
             self.turnZoneTaps.bindWebViews(in: self.navigator.view)
             self.hitMap = rects.map { TurnZoneCatch.HitMap(key: key, rects: $0.map(\.rect)) }
