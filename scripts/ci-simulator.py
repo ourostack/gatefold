@@ -197,6 +197,25 @@ def key(prefix):
                     time.strftime("%G-W%V", time.gmtime()))
 
 
+def key_output(k, kind, runtime):
+    """`key`'s lines for $GITHUB_OUTPUT."""
+    return f"key={k}\nkind={kind}\nruntime={runtime}"
+
+
+UI_TESTS = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ui-tests.yml"
+
+
+def warm_restore_problems(text):
+    """What in ui-tests.yml keeps a shard from booting the nearest warm device when its own key misses."""
+    bad = []
+    if "restore-keys: ${{ steps.warm-key.outputs.restore }}" not in text:
+        bad.append("the warm restore has no `restore-keys: ${{ steps.warm-key.outputs.restore }}`")
+    if "steps.warm.outputs.cache-hit" in text:
+        bad.append("a step reads steps.warm.outputs.cache-hit, which is false on a restore-keys match: read "
+                   "steps.warm.outputs.cache-matched-key")
+    return bad
+
+
 def wait_boot(name, limit, clock=time.time, nap=time.sleep):
     """boot-sim.sh's exit code, or None if it has not finished within the limit, counted from `start`."""
     status = state_dir() / f"{name}.status"
@@ -568,8 +587,7 @@ def main(argv):
     if len(argv) == 2 and argv[0] == "key":
         # For $GITHUB_OUTPUT: the key, and the device type and runtime it names (app.yml's warm-sim boots those). A
         # failure prints nothing to it, and the job boots a new device as before.
-        k, kind, runtime = key(argv[1])
-        print(f"key={k}\nkind={kind}\nruntime={runtime}")
+        print(key_output(*key(argv[1])))
         return 0
     if len(argv) in (2, 3) and argv[0] == "settle":
         return 0 if settle(argv[1], float(argv[2]) if len(argv) == 3 else None) is not None else 1
@@ -729,6 +747,19 @@ def selftest():
         "the warm device is keyed by the device and runtime start would boot"
     for other in (dict(sdk="27.1"), dict(xcode="27C10"), dict(labels="def"), dict(week="2026-W48")):
         assert k(builds, **other)[0] != k(builds)[0], f"{other} must change the key"
+    # A miss on the exact key (a new labels file, a new week) falls back to the newest warm device of the same device
+    # type, runtime, Xcode and CPU: 34 of the 88 shards GitHub cancelled from outside in their first 25 min,
+    # 2026-11-23 to 11-30, booted a new device after such a miss, and only 2 of the 88 booted a warm one (gatefold#792).
+    out = dict(line.split("=", 1) for line in key_output(*k(builds)).splitlines())
+    assert out.get("restore") == "warm-sim-1-arm64-iPhone-Duo-24B27.2-xcode-27B52-quiet-", \
+        f"the key's restore prefix lets only the labels and the week differ: {out}"
+    for other in (dict(labels="def"), dict(week="2026-W48")):
+        assert k(builds, **other)[0].startswith(out.get("restore", "-")), f"{other} still restores by the prefix"
+    for other in (dict(sdk="27.1"), dict(xcode="27C10")):
+        assert not k(builds, **other)[0].startswith(out.get("restore", "-")), f"{other} must not restore by the prefix"
+    assert warm_restore_problems("restore-keys: ${{ steps.warm-key.outputs.restore }}\n") == [], "a fallback passes"
+    assert len(warm_restore_problems("key: x\nif: steps.warm.outputs.cache-hit == 'true'\n")) == 2, "both are found"
+    assert not warm_restore_problems(UI_TESTS.read_text()), "ui-tests.yml: " + "; ".join(warm_restore_problems(UI_TESTS.read_text()))
     with tempfile.TemporaryDirectory() as d:
         def key_of(text):
             (Path(d) / "l").write_text(text)
