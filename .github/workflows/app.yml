@@ -1070,9 +1070,11 @@ jobs:
             cold: false
             lane: 16
           - shard: duo-turnback
-            # The folded Duo's turn checks (#61): within 12 reads and 24 looks, a TURNWAIT line each: 120 + 99
+            # The folded Duo's turn checks (#61): within 12 reads and 24 looks, a TURNWAIT line each: 120 + 99, and
+            # about 600 for the listing's page scene reading ready 0 on eight opens
             tests: >-
               PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptly PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptlyWithinAChapter
+              FirstLayoutAnchorUITests/testThePageSceneReadsReadyZeroOnEveryOpen
             skip: ""
             pr_tests: none
             cold: false
