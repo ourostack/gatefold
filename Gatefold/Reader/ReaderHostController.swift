@@ -1596,6 +1596,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var reflowRetries = 0
     /// `LaunchOptions.stallFirstScript` has held its one script.
     private var firstScriptStalled = false
+    /// Tests only (`-GatefoldSlipToFileStart`): the launch's page has gone to its file's start after a restore.
+    private var slippedForTest = false
 
     private func restoreAnchor(generation: Int) async {
         // A newer reflow may begin during any await below; it owns the restore from then on.
@@ -1754,6 +1756,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         reflowStage("placed", generation: generation)
         guard current() else { return }
+        // Tests only: the page goes to its file's start just after the restore placed it, as it did in #780's reds,
+        // whatever moved it there. Once a launch.
+        if LaunchOptions.slipToFileStart, !slippedForTest, let shown = navigator.currentLocation {
+            slippedForTest = true
+            _ = await navigator.go(to: shown.copy(locations: { $0.progression = 0 }, text: { $0 = Locator.Text() }),
+                                   options: .init(animated: false))
+            readerLog.notice("UI test: the page went to its file's start after the restore placed it (GatefoldSlipToFileStart)")
+            guard current() else { return }
+        }
         if let picture = restorePicture {
             if settlePicture === picture { await releaseSettlePicture(current: current) }
             restorePicture = nil
@@ -2121,6 +2132,26 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// The picture a correction on a spread he is reading holds over the page (`WebSpread.hold`).
     private var settlePicture: UIView?
+    /// The settle picture the landing guard holds (gatefold#780), so its release never takes another settle's.
+    private var landingPicture: UIView?
+
+    func holdLandingPicture() -> Bool {
+        // Something already stands over the page: the put-back is not seen.
+        guard !pageCovered, settlePicture == nil else { return false }
+        if holdSettlePicture() { landingPicture = settlePicture; return true }
+        noteVisibleMove("landing guard")
+        return false
+    }
+
+    func releaseLandingPicture(landed: Bool, current: @escaping @MainActor () -> Bool) async {
+        guard let picture = landingPicture else { return }
+        landingPicture = nil
+        guard settlePicture === picture else { return }
+        if landed { await releaseSettlePicture(current: current) } else { dropSettlePicture() }
+    }
+
+    /// UI tests: how many times the landing guard put the page back (gatefold#780).
+    func noteLandingGuard(_ count: Int) { markForTest("reader.landingGuard", "\(count)") }
     /// UI tests: up once a settle moved a page nothing covered, so a test can say every move was hidden.
     private var visibleMoveMarker: UIView?
 

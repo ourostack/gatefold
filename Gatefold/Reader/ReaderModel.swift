@@ -359,6 +359,7 @@ final class ReaderModel {
             // A place with no words holds no anchor: a restore whose page stalled on the chapter's start
             // left him there (gatefold#250). Kept to put him back once, while the open's restore is pending.
             openedOnBarePlace = initial
+            landingGuardPlace = initial
         }
         let prefs = app.preferences.effective(for: book.id)
         if let page {
@@ -980,6 +981,7 @@ final class ReaderModel {
     private func showPage() {
         // Shown with no restore under way: nothing pending to put the open's bare place back.
         if keeper.reflowing == nil { openedOnBarePlace = nil }
+        if landingGuardPlace != nil { Task { [weak self] in await self?.guardLanding() } }
         withAnimation(.easeOut(duration: 0.3)) { pageReady = true } completion: { [weak self] in self?.coverLifted = true }
         if LaunchOptions.isUITest { host?.notePageWebView() }
         if anchorPutOff { anchorPutOff = false; Task { await captureAnchor() } }
@@ -2580,8 +2582,9 @@ final class ReaderModel {
         let movesNow = moves
         let stillWanted: @MainActor () -> Bool = { [weak self] in
             guard let self else { return false }
+            // Words no longer his anchor (the landing guard set his place in their stead) are not put back.
             return !self.isClosed && self.moves == movesNow && (afterRestore || !self.hasMoved)
-                && !self.touchedSinceLocation && self.keeper.reflowing == nil
+                && !self.touchedSinceLocation && self.keeper.reflowing == nil && self.keeper.anchor == anchor
         }
         Task { [weak self] in
             guard let after = await self?.page?.keepWordsOnPage(anchor, placing: afterRestore, stillWanted: stillWanted),
@@ -2748,6 +2751,59 @@ final class ReaderModel {
     /// The saved place this reader opened on when it had no words (`init`): until the open's restore has
     /// landed or he has moved, a restore that finds the page elsewhere puts him back on it, once.
     @ObservationIgnored private var openedOnBarePlace: Locator?
+
+    /// The open's saved place when it had no words (`init`), for the landing guard. Kept past the restore's own
+    /// put-back, which clears `openedOnBarePlace`; taken by the guard's one run.
+    @ObservationIgnored private var landingGuardPlace: Locator?
+    /// The landing guard's looks once the cover lifts, and the beat between them (gatefold#780): about 3 s.
+    @ObservationIgnored var landingGuardLooks = 12
+    @ObservationIgnored var landingGuardBeat: Duration = .milliseconds(250)
+    /// How many times this reader's landing guard has put the page back: 0 or 1.
+    @ObservationIgnored private(set) var landingGuardPutBacks = 0
+
+    /// gatefold#780's landing guard. A reopen on a place with no words was put back on his spread, then the page went
+    /// to its chapter file's first spread and stayed there, 6 spreads short (main's App run 46428376091); what moved it
+    /// isn't known yet. So once the cover lifts, the page's own range is read against his saved place for about 3 s.
+    /// Off it (another file, or the place outside the page's columns), the page is put back once, under a picture of
+    /// the page as it is, and its words are taken as his anchor. Never once he has moved, touched the page, asked a
+    /// turn of the reopen picture or begun a turn, and never once the reader closes. A reflow under way owns the page
+    /// until it ends. A place with his words isn't guarded: the anchor's reflow, settle and late looks find his words.
+    /// Counted: the log, `gatefold_landing_guard` and, in UI tests, `reader.landingGuard`.
+    func guardLanding() async {
+        guard let place = landingGuardPlace, let page else { return }
+        landingGuardPlace = nil
+        let anchor = ReadingAnchor(href: place.href.string, progression: place.locations.progression ?? 0, text: nil)
+        let still: @MainActor () -> Bool = { [weak self] in
+            guard let self, let page = self.page else { return false }
+            return !self.isClosed && self.hisMoves == 0 && !self.touchedSinceLocation && !page.isTurning
+                && self.app.reopenQueuedTurn == nil
+        }
+        for look in 0..<landingGuardLooks {
+            if look > 0 { try? await Task.sleep(for: landingGuardBeat) }
+            guard still() else { return }
+            if keeper.reflowing != nil || page.isLoadingChapter { continue }
+            guard let shown = await page.pageRange(), still(), keeper.reflowing == nil else { continue }
+            guard !shown.contains(anchor) else { continue }
+            readerLog.notice("landing guard: page at \(shown.href, privacy: .public) \(shown.start, privacy: .public)..\(shown.end, privacy: .public), his place \(Self.placeTag(place), privacy: .public), put back")
+            // Words read off his place are not his: taken as his anchor as the cover lifted, the next report kept them
+            // and its landing check put the page back on them (probe run 46475584623, round 3). His place stands in
+            // until the page is back on it, and his words are read there.
+            keeper.userSettled(on: anchor)
+            if keeper.anchor == anchor { anchorLocator = place }
+            let held = page.holdLandingPicture()
+            _ = await page.go(to: place)
+            try? await Task.sleep(for: .milliseconds(160))
+            var landed = false
+            if still() { landed = await page.pageRange()?.contains(anchor) == true }
+            await page.releaseLandingPicture(landed: landed && still(), current: still)
+            landingGuardPutBacks += 1
+            readerLog.notice("landing guard: look \(look + 1, privacy: .public), \(held ? "under a picture" : "with nothing over the page", privacy: .public), \(landed ? "on his place" : "not on it", privacy: .public) after the put-back")
+            GatefoldTelemetry.shared.capture("gatefold_landing_guard", properties: ["landed": .bool(landed), "look": .int(look + 1)])
+            host?.noteLandingGuard(landingGuardPutBacks)
+            if landed, still() { _ = await captureAnchor() }
+            return
+        }
+    }
 
     /// The open's bare place, if a restore should put it back now (gatefold#250): only while no anchor
     /// is held, the restore may still move the page, he hasn't moved since the open, and only once per
