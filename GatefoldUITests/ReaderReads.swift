@@ -69,6 +69,9 @@ enum ReaderReads {
     /// settled, nor do words read before the page is ready: the words probe can report the page laid out beneath the
     /// cover (a restore's watchdog reads it, gatefold#332), which he can't see, and a reopen's place may still be put
     /// back there (gatefold#310). `say` notes why a settle failed.
+    /// The reads the last settled `settle` found its ready page blank and still loading its chapter (gatefold#94).
+    private(set) static var lastLoadingReads = 0
+
     static func settle(_ app: XCUIApplication, _ what: String, say: (String) -> Void,
                        file: StaticString = #filePath, line: UInt = #line) -> (words: String, reads: Int) {
         let guardEnds = Date().addingTimeInterval(HangGuard.seconds(reads: coverReads))
