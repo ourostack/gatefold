@@ -1,0 +1,64 @@
+import Foundation
+import Testing
+import UIKit
+import WebKit
+@testable import Gatefold
+
+/// The turn-zone catch trusts a page's hit map to know every link and highlight a finger in a turn zone must still
+/// reach; a box missing from a map that is trusted is a dead tap, neither the link's nor a turn.
+@MainActor
+@Suite(.serialized)
+struct TurnZoneHitMapTests {
+    private final class Loaded: NSObject, WKNavigationDelegate {
+        var done: CheckedContinuation<Void, Never>?
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { done?.resume(); done = nil }
+    }
+
+    /// A 400 x 200 page in its own window.
+    private func load(_ body: String) async throws -> (UIWindow, WKWebView) {
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 200, width: 400, height: 200)
+        let web = WKWebView(frame: window.bounds)
+        web.scrollView.contentInsetAdjustmentBehavior = .never
+        window.addSubview(web)
+        window.isHidden = false
+        let loaded = Loaded()
+        web.navigationDelegate = loaded
+        await withCheckedContinuation { continuation in
+            loaded.done = continuation
+            web.loadHTMLString("""
+            <!doctype html><html><head><meta name="viewport" content="width=400, initial-scale=1">
+            <style>body { margin: 0; font: 14px/18px Menlo, monospace; }</style></head><body>\(body)</body></html>
+            """, baseURL: nil)
+        }
+        return (window, web)
+    }
+
+    /// A fixed-layout page is an iframe in Readium's wrapper page, and a script run in the wrapper sees none of its
+    /// links: no map, so the page keeps every tap.
+    @Test func aPageInAFrameHasNoMap() async throws {
+        let (window, _) = try await load("""
+        <iframe style="border: 0; width: 400px; height: 200px" srcdoc="<a href='#there' style='position: absolute; left: 350px; top: 20px'>link</a>"></iframe>
+        """)
+        defer { window.isHidden = true }
+        let map = await TurnZoneTaps.readHitMap(in: window)
+        #expect(map == nil, "read \(String(describing: map))")
+    }
+
+    /// Readium draws a new highlight in its next animation frame: a map read straight after it is applied has it.
+    @Test func aHighlightDrawnInTheNextFrameIsInTheMap() async throws {
+        let (window, web) = try await load("<p>words</p>")
+        defer { window.isHidden = true }
+        _ = try? await web.evaluateJavaScript("""
+        requestAnimationFrame(() => {
+          const group = document.createElement('div'); group.setAttribute('data-group', 'highlights');
+          const item = document.createElement('div'); const box = document.createElement('div');
+          box.style.cssText = 'position: absolute; left: 350px; top: 60px; width: 30px; height: 20px';
+          item.appendChild(box); group.appendChild(item); document.body.appendChild(group);
+        }); 0
+        """)
+        let map = try #require(await TurnZoneTaps.readHitMap(in: window))
+        #expect(map.contains { $0.rect.minX == 350 && $0.rect.minY == 60 && !$0.inBook }, "read \(map)")
+    }
+}
