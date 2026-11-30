@@ -3,10 +3,10 @@ name: Probe landing guard green
 # Probe only, never merged: the landing guard's red test and #780's bare-place reopens on the iPad, two shards.
 on:
   push:
-    branches: [probe/landing-guard-green]
+    branches: [probe/landing-guard-green2]
 
 concurrency:
-  group: probe-landing-guard-green-${{ github.sha }}
+  group: probe-landing-guard-green2-${{ github.sha }}
 
 jobs:
   # Yields to main: waits while any App push run on main has a job queued, so this probe never takes a Mac main is
@@ -114,6 +114,10 @@ jobs:
             tests: >-
               RotationRepro/testRotateThenLeaveWithoutItsWordsAndReopenOnTheChapterStart
               RotationRepro/testRotateThenLeaveWhileTheRestoreWaitsWithItsSpanReadLate
+          - shard: ipad-landing-guard-3
+            lane: 9
+            tests: >-
+              RotationRepro/testRotateThenLeaveWithoutItsWordsAndReopenOnAPageThatSlipsToItsFileStart
     permissions:
       contents: read
       actions: write

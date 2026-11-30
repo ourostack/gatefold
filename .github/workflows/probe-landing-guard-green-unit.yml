@@ -3,10 +3,10 @@ name: Probe landing guard green unit
 # Probe only, never merged: the landing guard's unit tests, LandingGuardTests only (#780).
 on:
   push:
-    branches: [probe/landing-guard-green]
+    branches: [probe/landing-guard-green2]
 
 concurrency:
-  group: probe-landing-guard-green-unit-${{ github.sha }}
+  group: probe-landing-guard-green2-unit-${{ github.sha }}
 
 jobs:
   # Yields to main: waits while any App push run on main has a job queued, so this probe never takes a Mac main is
