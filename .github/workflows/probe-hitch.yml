@@ -4,7 +4,7 @@ name: Probe the jump profiles
 # he makes most can be ranked by the app's own frame log (hitch ratio and longest frame).
 on:
   push:
-    branches: [probe/jump-parts, probe/jump-parts-o]
+    branches: [probe/jump-load]
 
 concurrency:
   group: probe-jump-parts-${{ github.sha }}
