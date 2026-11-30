@@ -658,6 +658,34 @@ def selftest():
           f"the proof job runs on always(), so a cancelled job under a gate can't skip it: {cond}")
     check(needs == PROOF_NEEDS, f"the proof job needs exactly the required checks, no shard job: {needs}")
     check(runs, "the proof job judges with `ci-retry.py proof`")
+    # One failed API read is tried again, not the plan's end: "Which duo shards to retry" (job 142005842067, #776's run
+    # 46418726335) died on its first `gh api` exit 1, so a starved shard it had marked never got its retry.
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        fake = os.path.join(d, "gh")
+        with open(fake, "w") as f:
+            f.write('#!/bin/sh\nn=$(cat "$0.n" 2>/dev/null || echo 0); echo $((n + 1)) > "$0.n"\n'
+                    '[ "$n" -ge "$FAILS" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }\necho \'{"id": 1}\'\n')
+        os.chmod(fake, 0o755)
+        saved = os.environ.get("PATH", ""), os.environ.get("FAILS")
+        os.environ["PATH"], os.environ["FAILS"] = d + os.pathsep + saved[0], "2"
+        try:
+            got = gh_lines("x", ".")
+        except subprocess.CalledProcessError:
+            got = None
+        check(got == [{"id": 1}], f"an API read that failed twice is answered on its third try: {got}")
+        os.remove(fake + ".n")
+        os.environ["FAILS"] = "3"
+        try:
+            gh_lines("x", ".")
+            check(False, "an API read that failed three times still fails")
+        except subprocess.CalledProcessError:
+            pass
+        os.environ["PATH"] = saved[0]
+        if saved[1] is None:
+            del os.environ["FAILS"]
+        else:
+            os.environ["FAILS"] = saved[1]
     print("checks passed" if not bad else f"{bad} failed")
     return 1 if bad else 0
 
