@@ -1,6 +1,8 @@
 #!/bin/sh
 # Keeps the app's logs as a shard runs, from one `log stream` in the simulator (gatefold#39, #76, #72):
-#   ci-app-log.sh <udid> <dir>   run in the background; writes <dir>/place.log, rb.log and reader.log
+#   ci-app-log.sh <udid> <dir>   run in the background; writes <dir>/place.log, rb.log and reader.log, and starts the
+#                                stream again whenever it ends (`keep`), so a simulator shut down or booted again
+#                                after it began never leaves the shard without its logs
 #   ci-app-log.sh --split <dir>  the same split, of compact log lines on stdin
 #   ci-app-log.sh --selftest
 # Each `log stream` is one more client the simulator's diagnosticd matches every message against, and the shards
@@ -25,6 +27,40 @@ split() {
     $5 == "[bot.ouro.gatefold:reader]" { print >> reader; fflush(reader) }
     /place (read|write)|place:|location |reflow|landing|landed|reopen|tapped|warm:|open:|first page|pages:|turn:|spread:|veil:|settle [0-9]|REPRO|snapshot:|back:/ \
       && !/\] visible|\] anchor[: ]/ { print >> place; fflush(place) }'
+}
+
+# The simulator's log stream, or the selftest's fake (CI_APP_LOG_STREAM).
+stream() {
+  if [ -n "${CI_APP_LOG_STREAM:-}" ]; then
+    sh -c "$CI_APP_LOG_STREAM"
+    return
+  fi
+  xcrun simctl spawn "$1" log stream --style compact --predicate \
+    'subsystem == "bot.ouro.gatefold" OR (process == "runningboardd" AND eventMessage CONTAINS "bot.ouro.gatefold")'
+}
+
+# keep <udid> <dir>: streams until stopped. A stream that ends (its simulator not booted yet, shut down, or booted again
+# by the tests) starts again every CI_APP_LOG_WAIT s (2), and its end goes into reader.log with its error, once for each
+# new error or after lines came: in probe run 46463715090's shard 1 the simulator was shut down as the one stream began,
+# and the shard kept no app log at all. CI_APP_LOG_STARTS caps the starts, for the selftest.
+keep() {
+  : >> "$2/place.log"; : >> "$2/rb.log"; : >> "$2/reader.log"
+  starts=0
+  noted=""
+  while :; do
+    starts=$((starts + 1))
+    before="$(cat "$2/place.log" "$2/rb.log" "$2/reader.log" | wc -c)"
+    stream "$1" 2> "$2/.app-log-stream.err" | split "$2"
+    after="$(cat "$2/place.log" "$2/rb.log" "$2/reader.log" | wc -c)"
+    why="$(tr '\n' ' ' < "$2/.app-log-stream.err" | cut -c1-300 | sed 's/ *$//')"
+    why="${why:-no error}"
+    if [ "$why" != "$noted" ] || [ "$after" != "$before" ]; then
+      echo "$(date '+%Y-%m-%d %H:%M:%S.000') ci-app-log: the log stream ended ($why); started again every ${CI_APP_LOG_WAIT:-2} s (start $starts)" >> "$2/reader.log"
+      noted="$why"
+    fi
+    if [ -n "${CI_APP_LOG_STARTS:-}" ] && [ "$starts" -ge "$CI_APP_LOG_STARTS" ]; then return 0; fi
+    sleep "${CI_APP_LOG_WAIT:-2}"
+  done
 }
 
 selftest() {
@@ -71,8 +107,6 @@ case "${1:-}" in
   --selftest) selftest ;;
   --split) split "$2" ;;
   *)
-    xcrun simctl spawn "$1" log stream --style compact --predicate \
-      'subsystem == "bot.ouro.gatefold" OR (process == "runningboardd" AND eventMessage CONTAINS "bot.ouro.gatefold")' \
-      2> /dev/null | split "$2"
+    keep "$1" "$2"
     ;;
 esac

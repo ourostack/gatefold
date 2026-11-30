@@ -376,6 +376,8 @@ jobs:
         # out of time, losing every log), so here it is only closed off.
         timeout-minutes: 2
         run: |
+          # The keeper first: it starts a stream that ends again (scripts/ci-app-log.sh).
+          pkill -f "scripts/ci-app-log.sh" || true
           pkill -f "log stream --style compact" || true
           pkill -f "ci-load-sample.sh" || true
           pkill -f "ci-hang-sample.sh" || true
