@@ -78,6 +78,23 @@ import Testing
         #expect(judge.note(blank { $0.hidden = false }, at: at(56.1)) == .placed)
     }
 
+    @Test func aPageHiddenForAReflowIsWaitedFor() {
+        // gatefold probe run 46377326103: a launch on the Duo reflowed for a resize before its page had loaded, and
+        // started the reflow again. The page sat hidden and unchanged for 7 s while it did, and was called never placed
+        // 3 s in. A reflow hides the page on purpose and shows it when it has laid it out.
+        var judge = NeverPlaced(file: "h-5.htm.html")
+        let reflowing = blank { $0.file = nil; $0.reflowing = true }
+        _ = judge.note(reflowing, at: at(0))
+        for second in stride(from: 0.25, through: 10, by: 0.25) {
+            #expect(judge.note(reflowing, at: at(second)) == .waiting, "a page hidden for a reflow called never placed at \(second) s")
+        }
+        // The reflow over and the page still hidden: the clock starts then.
+        let after = blank { $0.file = "h-5.htm.html" }
+        #expect(judge.note(after, at: at(10.25)) == .waiting)
+        #expect(judge.note(after, at: at(13.2)) == .waiting, "called before the blank limit from the reflow's end")
+        #expect(judge.note(after, at: at(13.25)) == .neverPlaced)
+    }
+
     @Test func theOldPageStillShownIsNeverCalled() {
         // The jump hasn't taken the page yet: the old chapter is on screen, so nothing is blank.
         var judge = NeverPlaced(file: "h-9.htm.html")

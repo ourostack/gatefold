@@ -26,6 +26,8 @@ public struct NeverPlaced {
         public var webView: Int
         /// The place Readium reports.
         public var place: String?
+        /// The reader is reflowing the page, which keeps it hidden until it is laid out again.
+        public var reflowing = false
 
         public init(file: String?, hidden: Bool, spinner: Bool, loading: Bool, progress: Double,
                     width: Double, height: Double, x: Double, y: Double, webView: Int, place: String?) {
