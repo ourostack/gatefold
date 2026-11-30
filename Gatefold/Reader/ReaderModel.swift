@@ -1678,6 +1678,9 @@ final class ReaderModel {
     }
     /// The move whose newest jump has had its target sent again (`backOnLateLanding`), once.
     @ObservationIgnored private var resentTargetForMove: Int?
+    /// The move of his newest progression jump once it was back and its place never reported was checked
+    /// (`keepPlaceNeverReported`): a file's start named after that is checked again.
+    @ObservationIgnored private var placeCheckedForMove: Int?
     /// Pages overtaken jumps landed on since his place was last kept: Readium's report of one, with no
     /// touch or turn of his, while Readium already names another page (the newer move's) and that move
     /// isn't kept, is the overtaken jump's late report, not his move (a second jump made while the first
@@ -2804,6 +2807,14 @@ final class ReaderModel {
         return true
     }
 
+    /// `keepPlaceNeverReported` for a file's start named after its jump was back: once the page has loaded and
+    /// painted, so the place's own report, a beat behind the start's, keeps the move if it comes.
+    private func keepPlaceNeverReportedOnceLoaded() async {
+        await host?.waitWhileLoading()
+        await host?.waitForSettledPage()
+        await keepPlaceNeverReported()
+    }
+
     /// A two-step jump back with only its first step reported: Readium named the file's start, dropped as a step
     /// on the way, and never the place, though the page shows it. Waiting for that report kept nothing, ever: on
     /// CI's starved iPad the saved place, the page number and the words on screen stayed on the page he had left
@@ -2864,6 +2875,10 @@ final class ReaderModel {
         // place's report keeps the move, and a leave before it keeps the jump's target.
         if !hisMove, !duringTurn, !leaving, !touchedSinceLocation, isJumpsFileStart(locator) {
             readerLog.notice("place: the file's start on a jump's way to \(Self.placeTag(self.jumpOnItsWay!.target), privacy: .public); not his move, nothing kept")
+            // Named only after the jump is back, its check for a place never reported long since run and passed (the
+            // veil let go mid-load, 5 s on CI's starved Duo, and the start came 0.3 s later): checked again once the
+            // page has loaded and painted, or nothing is ever kept (SingleColumnUITests:126, run 46367440000).
+            if placeCheckedForMove == jumpOnItsWay?.move { Task { await keepPlaceNeverReportedOnceLoaded() } }
             return
         }
         // A landing records its place once it has settled; the steps on the way are not places. So does a
@@ -3617,11 +3632,13 @@ final class ReaderModel {
         defer { publishBack(back) }
         if let locator = await publication.locate(progression: progression) {
             // His own jumps only: a Cloud landing (`his: false`) records its place once it has settled.
-            if his { jumpOnItsWay = (locator, moves, lastReported ?? page?.currentLocation) }
+            let move = moves
+            if his { jumpOnItsWay = (locator, move, lastReported ?? page?.currentLocation) }
             isJumpingToPlace = his
             let jump = await veiled(toward: locator.href) { _ = await self.page?.go(to: locator) }
             isJumpingToPlace = false
             if endedQuietly(jump, back: back) { return true }
+            if his { placeCheckedForMove = move }
             await keepPlaceNeverReported()
             await captureAnchor()
             // Behind the cover nothing hides a chapter still loading, so keep the cover up until the
