@@ -43,6 +43,9 @@ final class TurnZoneTapUITests: XCTestCase {
 
     private func settle(_ what: String) { _ = ReaderReads.settle(app, what, say: say) }
 
+    /// The taps `openBook` made past the cover while a turn was under way, which turn nothing.
+    private var tapsMidTurn = 0
+
     private func openBook(_ book: String = "gutenberg-pride-and-prejudice", _ extra: [String] = []) {
         app.launchArguments = [
             "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldReset", "YES", "-GatefoldSkipWelcome", "YES",
@@ -53,14 +56,20 @@ final class TurnZoneTapUITests: XCTestCase {
         XCTAssertTrue(readsUntil(reads: 600) { (el("reader.pageReady").value as? String) == "1" }, "the page came up")
         // A first open lands on the cover picture, which has no words to settle on: tap on to words (each test
         // counts its own taps from where it starts). A page forced ready under a slow open can still be under the
-        // open's cover, which takes the tap (probe run 46374261961), so a tap that turns nothing is made again.
+        // open's cover, which takes the tap (probe run 46374261961), so a tap that turns nothing is made again. A tap
+        // whose turn begins is waited out as long as the turn's own wait for a chapter still loading, then the next
+        // tap is made: a tap during the turn turns nothing, and six of them gave up on one slow chapter (gatefold#784).
+        tapsMidTurn = 0
         var taps = 0
         while app.readerVisibleText.isEmpty, taps < 6 {
             taps += 1
             let (frame, edge) = page()
             let before = landed()
+            if isTurning() { tapsMidTurn += 1 }
             at(frame.maxX - edge / 2, frame.midY).tap()
-            readsUntil(reads: 150) { landed() > before && !isTurning() }
+            if readsUntil(reads: 150, { landed() > before || isTurning() }) {
+                readsUntil(reads: ReaderReads.turnLandReads) { landed() > before && !isTurning() }
+            }
         }
         XCTAssertFalse(app.readerVisibleText.isEmpty, "past the cover in \(taps) taps")
         settle("the first page of words")
@@ -86,6 +95,17 @@ final class TurnZoneTapUITests: XCTestCase {
         XCTAssertTrue(readsUntil(reads: 300) { landed() > before && !isTurning() }, "\(what): landed \(landed()), had \(before)")
         settle(what)
         XCTAssertEqual(landed(), before + 1, "\(what): one tap, one turn")
+    }
+
+    /// The way past the cover waits out a turn into a chapter still loading, as long as the turn's own allowance
+    /// (`ReaderHostController.loadingLooks`), and taps again only once it has landed, never while it is under way.
+    /// On CI's simulator a new chapter's page process can take most of a minute to start (gatefold#94), and a run
+    /// tapped three more times through one such turn and gave up (gatefold#784). Here that turn's chapter is held
+    /// loading for about 1100 of its 1200 looks.
+    func testTheWayPastTheCoverWaitsOutASlowChapter() {
+        openBook("gutenberg-pride-and-prejudice", ["-GatefoldHoldFirstTurnLoad", "2200"])
+        say("past the cover in \(landed()) turns, \(tapsMidTurn) taps while one was under way")
+        XCTAssertEqual(tapsMidTurn, 0, "no tap past the cover was made while a turn was under way")
     }
 
     /// Every tap in a turn zone turns once, caught before WebKit's tap; what the catch let the page keep is counted

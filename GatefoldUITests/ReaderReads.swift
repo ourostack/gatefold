@@ -22,6 +22,11 @@ enum ReaderReads {
     /// Reads, at least 0.5 s apart, a book gets to be counted once its page is ready: 600, the old 300 s at its 0.5 s
     /// poll. The count runs only once the page is ready (`ReaderModel.countHeld`), so the cover's reads come first.
     static let countReads = 600
+    /// Reads a turn under way may take to land: as long as the turn's own wait for its page beneath, which holds the
+    /// old page while the next chapter loads for up to 1200 looks of at least 50 ms (`ReaderHostController.loadingLooks`),
+    /// at a tenth of a second or more a read, and its landing after. On CI's simulator a new chapter's page process can
+    /// take most of a minute to start (gatefold#94, #783, #784).
+    static let turnLandReads = 1500
 
     private static func el(_ app: XCUIApplication, _ id: String) -> XCUIElement {
         app.descendants(matching: .any)[id].firstMatch
