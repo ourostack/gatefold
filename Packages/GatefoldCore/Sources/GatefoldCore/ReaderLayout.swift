@@ -200,12 +200,9 @@ public enum PageSafeArea {
 public struct HeldPage: Equatable, Sendable {
     public var book: String
     public var takenAt: Date
-    /// How many moves he had made when it was taken (`ReaderModel.hisMoves`): a later move shows another page.
-    public var moves: Int
-    public init(book: String, takenAt: Date, moves: Int = 0) {
+    public init(book: String, takenAt: Date) {
         self.book = book
         self.takenAt = takenAt
-        self.moves = moves
     }
 }
 
@@ -227,14 +224,6 @@ public enum UnfoldCover: Equatable, Sendable {
             if age >= 0, age <= heldFreshFor { return .held }
         }
         return liveAvailable ? .live : .none
-    }
-
-    /// Whether the hinge's movement needs a new picture of the page: not while a fresh one of this book is held
-    /// and he hasn't moved since. The hinge reports each new angle as it opens, and each picture is a synchronous
-    /// wait on the render server (two per unfold in probe run 46300124329, 468 ms in one).
-    public static func needsNewPicture(held: HeldPage?, book: String, moves: Int, now: Date) -> Bool {
-        guard let held, held.moves == moves else { return true }
-        return choose(held: held, liveAvailable: false, book: book, now: now) != .held
     }
 
     /// Whether a picture taken asynchronously shows the reader's page: not if a reflow was already

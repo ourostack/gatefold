@@ -64,33 +64,3 @@ struct UnfoldCoverTests {
         #expect(!UnfoldCover.pictureIsThePage(reflowingAtStart: false, reflowsAtStart: 3, reflowsAtEnd: 4))
     }
 }
-
-/// The hinge reports each new angle as it opens, and each report asked for a new picture of the page: each one a
-/// synchronous wait on the render server (two per unfold in gatefold probe run 46300124329, 468 ms in one). A fresh
-/// picture of the page still shown is kept; a new one is taken only when there is none, it is stale or of another
-/// book, or he has moved since it was taken.
-@Suite("When the unfold takes a new picture of the page")
-struct UnfoldPictureTests {
-    let now = Date(timeIntervalSince1970: 1_000_000)
-
-    @Test func withoutAPictureOneIsTaken() {
-        #expect(UnfoldCover.needsNewPicture(held: nil, book: "frankenstein", moves: 3, now: now))
-    }
-
-    @Test func aFreshPictureOfTheSamePageIsKept() {
-        let held = HeldPage(book: "frankenstein", takenAt: now.addingTimeInterval(-0.4), moves: 3)
-        #expect(!UnfoldCover.needsNewPicture(held: held, book: "frankenstein", moves: 3, now: now))
-    }
-
-    @Test func aMoveSinceThePictureTakesANewOne() {
-        let held = HeldPage(book: "frankenstein", takenAt: now.addingTimeInterval(-0.4), moves: 3)
-        #expect(UnfoldCover.needsNewPicture(held: held, book: "frankenstein", moves: 4, now: now))
-    }
-
-    @Test func aStaleOrAnotherBooksPictureTakesANewOne() {
-        let stale = HeldPage(book: "frankenstein", takenAt: now.addingTimeInterval(-(UnfoldCover.heldFreshFor + 1)), moves: 3)
-        #expect(UnfoldCover.needsNewPicture(held: stale, book: "frankenstein", moves: 3, now: now))
-        let other = HeldPage(book: "dracula", takenAt: now, moves: 3)
-        #expect(UnfoldCover.needsNewPicture(held: other, book: "frankenstein", moves: 3, now: now))
-    }
-}

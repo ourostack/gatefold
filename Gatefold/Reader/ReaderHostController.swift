@@ -1025,13 +1025,6 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 reflowCover = turned.cover
                 notePicture(turned.cover, of: turned.picture)
                 readerLog.notice("reflow: covered by the page from before the turn")
-            } else if reflowCover == nil, unfolding, let container = page.superview, let held = heldCover(frame: page.frame) {
-                // The unfold, with the picture held as the hinge moved: it covers the reflow now, as it would once
-                // the spread lands, with no new picture. A live one (`snapshotView`) waits on the render server,
-                // the longest hold of the first unfold (1881 ms in run 46287012495).
-                container.insertSubview(held, aboveSubview: page)
-                reflowCover = held
-                readerLog.notice("reflow: the unfold covered by the picture held as the hinge moved")
             } else if reflowCover == nil, page.alpha > 0.5, let container = page.superview,
                let cover = page.snapshotView(afterScreenUpdates: false) {
                 cover.frame = page.frame
@@ -2020,13 +2013,6 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Takes the picture and returns once it is held (or dropped), so a caller can let the hinge move only after.
     func holdPage() async {
         guard columns == 1, !holding, let model = weakModel, model.pageReady, navigator.view.window != nil else { return }
-        // The hinge reports each new angle as it opens: a fresh picture of the page still shown is kept, never
-        // taken again (each is a synchronous wait on the render server).
-        let moves = model.hisMoves
-        guard UnfoldCover.needsNewPicture(held: model.heldPage, book: model.bookID, moves: moves, now: Date()) else {
-            readerLog.notice("unfold: kept the picture held a moment ago; the page hasn't moved")
-            return
-        }
         let reflowing = reflowCover != nil || navigator.view.alpha < 0.5
         let reflowsAtStart = reflowGeneration
         holding = true
@@ -2038,7 +2024,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return
         }
         model.heldPicture = picture
-        model.heldPage = HeldPage(book: model.bookID, takenAt: Date(), moves: moves)
+        model.heldPage = HeldPage(book: model.bookID, takenAt: Date())
         readerLog.notice("unfold: held a picture of the page (\(picture.size.width, privacy: .public)x\(picture.size.height, privacy: .public))")
     }
 
