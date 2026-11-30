@@ -881,6 +881,48 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
     }
 
+    /// Probe only: every web view's life through a jump, in ms since it began: made, its URL, loading, its web process.
+    private func traceWebViewsThroughJump(_ jump: Int, since began: Date) {
+        Task { @MainActor [weak self] in
+            struct Seen { var url: String; var loading: Bool; var pid: Int; var progress: Int }
+            var seen: [ObjectIdentifier: Seen] = [:]
+            var names: [ObjectIdentifier: Int] = [:]
+            func ms() -> Int { Int(Date().timeIntervalSince(began) * 1000) }
+            for _ in 0..<750 {
+                guard let self else { return }
+                var webs: [WKWebView] = []
+                func walk(_ view: UIView) {
+                    if let web = view as? WKWebView { webs.append(web); return }
+                    view.subviews.forEach(walk)
+                }
+                walk(self.navigator.view)
+                for web in webs {
+                    let id = ObjectIdentifier(web)
+                    let pid = (web.responds(to: NSSelectorFromString("_webProcessIdentifier"))
+                        ? (web.value(forKey: "_webProcessIdentifier") as? NSNumber)?.intValue : nil) ?? -1
+                    let now = Seen(url: web.url?.lastPathComponent ?? "none", loading: web.isLoading, pid: pid,
+                                   progress: Int(web.estimatedProgress * 10))
+                    if names[id] == nil { names[id] = names.count + 1 }
+                    let name = "w\(names[id]!)"
+                    if let was = seen[id] {
+                        if was.url != now.url || was.loading != now.loading || was.pid != now.pid || was.progress != now.progress {
+                            readerLog.notice("load: jump \(jump, privacy: .public) at \(ms(), privacy: .public) ms \(name, privacy: .public) \(now.url, privacy: .public) loading \(now.loading, privacy: .public) progress \(now.progress, privacy: .public)/10 pid \(now.pid, privacy: .public)")
+                        }
+                    } else {
+                        readerLog.notice("load: jump \(jump, privacy: .public) at \(ms(), privacy: .public) ms \(name, privacy: .public) seen: \(now.url, privacy: .public) loading \(now.loading, privacy: .public) progress \(now.progress, privacy: .public)/10 pid \(now.pid, privacy: .public) in window \(web.window != nil, privacy: .public)")
+                    }
+                    seen[id] = now
+                }
+                let gone = Set(seen.keys).subtracting(webs.map(ObjectIdentifier.init))
+                for id in gone {
+                    readerLog.notice("load: jump \(jump, privacy: .public) at \(ms(), privacy: .public) ms w\(names[id] ?? 0, privacy: .public) gone")
+                    seen[id] = nil
+                }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
+    }
+
     /// Probe only: how the jump's chapter loaded, from the web view's own timings (ms since its document began).
     private func traceChapterLoad(_ jump: Int) {
         var webs: [WKWebView] = []
@@ -891,14 +933,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         walk(navigator.view)
         let onScreen = Self.webViewOnScreen(in: navigator.view)
         let all = webs.map { w in "\(w.url?.lastPathComponent ?? "none")\(w === onScreen ? "*" : "") loading \(w.isLoading)" }
-        readerLog.notice("load: jump \(jump, privacy: .public) web views \(all.joined(separator: ", "), privacy: .public)")
+        readerLog.notice("load: jump \(jump, privacy: .public) web views \(all.joined(separator: ", "), privacy: .public) at epoch \(Int(Date().timeIntervalSince1970 * 1000), privacy: .public)")
         let js = """
         (() => { const n = performance.getEntriesByType('navigation')[0];
           const all = performance.getEntriesByType('resource');
           const slow = all.map(e => [e.name.split('/').pop().slice(0, 40), Math.round(e.startTime), Math.round(e.duration), e.initiatorType])
             .sort((a, b) => b[2] - a[2]).slice(0, 6);
           const r = x => Math.round(x);
-          return JSON.stringify({ now: r(performance.now()), state: document.readyState,
+          return JSON.stringify({ now: r(performance.now()), origin: r(performance.timeOrigin), state: document.readyState,
             nav: n ? { response: r(n.responseEnd), interactive: r(n.domInteractive), dcl: r(n.domContentLoadedEventEnd),
                        loadStart: r(n.loadEventStart), loadEnd: r(n.loadEventEnd) } : null,
             resources: all.length, slow, fonts: document.fonts ? document.fonts.status : 'none',
@@ -3022,6 +3064,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let hold = OldPagePicture.hold(bare: bare)
         if LaunchOptions.isUITest, LaunchOptions.holdOldPageLoadLooks != nil { heldLoadLooks = heldBefore }
         jumpStarting = false
+        traceWebViewsThroughJump(jump, since: jumpTapped)
         readerLog.notice("veil: jump \(jump, privacy: .public) pictured the old page in \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms, \(self.lastSnapshotLooks, privacy: .public) looks\(hold == .onScreen ? "; bare, so the veil keeps the screen as it is" : "", privacy: .public)")
         // Let go of while its old page was being pictured (`abandonVeil`): no cover goes up.
         guard veilJump == jump else { return await body() }
