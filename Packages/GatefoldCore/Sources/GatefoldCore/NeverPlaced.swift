@@ -1,0 +1,63 @@
+import Foundation
+
+/// Judges, look by look, whether a jump's chapter has stopped short of placing its page, so the page would stay blank.
+///
+/// On CI's Duo (run 46322979529) a Contents jump's chapter loaded, but Readium never heard its spread's script say the
+/// spread had begun or finished loading. Its spinner stopped 2 s on (Readium's own timeout for a spread that never
+/// begins loading), the page sat hidden at the file's start, and the go to the place inside it was never made. Nothing
+/// more was coming. The clock starts again whenever anything about the page changes, so a slow load still making
+/// progress is waited for.
+public struct NeverPlaced {
+    /// What the page in view is at one look.
+    public struct Look: Equatable {
+        /// The file the web view in view shows.
+        public var file: String?
+        /// Its content is hidden: Readium keeps a spread hidden until it has placed it.
+        public var hidden: Bool
+        /// Readium's spinner is up over it.
+        public var spinner: Bool
+        /// The web view is loading.
+        public var loading: Bool
+        /// The web view's load progress, 0 to 1.
+        public var progress: Double
+        /// The content's width and height, and where it is scrolled to.
+        public var width: Double, height: Double, x: Double, y: Double
+        /// Which web view it is.
+        public var webView: Int
+        /// The place Readium reports.
+        public var place: String?
+
+        public init(file: String?, hidden: Bool, spinner: Bool, loading: Bool, progress: Double,
+                    width: Double, height: Double, x: Double, y: Double, webView: Int, place: String?) {
+            self.file = file; self.hidden = hidden; self.spinner = spinner; self.loading = loading
+            self.progress = progress; self.width = width; self.height = height; self.x = x; self.y = y
+            self.webView = webView; self.place = place
+        }
+    }
+
+    public enum Verdict: Equatable {
+        /// The jump's chapter is shown.
+        case placed
+        /// Not shown yet, and it may still come.
+        case waiting
+        /// Hidden, and nothing about it has changed for `limit`: it will not come on its own.
+        case neverPlaced
+    }
+
+    /// Unchanged this long, hidden with no spinner and nothing loading: the page is blank and Readium has given up on it.
+    public static let blankLimit: Duration = .seconds(3)
+    /// Unchanged this long, hidden under a spinner: the spread is stuck, though it says it is loading.
+    public static let spinnerLimit: Duration = .seconds(20)
+
+    /// The file the jump goes to.
+    public let file: String
+
+    public init(file: String) {
+        self.file = file
+    }
+
+    /// The verdict at `now` on the page as `look` shows it.
+    public mutating func note(_ look: Look, at now: ContinuousClock.Instant) -> Verdict {
+        .waiting
+    }
+}
