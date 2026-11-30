@@ -3422,6 +3422,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // loads (its spinner held the jump back up to 60 s, and the page never moved: gatefold#73).
         let old = await renderedSnapshot(afterChange: false, waitsForLoad: false)
         let oldLooks = lastSnapshotLooks
+        if let late = LaunchOptions.slowOldPagePictureSeconds {
+            try? await Task.sleep(for: .seconds(late))
+            readerLog.notice("UI test: the old page pictured \(late, privacy: .public) s late (GatefoldSlowOldPagePicture)")
+        }
         // A picture that came back bare or black (a page still loading, or a test's held load pictured
         // as one) is never held over the jump: the screen stays as it is beneath the veil instead.
         let paper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
