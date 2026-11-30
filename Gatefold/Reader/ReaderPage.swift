@@ -60,6 +60,11 @@ protocol ReaderPage: AnyObject {
     /// The span of `named`'s chapter on screen, read natively (the web view's scroll position), so it
     /// answers while the page's scripts wait on a stalled restore; nil when it can't be read (gatefold#346).
     func spanOnScreenNow(of named: Locator) -> ClosedRange<Double>?
+    /// The landing guard's move (gatefold#780): a picture of the page as it is goes over it, so putting him back is one
+    /// change. False when none could be held (the move is then seen).
+    func holdLandingPicture() -> Bool
+    /// The landing guard's picture goes: faded onto the page once it has painted if `landed`, at once otherwise.
+    func releaseLandingPicture(landed: Bool, current: @escaping @MainActor () -> Bool) async
 }
 
 extension ReaderPage {
@@ -81,4 +86,6 @@ extension ReaderPage {
     func endReflowForSwap() {}
     func columnMeasure() async -> String? { nil }
     func spanOnScreenNow(of named: Locator) -> ClosedRange<Double>? { nil }
+    func holdLandingPicture() -> Bool { false }
+    func releaseLandingPicture(landed: Bool, current: @escaping @MainActor () -> Bool) async {}
 }

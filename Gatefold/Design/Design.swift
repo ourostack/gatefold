@@ -155,6 +155,9 @@ enum LaunchOptions {
     /// kept its own place, a page before or after his (merge-queue runs 44355208879, 44371614305 and 44378147938,
     /// gatefold#482).
     static var lateColumns: Bool { isUITest && defaults.bool(forKey: "GatefoldLateColumns") }
+    /// Tests only: once a launch, just after a restore has placed the page, the page goes to its file's start, as a
+    /// reopen's did in gatefold#780's reds (main's App run 46428376091: put back on his spread, then on the file's first).
+    static var slipToFileStart: Bool { isUITest && defaults.bool(forKey: "GatefoldSlipToFileStart") }
     /// Tests only, with `slowRestorePage`: the page shown unsettled is noted as Readium names it and never by
     /// its words, as on a device whose page scripts wait on the stalled install too (gatefold#133).
     static var shownPageWithoutWords: Bool { isUITest && defaults.bool(forKey: "GatefoldShownPageWithoutWords") }
@@ -249,6 +252,11 @@ enum LaunchOptions {
         #else
         nil
         #endif
+    }
+    /// Tests only: a jump's old page is pictured this many seconds late, as on CI's starved iPad, where it took 2.3 s
+    /// and the veil's 1 s limit passed before its cover went up (#747's App run 46447095565).
+    static var slowOldPagePictureSeconds: Double? {
+        isUITest && defaults.object(forKey: "GatefoldSlowOldPagePicture") != nil ? defaults.double(forKey: "GatefoldSlowOldPagePicture") : nil
     }
     /// Debug only: a veil's limit in seconds in place of `JumpLanding.veilLimit`, so a UI test can tap a
     /// veil still up however slow the runner is.
