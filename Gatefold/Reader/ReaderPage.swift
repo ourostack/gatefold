@@ -52,6 +52,9 @@ protocol ReaderPage: AnyObject {
     /// with them from then on (gatefold#562).
     @discardableResult
     func settleLanding(_ anchor: ReadingAnchor, stillWanted: @escaping @MainActor () -> Bool) async -> Bool
+    /// A landing whose page stayed on other words after its settle (gatefold#793): the page goes to the landing's
+    /// place (`locator`) behind a picture, then is settled again as `settleLanding` does. True when the words are on top.
+    func putLandingAgain(_ anchor: ReadingAnchor, at locator: Locator, stillWanted: @escaping @MainActor () -> Bool) async -> Bool
     /// A standby swap retired the page an open reflow was laying out: that reflow's cover, retries and
     /// generation end with it (the model ends its own side, `keeper` and the reflow's notes).
     func endReflowForSwap()
@@ -66,6 +69,7 @@ extension ReaderPage {
     func keepKeys() {}
     func keepWordsOnPage(_ anchor: ReadingAnchor, placing: Bool, stillWanted: @escaping @MainActor () -> Bool) async -> VisibleRange? { nil }
     func settleLanding(_ anchor: ReadingAnchor, stillWanted: @escaping @MainActor () -> Bool) async -> Bool { false }
+    func putLandingAgain(_ anchor: ReadingAnchor, at locator: Locator, stillWanted: @escaping @MainActor () -> Bool) async -> Bool { false }
     var isLoadingChapter: Bool { false }
     var isTurning: Bool { false }
     func wordsOnPage() async -> Locator? { await currentAnchor()?.1 }

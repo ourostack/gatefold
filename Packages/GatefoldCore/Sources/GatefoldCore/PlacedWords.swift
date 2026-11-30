@@ -39,6 +39,29 @@ public enum PlacedWords {
         return (words, made, begin(words, with: placed))
     }
 
+    /// What a landing keeps as his place once its settle put the landing's words on top (`keep`).
+    public enum Kept: Equatable, Sendable {
+        /// The page showed the placed words after this many reads.
+        case shown(reads: Int)
+        /// The page stayed on other words; settled again, it showed the placed words after this many reads in all.
+        case shownAfterSettlingAgain(reads: Int)
+        /// The page stayed on other words through both looks: those words, as read, are his place.
+        case onScreen(String, reads: Int)
+        /// No words could be read: the landing's own words are his place.
+        case landing(reads: Int)
+        /// He moved, another jump came or the book closed: the landing keeps nothing.
+        case overtaken
+    }
+
+    /// Reads the left page's first words (`read`) until they begin with `placed`.
+    public static func keep(_ read: () async -> String?, placed: String, beat: () async -> Void,
+                            settleAgain: () async -> Bool, current: () -> Bool = { true },
+                            reads: Int = PlacedWords.reads) async -> Kept {
+        let first = await self.read(read, placed: placed, beat: beat, current: current, reads: reads)
+        guard current() else { return .overtaken }
+        return first.begun ? .shown(reads: first.reads) : .landing(reads: first.reads)
+    }
+
     static func normalized(_ s: String) -> String {
         s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }

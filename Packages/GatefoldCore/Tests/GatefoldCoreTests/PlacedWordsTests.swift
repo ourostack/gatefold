@@ -57,4 +57,65 @@ import Testing
         // A read cut short at the end of a short paragraph still compares on what it has.
         #expect(PlacedWords.begin("the stand-in", with: Self.placed))
     }
+
+    /// gatefold#793 (App runs 46448538014, 46412935611 and 46271144150, a starved iPad): the settle reported the
+    /// Cloud's words placed on the left page, but every read for 2.3 s found the spread before, and the screen stayed
+    /// on that spread until he left. The landing's own words were kept as his place, so the reopen came back a spread
+    /// later than the page he left. A page that is really early is put back on the placed words once.
+    @Test func aPageThatStaysOnOtherWordsIsSettledAgainOnce() async {
+        var settled = false, settles = 0, made = 0
+        let read: () async -> String? = {
+            made += 1
+            return settled ? Self.placed : Self.before
+        }
+        let kept = await PlacedWords.keep(read, placed: Self.placed, beat: {},
+                                          settleAgain: { settles += 1; settled = true; return true })
+        #expect(settles == 1, "settled again \(settles) times")
+        #expect(kept == .shownAfterSettlingAgain(reads: PlacedWords.reads + 1), "kept \(kept) after \(made) reads")
+    }
+
+    /// Settled again and still on other words: the screen is what he reads, so its words are his place, and a reopen
+    /// comes back to the page he left.
+    @Test func aPageThatStaysOnOtherWordsAfterASecondSettleKeepsTheWordsOnScreen() async {
+        var settles = 0
+        let (read, made) = page(stale: .max)
+        let kept = await PlacedWords.keep(read, placed: Self.placed, beat: {},
+                                          settleAgain: { settles += 1; return true })
+        #expect(settles == 1)
+        #expect(kept == .onScreen(String(Self.before.prefix(64)), reads: 2 * PlacedWords.reads), "kept \(kept) after \(made()) reads")
+    }
+
+    /// gatefold#562 stays as it was: reads of the page before the move find the placed words once it has laid out,
+    /// and nothing is settled again.
+    @Test func aStaleReadIsReadAgainWithoutASecondSettle() async {
+        var settles = 0
+        let (read, _) = page(stale: 1)
+        let kept = await PlacedWords.keep(read, placed: Self.placed, beat: {},
+                                          settleAgain: { settles += 1; return true })
+        #expect(kept == .shown(reads: 2) && settles == 0, "kept \(kept), settled again \(settles) times")
+    }
+
+    /// A page whose words can't be read keeps the landing's own words, as the settle placed them.
+    @Test func aPageWithNoWordsToReadKeepsTheLandingsWords() async {
+        var settles = 0
+        let kept = await PlacedWords.keep({ nil }, placed: Self.placed, beat: {},
+                                          settleAgain: { settles += 1; return true })
+        #expect(kept == .landing(reads: 2 * PlacedWords.reads) && settles == 1, "kept \(kept)")
+    }
+
+    /// He moved during the first look: nothing is settled again and nothing is kept.
+    @Test func aLandingOvertakenBeforeItsSecondSettleKeepsNothing() async {
+        var settles = 0, current = true
+        let (read, _) = page(stale: .max)
+        let kept = await PlacedWords.keep(read, placed: Self.placed, beat: { current = false },
+                                          settleAgain: { settles += 1; return true }, current: { current })
+        #expect(kept == .overtaken && settles == 0)
+    }
+
+    /// A second settle that couldn't run (a reflow took the page) leaves the page where it is: its words are his place.
+    @Test func aSecondSettleThatCouldNotRunKeepsTheWordsOnScreen() async {
+        let (read, _) = page(stale: .max)
+        let kept = await PlacedWords.keep(read, placed: Self.placed, beat: {}, settleAgain: { false })
+        #expect(kept == .onScreen(String(Self.before.prefix(64)), reads: PlacedWords.reads + 1), "kept \(kept)")
+    }
 }

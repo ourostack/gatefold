@@ -198,6 +198,19 @@ final class ScriptedPage: ReaderPage {
         return true
     }
 
+    /// Whether the landing's second put (its page sent to the landing's place, then settled) brings the words up.
+    var secondPutShowsWords = false
+    /// The landing's places each second put was sent to.
+    private(set) var landingPutsAgain: [Locator] = []
+    func putLandingAgain(_ anchor: ReadingAnchor, at locator: Locator, stillWanted: @escaping @MainActor () -> Bool) async -> Bool {
+        landingPutsAgain.append(locator)
+        guard stillWanted(), placesLandingWordsOnTop, let words = anchor.text else { return false }
+        anchorText = words
+        namesAnchorWords = true
+        if secondPutShowsWords { staleReads = 0 }
+        return true
+    }
+
     /// The landing settle puts its words at the top of the left page, as the host's column break does.
     var placesLandingWordsOnTop = false
     /// How many reads of the first words, right after that move, still find the left page as it was before it
@@ -882,9 +895,32 @@ final class ScriptedPage: ReaderPage {
         f.model.close()
     }
 
-    /// The same, with a page whose reads never catch up with the move: the landing's own words, which the settle put
-    /// on top and a reopen puts on top again, are his place, never the page before the move.
-    @Test func aLandingWhosePageNeverShowsTheMoveKeepsItsOwnWords() async throws {
+    /// gatefold#793 (App runs 46448538014, 46412935611 and 46271144150): the page stayed on the spread before the
+    /// landing's words until he left, while its own words were kept as his place, so the reopen came back a spread
+    /// later than the page he left. A page whose reads never find the landing's words is put on them again, once: a
+    /// put to the landing's place, then a settle.
+    @Test func aLandingWhosePageStaysOnOtherWordsIsPutOnTheLandingsWordsAgain() async throws {
+        let f = try await Self.make(remote: { pub, mapper in
+            try await Self.inkPadPlace(pub, mapper, index: 12, percent: 40)
+        }, book: { $0.totalProgression = 0.05; $0.lastOpened = Date().addingTimeInterval(-600) }, startAt: 0.05)
+        await f.model.load()
+        f.page.placesLandingWordsOnTop = true
+        f.page.staleReadsAfterSettle = 1_000
+        f.page.secondPutShowsWords = true
+        await f.model.acceptSuggestion()
+        let placed = try #require(f.page.anchorText, "the settle placed the landing's words")
+        let probe = String(placed.prefix(24))
+        #expect(f.page.landingPutsAgain.count == 1, "put again \(f.page.landingPutsAgain.count) times")
+        let saved = try #require(f.app.library.book(Self.frankenstein.fastHash)?.locatorJSON.flatMap { try? Locator(jsonString: $0) },
+                                 "the landing kept nothing")
+        #expect(saved.text.highlight.map(ReaderJS.normalize)?.hasPrefix(probe) == true, "the landing kept other words than its own")
+        #expect(f.model.keeper.anchor?.text?.hasPrefix(probe) == true, "his anchor isn't the landing's words")
+        f.model.close()
+    }
+
+    /// The same page, still on other words after the second put: the words on screen are his place, so the place and
+    /// the page he reads agree and a reopen comes back to it.
+    @Test func aLandingWhosePageStaysOnOtherWordsAfterASecondPutKeepsTheWordsOnScreen() async throws {
         let f = try await Self.make(remote: { pub, mapper in
             try await Self.inkPadPlace(pub, mapper, index: 12, percent: 40)
         }, book: { $0.totalProgression = 0.05; $0.lastOpened = Date().addingTimeInterval(-600) }, startAt: 0.05)
@@ -892,12 +928,13 @@ final class ScriptedPage: ReaderPage {
         f.page.placesLandingWordsOnTop = true
         f.page.staleReadsAfterSettle = 1_000
         await f.model.acceptSuggestion()
-        let placed = try #require(f.page.anchorText, "the settle placed the landing's words")
-        let probe = String(placed.prefix(24))
+        let onScreen = String(f.page.wordsBeforeTheMove.prefix(24))
+        #expect(f.page.landingPutsAgain.count == 1, "put again \(f.page.landingPutsAgain.count) times")
         let saved = try #require(f.app.library.book(Self.frankenstein.fastHash)?.locatorJSON.flatMap { try? Locator(jsonString: $0) },
                                  "the landing kept nothing")
-        #expect(saved.text.highlight.map(ReaderJS.normalize)?.hasPrefix(probe) == true, "the landing kept the page before its move")
-        #expect(f.model.keeper.anchor?.text?.hasPrefix(probe) == true, "his anchor is the page before the move")
+        #expect(saved.text.highlight.map(ReaderJS.normalize)?.hasPrefix(onScreen) == true,
+                "the landing kept \(saved.text.highlight ?? "nil"), not the words on screen")
+        #expect(f.model.keeper.anchor?.text?.hasPrefix(onScreen) == true, "his anchor isn't the words on screen")
         f.model.close()
     }
 
