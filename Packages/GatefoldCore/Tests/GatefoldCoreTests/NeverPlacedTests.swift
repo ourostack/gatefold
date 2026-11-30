@@ -48,8 +48,8 @@ import Testing
         var judge = NeverPlaced(file: "h-9.htm.html")
         let turning = blank { $0.spinner = true }
         _ = judge.note(turning, at: at(0))
-        #expect(judge.note(turning, at: at(19.9)) == .waiting, "a spread loading under its spinner called early")
-        #expect(judge.note(turning, at: at(20)) == .neverPlaced)
+        #expect(judge.note(turning, at: at(59.9)) == .waiting, "a spread loading under its spinner called early")
+        #expect(judge.note(turning, at: at(60)) == .neverPlaced)
     }
 
     @Test func aColdPageProcessStuckAtATenthIsWaitedFor() {
@@ -63,6 +63,19 @@ import Testing
         }
         _ = judge.note(blank { $0.spinner = true; $0.loading = true; $0.progress = 0.9 }, at: at(7.1))
         #expect(judge.note(blank { $0.hidden = false }, at: at(7.2)) == .placed)
+    }
+
+    @Test func theFirstWebViewAfterASimulatorBootIsWaitedFor() {
+        // ourostack/swift-toolkit run 46360160297: the first web view after the simulator booted had its page process
+        // at 10 s and its load at 1/10, then nothing changed until the page committed at 49.6 s (55.7 s for the same
+        // test in that run's full suite). Under its spinner, that is a slow load, not a lost one.
+        var judge = NeverPlaced(file: "h-9.htm.html")
+        let cold = blank { $0.spinner = true; $0.loading = true; $0.progress = 0.1; $0.width = 0; $0.height = 0; $0.place = nil }
+        _ = judge.note(cold, at: at(10))
+        for second in stride(from: 10.25, through: 56, by: 0.25) {
+            #expect(judge.note(cold, at: at(second)) == .waiting, "a cold first page load called never placed at \(second) s")
+        }
+        #expect(judge.note(blank { $0.hidden = false }, at: at(56.1)) == .placed)
     }
 
     @Test func theOldPageStillShownIsNeverCalled() {
