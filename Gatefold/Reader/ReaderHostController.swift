@@ -1972,6 +1972,27 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return settled.wordsOnTop
     }
 
+    /// The settle's own measure judged the landing's words on the left page while the page showed the spread before
+    /// (gatefold#793), so a settle that trusts it again would not move. The page goes to the landing's place first,
+    /// with Readium's jump, and is then settled as before; one picture stands over both, so he sees one change.
+    func putLandingAgain(_ anchor: ReadingAnchor, at locator: Locator, stillWanted: @escaping @MainActor () -> Bool) async -> Bool {
+        guard columns == 2, stillWanted(), !lateSettling, placingGeneration == -1 else {
+            readerLog.notice("spread: a landing's second put not made (a late look \(self.lateSettling, privacy: .public), a restore placing \(self.placingGeneration != -1, privacy: .public))")
+            return false
+        }
+        var picture: UIView?
+        if !pageCovered, settlePicture == nil {
+            if holdSettlePicture() { picture = settlePicture } else { noteVisibleMove("landing put again") }
+        }
+        _ = await navigator.go(to: locator, options: .init(animated: false))
+        readerLog.notice("spread: a landing's page went to its place again (Readium's jump), to be settled again")
+        let onTop = stillWanted() ? await settleLanding(anchor, stillWanted: stillWanted) : false
+        if let picture, settlePicture === picture {
+            if stillWanted() { await releaseSettlePicture(current: stillWanted) } else { dropSettlePicture() }
+        }
+        return onTop
+    }
+
     /// The page's layout and place, as `SpreadSettler` reads them to tell a page still moving from one standing still.
     /// Nil when the page didn't answer (a spread still loading): no answer is never a still page (gatefold#29).
     private func pageStillness() async -> String? {

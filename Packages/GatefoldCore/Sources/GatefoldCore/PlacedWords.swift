@@ -53,13 +53,27 @@ public enum PlacedWords {
         case overtaken
     }
 
-    /// Reads the left page's first words (`read`) until they begin with `placed`.
+    /// Reads the left page's first words (`read`) until they begin with `placed`. Reads of the page before the
+    /// settle's move find them once it has laid out (gatefold#562). A page that shows other words through all its
+    /// reads is really elsewhere: on a starved iPad it stayed on the spread before until he left, and the landing's
+    /// own words, kept as his place, reopened a spread later than the page he left (gatefold#793). So it is settled
+    /// again once (`settleAgain`, false when it couldn't run) and read again; if it still shows other words, those
+    /// are his place, since the place must be the page he reads.
     public static func keep(_ read: () async -> String?, placed: String, beat: () async -> Void,
                             settleAgain: () async -> Bool, current: () -> Bool = { true },
                             reads: Int = PlacedWords.reads) async -> Kept {
         let first = await self.read(read, placed: placed, beat: beat, current: current, reads: reads)
         guard current() else { return .overtaken }
-        return first.begun ? .shown(reads: first.reads) : .landing(reads: first.reads)
+        if first.begun { return .shown(reads: first.reads) }
+        let settled = await settleAgain()
+        guard current() else { return .overtaken }
+        // A settle that couldn't run left the page as it was: one look says what it shows.
+        let again = await self.read(read, placed: placed, beat: beat, current: current, reads: settled ? reads : 1)
+        guard current() else { return .overtaken }
+        let made = first.reads + again.reads
+        if again.begun { return .shownAfterSettlingAgain(reads: made) }
+        guard let words = again.words, !normalized(words).isEmpty else { return .landing(reads: made) }
+        return .onScreen(words, reads: made)
     }
 
     static func normalized(_ s: String) -> String {

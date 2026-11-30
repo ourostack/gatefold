@@ -1842,24 +1842,17 @@ final class ReaderModel {
         // puts them. Given way to any move of his, another jump or the close meanwhile.
         // The landing's words, when the settle's column break put them at the top of the left page.
         var wordsOnTop: String?
-        if let words = locator.text.highlight.map(ReaderJS.normalize), !words.isEmpty {
-            let his = hisMoves, step = steps
-            let anchor = ReadingAnchor(href: locator.href.string, progression: locator.locations.progression ?? 0, text: words)
-            // A reflow's restore owns the page once it begins (one settler at a time), and a swipe of his
-            // takes a step without counting a move.
-            settlingLanding = (move, locator)
-            let onTop = await page?.settleLanding(anchor) { [weak self] in
-                guard let self else { return false }
-                return self.moves == move && self.hisMoves == his && self.steps == step
-                    && self.keeper.reflowing == nil && !self.isClosed
-            } ?? false
-            if settlingLanding?.move == move { settlingLanding = nil }
-            if onTop { wordsOnTop = words }
+        if let words = locator.text.highlight.map(ReaderJS.normalize), !words.isEmpty,
+           await settleLandingsWords(words, landing: locator, move: move) {
+            wordsOnTop = words
         }
         let settled = Self.ms(since: started)
         guard moves == move, hisSteps == hisAtStart, !isClosed else { return back }
-        if let wordsOnTop {
-            await captureLandingsWords(wordsOnTop, landing: locator, move: move, his: hisAtStart)
+        if let words = wordsOnTop {
+            if await !captureLandingsWords(words, landing: locator, move: move, his: hisAtStart) {
+                // The page stayed on other words, and they are his place: a retake mustn't wait for the landing's.
+                wordsOnTop = nil
+            }
         } else {
             await captureAnchor()
         }
@@ -1878,21 +1871,60 @@ final class ReaderModel {
     /// early while the screen showed the right one (gatefold#562). So the first words are read again, a beat apart,
     /// until they begin with the landing's (`PlacedWords`); if the page never shows them, the landing's own words are
     /// his place, as the settle placed them and a reopen will.
-    private func captureLandingsWords(_ words: String, landing: Locator, move: Int, his: Int) async {
-        func current() -> Bool { moves == move && hisSteps == his && !isClosed && keeper.reflowing == nil }
-        let taken = await PlacedWords.read({ await self.captureAnchor()?.text }, placed: words,
-                                           beat: { try? await Task.sleep(for: .milliseconds(250)) }, current: current)
-        guard current() else { return }
-        if taken.begun {
-            if taken.reads > 1 {
-                readerLog.notice("place: the landing's first words read again; read \(taken.reads, privacy: .public) times before they were the words its settle put on top (the earlier reads were the page before the move)")
-            }
-            return
+    /// Puts the landing's words at the top of a left page, as a restore puts them, so the place it keeps reopens on
+    /// this spread. Gives way to any move of his, another jump, a reflow or the close meanwhile. True when the settle
+    /// put them on top.
+    /// `again`: the page stayed on other words after the first settle, so it goes to the landing's place before it is
+    /// settled (`ReaderPage.putLandingAgain`), a real put, not a settle that trusts the same measure again (gatefold#793).
+    private func settleLandingsWords(_ words: String, landing locator: Locator, move: Int, again: Bool = false) async -> Bool {
+        let his = hisMoves, step = steps
+        let anchor = ReadingAnchor(href: locator.href.string, progression: locator.locations.progression ?? 0, text: words)
+        // A reflow's restore owns the page once it begins (one settler at a time), and a swipe of his
+        // takes a step without counting a move.
+        settlingLanding = (move, locator)
+        let stillWanted: @MainActor () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return self.moves == move && self.hisMoves == his && self.steps == step
+                && self.keeper.reflowing == nil && !self.isClosed
         }
-        guard let here = page?.currentLocation else { return }
-        readerLog.notice("place: \(taken.reads, privacy: .public) reads of the first words never found the words the landing's settle put on top; its own words are kept")
-        keeper.userSettled(on: ReadingAnchor(href: here.href.string, progression: here.locations.progression ?? 0, text: words))
-        anchorLocator = here.copy(text: { $0 = Locator.Text(highlight: landing.text.highlight ?? words) })
+        let onTop = again ? await page?.putLandingAgain(anchor, at: locator, stillWanted: stillWanted) ?? false
+            : await page?.settleLanding(anchor, stillWanted: stillWanted) ?? false
+        if settlingLanding?.move == move { settlingLanding = nil }
+        return onTop
+    }
+
+    /// The settle put the landing's words at the top of the left page, so its first words should begin with them
+    /// (`PlacedWords.keep`). Reads that find other words are read again: early ones read the page before the move
+    /// (gatefold#562). A page that stays on other words is settled again once, and if it still shows them, the words
+    /// on screen are his place (gatefold#793: the page stayed a spread early until he left, the landing's words were
+    /// kept, and the reopen came back a spread later than the page he left). False when the words on screen are kept.
+    private func captureLandingsWords(_ words: String, landing: Locator, move: Int, his: Int) async -> Bool {
+        func current() -> Bool { moves == move && hisSteps == his && !isClosed && keeper.reflowing == nil }
+        let kept = await PlacedWords.keep({ await self.captureAnchor()?.text }, placed: words,
+                                          beat: { try? await Task.sleep(for: .milliseconds(250)) },
+                                          settleAgain: { await self.settleLandingsWords(words, landing: landing, move: move, again: true) },
+                                          current: current)
+        switch kept {
+        case .overtaken:
+            return true
+        case .shown(let reads):
+            if reads > 1 {
+                readerLog.notice("place: the landing's first words read again; read \(reads, privacy: .public) times before they were the words its settle put on top (the earlier reads were the page before the move)")
+            }
+        case .shownAfterSettlingAgain(let reads):
+            readerLog.notice("place: the page stayed on other words after the landing's settle; settled again, it shows them (\(reads, privacy: .public) reads)")
+        case .onScreen(_, let reads):
+            // `captureAnchor` kept the last read's words as his place: the page he reads.
+            // Counted in the log on its own: how often a catch-up keeps a spread other than the one it meant.
+            readerLog.notice("place: catch-up kept the wrong spread: the page stayed on other words through \(reads, privacy: .public) reads and a second put; the words on screen are his place")
+            return false
+        case .landing(let reads):
+            guard let here = page?.currentLocation else { return true }
+            readerLog.notice("place: \(reads, privacy: .public) reads found no words to read; the landing's own words are kept")
+            keeper.userSettled(on: ReadingAnchor(href: here.href.string, progression: here.locations.progression ?? 0, text: words))
+            anchorLocator = here.copy(text: { $0 = Locator.Text(highlight: landing.text.highlight ?? words) })
+        }
+        return true
     }
 
     /// The standby page swapped in was laid out at the size the open reflow brought; the page that
