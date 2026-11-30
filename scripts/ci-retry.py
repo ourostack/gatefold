@@ -491,6 +491,39 @@ def selftest():
     check(r[0]["ipad-place"] == "bad" and r[1] == [], "a failure with an assertion is never retried or excused")
     r = classify([{**t("iPad place", "a", "success"), "starved": True}], prefixes, "ipad-place")
     check(r == ({k: "ok" for k in prefixes}, []), "only a failed job is ever starved")
+    # A shard whose simulator never booted: main's run 46413958149 at f95bbfca, duo-reviewer-numbers (job
+    # 141845431529), whose annotations these are, as GitHub gave them. Its warm device's cache-key step timed out at its
+    # 2 min, boot-sim.sh then exited 97 and no test ran, but nothing retried it ("Shards to retry in duo: none"), so main
+    # went red with no app code run.
+    unbooted = [
+        {"annotation_level": "warning", "title": "", "message": "Node.js 20 is deprecated. The following actions ..."},
+        {"annotation_level": "warning", "title": "", "message": "No files were found with the provided path: "
+         "/Users/runner/work/_temp/ui.xcresult. No artifacts will be uploaded."},
+        {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 1."},
+        {"annotation_level": "failure", "title": "Simulator did not boot", "message": "boot-sim.sh exited 97. No app code ran."},
+        {"annotation_level": "failure", "title": "", "message": "The action 'The warm iPhone Duo's cache key' has timed out after 2 minutes."},
+    ]
+    check(no_app_code(unbooted), "a shard whose simulator never booted (boot-sim.sh exited 97, the cache key timed out): no app code ran")
+    launch = {"annotation_level": "failure", "title": "The runner, not the app", "message": "No test started: the test "
+              "runner could not be installed or launched. No app code ran; rerun it on a fresh runner (gatefold#135)."}
+    check(no_app_code([unbooted[0], launch, unbooted[2]]), "a test runner that never launched: no app code ran")
+    check(not no_app_code(unbooted[:3] + unbooted[4:]), "a step timed out without the mark (a test may have run): not retried")
+    check(not no_app_code(unbooted + [assertion]), "an assertion next to the mark: a test ran, so not retried")
+    failed_case = {"annotation_level": "failure", "title": "", "message": "Test Case '-[GatefoldUITests.A testB]' failed (12.0 seconds)."}
+    check(not no_app_code(unbooted + [failed_case]), "a test case that failed next to the mark: not retried")
+    check(not no_app_code(unbooted + [crash]), "an app crash next to the mark: not retried")
+    check(not no_app_code(unbooted + [late]), "a job out of time next to the mark: not retried")
+    check(not no_app_code(loading + [mark]), "a starved runner's failures are not this (they ran the app)")
+    n = lambda p, name, v: {**t(p, name, "failure"), "no_app_code": v}
+    r = classify([n("Duo", "duo-reviewer-numbers", True), t("Duo", "b", "success")], prefixes, "duo")
+    check(r == ({**{k: "ok" for k in prefixes}, "duo": "bad"}, ["duo-reviewer-numbers"]),
+          f"a shard that ran no app code is planned for retry, and is bad until it passes: {r}")
+    r = classify([n("Duo", "duo-reviewer-numbers", True), j("Retry (duo-reviewer-numbers) / Tests", "success")], prefixes)
+    check(r == ({k: "ok" for k in prefixes}, ["duo-reviewer-numbers"]), f"one that passed its retry is ok: {r}")
+    r = classify([n("Duo", "duo-reviewer-numbers", True), j("Retry (duo-reviewer-numbers) / Tests", "failure")], prefixes)
+    check(r[0]["duo"] == "bad", "one whose retry failed too is bad, and its retry is never retried")
+    r = classify([n("Duo", "a", False), j("Retry (a) / Tests", "success")], prefixes, "duo")
+    check(r[0]["duo"] == "bad" and r[1] == [], "a failed shard that ran the app is never retried or excused")
     # A shard cancelled after a test had failed (main's run 46354781409 at 30d4fa79, ipad-rotate-midturn, job
     # 141637903358): RotationMidTransitionUITests.swift:462 failed at 05:16, then GitHub cancelled the job from outside
     # at 05:23:54, 18 min into its 97-min step. Its annotations kept only "The operation was canceled.", and it was
