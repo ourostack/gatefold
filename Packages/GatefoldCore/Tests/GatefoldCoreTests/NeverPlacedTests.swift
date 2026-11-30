@@ -52,6 +52,19 @@ import Testing
         #expect(judge.note(turning, at: at(20)) == .neverPlaced)
     }
 
+    @Test func aColdPageProcessStuckAtATenthIsWaitedFor() {
+        // A new web view's page process launching on a busy simulator (run 46342268336): the spread hidden under the
+        // spinner Readium starts with it, the load at 1/10, nothing changing for up to 5 s, then the page in 100 ms.
+        var judge = NeverPlaced(file: "h-9.htm.html")
+        let launching = blank { $0.spinner = true; $0.loading = true; $0.progress = 0.1; $0.width = 0; $0.height = 0; $0.place = nil }
+        _ = judge.note(launching, at: at(0))
+        for second in stride(from: 0.25, through: 7, by: 0.25) {
+            #expect(judge.note(launching, at: at(second)) == .waiting, "a page process still launching called never placed at \(second) s")
+        }
+        _ = judge.note(blank { $0.spinner = true; $0.loading = true; $0.progress = 0.9 }, at: at(7.1))
+        #expect(judge.note(blank { $0.hidden = false }, at: at(7.2)) == .placed)
+    }
+
     @Test func theOldPageStillShownIsNeverCalled() {
         // The jump hasn't taken the page yet: the old chapter is on screen, so nothing is blank.
         var judge = NeverPlaced(file: "h-9.htm.html")
