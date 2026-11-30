@@ -63,6 +63,21 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let total = ms.seconds * 1000 + ms.attoseconds / 1_000_000_000_000_000
         readerLog.notice("reflow timing \(generation, privacy: .public): \(stage, privacy: .public) at \(total, privacy: .public) ms")
     }
+    /// Where the page is in its chapter, from its own columns, against where Readium last named it, and what a read
+    /// of it gave: numbers only. A reopen on a place with no words showed its file's first spread while Readium still
+    /// named his place (main's App run 46413958149), and the log could not say which of the two the restore saw.
+    func notePageAgainstReport(_ when: StaticString, read: VisibleRange? = nil) async {
+        let named = navigator.currentLocation
+        let live: String? = await Self.onSpread {
+            guard let json = try await self.navigator.answer(ReaderJS.geometry) as? String,
+                  let data = json.data(using: .utf8) else { return nil }
+            struct Columns: Decodable { var w: Double; var l: Double; var v: Double }
+            guard let found = try? JSONDecoder().decode(Columns.self, from: data), found.w > 0 else { return nil }
+            return String(format: "%.5f..%.5f of %.0f pt", abs(found.l) / found.w, min(1, (abs(found.l) + found.v) / found.w), found.w)
+        }
+        let readPart = read.map { String(format: "; read %.5f..%.5f", $0.start, $0.end) } ?? ""
+        readerLog.notice("place check (\(when, privacy: .public)): the page is at \(live ?? "unknown", privacy: .public); Readium names \(named.map { Self.fileName($0.href.string) } ?? "none", privacy: .public) @\(named?.locations.progression ?? -1, privacy: .public)\(readPart, privacy: .public)")
+    }
     /// Tests only (`-GatefoldSlowRestorePage`): when the slow reflow's page starts answering.
     private var slowRestoreDeadline: ContinuousClock.Instant?
     /// The old page, held over the web view while it repaginates, so a reflow never shows bare paper.
@@ -134,6 +149,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         navigator = try Self.makeNavigator(publication: publication, at: initialLocation, preferences: preferences)
         super.init(nibName: nil, bundle: nil)
         OpenScriptStall.arm()
+        MoveAfterLoad.watch()
         navigator.delegate = self
     }
 
@@ -1616,6 +1632,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 self.weakModel?.reflowFreshPagesProbe += 1
             }
             _ = try await navigator.answer(ReaderJS.install)
+            if generation != self.reflowGeneration {
+                readerLog.notice("reflow: the first script of reflow \(generation, privacy: .public) came back after reflow \(self.reflowGeneration, privacy: .public) began")
+            }
             self.firstScriptBack = max(self.firstScriptBack, generation)
             _ = try await navigator.answer(ReaderJS.setColumns(self.columns))
             return ()
@@ -1641,6 +1660,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         let visible = await laidOutRange(within: .seconds(3))
         reflowStage(visible?.text == nil ? "laid out (no text)" : "laid out", generation: generation)
+        await notePageAgainstReport("restore laid out", read: visible)
         guard current() else { return }
         var after = visible
         var action = visible.map { model.keeper.reflowDidSettle(visible: $0) } ?? RestoreAction.none
@@ -1787,6 +1807,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return
         }
         reflowStage("cover lifts", generation: generation)
+        await notePageAgainstReport("restore's cover lifts")
         unfolding = false
         dropLeaf()
         // The new layout takes the old page's place in one frame. A fade showed both at once for a quarter second,
@@ -4694,6 +4715,21 @@ enum OpenScriptStall {
 
     static func wait() async {
         while looksLeft > 0 { try? await Task.sleep(for: .milliseconds(50)) }
+    }
+}
+
+/// UI tests: each reader spread's own move after its load (`EPUBNavigatorViewController.reportsMoveAfterLoad`) is logged
+/// with the place it goes to, so a page that ends somewhere else shows which move put it there (gatefold#780).
+@MainActor
+enum MoveAfterLoad {
+    static func watch() {
+        guard LaunchOptions.isUITest, EPUBNavigatorViewController.reportsMoveAfterLoad == nil else { return }
+        EPUBNavigatorViewController.reportsMoveAfterLoad = { navigator, href, place in
+            // A counter's or a standby's spread isn't the reader's page.
+            guard navigator.delegate is ReaderHostController else { return }
+            let file = href.split(separator: "/").last.map(String.init) ?? href
+            readerLog.notice("spread: \(file, privacy: .public) goes after its load to \(place, privacy: .public)")
+        }
     }
 }
 

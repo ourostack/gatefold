@@ -2758,12 +2758,16 @@ final class ReaderModel {
         guard let bare = openedOnBarePlace else { return nil }
         guard keeper.anchor == nil, hisMoves == 0, !touchedSinceLocation, page?.isTurning != true,
               underCover ? keeper.reflowing == nil && !pageReady : keeper.restoreMayMove(move: hisMoves), !isClosed else {
+            readerLog.notice("reflow: the open's place (no words) not put back: anchor \(self.keeper.anchor != nil, privacy: .public), moves \(self.hisMoves, privacy: .public), touched \(self.touchedSinceLocation, privacy: .public), closed \(self.isClosed, privacy: .public)")
             openedOnBarePlace = nil
             return nil
         }
         openedOnBarePlace = nil
         let anchor = ReadingAnchor(href: bare.href.string, progression: bare.locations.progression ?? 0, text: nil)
-        guard !visible.contains(anchor) else { return nil }
+        guard !visible.contains(anchor) else {
+            readerLog.notice("reflow: the open's place (no words) is on screen at \(visible.start, privacy: .public)..\(visible.end, privacy: .public); left there")
+            return nil
+        }
         readerLog.notice("reflow: the open's place (no words) is off screen at \(visible.start, privacy: .public)..\(visible.end, privacy: .public); put back once at \(anchor.progression, privacy: .public)")
         return (anchor, bare)
     }
@@ -2955,6 +2959,7 @@ final class ReaderModel {
             // keep: the words on screen are his, or nothing takes any until he moves, and a change of posture then
             // has no place to keep (main's run 46206398808: 3 minutes on, still "no-anchor 1").
             if keeper.anchor == nil {
+                await host?.notePageAgainstReport("location after reflow, no anchor")
                 await captureAnchor()
                 readerLog.notice("location after reflow; no anchor to keep, \(self.keeper.anchor == nil ? "none taken" : "his words taken", privacy: .public) (reported \(Self.placeTag(locator), privacy: .public))")
             } else {
