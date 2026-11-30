@@ -51,6 +51,8 @@ public struct NeverPlaced {
 
     /// The file the jump goes to.
     public let file: String
+    /// The look last seen, and when it was first seen as it is.
+    private var still: (look: Look, since: ContinuousClock.Instant)?
 
     public init(file: String) {
         self.file = file
@@ -58,6 +60,12 @@ public struct NeverPlaced {
 
     /// The verdict at `now` on the page as `look` shows it.
     public mutating func note(_ look: Look, at now: ContinuousClock.Instant) -> Verdict {
-        .waiting
+        if !look.hidden { return look.file == file ? .placed : .waiting }
+        guard let still, still.look == look else {
+            self.still = (look, now)
+            return .waiting
+        }
+        let limit = look.spinner ? Self.spinnerLimit : Self.blankLimit
+        return now - still.since >= limit ? .neverPlaced : .waiting
     }
 }
