@@ -2132,6 +2132,26 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// The picture a correction on a spread he is reading holds over the page (`WebSpread.hold`).
     private var settlePicture: UIView?
+    /// The settle picture the landing guard holds (gatefold#780), so its release never takes another settle's.
+    private var landingPicture: UIView?
+
+    func holdLandingPicture() -> Bool {
+        // Something already stands over the page: the put-back is not seen.
+        guard !pageCovered, settlePicture == nil else { return false }
+        if holdSettlePicture() { landingPicture = settlePicture; return true }
+        noteVisibleMove("landing guard")
+        return false
+    }
+
+    func releaseLandingPicture(landed: Bool, current: @escaping @MainActor () -> Bool) async {
+        guard let picture = landingPicture else { return }
+        landingPicture = nil
+        guard settlePicture === picture else { return }
+        if landed { await releaseSettlePicture(current: current) } else { dropSettlePicture() }
+    }
+
+    /// UI tests: how many times the landing guard put the page back (gatefold#780).
+    func noteLandingGuard(_ count: Int) { markForTest("reader.landingGuard", "\(count)") }
     /// UI tests: up once a settle moved a page nothing covered, so a test can say every move was hidden.
     private var visibleMoveMarker: UIView?
 
