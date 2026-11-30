@@ -721,6 +721,36 @@ final class ScriptedPage: ReaderPage {
         f.model.close()
     }
 
+    /// The same two steps with the file's start named only after the jump is back. On CI's starved Duo the scrubber's
+    /// jump came back in 97 ms, its veil let go 5 s later with the chapter still loading, Readium named the file's start
+    /// 0.3 s after that, and never the place (SingleColumnUITests:126 in runs 46367440000, 46322979529 and 46231132252).
+    /// The check for a place never reported had run as the jump came back, before the start was named, so nothing was
+    /// kept and the words a test reads stayed on the page he had left. Once the start is named after the jump is back,
+    /// the place on screen is kept, or the place is sent again and where it lands is kept.
+    @Test(arguments: [true, false]) func aJumpsStartNamedAfterItIsBackStillKeepsItsPlace(placeOnScreen: Bool) async throws {
+        let f = try await Self.make(remote: { _, _ in nil })
+        await f.model.load()
+        f.page.reportsOnGo = false
+        // Not on screen: the web view, still loading the file, opens its first page and drops the place in it.
+        if !placeOnScreen { f.page.dropsPlaceInFile = 1 }
+        await f.model.go(toProgression: 0.5, rememberBack: false)
+        let target = try #require(f.page.jumps.last)
+        try #require((target.locations.progression ?? 0) > 0, "the jump's place is inside its file")
+        // On screen: the page shows the place while Readium names its file's start.
+        if placeOnScreen { f.page.shownLocation = f.page.currentLocation }
+        let start = Self.boundary(of: target)
+        f.page.currentLocation = start
+        await f.model.locationDidChange(start)
+        func saved() -> Locator? { f.app.library.book(Self.frankenstein.fastHash)?.locatorJSON.flatMap { try? Locator(jsonString: $0) } }
+        func kept() -> Bool { saved().map { $0.href == target.href && ($0.locations.progression ?? 0) > 0 } ?? false }
+        for _ in 0..<200 where !kept() { try await Task.sleep(for: .milliseconds(25)) }
+        #expect(kept(), "the jump's place was never kept (saved \(saved().map { "\($0.href) @\($0.locations.progression ?? -1)" } ?? "nothing"))")
+        if !placeOnScreen { #expect(f.page.jumps.count == 2, "the jump's place was never sent again (\(f.page.jumps.count) jumps)") }
+        #expect(f.model.location?.href == target.href && (f.model.location?.locations.progression ?? 0) > 0,
+                "the page still names the jump's file start")
+        f.model.close()
+    }
+
     /// A landing whose first words couldn't be captured (a reflow that wouldn't settle) keeps Readium's
     /// boundary only until the layout is still: then the page he sees is the place (build 20's loop
     /// kept the chapter's start under a stalled reflow and reopened a page before him).
