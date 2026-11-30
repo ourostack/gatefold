@@ -95,10 +95,27 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.event.after }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
           # A dispatch, a new branch (no base) or a base the checkout can't read unfolds, as before.
           if [ "$EVENT" = workflow_dispatch ] || [ -z "${BASE//0/}" ] || ! git diff --name-only "$BASE...$HEAD" > changed.txt; then echo "reader=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          # A main push skips only when the push before it passed Real unfold (its job "Real unfold", the required
+          # check, ended success in a push run there). Main's pushes share one group and a newer push replaces the one
+          # waiting, so a replaced push's changes are judged here or never: #762 changed real-unfold-place.yml and merged
+          # as 0708ba5f, whose run 46349907823 was replaced while it waited, and de1fcc01 after it touched no reader file
+          # and passed on skipped places. A push red on Real unfold, or one GitHub can't read, unfolds here too.
+          if [ "$EVENT" = push ]; then
+            passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/real-unfold.yml/runs?head_sha=$BASE&event=push&per_page=100" \
+              --jq '.workflow_runs[].id' 2>/dev/null | while read -r run; do
+                gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" \
+                  --jq '.jobs[] | select(.name == "Real unfold" and .conclusion == "success") | .id' 2>/dev/null || echo unread
+              done || echo unread)
+            if [ -z "$passed" ] || echo "$passed" | grep -qx unread; then
+              echo "::notice::The push before this one (${BASE:0:8}) didn't pass Real unfold, or GitHub couldn't say, so its changes unfold here."
+              echo "reader=true" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          fi
           # The reader, the fold and the app shell it runs in; GatefoldCore; the Readium link; the project; the hinge driver.
           if grep -E '^(\.github/(workflows/real-unfold(-place)?\.yml|scripts/duo/|scripts/boot-sim\.sh|actions/)|Gatefold/(Reader|Duo|App)/|Packages/GatefoldCore/|Packages/GatefoldCloud/(Package\.(swift|resolved)$|Sources/GatefoldCloudReadium/)|project\.yml$)' changed.txt; then
             echo "reader=true" >> "$GITHUB_OUTPUT"
