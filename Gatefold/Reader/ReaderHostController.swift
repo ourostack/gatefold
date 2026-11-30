@@ -3573,7 +3573,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         veilJump = nil
         guard let cover = veil else {
             readerLog.notice("veil: a jump that never came back puts up no cover")
-            if let held { markVeilLetGo("no cover after \(held) s", jumpBack: jumpBack) }
+            if let held {
+                markVeilLetGo("no cover after \(held) s", jumpBack: jumpBack)
+                // UI tests: let go while its old page was still being pictured, the jump goes on with no cover, its
+                // chapter still to load. A test's held load arms with the cover, so it arms here too: without it the
+                // jump landed unheld, and the test had no let-go mid-load to judge (#747's App run 46447095565).
+                if LaunchOptions.isUITest { holdChapterLoadForTest() }
+            }
             return
         }
         readerLog.notice("veil: a jump that never came back lets go of the page")
