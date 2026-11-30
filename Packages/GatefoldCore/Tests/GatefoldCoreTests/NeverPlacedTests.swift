@@ -1,0 +1,62 @@
+import Testing
+@testable import GatefoldCore
+
+/// A jump's chapter that loads but never places its page leaves the page blank: on CI's Duo (run 46322979529) its
+/// spread sat hidden at the file's start with its spinner stopped, and nothing more came. The judge calls it after a
+/// few seconds with nothing changing, and waits on a page that is still changing however slow.
+@Suite struct NeverPlacedTests {
+    private let start = ContinuousClock.now
+    private func at(_ seconds: Double) -> ContinuousClock.Instant { start + .milliseconds(Int(seconds * 1000)) }
+
+    /// The page as the blank run left it: the jump's file, hidden, no spinner, loaded, at its start.
+    private func blank(_ change: (inout NeverPlaced.Look) -> Void = { _ in }) -> NeverPlaced.Look {
+        var look = NeverPlaced.Look(file: "h-9.htm.html", hidden: true, spinner: false, loading: false, progress: 1,
+                                    width: 4660, height: 543, x: 0, y: 0, webView: 2, place: "h-9.htm.html @0")
+        change(&look)
+        return look
+    }
+
+    @Test func theJumpsChapterShownIsPlaced() {
+        var judge = NeverPlaced(file: "h-9.htm.html")
+        #expect(judge.note(blank { $0.hidden = false }, at: at(0)) == .placed)
+    }
+
+    @Test func aBlankPageThatNeverChangesIsCalledAfterTheBlankLimit() {
+        var judge = NeverPlaced(file: "h-9.htm.html")
+        #expect(judge.note(blank(), at: at(0)) == .waiting)
+        #expect(judge.note(blank(), at: at(2.9)) == .waiting, "called before the blank limit")
+        #expect(judge.note(blank(), at: at(3)) == .neverPlaced, "a blank page left blank")
+    }
+
+    @Test func anyChangeStartsTheClockAgain() {
+        let changes: [(String, (inout NeverPlaced.Look) -> Void)] = [
+            ("progress", { $0.progress = 0.5 }), ("loading", { $0.loading = true }), ("size", { $0.width = 932 }),
+            ("height", { $0.height = 600 }), ("scroll", { $0.x = 466 }), ("scroll down", { $0.y = 10 }),
+            ("web view", { $0.webView = 3 }), ("place", { $0.place = "h-9.htm.html @0.14" }),
+            ("file", { $0.file = "h-10.htm.html" }),
+        ]
+        for (what, change) in changes {
+            var judge = NeverPlaced(file: "h-9.htm.html")
+            _ = judge.note(blank(), at: at(0))
+            _ = judge.note(blank(change), at: at(2))
+            #expect(judge.note(blank(change), at: at(4.9)) == .waiting, "a change of \(what) didn't start the clock again")
+            #expect(judge.note(blank(change), at: at(5)) == .neverPlaced, "after a change of \(what)")
+        }
+    }
+
+    @Test func aSpinnerUpIsGivenTheLongerLimit() {
+        var judge = NeverPlaced(file: "h-9.htm.html")
+        let turning = blank { $0.spinner = true }
+        _ = judge.note(turning, at: at(0))
+        #expect(judge.note(turning, at: at(19.9)) == .waiting, "a spread loading under its spinner called early")
+        #expect(judge.note(turning, at: at(20)) == .neverPlaced)
+    }
+
+    @Test func theOldPageStillShownIsNeverCalled() {
+        // The jump hasn't taken the page yet: the old chapter is on screen, so nothing is blank.
+        var judge = NeverPlaced(file: "h-9.htm.html")
+        let old = blank { $0.file = "h-5.htm.html"; $0.hidden = false }
+        _ = judge.note(old, at: at(0))
+        #expect(judge.note(old, at: at(60)) == .waiting)
+    }
+}
