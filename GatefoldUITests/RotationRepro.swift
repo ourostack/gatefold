@@ -170,6 +170,15 @@ final class RotationRepro: XCTestCase {
                             reopenExtra: ["-GatefoldReopenOnChapterStart", "YES"])
     }
 
+    /// gatefold#780: a reopen on a place with no words was put back on his spread, then the page went to its chapter
+    /// file's first spread and stayed there (main's App run 46428376091). Here each reopen's page goes to its file's
+    /// start just after the restore places it (`-GatefoldSlipToFileStart`), whatever moved it in those runs: once the
+    /// cover lifts, the page is back on his place.
+    func testRotateThenLeaveWithoutItsWordsAndReopenOnAPageThatSlipsToItsFileStart() throws {
+        try rotateThenLeave(extra: Self.slowRestore + ["-GatefoldShownPageWithoutWords", "YES"],
+                            reopenExtra: ["-GatefoldSlipToFileStart", "YES"])
+    }
+
     /// gatefold#346 (CI 43321734349 and 43370826599): at the watchdog the page's span on screen went unread and
     /// Readium still named his kept place from before the rotation (`-GatefoldShownSpanLate`). That stale name
     /// took his words, and the chapter-start reopen opened on his portrait page, every round. The leave reads
