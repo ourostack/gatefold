@@ -751,6 +751,48 @@ final class ScriptedPage: ReaderPage {
         f.model.close()
     }
 
+    /// A jump's place reported a beat after its file's start, the jump already back (gatefold#450's 1.4 s), keeps
+    /// the move itself: the check for a place never reported, run again for the late start, waits for it and
+    /// neither sends the jump again nor keeps anything of its own.
+    @Test func aJumpsPlaceReportedABeatAfterItsLateStartIsNotSentAgain() async throws {
+        let f = try await Self.make(remote: { _, _ in nil })
+        await f.model.load()
+        f.page.reportsOnGo = false
+        f.page.dropsPlaceInFile = 1
+        await f.model.go(toProgression: 0.5, rememberBack: false)
+        let target = try #require(f.page.jumps.last)
+        let start = Self.boundary(of: target)
+        f.page.currentLocation = start
+        await f.model.locationDidChange(start)
+        try await Task.sleep(for: .milliseconds(1000))
+        f.page.currentLocation = target
+        await f.model.locationDidChange(target)
+        try await Task.sleep(for: .milliseconds(3000))
+        #expect(f.page.jumps.count == 1, "the jump was sent again though its place was reported (\(f.page.jumps.count) jumps)")
+        let saved = f.app.library.book(Self.frankenstein.fastHash)?.locatorJSON.flatMap { try? Locator(jsonString: $0) }
+        #expect(saved?.href == target.href && (saved?.locations.progression ?? 0) > 0,
+                "the reported place wasn't kept (saved \(saved.map { "\($0.href) @\($0.locations.progression ?? -1)" } ?? "nothing"))")
+        f.model.close()
+    }
+
+    /// A touch after a jump's late file start leaves the place to him: the veil is down, and a resend would pull
+    /// the page from under his swipe.
+    @Test func aTouchAfterAJumpsLateStartIsNotOverridden() async throws {
+        let f = try await Self.make(remote: { _, _ in nil })
+        await f.model.load()
+        f.page.reportsOnGo = false
+        f.page.dropsPlaceInFile = 1
+        await f.model.go(toProgression: 0.5, rememberBack: false)
+        let target = try #require(f.page.jumps.last)
+        let start = Self.boundary(of: target)
+        f.page.currentLocation = start
+        await f.model.locationDidChange(start)
+        f.model.noteInteraction()
+        try await Task.sleep(for: .milliseconds(3500))
+        #expect(f.page.jumps.count == 1, "the jump was sent again under his touch (\(f.page.jumps.count) jumps)")
+        f.model.close()
+    }
+
     /// A landing whose first words couldn't be captured (a reflow that wouldn't settle) keeps Readium's
     /// boundary only until the layout is still: then the page he sees is the place (build 20's loop
     /// kept the chapter's start under a stalled reflow and reopened a page before him).
