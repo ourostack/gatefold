@@ -2619,13 +2619,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard let model = weakModel, let window = navigator.view.window else { return }
         let width = navigator.view.bounds.width
         let spread = model.layout.columns == .two
-        let inZone = hitMap == nil ? nil : inBookLinks.first { r in
-            r.width > 4 && r.height > 4
-                && TapZones.zone(x: r.minX - TurnZoneCatch.slop, viewWidth: width, spread: spread) == TapZones.zone(x: r.maxX + TurnZoneCatch.slop, viewWidth: width, spread: spread)
-                && TapZones.zone(x: r.midX, viewWidth: width, spread: spread) != .middle
-                && navigator.view.bounds.contains(r)
-        }
-        let at = inZone.map { navigator.view.convert(CGPoint(x: $0.midX, y: $0.midY), to: window) }
+        // A spot on one of the book's own links that lies in a turn zone, a few points inside the link.
+        let spot: CGPoint? = hitMap == nil ? nil : inBookLinks.lazy.compactMap { r -> CGPoint? in
+            guard r.width > 6, r.height > 4, self.navigator.view.bounds.contains(r) else { return nil }
+            let x = stride(from: r.minX + 3, through: r.maxX - 3, by: 2).first {
+                TapZones.zone(x: $0, viewWidth: width, spread: spread) != .middle
+            }
+            return x.map { CGPoint(x: $0, y: r.midY) }
+        }.first
+        let at = spot.map { navigator.view.convert($0, to: window) }
             .map { String(format: "%.4f %.4f", $0.x / window.bounds.width, $0.y / window.bounds.height) } ?? ""
         model.turnZoneProbe = "caught \(turnZoneTaps.caughtCount) page \(turnZoneTaps.pageCount) followed \(linksFollowed)"
         model.turnZoneLinkProbe = at

@@ -210,7 +210,7 @@ final class ReaderModel {
     /// For UI tests: turn-zone taps caught before WebKit's, those left to the page, and links followed
     /// ("caught <n> page <n> followed <n>"), from the host.
     var turnZoneProbe = ""
-    /// For UI tests: where a link sits wholly in a turn zone, as fractions of the window ("x y"), or "".
+    /// For UI tests: a spot on one of the book's own links that lies in a turn zone, as fractions of the window ("x y"), or "".
     var turnZoneLinkProbe = ""
     /// UI tests: a turn is under way, from its start until it lands or springs back (the host's `isTurning`).
     var turningProbe = false

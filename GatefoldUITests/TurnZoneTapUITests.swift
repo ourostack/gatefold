@@ -99,7 +99,7 @@ final class TurnZoneTapUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(end.caught - start.caught, 3, "most turn-zone taps are caught before WebKit's tap")
     }
 
-    /// A link the finger lands on in a turn zone opens: the front matter's links run to the page's edge.
+    /// A link the finger lands on in a turn zone opens, and turns no page.
     func testALinkInATurnZoneStillOpens() {
         openBook()
         var turns = 0
