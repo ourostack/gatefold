@@ -2749,6 +2749,13 @@ final class ReaderModel {
     /// landed or he has moved, a restore that finds the page elsewhere puts him back on it, once.
     @ObservationIgnored private var openedOnBarePlace: Locator?
 
+    /// The landing guard's looks once the cover lifts, and the beat between them (gatefold#780).
+    @ObservationIgnored var landingGuardLooks = 12
+    @ObservationIgnored var landingGuardBeat: Duration = .milliseconds(250)
+    /// How many times this reader's landing guard has put the page back.
+    @ObservationIgnored private(set) var landingGuardPutBacks = 0
+    func guardLanding() async {}
+
     /// The open's bare place, if a restore should put it back now (gatefold#250): only while no anchor
     /// is held, the restore may still move the page, he hasn't moved since the open, and only once per
     /// open. Nil once he has turned, jumped, tapped a link or Contents, or a restore has landed.

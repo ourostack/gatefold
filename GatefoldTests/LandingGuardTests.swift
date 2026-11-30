@@ -1,0 +1,184 @@
+import Foundation
+import GatefoldCore
+import ReadiumShared
+import Testing
+@testable import Gatefold
+
+/// A page whose place the test sets, the way a reopen's page slipped in gatefold#780: put back on his spread, then
+/// on its chapter file's first spread a moment later. A jump lands at once. Counted in reads, never seconds.
+@MainActor
+final class SlipPage: ReaderPage {
+    var currentLocation: Locator?
+    var isTurning = false
+    weak var model: ReaderModel?
+    /// Every place the page was sent to, in order.
+    private(set) var sent: [Locator] = []
+    /// Reads of the page's own range.
+    private(set) var reads = 0
+    /// Called before each read with its number, so a test can move the page between looks.
+    var beforeRead: (@MainActor (Int) -> Void)?
+    /// Pictures held over the page while it was moved, and how each went.
+    private(set) var picturesHeld = 0
+    private(set) var picturesReleased: [Bool] = []
+
+    init(at start: Locator) { currentLocation = start }
+
+    @discardableResult func go(to locator: Locator) async -> Bool {
+        sent.append(locator)
+        currentLocation = locator
+        return true
+    }
+
+    func go(to link: ReadiumShared.Link) async {}
+
+    func slip(toProgression p: Double) { currentLocation = currentLocation?.copy(locations: { $0.progression = p }, text: { $0 = Locator.Text() }) }
+
+    private func range() -> VisibleRange? {
+        guard let here = currentLocation else { return nil }
+        // A spread of a 31-spread file, as on CI's iPad: his spread 0.19355..0.22581 holds his place 0.20968.
+        let spread = 1.0 / 31
+        let start = ((here.locations.progression ?? 0) / spread).rounded(.down) * spread
+        return VisibleRange(href: here.href.string, start: start, end: min(1, start + spread), text: "words at \(start)")
+    }
+
+    func pageRange() async -> VisibleRange? {
+        reads += 1
+        beforeRead?(reads)
+        return range()
+    }
+
+    func visibleRange() async -> VisibleRange? { range() }
+
+    func progression(of quote: String) async -> Double? { currentLocation?.locations.progression }
+
+    func currentAnchor() async -> (ReadingAnchor, Locator)? {
+        guard let here = range(), let at = currentLocation else { return nil }
+        let text = here.text ?? ""
+        return (ReadingAnchor(href: here.href, progression: here.start, text: ReaderJS.normalize(text)),
+                at.copy(text: { $0 = Locator.Text(highlight: text) }))
+    }
+
+    func holdLandingPicture() -> Bool { picturesHeld += 1; return true }
+    func releaseLandingPicture(landed: Bool, current: @escaping @MainActor () -> Bool) async { picturesReleased.append(landed) }
+}
+
+/// gatefold#780: a reopen on a place with no words was put back on his spread, then the page went to its chapter
+/// file's first spread and stayed there, 6 spreads short (main's App run 46428376091). Whatever moves it, the page
+/// is checked against his saved place once the cover lifts: off it, it is put back once, under a picture of the
+/// page as it is. Never once he has moved, touched the page or begun a turn.
+@MainActor @Suite(.serialized) struct LandingGuardTests {
+    struct Opened {
+        let model: ReaderModel
+        let saved: Locator
+        let page: SlipPage
+    }
+
+    /// Opens the book on a saved place at `progression` (no words unless `words`), the page on it.
+    func open(at progression: Double, words: String? = nil) async throws -> Opened {
+        let sync = StubSync()
+        await sync.setLibrary(.success([ReaderSyncTests.frankenstein]))
+        await sync.setRemote(nil)
+        let app = AppModel(sync: sync, libraryRoot: URL.temporaryDirectory.appending(path: "landing-guard-\(UUID().uuidString)"))
+        await app.library.refresh()
+        let publication = try await ReaderSyncTests.publication()
+        var saved = try #require(await ReaderSyncTests.locate(publication, progression))
+        saved = saved.copy(text: { $0 = Locator.Text(highlight: words) })
+        let id = ReaderSyncTests.frankenstein.fastHash
+        app.library.recordPlace(bookID: id, locatorJSON: try saved.jsonString(), totalProgression: saved.locations.totalProgression ?? 0,
+                                progression: saved.locations.progression ?? 0)
+        let book = try #require(app.library.book(id))
+        let page = SlipPage(at: saved)
+        let model = ReaderModel(book: book, publication: publication, app: app, page: page)
+        page.model = model
+        model.landingGuardLooks = 4
+        model.landingGuardBeat = .milliseconds(10)
+        return Opened(model: model, saved: saved, page: page)
+    }
+
+    @Test func aPageThatSlippedToItsFileStartIsPutBackOnHisPlaceOnce() async throws {
+        let o = try await open(at: 0.20968)
+        o.page.slip(toProgression: 0)
+        await o.model.guardLanding()
+        #expect(o.page.sent.count == 1, "the page off his place was not put back once")
+        #expect(o.page.sent.first?.href.string == o.saved.href.string)
+        #expect(o.page.sent.first?.locations.progression == o.saved.locations.progression, "put back somewhere other than his place")
+        #expect(o.model.landingGuardPutBacks == 1)
+        #expect(o.page.picturesHeld == 1, "moved with nothing over the page")
+        #expect(o.page.picturesReleased == [true])
+        o.page.slip(toProgression: 0)
+        await o.model.guardLanding()
+        #expect(o.page.sent.count == 1, "put back more than once")
+    }
+
+    @Test func aPageThatSlipsAfterTheFirstLookIsPutBack() async throws {
+        let o = try await open(at: 0.20968)
+        o.page.beforeRead = { [page = o.page] read in if read == 2 { page.slip(toProgression: 0) } }
+        await o.model.guardLanding()
+        #expect(o.page.sent.count == 1, "a slip after the cover lifted was not put back")
+        #expect(o.model.landingGuardPutBacks == 1)
+    }
+
+    @Test func aPageOnHisPlaceIsLeftAlone() async throws {
+        let o = try await open(at: 0.20968)
+        await o.model.guardLanding()
+        #expect(o.page.sent.isEmpty, "a page on his place was moved")
+        #expect(o.page.reads == 4, "the guard stopped looking before its window ended")
+        #expect(o.model.landingGuardPutBacks == 0)
+    }
+
+    @Test func aSpreadOnEitherSideCountsAsOff() async throws {
+        let o = try await open(at: 0.20968)
+        o.page.slip(toProgression: 0.17)
+        await o.model.guardLanding()
+        #expect(o.page.sent.count == 1, "a page one spread short of his place was left there")
+    }
+
+    @Test func aTurnOfHisLeavesThePageWhereHeTookIt() async throws {
+        let o = try await open(at: 0.20968)
+        o.page.slip(toProgression: 0)
+        o.model.userTurnedPage()
+        await o.model.guardLanding()
+        #expect(o.page.sent.isEmpty, "the guard fought his turn")
+    }
+
+    @Test func aTouchLeavesThePageAlone() async throws {
+        let o = try await open(at: 0.20968)
+        o.page.slip(toProgression: 0)
+        o.model.noteInteraction()
+        await o.model.guardLanding()
+        #expect(o.page.sent.isEmpty, "the guard moved a page he had touched")
+    }
+
+    @Test func aTurnStillAnimatingLeavesThePageAlone() async throws {
+        let o = try await open(at: 0.20968)
+        o.page.slip(toProgression: 0)
+        o.page.isTurning = true
+        await o.model.guardLanding()
+        #expect(o.page.sent.isEmpty, "the guard pulled back a page he was turning")
+    }
+
+    @Test func aTouchBetweenLooksStopsTheGuard() async throws {
+        let o = try await open(at: 0.20968)
+        o.page.beforeRead = { [page = o.page, model = o.model] read in
+            if read == 2 { model.noteInteraction(); page.slip(toProgression: 0) }
+        }
+        await o.model.guardLanding()
+        #expect(o.page.sent.isEmpty, "the guard moved a page he touched after the cover lifted")
+    }
+
+    @Test func aClosedReaderNeverMoves() async throws {
+        let o = try await open(at: 0.20968)
+        o.page.slip(toProgression: 0)
+        o.model.close()
+        await o.model.guardLanding()
+        #expect(o.page.sent.isEmpty, "a closed reader jumped")
+    }
+
+    /// A place with his words is the anchor's to hold: its reflow, settle and late looks find his words.
+    @Test func aPlaceWithHisWordsIsNotGuarded() async throws {
+        let o = try await open(at: 0.20968, words: "Miss Bingley, said he")
+        o.page.slip(toProgression: 0)
+        await o.model.guardLanding()
+        #expect(o.page.sent.isEmpty)
+    }
+}
