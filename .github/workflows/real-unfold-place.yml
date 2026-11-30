@@ -69,6 +69,15 @@ jobs:
       # The unfolds stop in time for their verdicts and the upload, counted from here (gatefold#391).
       - run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
+      # The runner's load and whose threads make it, every 20 s for the whole job, as App's shards sample theirs
+      # (scripts/ci-load-sample.sh; gatefold#39). Real unfold's Macs stayed at load 417 to 990 from the first unfold to
+      # the last (run 46354351047's marks), where App's shards fall from their simulator's first-boot peak within 20
+      # min; this names the processes that keep it up. `.since` dates the crash reports listed at the end.
+      - name: Sample the runner's load, and whose threads make it, every 20 s for the whole job
+        run: |
+          mkdir -p "$RUNNER_TEMP/unfold"
+          touch "$RUNNER_TEMP/unfold/.since"
+          nohup sh scripts/ci-load-sample.sh "$RUNNER_TEMP/unfold/load.log" 20 > /dev/null 2>&1 &
       - uses: ./.github/actions/select-xcode
       - name: Create and boot an iPhone Duo
         id: sim
@@ -378,6 +387,35 @@ jobs:
           [ -z "$hubpid" ] || perl -e 'alarm shift; exec @ARGV' 30 sample "$hubpid" 3 -mayDie -file "$dir/devicehub-sample.txt" >/dev/null 2>&1 || true
           cat "$dir/state.txt"
           tail -5 "$RUNNER_TEMP/unfold/reader.log" 2>/dev/null | grep -E "main: |layout |reflow " | sed -E 's/^[0-9-]+ //' | cut -c1-160 || true
+      # ReportCrashService was among the busiest processes in 57 of 722 load samples of App's shards, up to 3 at 50 to
+      # 60% each: something crashes again and again. Which process each report is from, the app, our tooling under the
+      # repeated terminate-and-relaunch, or the simulator's own daemons: each report since the job started, from the
+      # host's reports and the simulator device's own, by file name and first line (an .ips header names the process,
+      # its bundle and the kind of report), never its contents.
+      - name: Crash reports since the job started (names and first lines only)
+        if: always()
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          pkill -f "ci-load-sample.sh" || true
+          out="$RUNNER_TEMP/unfold/crashes.txt"
+          since="$RUNNER_TEMP/unfold/.since"
+          [ -f "$since" ] || { echo "no mark: the job stopped before it sampled"; exit 0; }
+          device="$HOME/Library/Developer/CoreSimulator/Devices/${UDID:-none}/data/Library/Logs"
+          for dir in "$HOME/Library/Logs/DiagnosticReports" "$device/CrashReporter" "$device/DiagnosticReports"; do
+            echo "== $dir"
+            [ -d "$dir" ] || { echo "(no folder)"; continue; }
+            find "$dir" -type f -newer "$since" \( -name '*.ips' -o -name '*.crash' -o -name '*.diag' \) 2>/dev/null | sort |
+              while IFS= read -r f; do
+                case "$f" in
+                  *.ips) first="$(head -1 "$f" | cut -c1-400)" ;;
+                  *) first="$(grep -m1 -E '^(Process|Command):' "$f" | cut -c1-200)" ;;
+                esac
+                echo "${f#"$dir"/} | $first"
+              done
+          done > "$out" 2>&1
+          echo "$(grep -cvE '^== |^\(no folder\)$' "$out" || true) crash reports since the job started"
+          cut -c1-200 "$out" | head -60
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -387,6 +425,9 @@ jobs:
             ${{ runner.temp }}/unfold/marks.log
             ${{ runner.temp }}/unfold/shots
             ${{ runner.temp }}/unfold/stall
+            ${{ runner.temp }}/unfold/load.log
+            ${{ runner.temp }}/unfold/load.log.threads
+            ${{ runner.temp }}/unfold/crashes.txt
       # No fail-fast here, even in the merge queue: a UI-test shard's failure must not cancel its siblings. Each
       # sibling that finishes leaves a pass on this tree, so a re-enqueue reruns only the shard that failed
       # (scripts/ci-proof.py). Cancelling them threw those passes away, and the rerun gave every flake a new chance.
