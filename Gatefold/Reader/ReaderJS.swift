@@ -469,7 +469,9 @@ enum ReaderJS {
       window.__gatefoldMoveWatch = true;
       let queued = false;
       const moved = () => { if (queued) return; queued = true;
-        requestAnimationFrame(() => { queued = false; webkit.messageHandlers.gatefoldMoved.postMessage(0); }); };
+        requestAnimationFrame(() => { queued = false;
+          // Gone while the handler goes back on at a read, or on a page Readium keeps for reuse: nothing to tell.
+          const h = webkit.messageHandlers.gatefoldMoved; if (h) h.postMessage(0); }); };
       // A resize observer reports each target once as it starts: that first report is no move.
       const sized = new WeakSet();
       const resized = new ResizeObserver((entries) => { let fresh = false;
