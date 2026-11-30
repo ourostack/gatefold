@@ -65,6 +65,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             guard oldValue != isTurning else { return }
             // A turn's scripts go first; once it has landed, the pages either side of the new one are read.
             if isTurning { neighbourRead?.cancel() } else { readNeighboursSoon() }
+            if !isTurning { keepKeys() }
             if LaunchOptions.isUITest {
                 if isTurning { frames.start() } else { frames.stop(counting: counter != nil) }
                 // A test waits on the turn itself, not a count of reads: one into another chapter waits for that
@@ -123,7 +124,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     static let contentInsets: [UIUserInterfaceSizeClass: EPUBContentInsets] = [.compact: (top: 28, bottom: 28), .regular: (top: 44, bottom: 44)]
 
     static func makeNavigator(publication: Publication, at location: Locator?, preferences: EPUBPreferences) throws -> EPUBNavigatorViewController {
-        try EPUBNavigatorViewController(
+        let navigator = try EPUBNavigatorViewController(
             publication: publication,
             initialLocation: location,
             config: .init(
@@ -144,10 +145,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     .merging(Self.highlightTemplates) { a, _ in a }
             )
         )
+        // The reader answers the keys itself (`ReaderKeys`). A navigator that took first responder as it appeared
+        // heard every key and passed none on: the standby page under the Cloud's catch-up slip took it from the
+        // reader, and no key turned (probe run 46358051558).
+        navigator.becomesFirstResponderOnAppear = false
+        return navigator
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        ReaderKeys.watchTyping()
         if let model = weakModel { readerLog.notice("open: host loads after \(Date().timeIntervalSince(model.openedAt), privacy: .public) s") }
         if LaunchOptions.isUITest || LaunchOptions.openTour != nil { traceWebViews() }
         if LaunchOptions.isUITest, let looks = LaunchOptions.holdOpeningLoadLooks, looks > 0 {
@@ -257,8 +264,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         #endif
         view.insertSubview(next.view, belowSubview: navigator.view)
         next.didMove(toParent: self)
+        if LaunchOptions.isUITest { standbyAppearances += 1; weakModel?.standbyProbe = "appeared \(standbyAppearances)" }
         let columns = columns
-        let ready = Task { @MainActor in
+        let ready = Task { @MainActor [weak self] in
             // Readium answers JavaScript once the spread has loaded, and fails at once before it has a spread.
             for _ in 0..<100 where !Task.isCancelled {
                 if case .success = await next.evaluateJavaScript(ReaderJS.install) { break }
@@ -277,6 +285,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 }
             }
             readerLog.notice("standby: the Cloud place's page loaded \(ReaderModel.ms(since: started), privacy: .public) ms after the slip")
+            // Tests only: the page under the page goes and comes back, appearing again.
+            if LaunchOptions.isUITest, LaunchOptions.standbyReappears, let self, let page = self.standby?.navigator, page === next {
+                page.view.removeFromSuperview()
+                self.view.insertSubview(page.view, belowSubview: self.navigator.view)
+                self.standbyAppearances += 1
+                self.weakModel?.standbyProbe = "appeared \(self.standbyAppearances)"
+                readerLog.notice("UI test: the standby page appeared again")
+            }
         }
         standby = (next, locator, ready)
         readerLog.notice("standby: loading the Cloud place's page behind this one")
@@ -829,6 +845,59 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if let web = view as? WKWebView { return web }
         for sub in view.subviews { if let web = firstWebView(in: sub) { return web } }
         return nil
+    }
+
+    // MARK: Keys
+
+    // The reader's own keys (`ReaderKeys`): →, ← and space turn the page whoever inside the reader holds first
+    // responder, and give way while he types. Readium's key observers (`wire`) stay for a key the navigator hears
+    // first; a second turn while one is under way is the turn gate's to refuse.
+    override var canBecomeFirstResponder: Bool { true }
+
+    override var keyCommands: [UIKeyCommand]? {
+        guard model.pageTurn != .scroll else { return [] } // a scrolled book's arrows scroll it
+        // A panel over the page (Contents, Search, a note) has the keys: the page under it stays put.
+        var top = view.window?.rootViewController
+        while let shown = top?.presentedViewController { top = shown }
+        guard let top, view.isDescendant(of: top.view) else { return [] }
+        return ReaderKeys.commands(firstResponder: ReaderKeys.typingResponder, forward: #selector(keyTurnsForward(_:)), back: #selector(keyTurnsBack(_:)))
+    }
+
+    @objc private func keyTurnsForward(_ command: UIKeyCommand) { keyTurn(command, forward: true) }
+    @objc private func keyTurnsBack(_ command: UIKeyCommand) { keyTurn(command, forward: false) }
+
+    private func keyTurn(_ command: UIKeyCommand, forward: Bool) {
+        let key = command.input == " " ? (command.modifierFlags.contains(.shift) ? "shift-space" : "space") : (forward ? "right arrow" : "left arrow")
+        readerLog.notice("key: \(key, privacy: .public) turns \(forward ? "forward" : "back", privacy: .public)")
+        _ = turn(forward: forward)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        keepKeys()
+        // Tests only: a standby page comes up under this one this long after the open, on this very page.
+        if LaunchOptions.isUITest, let seconds = LaunchOptions.standbyAfter, !standbyScheduled {
+            standbyScheduled = true
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(seconds))
+                guard let self, let here = self.navigator.currentLocation else { return }
+                readerLog.notice("UI test: a standby page \(seconds, privacy: .public) s after the open")
+                self.prepareStandby(at: here)
+            }
+        }
+    }
+
+    /// Tests only: how often a standby page has come up under this one, and whether the open's test standby is due.
+    private var standbyAppearances = 0
+    private var standbyScheduled = false
+
+    /// With nothing holding first responder no key reaches the reader at all (the open on main's Readium pin, probe
+    /// run 46346664772), so the host takes it: a view controller's, which costs nothing like a web view's. Anything
+    /// that holds it already, the page's web view or a field he types in, keeps it.
+    func keepKeys() {
+        guard view.window != nil, ReaderKeys.firstResponder() == nil else { return }
+        let took = becomeFirstResponder()
+        readerLog.notice("keys: nothing held first responder; the reader took it \(took ? "" : "(refused)", privacy: .public)")
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {

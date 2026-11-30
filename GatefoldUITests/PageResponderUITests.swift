@@ -1,0 +1,206 @@
+import XCTest
+
+/// What rides on first responder, and on touches reaching the page, through page turns: the hardware keyboard turns
+/// pages from the open, before, during and after a move and after a tap's turn, each key once; a long press selects
+/// words right after a turn, and a selection's keys and his typing are left alone; and VoiceOver reaches the page's
+/// words after a turn. On main's Readium pin only a key the page's web view heard turned anything, and after a turn
+/// none did (probe run 46346664772: 0 of 5 keys from the open, 0 of 3 after a tap's turn, 1 of 3 after a long press);
+/// the reader's host answers the keys now (`ReaderKeys`). Readium shut the page's touches off while it moved, which took first
+/// responder from the web view and handed it back, at a cost of 788 ms of main's time over six turns on CI's iPad
+/// (gatefold probe run 46300124329); ourostack/swift-toolkit#9 shuts touches out by hit-testing instead. Judged in
+/// the app's own reports and in reads, never in seconds.
+@MainActor
+final class PageResponderUITests: XCTestCase {
+    private let app = XCUIApplication()
+
+    override func setUp() { continueAfterFailure = false }
+
+    private func el(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
+
+    /// Reads until `done`, at least 0.1 s apart, bounded by `HangGuard`.
+    @discardableResult
+    private func readsUntil(reads: Int, _ done: () -> Bool) -> Bool {
+        let guardEnds = Date().addingTimeInterval(HangGuard.seconds(reads: reads))
+        for _ in 0..<reads {
+            if done() { return true }
+            if Date() > guardEnds { return false }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        return false
+    }
+
+    /// The turns that have landed, from the app's report (`reader.turnPlacement`: "landed N …").
+    private func landed() -> Int {
+        let words = el("reader.turnPlacement").label.split(separator: " ")
+        return words.first == "landed" && words.count > 1 ? Int(words[1]) ?? 0 : 0
+    }
+
+    private func isTurning() -> Bool { (el("reader.turning").value as? String) == "1" }
+
+    /// Waits for a turn begun after `before` landings to land and the page to settle.
+    private func lands(after before: Int, _ what: String) {
+        XCTAssertTrue(readsUntil(reads: 300) { landed() > before && !isTurning() }, "\(what): landed \(landed()), had \(before)")
+        _ = ReaderReads.settle(app, what, say: { print("RESPONDER \($0)") })
+    }
+
+    /// Sends one key and waits for its turn: exactly one, judged once the page has settled.
+    private func keyTurns(_ key: XCUIKeyboardKey, _ what: String, modifiers: XCUIElement.KeyModifierFlags = []) {
+        let before = landed()
+        app.typeKey(key, modifierFlags: modifiers)
+        lands(after: before, what)
+        XCTAssertEqual(landed(), before + 1, "\(what): one key, one turn")
+    }
+
+    /// Sends one key and checks no turn follows it.
+    private func keyKeepsThePage(_ key: XCUIKeyboardKey, _ what: String, modifiers: XCUIElement.KeyModifierFlags = [], on element: XCUIElement? = nil) {
+        let before = landed()
+        if let element { element.typeKey(key, modifierFlags: modifiers) } else { app.typeKey(key, modifierFlags: modifiers) }
+        // As long as a turn's key waits for its turn to start (`keyTurns`): none starts.
+        XCTAssertFalse(readsUntil(reads: 30) { landed() > before || isTurning() }, "\(what): the page stays")
+    }
+
+    /// A long press on the page's words, which selects one and offers Highlight.
+    private func select(_ what: String) -> Bool {
+        el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5)).press(forDuration: 1.2)
+        return readsUntil(reads: 100) { highlightOffered() }
+    }
+
+    private func highlightOffered() -> Bool { app.menuItems["Highlight"].exists || app.buttons["Highlight"].exists }
+
+    /// Opens the book; with `standbyAppearances`, first waits for a standby page to have come up under the page that
+    /// many times (`-GatefoldStandbyAfter`, `-GatefoldStandbyReappears`), so the first key meets it.
+    private func openBook(_ extra: [String] = [], standbyAppearances: Int = 0) {
+        app.launchArguments = [
+            "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldReset", "YES", "-GatefoldSkipWelcome", "YES",
+            "-GatefoldSignedIn", "YES", "-GatefoldDownloadAll", "YES",
+            "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldForcePosture", "single",
+        ] + extra
+        app.launch()
+        XCTAssertTrue(readsUntil(reads: 600) { (el("reader.pageReady").value as? String) == "1" }, "the page came up")
+        if standbyAppearances > 0 {
+            XCTAssertTrue(readsUntil(reads: 600) { standbyCount() >= standbyAppearances },
+                          "a standby page came up \(standbyAppearances) times: \(el("reader.standby").label)")
+            // As long again as a navigator takes to appear and reach for first responder.
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
+        }
+        // A first open lands on the cover picture: turn on to words, so there is text to select and read.
+        var turns = 0
+        while app.readerVisibleText.isEmpty, turns < 4 {
+            turns += 1
+            keyTurns(.rightArrow, "past the cover, turn \(turns)")
+        }
+        XCTAssertFalse(app.readerVisibleText.isEmpty, "words on the page after \(turns) turns")
+    }
+
+    private func standbyCount() -> Int {
+        let words = el("reader.standby").label.split(separator: " ")
+        return words.first == "appeared" && words.count > 1 ? Int(words[1]) ?? 0 : 0
+    }
+
+    /// A standby page under the page took first responder as it appeared, and answered every key with no observer
+    /// of its own: from then no key turned (probe run 46358051558, the Cloud's catch-up slip). Navigators the reader
+    /// makes never take it (`becomesFirstResponderOnAppear`), however late they come up, and however often.
+    func testTheFirstKeyTurnsWithAStandbyTwoSecondsIn() {
+        openBook(["-GatefoldStandbyAfter", "2"], standbyAppearances: 1)
+        keyTurns(.rightArrow, "an arrow after a standby at 2 s")
+        keyTurns(.rightArrow, "a second arrow")
+    }
+
+    func testTheFirstKeyTurnsWithAStandbyFiveSecondsIn() {
+        openBook(["-GatefoldStandbyAfter", "5"], standbyAppearances: 1)
+        keyTurns(.rightArrow, "an arrow after a standby at 5 s")
+        keyTurns(.rightArrow, "a second arrow")
+    }
+
+    func testTheFirstKeyTurnsWithAStandbyThatAppearsAgain() {
+        openBook(["-GatefoldStandbyAfter", "2", "-GatefoldStandbyReappears", "YES"], standbyAppearances: 2)
+        keyTurns(.rightArrow, "an arrow after the standby appeared again")
+        keyTurns(.leftArrow, "an arrow back")
+    }
+
+    func testThePageAnswersKeysSelectionAndVoiceOverThroughTurns() throws {
+        openBook()
+
+        // Keys before a move: the arrow turns.
+        keyTurns(.rightArrow, "an arrow on a still page")
+
+        // Keys during a move: a second arrow pressed as the first turn moves. Whether it turns again is the turn
+        // gate's call; what matters is that the keys still turn once the move has ended.
+        var before = landed()
+        app.typeKey(.rightArrow, modifierFlags: [])
+        app.typeKey(.rightArrow, modifierFlags: [])
+        lands(after: before, "two arrows, the second during the move")
+
+        // Keys after a move: space turns, then an arrow turns back.
+        keyTurns(.space, "space after a move")
+        keyTurns(.leftArrow, "an arrow back after a move")
+        keyTurns(.space, "shift-space back", modifiers: .shift)
+
+        // VoiceOver after a turn: the page's words are in the accessibility tree.
+        keyTurns(.rightArrow, "a turn before VoiceOver looks")
+        let words = app.webViews.staticTexts.matching(NSPredicate(format: "label != ''"))
+        XCTAssertTrue(readsUntil(reads: 100) { words.count > 0 }, "VoiceOver reaches words on the page after a turn")
+
+        // A long press right after a turn selects a word and offers Highlight.
+        before = landed()
+        app.typeKey(.rightArrow, modifierFlags: [])
+        XCTAssertTrue(readsUntil(reads: 300) { landed() > before && !isTurning() }, "the turn before the long press lands")
+        XCTAssertTrue(select("right after a turn"), "a long press right after a turn offers Highlight")
+    }
+
+    /// A tap's turn hands the page to WebKit's tap; the keys turn after it all the same.
+    func testKeysTurnAfterATapsTurn() {
+        openBook()
+        let before = landed()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        lands(after: before, "a tap's turn")
+        keyTurns(.rightArrow, "an arrow after a tap's turn")
+        keyTurns(.rightArrow, "a second arrow")
+        keyTurns(.leftArrow, "an arrow back")
+    }
+
+    /// A selection keeps its own keys: shift-arrows (extending it, where WebKit does) and Escape turn no page. Once
+    /// it is let go, the keys turn again.
+    func testASelectionKeepsItsKeys() {
+        openBook()
+        // The first page of words may be front matter with a bare middle (the long press found nothing to select there in
+        // probe run 46364733419): two pages on there is prose, as
+        // `testThePageAnswersKeysSelectionAndVoiceOverThroughTurns` finds.
+        keyTurns(.rightArrow, "on into the prose")
+        keyTurns(.rightArrow, "on again")
+        XCTAssertTrue(select("on a still page"), "a long press offers Highlight")
+        keyKeepsThePage(.rightArrow, "shift-right on a selection", modifiers: .shift)
+        print("RESPONDER after shift-right: Highlight offered \(highlightOffered())")
+        keyKeepsThePage(.leftArrow, "shift-left on a selection", modifiers: .shift)
+        keyKeepsThePage(.escape, "Escape on a selection")
+        print("RESPONDER after Escape: Highlight offered \(highlightOffered())")
+        // Let the selection go: a tap on the page's middle clears it (and brings the controls, which a second takes down).
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        _ = ReaderReads.settle(app, "after the selection", say: { print("RESPONDER \($0)") })
+        if el("reader.close").exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap() }
+        keyTurns(.rightArrow, "an arrow after the selection")
+        keyTurns(.rightArrow, "a second arrow after the selection")
+    }
+
+    /// His typing keeps its arrows and space: in the book's search field they edit the words and turn no page.
+    func testTypingKeepsItsKeys() {
+        openBook()
+        let before = landed()
+        let search = el("reader.search")
+        if !search.exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap() }
+        XCTAssertTrue(search.waitForExistence(timeout: 30), "the controls offer Search")
+        search.tap()
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 30), "the search field is up")
+        field.tap()
+        field.typeText("Darcy")
+        keyKeepsThePage(.space, "space in the search field", on: field)
+        keyKeepsThePage(.leftArrow, "left arrow in the search field", on: field)
+        keyKeepsThePage(.rightArrow, "right arrow in the search field", on: field)
+        field.typeText("Eliza")
+        XCTAssertEqual(field.value as? String, "Darcy Eliza", "the space and arrows went to the words")
+        el("search.close").tap()
+        _ = ReaderReads.settle(app, "after the search", say: { print("RESPONDER \($0)") })
+        XCTAssertEqual(landed(), before, "no page turned under the search")
+    }
+}
