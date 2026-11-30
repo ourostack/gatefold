@@ -97,6 +97,9 @@ TELEMETRY_EVENTS = {
     # A turn or jump into another chapter: turn or jump, how long its words took to show (in buckets), and whether its
     # web view was new or reused (#788).
     "gatefold_chapter_arrival": {"NSPrivacyCollectedDataTypePerformanceData"},
+    # A reopened page that slipped off his saved place and was put back on it, once: whether it landed there, and which
+    # of the guard's looks found it off (#780). The app's own behaviour, not his: other diagnostic data.
+    "gatefold_landing_guard": {"NSPrivacyCollectedDataTypeOtherDiagnosticData"},
 }
 TELEMETRY_DATA = set().union(*TELEMETRY_EVENTS.values())
 DEVICE_ID = "NSPrivacyCollectedDataTypeDeviceID"

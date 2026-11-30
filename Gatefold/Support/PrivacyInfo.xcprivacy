@@ -15,7 +15,8 @@
 	<key>NSPrivacyCollectedDataTypes</key>
 	<array>
 		<!-- Download and place-sync stages, status codes and error codes: why a download or a sync failed. Whether a book
-		     handed over opened, and how many of a catalog page's books came with a picture. -->
+		     handed over opened, how many of a catalog page's books came with a picture, and whether a reopened page that slipped
+		     off the saved place was put back on it. -->
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>
 			<string>NSPrivacyCollectedDataTypeOtherDiagnosticData</string>
