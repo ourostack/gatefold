@@ -104,7 +104,12 @@ final class BackPillFloatsUITests: XCTestCase {
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@", "Chapter")).firstMatch.waitForExistence(timeout: 10),
                       "the contents list opens")
         XCTAssertTrue(ContentsRow.tap(row, in: app).ok, "the contents list's Chapter XL")
-        XCTAssertTrue(readsUntil(reads: 600) { !el("reader.veil").exists }.ok, "the jump's veil lifts")
+        // The jump back, then its veil gone: the veil comes up only once the old page is pictured (up to 1.1 s on
+        // CI's Duo), so a wait on the veil alone could end before it came, and the hide tap below then fell on the
+        // veil, which takes a tap as "let go" and leaves the controls up (runs 46367707375, 46358714309,
+        // 46342873674). The Contents jump is this test's only veiled one, so the marker is its own.
+        XCTAssertTrue(readsUntil(reads: 600) { el("reader.jumpBack").exists && !el("reader.veil").exists }.ok,
+                      "the jump came back and its veil lifted")
 
         // The controls down: the pill stands alone at the foot.
         let back = el("reader.back")
