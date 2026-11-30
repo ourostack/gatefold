@@ -19,6 +19,8 @@ while :; do
     # the system's own figure), swap in use, the pages compressed and swapped out so far, and the processes' total RSS.
     echo "memory: free $(sysctl -n kern.memorystatus_level 2>/dev/null || echo ?)%, swap $(sysctl -n vm.swapusage 2>/dev/null | sed 's/.*used = \([0-9.]*M\).*/\1/'), $(vm_stat 2>/dev/null | awk '/Pages occupied by compressor/ { c = $NF + 0 } /Swapouts/ { s = $NF + 0 } END { printf "compressor %d pages, swapouts %d", c, s }'), rss $(ps -Ao rss= | awk '{ t += $1 } END { printf "%d MB", t / 1024 }')"
     ps -Aceo pcpu=,rss=,comm= -r | head -8
+    # Probe only: every WebKit page process, its pid and resident memory.
+    echo "webcontent: $(ps -Aco pid=,rss=,comm= | awk '/WebContent/ { n++; t += $2; l = l " " $1 ":" int($2 / 1024) } END { printf "%d processes, %d MB:%s", n, t / 1024, l }')"
     ps -Ao pid=,pcpu=,comm= > "$tmp/procs"
     # One line per thread; its last two fields are the process and the thread's state (R runnable, U blocked).
     ps -AM -o pid=,state= > "$tmp/threads"

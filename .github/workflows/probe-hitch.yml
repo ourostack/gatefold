@@ -4,7 +4,7 @@ name: Probe the jump profiles
 # he makes most can be ranked by the app's own frame log (hitch ratio and longest frame).
 on:
   push:
-    branches: [probe/jump-load]
+    branches: [probe/reuse-red, probe/reuse-green]
 
 concurrency:
   group: probe-jump-parts-${{ github.sha }}
@@ -115,7 +115,7 @@ jobs:
       device: "iPad Pro 13-inch"
       sim: gatefold-ipad
       shard: ${{ matrix.shard }}
-      tests: HitchUITests/testProfileSearchJump HitchUITests/testProfileContentsJump
+      tests: ChapterJumpProcessUITests/testAJumpToAnotherChapterKeepsItsWebView HitchUITests/testProfileContentsJump
       skip: ""
       pr_tests: none
       full: "true"
