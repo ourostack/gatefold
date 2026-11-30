@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 """Keeps the runner's agent running while the simulator boots (gatefold#404).
 
-    python3 -I scripts/ci-runner-priority.py [seconds]   # in the background of a shard, from before the boot
+    python3 -I scripts/ci-runner-priority.py [seconds]   # in the background of a job, from before its first boot
     python3 -I scripts/ci-runner-priority.py --selftest
 
 A first boot of a simulator holds a 3-CPU runner's load at 500 to 760 with hundreds of runnable threads, and the
 machine freezes: the load sampler on a shard that GitHub then cancelled from outside logged nothing for 10 min, and its
 job ended within a minute of the load falling. The runner's agent (Runner.Listener and Runner.Worker) is starved too, so
-GitHub loses it and cancels the job. This raises the agent's priority and lowers the simulator's own processes' for
-`seconds` (default 1500, past the boot's budget), once each, as the boot starts them. A renice that fails (no sudo, a
-process that just ended) is skipped; this never fails the job.
+GitHub loses it and cancels the job. This raises the agent's priority and lowers the simulator's own processes', once
+each, as the simulator starts them. With no `seconds` it runs until the job ends and the runner stops it with the job's
+other leftover processes: a freeze can come long after the boot (Real unfold 0.31 in run 46490993721 froze 462 s, 37 min
+into its unfold, and GitHub cancelled it). A renice that fails (no sudo, a process that just ended) is skipped; this
+never fails the job.
+
+Its selftest also reads every workflow and fails on a job that boots a simulator without starting this first, for the
+whole job.
 """
 import re
 import subprocess
@@ -20,6 +25,7 @@ from pathlib import Path
 AGENT_NICE = -10
 SIM_NICE = 10
 POLL = 1.0
+BOOT = 1500  # seconds: a first boot's budget
 
 
 def parse(ps_output):
@@ -96,15 +102,17 @@ def renice(nice, pids):
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
 
-def main(seconds):
-    done, end = set(), time.time() + seconds
-    while time.time() < end:
+def main(seconds=None):
+    """Until `seconds` pass, or with none until the job ends (the runner stops its background processes with it)."""
+    done, start = set(), time.time()
+    while seconds is None or time.time() < start + seconds:
         out = subprocess.run(["ps", "-axo", "pid=,nice=,command="], capture_output=True, text=True, check=False).stdout
         up, down = plan(parse(out), done)
         renice(AGENT_NICE, up)
         renice(SIM_NICE, down)
         done.update(up, down)
-        time.sleep(POLL)
+        # Once a second through the boot, then every 5 s: a starved host's own `ps` costs it too.
+        time.sleep(POLL if time.time() < start + BOOT else 5 * POLL)
 
 
 def selftest():
@@ -143,4 +151,4 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--selftest"]:
         selftest()
     else:
-        main(float(sys.argv[1]) if len(sys.argv) > 1 else 1500)
+        main(float(sys.argv[1]) if len(sys.argv) > 1 else None)

@@ -79,6 +79,8 @@ jobs:
           touch "$RUNNER_TEMP/unfold/.since"
           nohup sh scripts/ci-load-sample.sh "$RUNNER_TEMP/unfold/load.log" 20 > /dev/null 2>&1 &
       - uses: ./.github/actions/select-xcode
+      - name: Keep the runner's agent ahead of the simulator for the whole job (gatefold#404)
+        run: nohup python3 -I scripts/ci-runner-priority.py > /dev/null 2>&1 &
       - name: Create and boot an iPhone Duo
         id: sim
         run: |
