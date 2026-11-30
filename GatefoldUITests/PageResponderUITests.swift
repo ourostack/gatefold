@@ -163,6 +163,11 @@ final class PageResponderUITests: XCTestCase {
     /// it is let go, the keys turn again.
     func testASelectionKeepsItsKeys() {
         openBook()
+        // The first page of words may be front matter with a bare middle (the long press found nothing to select there in
+        // probe run 46364733419): two pages on there is prose, as
+        // `testThePageAnswersKeysSelectionAndVoiceOverThroughTurns` finds.
+        keyTurns(.rightArrow, "on into the prose")
+        keyTurns(.rightArrow, "on again")
         XCTAssertTrue(select("on a still page"), "a long press offers Highlight")
         keyKeepsThePage(.rightArrow, "shift-right on a selection", modifiers: .shift)
         print("RESPONDER after shift-right: Highlight offered \(highlightOffered())")
