@@ -882,6 +882,26 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
     }
 
+    /// UI tests: which web view shows the page now (`ReaderModel.pageWebViewProbe`). Each web view is numbered as it is
+    /// first seen, by a tag it carries, never by its address, which a new web view can take over from a freed one.
+    func notePageWebView() {
+        guard let model = weakModel, let page = navigator.viewIfLoaded, let web = Self.webViewOnScreen(in: page) else { return }
+        let number: Int
+        if let seen = objc_getAssociatedObject(web, &Self.webViewNumberKey) as? Int {
+            number = seen
+        } else {
+            Self.webViewsSeen += 1
+            number = Self.webViewsSeen
+            objc_setAssociatedObject(web, &Self.webViewNumberKey, number, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        }
+        let file = web.url?.lastPathComponent ?? "none"
+        model.pageWebViewProbe = "\(file) in web view \(number)"
+        readerLog.notice("UI test: the page is \(file, privacy: .public) in web view \(number, privacy: .public)")
+    }
+
+    nonisolated(unsafe) private static var webViewNumberKey: UInt8 = 0
+    private static var webViewsSeen = 0
+
     /// The web view on screen: the one most of the page's bounds show (Readium keeps its neighbours loaded beside it).
     private static func webViewOnScreen(in page: UIView) -> WKWebView? {
         var best: (web: WKWebView, area: CGFloat)?
@@ -2475,6 +2495,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     func navigator(_ navigator: Navigator, locationDidChange locator: Locator) {
         guard let model = weakModel else { return }
+        if LaunchOptions.isUITest, navigator === self.navigator { notePageWebView() }
         if let until = losingReportsUntil, ContinuousClock.now < until {
             readerLog.notice("UI test: Readium's report of \(ReaderModel.placeTag(locator), privacy: .public) lost as the leaf lays back")
             return
@@ -3153,6 +3174,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 arrived = true
                 arrivedMs = ReaderModel.ms(since: jumpTapped)
                 readerLog.notice("veil: jump \(jump, privacy: .public) arrived \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms after it began (riffle)")
+                if LaunchOptions.isUITest { self.notePageWebView() }
             }
             await riffleLeaves(from: old, cover: cover, forward: forward, arrived: { arrived }) { [weak self] in
                 await travel.value
@@ -3176,6 +3198,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         markJumpBack(jump)
         let arrivedMs = ReaderModel.ms(since: jumpTapped)
         readerLog.notice("veil: jump \(jump, privacy: .public) arrived \(arrivedMs, privacy: .public) ms after it began")
+        if LaunchOptions.isUITest { notePageWebView() }
         // Let go of on its way (his tap, or its limit: `abandonVeil`), it has no cover left to picture the page
         // for or fade. The jump is back, so the caller gets it now: picturing the page waited on a chapter still
         // loading, and the jump's way back waited with it (main run 46206398808: a tap let the veil go, the
