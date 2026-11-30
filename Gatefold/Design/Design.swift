@@ -291,6 +291,10 @@ enum LaunchOptions {
     /// Tests only: the first page counts as still loading until the page beneath has reported its words, the
     /// test has read the screen a few times since, and for this many looks after, so the opening cover stays up
     /// as it does on a slow device or a stuck load (#94), and a test can tap through it (#104).
+    /// Tests only: seconds after the open a standby page comes up under the page (`-GatefoldStandbyAfter 2`).
+    static var standbyAfter: Double? { defaults.object(forKey: "GatefoldStandbyAfter") == nil ? nil : defaults.double(forKey: "GatefoldStandbyAfter") }
+    /// Tests only: a standby page, once loaded, goes and comes back under the page, appearing again.
+    static var standbyReappears: Bool { defaults.bool(forKey: "GatefoldStandbyReappears") }
     static var holdOpeningLoadLooks: Int? { defaults.object(forKey: "GatefoldHoldOpeningLoad") == nil ? nil : defaults.integer(forKey: "GatefoldHoldOpeningLoad") }
     /// Tests only: seconds an unanswered offer waits before it folds into its tab (10 by default), so
     /// a test on a slow host can tap Catch up without racing the fold.

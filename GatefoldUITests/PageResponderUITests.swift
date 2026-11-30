@@ -67,14 +67,22 @@ final class PageResponderUITests: XCTestCase {
 
     private func highlightOffered() -> Bool { app.menuItems["Highlight"].exists || app.buttons["Highlight"].exists }
 
-    private func openBook() {
+    /// Opens the book; with `standbyAppearances`, first waits for a standby page to have come up under the page that
+    /// many times (`-GatefoldStandbyAfter`, `-GatefoldStandbyReappears`), so the first key meets it.
+    private func openBook(_ extra: [String] = [], standbyAppearances: Int = 0) {
         app.launchArguments = [
             "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldReset", "YES", "-GatefoldSkipWelcome", "YES",
             "-GatefoldSignedIn", "YES", "-GatefoldDownloadAll", "YES",
             "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldForcePosture", "single",
-        ]
+        ] + extra
         app.launch()
         XCTAssertTrue(readsUntil(reads: 600) { (el("reader.pageReady").value as? String) == "1" }, "the page came up")
+        if standbyAppearances > 0 {
+            XCTAssertTrue(readsUntil(reads: 600) { standbyCount() >= standbyAppearances },
+                          "a standby page came up \(standbyAppearances) times: \(el("reader.standby").label)")
+            // As long again as a navigator takes to appear and reach for first responder.
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
+        }
         // A first open lands on the cover picture: turn on to words, so there is text to select and read.
         var turns = 0
         while app.readerVisibleText.isEmpty, turns < 4 {
@@ -82,6 +90,32 @@ final class PageResponderUITests: XCTestCase {
             keyTurns(.rightArrow, "past the cover, turn \(turns)")
         }
         XCTAssertFalse(app.readerVisibleText.isEmpty, "words on the page after \(turns) turns")
+    }
+
+    private func standbyCount() -> Int {
+        let words = el("reader.standby").label.split(separator: " ")
+        return words.first == "appeared" && words.count > 1 ? Int(words[1]) ?? 0 : 0
+    }
+
+    /// A standby page under the page took first responder as it appeared, and answered every key with no observer
+    /// of its own: from then no key turned (probe run 46358051558, the Cloud's catch-up slip). Navigators the reader
+    /// makes never take it (`becomesFirstResponderOnAppear`), however late they come up, and however often.
+    func testTheFirstKeyTurnsWithAStandbyTwoSecondsIn() {
+        openBook(["-GatefoldStandbyAfter", "2"], standbyAppearances: 1)
+        keyTurns(.rightArrow, "an arrow after a standby at 2 s")
+        keyTurns(.rightArrow, "a second arrow")
+    }
+
+    func testTheFirstKeyTurnsWithAStandbyFiveSecondsIn() {
+        openBook(["-GatefoldStandbyAfter", "5"], standbyAppearances: 1)
+        keyTurns(.rightArrow, "an arrow after a standby at 5 s")
+        keyTurns(.rightArrow, "a second arrow")
+    }
+
+    func testTheFirstKeyTurnsWithAStandbyThatAppearsAgain() {
+        openBook(["-GatefoldStandbyAfter", "2", "-GatefoldStandbyReappears", "YES"], standbyAppearances: 2)
+        keyTurns(.rightArrow, "an arrow after the standby appeared again")
+        keyTurns(.leftArrow, "an arrow back")
     }
 
     func testThePageAnswersKeysSelectionAndVoiceOverThroughTurns() throws {

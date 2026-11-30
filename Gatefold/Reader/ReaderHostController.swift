@@ -124,7 +124,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     static let contentInsets: [UIUserInterfaceSizeClass: EPUBContentInsets] = [.compact: (top: 28, bottom: 28), .regular: (top: 44, bottom: 44)]
 
     static func makeNavigator(publication: Publication, at location: Locator?, preferences: EPUBPreferences) throws -> EPUBNavigatorViewController {
-        try EPUBNavigatorViewController(
+        let navigator = try EPUBNavigatorViewController(
             publication: publication,
             initialLocation: location,
             config: .init(
@@ -145,6 +145,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     .merging(Self.highlightTemplates) { a, _ in a }
             )
         )
+        // The reader answers the keys itself (`ReaderKeys`). A navigator that took first responder as it appeared
+        // heard every key and passed none on: the standby page under the Cloud's catch-up slip took it from the
+        // reader, and no key turned (probe run 46358051558).
+        navigator.becomesFirstResponderOnAppear = false
+        return navigator
     }
 
     override func viewDidLoad() {
@@ -259,8 +264,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         #endif
         view.insertSubview(next.view, belowSubview: navigator.view)
         next.didMove(toParent: self)
+        if LaunchOptions.isUITest { standbyAppearances += 1; weakModel?.standbyProbe = "appeared \(standbyAppearances)" }
         let columns = columns
-        let ready = Task { @MainActor in
+        let ready = Task { @MainActor [weak self] in
             // Readium answers JavaScript once the spread has loaded, and fails at once before it has a spread.
             for _ in 0..<100 where !Task.isCancelled {
                 if case .success = await next.evaluateJavaScript(ReaderJS.install) { break }
@@ -279,6 +285,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 }
             }
             readerLog.notice("standby: the Cloud place's page loaded \(ReaderModel.ms(since: started), privacy: .public) ms after the slip")
+            // Tests only: the page under the page goes and comes back, appearing again.
+            if LaunchOptions.isUITest, LaunchOptions.standbyReappears, let self, let page = self.standby?.navigator, page === next {
+                page.view.removeFromSuperview()
+                self.view.insertSubview(page.view, belowSubview: self.navigator.view)
+                self.standbyAppearances += 1
+                self.weakModel?.standbyProbe = "appeared \(self.standbyAppearances)"
+                readerLog.notice("UI test: the standby page appeared again")
+            }
         }
         standby = (next, locator, ready)
         readerLog.notice("standby: loading the Cloud place's page behind this one")
@@ -861,7 +875,21 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         keepKeys()
+        // Tests only: a standby page comes up under this one this long after the open, on this very page.
+        if LaunchOptions.isUITest, let seconds = LaunchOptions.standbyAfter, !standbyScheduled {
+            standbyScheduled = true
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(seconds))
+                guard let self, let here = self.navigator.currentLocation else { return }
+                readerLog.notice("UI test: a standby page \(seconds, privacy: .public) s after the open")
+                self.prepareStandby(at: here)
+            }
+        }
     }
+
+    /// Tests only: how often a standby page has come up under this one, and whether the open's test standby is due.
+    private var standbyAppearances = 0
+    private var standbyScheduled = false
 
     /// With nothing holding first responder no key reaches the reader at all (the open on main's Readium pin, probe
     /// run 46346664772), so the host takes it: a view controller's, which costs nothing like a web view's. Anything
