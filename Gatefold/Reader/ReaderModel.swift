@@ -2808,12 +2808,26 @@ final class ReaderModel {
     }
 
     /// `keepPlaceNeverReported` for a file's start named after its jump was back: once the page has loaded and
-    /// painted, so the place's own report, a beat behind the start's, keeps the move if it comes.
+    /// painted, and the place's own report, which on a slow load comes a second or so behind the start's
+    /// (gatefold#450), has had `placeReportGraceLooks` more to come and keep the move itself. A touch or a
+    /// reflow since the start leaves the place to him or to the reflow: the veil is down by now, so a keep or a
+    /// resend could take a swipe's place or pull the page from under him.
     private func keepPlaceNeverReportedOnceLoaded() async {
+        let start = lastReported
+        func his() -> Bool { touchedSinceLocation || keeper.reflowing != nil || isClosed || recordedMoves == moves || lastReported != start }
         await host?.waitWhileLoading()
         await host?.waitForSettledPage()
+        var looks = 0
+        while !his(), looks < Self.placeReportGraceLooks {
+            looks += 1
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        guard !his() else { return }
         await keepPlaceNeverReported()
     }
+    /// How many looks (50 ms each) a jump's place, its file's start named after the jump was back, is given to
+    /// be reported before it is kept without that report: 2 s, past gatefold#450's 1.4 s.
+    static let placeReportGraceLooks = 40
 
     /// A two-step jump back with only its first step reported: Readium named the file's start, dropped as a step
     /// on the way, and never the place, though the page shows it. Waiting for that report kept nothing, ever: on
