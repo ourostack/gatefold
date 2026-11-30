@@ -227,12 +227,18 @@ jobs:
   # A place GitHub cancelled from outside (during the simulator's first boot; gatefold#404, as App's shards) unfolds
   # again in this run, on a fresh runner, as soon as every place has ended. A run with a cancelled job ends "cancelled"
   # whatever else passes, so the gate and the proof read `retry-verdict`: green when every place passed, or was
-  # cancelled and passed on its retry. A place that failed is never retried (scripts/ci-retry.py, shared with App's).
+  # cancelled and passed on its retry. A place whose runner was lost is retried the same way, once; any other place
+  # that failed is never retried (scripts/ci-retry.py, shared with App's).
   retry-plan:
     name: Which places were cancelled
     needs: [changes, unfold]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.reader != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read, for a failed place's annotations (scripts/ci-retry.py's `lost_runner`); actions: read, for its log.
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -272,6 +278,11 @@ jobs:
     needs: [changes, retry-plan, retry]
     if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.reader != 'false' && needs.changes.outputs.proven != 'true' }}
     runs-on: ubuntu-latest
+    # checks: read and actions: read, as retry-plan's: the verdict reads the same jobs.
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     timeout-minutes: 5
     outputs:
       unfold: ${{ steps.verdict.outputs.unfold }}
