@@ -243,13 +243,13 @@ enum LaunchOptions {
         nil
         #endif
     }
-    /// Debug only: a veil's limit in seconds in place of `JumpLanding.veilLimit`, so a UI test can tap a
-    /// veil still up however slow the runner is.
     /// Tests only: a jump's old page is pictured this many seconds late, as on CI's starved iPad, where it took 2.3 s
     /// and the veil's 1 s limit passed before its cover went up (#747's App run 46447095565).
     static var slowOldPagePictureSeconds: Double? {
         isUITest && defaults.object(forKey: "GatefoldSlowOldPagePicture") != nil ? defaults.double(forKey: "GatefoldSlowOldPagePicture") : nil
     }
+    /// Debug only: a veil's limit in seconds in place of `JumpLanding.veilLimit`, so a UI test can tap a
+    /// veil still up however slow the runner is.
     static var veilLimitSeconds: Int? {
         #if DEBUG
         defaults.object(forKey: "GatefoldVeilLimitSeconds") == nil ? nil : defaults.integer(forKey: "GatefoldVeilLimitSeconds")
