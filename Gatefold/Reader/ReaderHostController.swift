@@ -3047,18 +3047,21 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return
         }
         nonisolated(unsafe) let publication = publication
-        if let target = await publication.locate(link) { jumpStarts(toward: target) }
+        if let target = await publication.locate(link) { jumpStarts(toward: target, losesLoadForTest: true) }
         _ = await navigator.go(to: link, options: .init(animated: false))
     }
 
     // MARK: A chapter that never places
 
-    /// A jump to another chapter begins. In UI tests (`-GatefoldLoseChapterLoad`), the first one's spread loses its
-    /// script's load messages.
-    private func jumpStarts(toward target: Locator) {
+    /// A jump to another chapter begins. In UI tests (`-GatefoldLoseChapterLoad`), the first link jump's spread
+    /// (Contents, `losesLoadForTest`) loses its script's load messages. A launch jump goes to a place and is left
+    /// alone, so the opened page shows first (gatefold run 46354763577 lost the launch jump's and never showed it).
+    private func jumpStarts(toward target: Locator, losesLoadForTest: Bool = false) {
         let file = Self.fileName(target.href.string)
         guard file != navigator.currentLocation.map({ Self.fileName($0.href.string) }) else { return }
-        if LaunchOptions.isUITest, LaunchOptions.loseChapterLoad, !chapterLoadLost { loseLoadMessages(of: file) }
+        if losesLoadForTest, LaunchOptions.isUITest, LaunchOptions.loseChapterLoad, !chapterLoadLost {
+            loseLoadMessages(of: file)
+        }
     }
 
     /// A resource's file name, as its web view's URL ends: no folders, no fragment.
