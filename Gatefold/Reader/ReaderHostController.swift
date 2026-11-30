@@ -3086,7 +3086,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 let verdict = judge.note(look, at: .now)
                 if verdict == .placed { return }
                 guard verdict == .neverPlaced else { continue }
-                if reloads { await self.reloadNeverPlaced(at: target, look: look) } else { self.showWhereItStands() }
+                if reloads { await self.reloadNeverPlaced(at: target, look: look) } else { self.showWhereItStands(Self.fileName(target.href.string)) }
                 return
             }
         }
@@ -3110,19 +3110,19 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private func reloadNeverPlaced(at target: Locator, look: NeverPlaced.Look) async {
         let limit = look.spinner ? NeverPlaced.spinnerLimit : NeverPlaced.blankLimit
         readerLog.notice("place: a chapter that never placed was reloaded: \(look.file ?? "none", privacy: .public) hidden\(look.spinner ? " under its spinner" : ", its spinner gone", privacy: .public), unchanged for \(limit.components.seconds, privacy: .public) s, at \(look.place ?? "no place", privacy: .public)")
-        markForTest("reader.neverPlaced", "reloading")
+        markForTest("reader.neverPlaced", "reloading \(Self.fileName(target.href.string))")
         prepareStandby(at: target)
         guard await promoteStandby(for: target, within: .seconds(30)) else {
             readerLog.notice("place: the reload of a chapter that never placed didn't load in 30 s")
-            showWhereItStands()
+            showWhereItStands(Self.fileName(target.href.string))
             return
         }
-        markForTest("reader.neverPlaced", "reloaded")
+        markForTest("reader.neverPlaced", "reloaded \(Self.fileName(target.href.string))")
         watchPlacement(toward: target, reloads: false)
     }
 
     /// The last resort for a chapter that never placed: its page shown where it stands, words rather than nothing.
-    private func showWhereItStands() {
+    private func showWhereItStands(_ file: String) {
         guard let page = navigator.viewIfLoaded, let web = Self.webViewOnScreen(in: page), web.scrollView.alpha < 0.01 else { return }
         web.scrollView.alpha = 1
         func stopSpinner(_ v: UIView) {
@@ -3131,7 +3131,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         if let spread = web.superview { stopSpinner(spread) }
         readerLog.notice("place: a chapter that never placed is shown where it stands")
-        markForTest("reader.neverPlaced", "shown where it stands")
+        markForTest("reader.neverPlaced", "shown where it stands \(file)")
     }
 
     /// A resource's file name, as its web view's URL ends: no folders, no fragment.
