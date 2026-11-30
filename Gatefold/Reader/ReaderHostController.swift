@@ -1579,6 +1579,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var reflowRetries = 0
     /// `LaunchOptions.stallFirstScript` has held its one script.
     private var firstScriptStalled = false
+    /// Tests only (`-GatefoldSlipToFileStart`): the launch's page has gone to its file's start after a restore.
+    private var slippedForTest = false
 
     private func restoreAnchor(generation: Int) async {
         // A newer reflow may begin during any await below; it owns the restore from then on.
@@ -1733,6 +1735,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         reflowStage("placed", generation: generation)
         guard current() else { return }
+        // Tests only: the page goes to its file's start just after the restore placed it, as it did in #780's reds,
+        // whatever moved it there. Once a launch.
+        if LaunchOptions.slipToFileStart, !slippedForTest, let shown = navigator.currentLocation {
+            slippedForTest = true
+            _ = await navigator.go(to: shown.copy(locations: { $0.progression = 0 }, text: { $0 = Locator.Text() }),
+                                   options: .init(animated: false))
+            readerLog.notice("UI test: the page went to its file's start after the restore placed it (GatefoldSlipToFileStart)")
+            guard current() else { return }
+        }
         if let picture = restorePicture {
             if settlePicture === picture { await releaseSettlePicture(current: current) }
             restorePicture = nil
