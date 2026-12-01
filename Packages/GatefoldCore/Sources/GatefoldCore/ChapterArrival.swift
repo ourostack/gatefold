@@ -142,11 +142,21 @@ public struct ChapterArrival: Sendable {
                       outcome: .waiting)
     }
 
+    /// Asked, and the navigator not yet seen to move.
+    public var awaitsMove: Bool { asked.map { !$0.moved } ?? false }
+
     /// The chapter on its way never placed, and is being recovered: it is no longer reported as slow at 5 s, but when
     /// the words its recovery shows are seen (or at the watch's limit), so the report can say how it was recovered.
-    public mutating func recovering() {
-        guard asked?.moved == true else { return }
-        asked?.recovering = true
+    /// The verdict is itself the move, `look` the page as it was judged: a jump whose move (Readium's go) never returns
+    /// is watched from here, where it was never watched at all before.
+    public mutating func recovering(_ look: Look) {
+        guard var now = asked else { return }
+        if !now.moved {
+            now.moved = true
+            now.documents = look.documents
+        }
+        now.recovering = true
+        asked = now
     }
 
     /// The chapter on its way was brought by `how`. Kept only while a chapter is on its way.
