@@ -75,8 +75,9 @@ final class PageResponderUITests: XCTestCase {
     private func highlightOffered() -> Bool { app.menuItems["Highlight"].exists || app.buttons["Highlight"].exists }
 
     /// Opens the book; with `standbyAppearances`, first waits for a standby page to have come up under the page that
-    /// many times (`-GatefoldStandbyAfter`, `-GatefoldStandbyReappears`), so the first key meets it.
-    private func openBook(_ extra: [String] = [], standbyAppearances: Int = 0) {
+    /// many times (`-GatefoldStandbyAfter`, `-GatefoldStandbyReappears`), so the first key meets it. Unless
+    /// `pastTheCover` is off, then turns on to words.
+    private func openBook(_ extra: [String] = [], standbyAppearances: Int = 0, pastTheCover: Bool = true) {
         app.launchArguments = [
             "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldReset", "YES", "-GatefoldSkipWelcome", "YES",
             "-GatefoldSignedIn", "YES", "-GatefoldDownloadAll", "YES",
@@ -93,6 +94,7 @@ final class PageResponderUITests: XCTestCase {
             // As long again as a navigator takes to appear and reach for first responder.
             RunLoop.current.run(until: Date().addingTimeInterval(1))
         }
+        guard pastTheCover else { return }
         // A first open lands on the cover picture: turn on to words, so there is text to select and read.
         var turns = 0
         while app.readerVisibleText.isEmpty, turns < 4 {
@@ -146,6 +148,30 @@ final class PageResponderUITests: XCTestCase {
         openBook(["-GatefoldHoldNextChapterSeconds", "180", "-GatefoldCounters", "0"])
         print("RESPONDER settle read the page loading \(ReaderReads.lastLoadingReads) times")
         XCTAssertGreaterThan(ReaderReads.lastLoadingReads, 0, "the turn landed on its chapter still loading, and settle waited for it")
+    }
+
+    /// A chapter whose load never ends says where it stands: here the read of the first chapter past the cover, laid
+    /// out beside it, is held at the server for good (`-GatefoldHoldNextChapterSeconds` with no turn to start its
+    /// clock), as a load stalled for minutes on CI's starved simulators, its page blank and nothing saying where it was
+    /// stuck (gatefold#94). At 15 s still its load says its request reached the server and has no answer.
+    func testAStalledChapterSaysWhereItStands() {
+        openBook(["-GatefoldHoldNextChapterSeconds", "600"], pastTheCover: false)
+        let probe = el("reader.chapterLoadStills")
+        var marks: [[String]] = []
+        let told = readsUntil(reads: 600) {
+            guard probe.exists else { return false }
+            marks = (probe.value as? String ?? "").split(separator: ",").map { $0.split(separator: ":").map(String.init) }
+            return !marks.isEmpty
+        }
+        print("RESPONDER stalled chapter: still marks [still ms, request, answer] \(marks)")
+        XCTAssertTrue(told, "a load said it stood still")
+        guard let first = marks.first, first.count == 3, let still = Int(first[0]) else {
+            return XCTFail("a still mark reads still:request:answer: \(marks)")
+        }
+        // Still time adds at most 2 s a look, so the 15 s mark reads 15 to 17 s.
+        XCTAssertTrue((15_000 ..< 17_000).contains(still), "the load said so at 15 s still: \(still)")
+        XCTAssertEqual(first[1], "1", "its request reached the server")
+        XCTAssertEqual(first[2], "0", "and was never answered")
     }
 
     func testThePageAnswersKeysSelectionAndVoiceOverThroughTurns() throws {
