@@ -246,6 +246,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         view.addGestureRecognizer(pan)
         pagePan = pan
 
+        // A tap while a reflow hides the page: the page waits it out at alpha 0, which UIKit's hit-testing passes over,
+        // under a cover that takes no touch, so the tap reached nothing and had no answer (main's App run 46568767335).
+        // Caught here, on the reader's own view, and answered as a tap on the page.
+        let hiddenTap = UITapGestureRecognizer(target: self, action: #selector(hiddenPageTapped(_:)))
+        hiddenTap.delegate = self
+        hiddenTap.cancelsTouchesInView = false
+        hiddenTap.delaysTouchesEnded = false
+        view.addGestureRecognizer(hiddenTap)
+        hiddenPageTaps = hiddenTap
+
         wire(navigator)
         model.host = self
         model.marginsFollowLayout() // a layout measured before the host was here (gatefold#302)
@@ -2808,6 +2818,18 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         _ = handleTap(at: point)
     }
 
+    /// Catches a tap while a reflow hides the page (`PageTap.hostCatches`).
+    private weak var hiddenPageTaps: UITapGestureRecognizer?
+
+    /// A tap that reached no page because a reflow hides it: answered as a tap on the page, at the same point in the
+    /// page's coordinates. A tap at the edge turns, as a key does mid-reflow, and the restore gives way to that move.
+    @objc private func hiddenPageTapped(_ tap: UITapGestureRecognizer) {
+        guard tap.state == .ended else { return }
+        readerLog.notice("tap: on the reader while a reflow hides the page; answered as the page's")
+        weakModel?.noteInteraction() // as a touch on the page counts (`TouchNoticer`)
+        _ = handleTap(at: tap.location(in: navigator.view))
+    }
+
     private func handleTap(at point: CGPoint) -> Bool {
         let width = navigator.view.bounds.width
         let zone = TapZones.zone(x: point.x, viewWidth: width, spread: model.layout.columns == .two)
@@ -3164,6 +3186,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        // Only a touch that landed on no page while a reflow hides it: any other is the page's own, or the controls'.
+        if gestureRecognizer === hiddenPageTaps, let page = navigator.viewIfLoaded {
+            return PageTap.hostCatches(landedOnPage: touch.view?.isDescendant(of: page) == true, pageHidden: page.alpha < 0.01)
+        }
         // The page's own swipe: note where each finger goes down, for how far a swipe has travelled when it lifts.
         if gestureRecognizer === pagePan, gestureRecognizer.numberOfTouches == 0 {
             panTouchDown = touch.location(in: view)

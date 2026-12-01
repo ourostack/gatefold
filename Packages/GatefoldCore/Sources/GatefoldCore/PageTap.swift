@@ -27,6 +27,6 @@ public enum PageTap {
     /// no touch, so the tap reached nothing (main's App run 46568767335, ipad-taps-rest). Any other touch is the page's
     /// own, or the controls'.
     public static func hostCatches(landedOnPage: Bool, pageHidden: Bool) -> Bool {
-        false
+        pageHidden && !landedOnPage
     }
 }
