@@ -10,7 +10,7 @@ let launchSignposts = OSSignposter(subsystem: "bot.ouro.gatefold", category: .po
 /// Gatefold's own main-thread work in the 5 s after the first frame (`LaunchWork`), each piece a signposted interval
 /// (Instruments' Points of Interest), so a hold on the shelf after launch can be laid against what was ours. When the
 /// window closes the pieces are logged, release-visible, and in a UI-test launch shown on `launch.ownWork` for the
-/// launch's bar: none over 100 ms of main's CPU time.
+/// launch's bar: none over 100 ms (of main's CPU time where the machine was short of CPUs).
 @MainActor
 @Observable
 final class OwnLaunchWork {
@@ -22,8 +22,9 @@ final class OwnLaunchWork {
     @ObservationIgnored private var closing = false
     @ObservationIgnored private var closed = false
 
-    /// Runs `body`, Gatefold's own work on the main thread, as a piece of the launch's: its wall time and the main
-    /// thread's CPU time in it (`LaunchWork`'s bar is on the CPU time; a runner short of CPUs stretches the wall time).
+    /// Runs `body`, Gatefold's own work on the main thread, as a piece of the launch's: its wall time, the main
+    /// thread's CPU time in it, and the machine's load and CPUs as it ends (`LaunchWork`'s bar is on the CPU time when
+    /// the machine is short of CPUs, which stretch the wall time).
     static func measure<T>(_ name: StaticString, _ body: () throws -> T) rethrows -> T {
         let interval = launchSignposts.beginInterval(name)
         let start = CACurrentMediaTime(), cpu = threadCPU()
@@ -67,8 +68,8 @@ final class OwnLaunchWork {
         closed = true
         let longest = work.longest?.ms ?? 0
         told = "\(longest)|\(work.text)"
-        let starved = work.starved.map(\.name)
-        readerLog.notice("launch: our own work in the 5 s after the first frame, longest \(longest, privacy: .public) ms (bar \(LaunchWork.barMs, privacy: .public) ms of main's CPU\(starved.isEmpty ? "" : "; starved of the CPU: " + starved.joined(separator: ", "), privacy: .public)): \(self.work.text, privacy: .public)\(LaunchOptions.launchLabelSuffix, privacy: .public)")
+        let starved = work.starvedText
+        readerLog.notice("launch: our own work in the 5 s after the first frame, longest \(longest, privacy: .public) ms (bar \(LaunchWork.barMs, privacy: .public) ms; of main's CPU where the machine was short of CPUs\(starved.isEmpty ? "" : "; starved of the CPU, not counted: " + starved, privacy: .public)): \(self.work.text, privacy: .public)\(LaunchOptions.launchLabelSuffix, privacy: .public)")
     }
 }
 

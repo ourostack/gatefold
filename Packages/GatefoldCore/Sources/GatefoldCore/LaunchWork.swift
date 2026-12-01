@@ -27,13 +27,23 @@ public struct LaunchWork: Sendable {
             self.load = load
             self.cpus = cpus
         }
+
+        /// The machine was short of CPUs as it ended: its 1-minute load at or above its CPUs.
+        public var cpusShort: Bool {
+            guard let load, let cpus, cpus > 0 else { return false }
+            return load >= Double(cpus)
+        }
+
+        /// What counts against the bar: its CPU time when the machine was short of CPUs, else its wall time (main
+        /// blocked with CPUs to spare is ours: a read, a lock, a call into another process).
+        var barMs: Int { cpusShort ? (cpuMs ?? ms) : ms }
     }
 
     public static var windowMs: Int { 5_000 }
     public static var barMs: Int { 100 }
 
     private var firstFrame: Double?
-    private var done: [(name: String, start: Double, end: Double, cpu: Double?)] = []
+    private var done: [(name: String, start: Double, end: Double, cpu: Double?, load: Double?, cpus: Int?)] = []
 
     public init() {}
 
@@ -45,7 +55,7 @@ public struct LaunchWork: Sendable {
     /// `name` ran on the main thread from `start` to `end`, spending `cpu` seconds of the main thread's CPU time.
     public mutating func did(_ name: String, from start: Double, to end: Double, cpu: Double? = nil,
                              load: Double? = nil, cpus: Int? = nil) {
-        done.append((name, start, end, cpu))
+        done.append((name, start, end, cpu, load, cpus))
     }
 
     /// The window's pieces, in the order they ran.
@@ -58,24 +68,30 @@ public struct LaunchWork: Sendable {
             // Clipped, it keeps its share of its CPU time.
             let share = piece.end > piece.start ? (end - start) / (piece.end - piece.start) : 1
             return Piece(name: piece.name, atMs: Self.ms(start - firstFrame), ms: Self.ms(end - start),
-                         cpuMs: piece.cpu.map { Self.ms($0 * share) })
+                         cpuMs: piece.cpu.map { Self.ms($0 * share) }, load: piece.load, cpus: piece.cpus)
         }
     }
 
     public var longest: Piece? { pieces.max { $0.ms < $1.ms } }
 
-    /// The longest hold is wall time: what he feels. The bar is on the CPU time (its wall time where it wasn't taken):
-    /// a CI runner short of CPUs (load 44 on 3, main run 46580762257) stretched a 4 to 18 ms page load to 137 ms of
-    /// wall time, main waiting for a CPU, not working.
+    /// The longest hold is wall time: what he feels. The bar is on the CPU time only when the machine was short of
+    /// CPUs: a CI runner at load 44 on 3 CPUs (main run 46580762257) stretched a 4 to 18 ms page load to 137 ms of wall
+    /// time, main waiting for a CPU, not working. With CPUs to spare, the bar is on the wall time.
     public var isWithinBar: Bool { overBar.isEmpty }
 
-    /// The pieces that spent over 100 ms of the main thread's CPU time.
-    public var overBar: [Piece] { pieces.filter { ($0.cpuMs ?? $0.ms) > Self.barMs } }
+    /// The pieces over the bar (`Piece.barMs`).
+    public var overBar: [Piece] { pieces.filter { $0.barMs > Self.barMs } }
 
-    /// The pieces over 100 ms of wall time but not of CPU time: main waited for a CPU (or another process).
-    public var starved: [Piece] { pieces.filter { $0.ms > Self.barMs && ($0.cpuMs ?? $0.ms) <= Self.barMs } }
+    /// The pieces over 100 ms of wall time but not of CPU time while the machine was short of CPUs: main waited for one.
+    public var starved: [Piece] { pieces.filter { $0.ms > Self.barMs && $0.barMs <= Self.barMs } }
 
-    public var starvedText: String { "" }
+    /// Each starved piece with its evidence: `name W ms, C ms of CPU, load L on N CPUs`.
+    public var starvedText: String {
+        starved.map { "\($0.name) \($0.ms) ms, \($0.cpuMs ?? 0) ms of CPU, load \(Self.load($0.load)) on \($0.cpus ?? 0) CPUs" }
+            .joined(separator: "; ")
+    }
+
+    private static func load(_ l: Double?) -> String { String(format: "%.1f", l ?? 0) }
 
     /// Whether the window is over at `seconds`: 5 s after the first frame.
     public func isClosed(at seconds: Double) -> Bool {
@@ -83,14 +99,19 @@ public struct LaunchWork: Sendable {
         return seconds >= firstFrame + Double(Self.windowMs) / 1_000
     }
 
-    /// Each piece as `name:ms@ms after the first frame` (`name:ms/cpu ms@...` with its CPU time), longest first;
-    /// "none" for none.
+    /// Each piece as `name:ms@ms after the first frame` (`name:ms/cpu ms load L/N@...` with its CPU time and the
+    /// machine's load and CPUs), longest first; "none" for none.
     public var text: String {
         let sorted = pieces.enumerated().sorted { ($0.element.ms, -$0.offset) > ($1.element.ms, -$1.offset) }.map(\.element)
-        return sorted.isEmpty ? "none" : sorted.map { "\($0.name):\($0.ms)\($0.cpuMs.map { "/\($0)" } ?? "")@\($0.atMs)" }.joined(separator: ", ")
+        return sorted.isEmpty ? "none" : sorted.map { "\($0.name):\($0.ms)\(Self.measured($0))@\($0.atMs)" }.joined(separator: ", ")
     }
 
     private static func ms(_ seconds: Double) -> Int { Int((seconds * 1_000).rounded()) }
+
+    private static func measured(_ p: Piece) -> String {
+        guard let cpu = p.cpuMs else { return "" }
+        return "/\(cpu)" + (p.cpus.map { " load \(load(p.load))/\($0)" } ?? "")
+    }
 }
 
 /// When the shelf has gone quiet after the first frame, for work that can wait for it (the web warm-up): half a second

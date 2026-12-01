@@ -33,24 +33,39 @@ final class LaunchHoldUITests: XCTestCase {
         XCTAssertFalse(pieces.contains { $0.name == "web warm-up" }, "the warm-up comes in pieces: \(told)")
         let text = parts.last ?? ""
         XCTAssertEqual(pieces.count, text == "none" ? 0 : text.components(separatedBy: ", ").count, "every piece read: \(told)")
-        // The bar is on main's CPU time: over 100 ms of wall time but not of CPU, main waited for a CPU on a runner
-        // short of them (load 44 on 3, main run 46580762257), and the piece is starved, not over.
+        // Main waiting for a CPU on a machine short of them (its 1-minute load at or above its CPUs; load 44 on 3 in main
+        // run 46580762257) is the runner's: the bar is on main's CPU time there, and on the wall time with CPUs to spare.
         let mine = pieces.filter { !Self.webKitsStart.contains($0.name) }
-        let over = mine.filter { ($0.cpu ?? $0.ms) > 100 }
-        let starved = mine.filter { $0.ms > 100 && ($0.cpu ?? $0.ms) <= 100 }.map { "\($0.name) \($0.ms) ms, \($0.cpu ?? 0) ms of CPU" }
-        if !starved.isEmpty { print("LAUNCHHOLD starved of the CPU, not over the bar: \(starved)") }
-        XCTAssertTrue(over.isEmpty, "our own work spent over 100 ms of main's CPU after the first frame: \(over.map(\.name)); starved (not counted): \(starved); all: \(told)")
+        let over = mine.filter { $0.counted > 100 }
+        let starved = mine.filter { $0.ms > 100 && $0.counted <= 100 }
+            .map { "\($0.name) \($0.ms) ms, \($0.cpu ?? 0) ms of CPU, load \($0.load ?? 0) on \($0.cpus ?? 0) CPUs" }
+        let overText = over.map { "\($0.name) \($0.ms) ms, \($0.cpu ?? -1) ms of CPU, load \($0.load ?? -1) on \($0.cpus ?? -1) CPUs" }
+        // Printed as well: CI's log withholds an assertion's text.
+        print("LAUNCHHOLD over the bar: \(overText); starved of the CPU, not counted: \(starved); all: \(told)")
+        XCTAssertTrue(over.isEmpty, "our own work held main over 100 ms after the first frame (CPU time where short of CPUs): \(overText); starved, not counted: \(starved); all: \(told)")
         app.quit()
     }
 
-    /// `name:ms@at` or `name:ms/cpu ms@at`, comma-separated (names may hold ": "), or "none".
-    private static func pieces(_ text: String) -> [(name: String, ms: Int, cpu: Int?)] {
+    private struct Piece {
+        let name: String, ms: Int, cpu: Int?, load: Double?, cpus: Int?
+        /// What counts against the bar: CPU time when the machine was short of CPUs, else wall time.
+        var counted: Int {
+            guard let cpu, let load, let cpus, cpus > 0, load >= Double(cpus) else { return ms }
+            return cpu
+        }
+    }
+
+    /// `name:ms@at` or `name:ms/cpu ms load L/N@at`, comma-separated (names may hold ": "), or "none".
+    private static func pieces(_ text: String) -> [Piece] {
         guard text != "none" else { return [] }
         return text.components(separatedBy: ", ").compactMap { piece in
             guard let at = piece.lastIndex(of: "@"), let colon = piece[..<at].lastIndex(of: ":") else { return nil }
-            let times = piece[piece.index(after: colon)..<at].split(separator: "/").map { Int($0) }
+            let fields = piece[piece.index(after: colon)..<at].components(separatedBy: " load ")
+            let times = fields[0].split(separator: "/").map { Int($0) }
             guard let wall = times.first ?? nil else { return nil }
-            return (String(piece[..<colon]), wall, times.count > 1 ? times[1] : nil)
+            let machine = fields.count > 1 ? fields[1].split(separator: "/") : []
+            return Piece(name: String(piece[..<colon]), ms: wall, cpu: times.count > 1 ? times[1] : nil,
+                         load: machine.first.flatMap { Double($0) }, cpus: machine.count > 1 ? Int(machine[1]) : nil)
         }
     }
 }
