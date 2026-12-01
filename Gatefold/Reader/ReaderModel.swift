@@ -1585,7 +1585,7 @@ final class ReaderModel {
     @discardableResult
     private func veiled(riffle: Bool = false, forward: Bool = true, step: Int? = nil, toward: AnyURL? = nil,
                         from: ChapterArrival.From = .other,
-                        keepsItsOwnWatch: Bool = false, recheck: (() async -> Bool)? = nil,
+                        keepsItsOwnWatch: Bool = false, recheck: (() async -> Bool)? = nil, unveiled: Bool = false,
                         _ body: @escaping () async -> Void) async -> Int {
         let jump = step ?? takeStep()
         // The outermost veil holds the thumb on the page it keeps up, until it lifts.
@@ -1648,7 +1648,7 @@ final class ReaderModel {
             // Behind the cover placeholder there's nothing to veil.
             if let host, pageReady {
                 await host.veiledJump(riffle: riffle && !reduceMotion && pageTurn == .curl, forward: forward, jump: jump,
-                                      from: tappedFrom, recheck: recheck, tracked)
+                                      from: tappedFrom, recheck: recheck, unveiled: unveiled, tracked)
             } else {
                 await tracked()
                 await landedPageBeingPictured()
@@ -4149,7 +4149,11 @@ final class ReaderModel {
         let recheck: (() async -> Bool)? = markingTheMatch ? { [weak self] in
             await self?.goBackToSlippedMatch(match, move: move, his: hisAtStart) ?? false
         } : nil
-        let jump = await veiled(toward: locator.href, recheck: recheck) {
+        // Within the document on screen the page is already laid out: the jump scrolls it, with no veil to picture
+        // (`JumpLanding.veils`; probe run 46685892098: 1.0 to 1.5 s of veil for no reflow).
+        let shown = (lastReported ?? page?.currentLocation)?.href.string
+        let unveiled = !JumpLanding.veils(from: shown, to: locator.href.string)
+        let jump = await veiled(toward: locator.href, recheck: recheck, unveiled: unveiled) {
             _ = await self.page?.go(to: locator)
             // Into another chapter, Readium places the page by progression before the chapter has laid out, so the
             // match can be pages on; once it has, its words are found and gone to, as a landing's are (CI App run
