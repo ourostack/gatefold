@@ -220,6 +220,46 @@ def selftest():
         expect(wiring_problems(text) == [], f"app.yml cancels such a dispatch in `changes`: {wiring_problems(text)}")
     except NameError as err:
         expect(False, f"a person's unmappable verify_jobs fails: {err}")
+
+    # A person's dispatch that names only test jobs doesn't start Real unfold: #847's redispatched probes (runs
+    # 46654529417 and 46654536135) mapped to the one Duo shard and still started Real unfold's five places each, 12 Macs
+    # for 2 probes. red-main's verify runs keep Real unfold, and so does a list that names one of its jobs.
+    def run(names, ref):
+        out = io.StringIO()
+        env = {"VERIFY_JOBS": names, "TIMEOUTS": json.dumps(shards), "GITHUB_REF_NAME": ref, "GITHUB_OUTPUT": ""}
+        with contextlib.redirect_stdout(out), _env(env):
+            code = main(["ci-verify-jobs.py"])
+        said = out.getvalue()
+        unfold = re.search(r"^unfold=(\w*)$", said, re.M)
+        only = re.search(r"^only=(.*)$", said, re.M)
+        return code, unfold and unfold[1], only and only[1]
+
+    probe, red_main = "probe/duo-contents-red", "auto-revert/verify-30d4fa792870"
+    duo = "Duo shard (duo-contents) / Tests"
+    for names, ref, want, note in (
+        (duo, probe, (0, "false", "duo-contents"), "#847's probe, one Duo shard: no Real unfold"),
+        (f"{duo}\nUnit tests (iPhone Duo)\nDuo (contents)", probe, (0, "false", "duo-contents unit"),
+         "shards, the unit tests and a gate: no Real unfold"),
+        (duo, red_main, (0, "true", "duo-contents"), "red-main's verify run of one shard: Real unfold runs"),
+        ("Real unfold", red_main, (0, "true", ""), "red-main's list naming Real unfold: the full suite, as before"),
+        (f"{duo}\nUnfold at 0.12 / Place", probe, (0, "true", "duo-contents"), "a person's list naming a place: it unfolds"),
+        ("Retry (0.31) / Place", probe, (0, "true", ""), "a place's retry: it unfolds, and no shard runs"),
+        (f"{duo}\nJudge the places after their retries", probe, (0, "true", "duo-contents"), "the places' judge: it unfolds"),
+        ("Real unfold", probe, (0, "true", ""), "the required check Real unfold: it unfolds"),
+        ("Which places were cancelled", probe, (0, "true", ""), "the places' retry plan: it unfolds"),
+        ("Unfold at 0.12", probe, (1, None, None), "a place's name cut short still fails, as any unmappable name"),
+    ):
+        got = run(names, ref)
+        expect(got == want, f"{note}: (exit, unfold, only) {got}, wants {want}")
+    expect('"Unfold at 0.12 / Place"' in (problem("Unfold at 0.12", shards) or ""),
+           f"a place's name cut short: the closest is the place's job: {problem('Unfold at 0.12', shards)!r}")
+    # app.yml: the unfold jobs read `changes`' `reader`, which a verify run that names no Real unfold job turns false.
+    text = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".github", "workflows", "app.yml")).read()
+    try:
+        bad = unfold_wiring_problems(text)
+    except NameError as err:
+        bad = [str(err)]
+    expect(bad == [], f"app.yml starts no place when the verify run names none: {bad}")
     return ok
 
 
