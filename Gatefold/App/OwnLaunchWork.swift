@@ -18,13 +18,14 @@ final class OwnLaunchWork {
     private(set) var told: String?
     @ObservationIgnored private var work = LaunchWork()
     @ObservationIgnored private var closing = false
+    @ObservationIgnored private var closed = false
 
     /// Runs `body`, Gatefold's own work on the main thread, as a piece of the launch's.
     static func measure<T>(_ name: StaticString, _ body: () throws -> T) rethrows -> T {
         let interval = launchSignposts.beginInterval(name)
         let start = CACurrentMediaTime()
         defer {
-            shared.work.did("\(name)", from: start, to: CACurrentMediaTime())
+            if !shared.closed { shared.work.did("\(name)", from: start, to: CACurrentMediaTime()) }
             launchSignposts.endInterval(name, interval)
         }
         return try body()
@@ -42,6 +43,7 @@ final class OwnLaunchWork {
     }
 
     private func close() {
+        closed = true
         let longest = work.longest?.ms ?? 0
         told = "\(longest)|\(work.text)"
         readerLog.notice("launch: our own work in the 5 s after the first frame, longest \(longest, privacy: .public) ms (bar \(LaunchWork.barMs, privacy: .public) ms): \(self.work.text, privacy: .public)\(LaunchOptions.launchLabelSuffix, privacy: .public)")
@@ -70,7 +72,7 @@ enum MainQuiet {
         }
         CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
         defer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
-        while !quiet.isQuiet(at: nowMs()) {
+        while !quiet.isQuiet(at: nowMs()), !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(100))
         }
         readerLog.notice("launch: the shelf went quiet \(nowMs() - firstFrame, privacy: .public) ms after the first frame")

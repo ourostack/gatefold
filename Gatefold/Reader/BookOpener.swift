@@ -77,6 +77,11 @@ final class BookOpener {
         tap.withLock { $0 = .now }
     }
 
+    /// The open failed: no first chapter is coming for the tap.
+    nonisolated static func forgetTap() {
+        tap.withLock { $0 = nil }
+    }
+
     /// A chapter was asked of the book (its document's request reached the navigator's server): the first after a tap
     /// is logged with the time since the tap, the wait a warm WebKit shortens.
     nonisolated static func chapterAsked(_ launchLabel: String) {

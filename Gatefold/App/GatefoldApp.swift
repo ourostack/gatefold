@@ -185,11 +185,15 @@ enum WebWarmup {
         defer { readerLog.notice("launch: web warm-up took \(Date().timeIntervalSince(began), privacy: .public) s, a frame between its pieces") }
         let web = OwnLaunchWork.measure("web warm-up: web view") { WKWebView(frame: CGRect(x: 0, y: 0, width: 10, height: 10)) }
         view = web
+        // A book that began to open meanwhile starts WebKit itself; a second page process beside it would only hold
+        // main and share the CPU with its first chapter.
         await nextFrame()
+        if bookIsOpening { return }
         OwnLaunchWork.measure("web warm-up: page") {
             web.loadHTMLString("<html><body style='font-family:serif'>Gatefold</body></html>", baseURL: nil)
         }
         await nextFrame()
+        if bookIsOpening { return }
         // A web view's first trip into a window loads WebKit's window-side services (Screen Time's page
         // controller among them) on the main thread; pay that here, not on the first open.
         OwnLaunchWork.measure("web warm-up: window") {
@@ -539,6 +543,7 @@ struct RootView: View {
             } catch {
                 readerLog.notice("open: \(book.id, privacy: .public) failed after \(Date().timeIntervalSince(asked), privacy: .public) s: \(String(describing: type(of: error)), privacy: .public)")
                 openError = FriendlyError.message(for: error)
+                BookOpener.forgetTap()
             }
         }
         return true

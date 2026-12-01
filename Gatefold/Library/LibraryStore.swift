@@ -844,7 +844,8 @@ final class LibraryStore {
     nonisolated private static func prepared(_ image: UIImage, savingTo file: URL) -> UIImage {
         let prepared = image.preparingThumbnail(of: CGSize(width: 600, height: 900 * image.size.height / max(image.size.width * 1.5, 1))) ?? image
         if let data = prepared.jpegData(compressionQuality: 0.85) {
-            try? data.write(to: file)
+            // Whole or not at all: a book's download and the Cloud's cover fetch may save its cover at once.
+            try? data.write(to: file, options: .atomic)
         }
         return prepared
     }
