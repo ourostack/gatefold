@@ -1270,8 +1270,8 @@ jobs:
   # nothing here: each gate reads its group's `retry-verdict-*`, green when every shard of the group passed, or was
   # cancelled and passed on its retry. A shard that failed is retried only when a starved runner failed it: every
   # failure #363's "Failed to terminate" or an XCUITest query that timed out, no assertion (main's run 46191591093, whose
-  # ipad-place-loading nothing ran again; gatefold#363). Any other failure is never retried (scripts/ci-retry.py has the
-  # rule and its self-test), and each plan logs the shards it retries and why.
+  # ipad-place-loading nothing ran again; gatefold#363), or when its runner was lost, once. Any other failure is never
+  # retried (scripts/ci-retry.py has the rule and its self-test), and each plan logs the shards it retries and why.
   retry-plan-ipad-place:
     name: Which ipad-place shards to retry
     needs: [changes, ipad-place]
@@ -1698,8 +1698,8 @@ jobs:
 
   # A place GitHub cancelled from outside (during the simulator's first boot; gatefold#404, as the shards) unfolds again
   # in this run, on a fresh runner, as soon as every place has ended. The gate reads `retry-verdict-unfold`: green when
-  # every place passed, or was cancelled and passed on its retry. A place that failed is never retried
-  # (scripts/ci-retry.py, GROUP=unfold).
+  # every place passed, or was cancelled and passed on its retry. A place whose runner was lost is retried the same way,
+  # once; any other place that failed is never retried (scripts/ci-retry.py, GROUP=unfold).
   retry-plan-unfold:
     name: Which places were cancelled
     needs: [changes, unfold]
