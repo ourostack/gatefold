@@ -4043,7 +4043,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private func sendArrival(_ report: ChapterArrival.Report?, ms: Int) {
         guard let report else { return }
         let first = arrivalIsFirst
-        readerLog.notice("chapter arrival: \(report.via.rawValue, privacy: .public) from \(report.from?.rawValue ?? "-", privacy: .public) showed its words \(report.bucket, privacy: .public) (\(ms, privacy: .public) ms), web view \(report.webView.rawValue, privacy: .public), first since launch \(first, privacy: .public), recovered by \(report.recovered?.rawValue ?? "-", privacy: .public)")
+        readerLog.notice("chapter arrival: \(report.via.rawValue, privacy: .public) from \(report.from?.rawValue ?? "-", privacy: .public) showed its words \(report.bucket, privacy: .public) (\(ms, privacy: .public) ms), web view \(report.webView.rawValue, privacy: .public), first since launch \(first, privacy: .public), recovered by \(report.recovered?.rawValue ?? "-", privacy: .public), \(report.outcome.rawValue, privacy: .public)")
         GatefoldTelemetry.shared.capture("gatefold_chapter_arrival",
                                          properties: GatefoldTelemetry.chapterArrivalProperties(report, firstSinceLaunch: first))
     }
@@ -4101,7 +4101,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         arrival.drop()
     }
 
-    /// The book closed: a chapter still on its way past 5 s is sent as slow.
+    /// The book closed, or he left the app: a chapter still on its way past 5 s, or still recovering, is sent as left.
     private func endArrival() {
         arrivalWatch?.cancel()
         arrivalWatch = nil
@@ -4169,6 +4169,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         foregroundObservers = [
             center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main, using: leave),
             center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main, using: leave),
+            // He left the app: a chapter still on its way is sent as left, not lost if iOS ends the app meanwhile.
+            center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.endArrival() }
+            },
             center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }

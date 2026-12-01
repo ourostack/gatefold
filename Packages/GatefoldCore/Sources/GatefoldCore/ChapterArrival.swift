@@ -138,7 +138,8 @@ public struct ChapterArrival: Sendable {
         let kind = Self.webView(documents: look.documents, words: false)
         guard kind != .unknown || look.ms >= Self.limitMs else { return nil }
         asked = nil
-        return Report(via: now.via, bucket: Self.bucket(ms: look.ms), webView: kind, from: now.from, recovered: now.recovered)
+        return Report(via: now.via, bucket: Self.bucket(ms: look.ms), webView: kind, from: now.from, recovered: now.recovered,
+                      outcome: .waiting)
     }
 
     /// The chapter on its way never placed, and is being recovered: it is no longer reported as slow at 5 s, but when
@@ -157,13 +158,14 @@ public struct ChapterArrival: Sendable {
     /// The move was taken back (a curl's leaf laid back down): there is no arrival to count.
     public mutating func drop() { asked = nil }
 
-    /// He asked again or closed the book `ms` after this ask. Past 5 s it is reported as slow, its web view as the last
-    /// look knew it; before, it is not known.
+    /// He left before its words showed, `ms` after this ask: he asked again, closed the book or left the app. Past 5 s,
+    /// or while its chapter was recovering, it is reported as left, its web view as the last look knew it; a quick one
+    /// before 5 s is not known.
     public mutating func end(ms: Int) -> Report? {
         guard let now = asked else { return nil }
         asked = nil
-        guard now.moved, ms >= Self.slowMs else { return nil }
+        guard now.moved, ms >= Self.slowMs || now.recovering else { return nil }
         return Report(via: now.via, bucket: Self.bucket(ms: ms), webView: Self.webView(documents: now.documents, words: false),
-                      from: now.from, recovered: now.recovered)
+                      from: now.from, recovered: now.recovered, outcome: .left)
     }
 }

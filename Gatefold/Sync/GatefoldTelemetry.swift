@@ -232,6 +232,8 @@ final class GatefoldTelemetry: @unchecked Sendable {
     /// first or not, are the answer.
     /// A chapter that never placed and was brought after all says how (`recovered`: its reload, or the last resort,
     /// gatefold#821); one that placed by itself sends no such key.
+    /// Each says how its watch ended (`outcome`): its words showed, it was still waiting when sent as slow, or he left
+    /// before they showed (asked again, closed the book, left the app).
     static func chapterArrivalProperties(_ report: ChapterArrival.Report, firstSinceLaunch: Bool) -> [String: Value] {
         var p: [String: Value] = ["via": .string(report.via.rawValue),
                                   "time_to_words": .string(report.bucket),
@@ -239,6 +241,7 @@ final class GatefoldTelemetry: @unchecked Sendable {
                                   "first_since_launch": .bool(firstSinceLaunch)]
         if let from = report.from { p["jump_from"] = .string(from.rawValue) }
         if let recovered = report.recovered { p["recovered"] = .string(recovered.rawValue) }
+        p["outcome"] = .string(report.outcome.rawValue)
         return p
     }
 
