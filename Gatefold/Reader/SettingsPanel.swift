@@ -432,7 +432,7 @@ struct SearchSheet: View {
                     ContentUnavailableView.search(text: query)
                         .listRowBackground(Color.clear)
                 }
-                ForEach(Array(results.enumerated()), id: \.offset) { _, locator in
+                ForEach(Array(results.enumerated()), id: \.offset) { index, locator in
                     Button {
                         Task { await model.go(to: locator, rememberBack: true, markingTheMatch: true) }
                         dismiss()
@@ -453,6 +453,8 @@ struct SearchSheet: View {
                     }
                     .foregroundStyle(Color.primary)
                     .accessibilityIdentifier("search.result")
+                    // PROBE: the result's file and its place in the list, for the same-chapter search probe.
+                    .accessibilityValue(LaunchOptions.isUITest ? "\(locator.href.string)#\(index)" : "")
                 }
             }
             .listStyle(.plain)

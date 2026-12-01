@@ -251,6 +251,59 @@ final class HitchUITests: XCTestCase {
         }
     }
 
+    /// PROBE: ten search jumps within the chapter he is reading, as he searches most (from inside a text chapter, not the
+    /// cover). Opens at 0.27, inside h-4 (Chapters XVII-XVIII), and searches "Wickham": 41 of its first 55 results are
+    /// in h-4, all within search's 60. Each jump goes to a result of h-4 far from the last (each result's value is its
+    /// file and its place in the list, in UI tests), and the app logs its steps (`PROBE search:` in reader.log).
+    func testSameChapterSearchJumps() {
+        guard launch(at: "0.27") else { return }
+        pastTheCover("same chapter")
+        let chapter = shownFile
+        print("HITCH same-chapter search: reading \(chapter)")
+        guard chapter.contains("h-4") else { XCTFail("opened in h-4, not \(chapter)"); return }
+        let results = app.buttons.matching(identifier: "search.result")
+        // Places in h-4's run of results, from its first: far apart, so each jump leaves the page of the one before.
+        let steps = [30, 3, 25, 8, 38, 1, 20, 12, 35, 5]
+        var jumped = 0
+        for step in steps {
+            guard let search = controlsUp(then: "reader.search") else { return }
+            tap(point: search)
+            let field = app.searchFields.firstMatch
+            guard field.waitForExistence(timeout: 30) else { XCTFail("the search field is up"); return }
+            if !readsUntil(reads: 20, { results.firstMatch.exists }) {
+                field.tap()
+                field.typeText("Wickham")
+            }
+            guard readsUntil(reads: 300, { results.firstMatch.exists }) else { XCTFail("search found Wickham"); return }
+            _ = readsUntil(reads: 10) { false }  // The list comes to rest.
+            // The first result in h-4, then the one `step` past it, scrolled into view.
+            let inChapter = NSPredicate(format: "value CONTAINS %@", chapter)
+            var first: Int?
+            for _ in 0..<12 where first == nil {
+                first = results.matching(inChapter).allElementsBoundByIndex
+                    .compactMap { ($0.value as? String)?.split(separator: "#").last.flatMap { Int($0) } }.min()
+                if first == nil { app.swipeUp() }
+            }
+            guard let first else { XCTFail("a result in \(chapter)"); return }
+            let want = "\(chapter)#\(first + step)"
+            let target = results.matching(NSPredicate(format: "value ENDSWITH %@", want)).firstMatch
+            var swipes = 0
+            while !(target.exists && inWindow(target.frame)), swipes < 14 {
+                if target.exists, target.frame.minY < app.windows.firstMatch.frame.midY { app.swipeDown() } else { app.swipeUp() }
+                swipes += 1
+            }
+            guard target.exists, inWindow(target.frame) else { print("HITCH same-chapter search: result \(want) not reached"); continue }
+            _ = readsUntil(reads: 5) { false }
+            let at = target.frame
+            measure("same-chapter search jump") { tap(point: CGPoint(x: at.midX, y: at.midY)) }
+            _ = readsUntil(reads: 150) { ((el("reader.jumpLanding").value as? String) ?? "").hasPrefix("search: ") }
+            settle("same-chapter search jump")
+            print("HITCH same-chapter search: jump to \(want) landed in \(shownFile): \(el("reader.jumpLanding").value as? String ?? "")")
+            jumped += 1
+        }
+        XCTAssertEqual(jumped, steps.count, "every same-chapter search jump was made")
+    }
+
     /// Unfolds the Duo and folds it again with its real hinge (Device Hub, `hinge: true` shards), and turns pages on
     /// the open Duo. Each fold's log runs while Device Hub moves the hinge and lets the simulator settle (about 8 s),
     /// so its peak second (`peak1s`) says more than its ratio over the whole log.

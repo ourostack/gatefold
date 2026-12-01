@@ -3472,7 +3472,26 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 return await navigator.go(to: Locator(href: locator.href, mediaType: locator.mediaType), options: .init(animated: false))
             }
         }
-        return await navigator.go(to: locator, options: .init(animated: false))
+        let probeSent = ContinuousClock.now
+        let probeSame = navigator.currentLocation.map { Self.fileName($0.href.string) == Self.fileName(locator.href.string) }
+        let went = await navigator.go(to: locator, options: .init(animated: false))
+        readerLog.notice("PROBE go: navigator.go took \(ReaderModel.ms(since: probeSent), privacy: .public) ms, same document \(String(describing: probeSame), privacy: .public), highlight \(locator.text.highlight != nil, privacy: .public)")
+        return went
+    }
+
+    /// PROBE: the page's geometry (`ReaderJS.geometry`: scroll width, left, viewport), its columns and where `quote` is
+    /// in the document, as one line; read outside a jump's timed steps.
+    func probeLayout(quote: String?) async -> String {
+        await Self.onSpread {
+            let navigator = self.navigator
+            _ = try await navigator.answer(ReaderJS.install)
+            let geometry = try await navigator.answer(ReaderJS.geometry) as? String ?? "none"
+            let columns = try await navigator.answer(ReaderJS.columns) as? String ?? "none"
+            var at = "none"
+            if let quote, let p = try await navigator.answer(ReaderJS.progressionOf(quote)) as? Double { at = String(format: "%.5f", p) }
+            let file = navigator.currentLocation.map { Self.fileName($0.href.string) } ?? "none"
+            return "file \(file), geometry \(geometry), columns \(columns), match at \(at)"
+        } ?? "unreadable"
     }
 
     func go(to link: ReadiumShared.Link) async {
@@ -3970,7 +3989,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     }
 
     /// A resource's file name, as its web view's URL ends: no folders, no fragment.
-    private static func fileName(_ href: String) -> String {
+    static func fileName(_ href: String) -> String {
         let path = href.split(separator: "#").first.map(String.init) ?? href
         return path.split(separator: "/").last.map(String.init) ?? path
     }

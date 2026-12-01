@@ -4095,19 +4095,40 @@ final class ReaderModel {
         let hisAtStart = hisSteps
         if markingTheMatch, LaunchOptions.isUITest { jumpLandingProbe = "" }
         let match = Self.matchInContext(locator)
+        // PROBE: the layout before the ask, then each step's time from the ask.
+        let probeQuote = Self.settleProbe(match)
+        let probeFrom = (lastReported ?? page?.currentLocation).map { ReaderHostController.fileName($0.href.string) } ?? "none"
+        let probeSame = probeFrom == ReaderHostController.fileName(locator.href.string)
+        if markingTheMatch {
+            let before = await host?.probeLayout(quote: probeQuote) ?? "no host"
+            readerLog.notice("PROBE search: ask, \(probeSame ? "same document" : "another document", privacy: .public) (\(probeFrom, privacy: .public)); before: \(before, privacy: .public)")
+        }
+        let probeAsked = ContinuousClock.now
         // Found under the veil, the match can still slip off before it lifts: on the folded Duo the page moved on by one
         // between the settle and the veil's picture of it (jank run 46061730708), so it is looked for again there.
         let recheck: (() async -> Bool)? = markingTheMatch ? { [weak self] in
             await self?.goBackToSlippedMatch(match, move: move, his: hisAtStart) ?? false
         } : nil
         let jump = await veiled(toward: locator.href, recheck: recheck) {
+            if markingTheMatch { readerLog.notice("PROBE search: go sent \(Self.ms(since: probeAsked), privacy: .public) ms after the ask") }
             _ = await self.page?.go(to: locator)
+            if markingTheMatch { readerLog.notice("PROBE search: go returned \(Self.ms(since: probeAsked), privacy: .public) ms after the ask") }
             // Into another chapter, Readium places the page by progression before the chapter has laid out, so the
             // match can be pages on; once it has, its words are found and gone to, as a landing's are (CI App run
             // 45096599422: a search jump into the preface showed the page before the match, its mark off screen).
             // Under the veil, so it lifts onto the match's page: found after the lift, the page Readium guessed showed
             // first, faded in over the old one, and then the page jumped again (gatefold#653).
             if markingTheMatch { await self.settle(on: match, move: move, his: hisAtStart) }
+            if markingTheMatch { readerLog.notice("PROBE search: settled \(Self.ms(since: probeAsked), privacy: .public) ms after the ask") }
+        }
+        if markingTheMatch {
+            readerLog.notice("PROBE search: veil done \(Self.ms(since: probeAsked), privacy: .public) ms after the ask, \(probeSame ? "same document" : "another document", privacy: .public)")
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self, self.moves == move, !self.isClosed else { return }
+                let after = await self.host?.probeLayout(quote: probeQuote) ?? "no host"
+                readerLog.notice("PROBE search: 500 ms after the lift, \(probeSame ? "same document" : "another document", privacy: .public); after: \(after, privacy: .public)")
+            }
         }
         if endedQuietly(jump, back: back) { return }
         // Its veil let go before its page was pictured (his tap, or its limit: every search on CI's Duo took 5.4 to 12 s
