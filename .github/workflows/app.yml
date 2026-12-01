@@ -698,10 +698,12 @@ jobs:
             lane: 1
           - shard: ipad-place-scroll-stalled
             # The switch to Scroll under a stalled reflow (gatefold#342) and with its first script stalled: 280 + 280 (an
-            # estimate) on CI, their own job so place-rest keeps its budget
+            # estimate) on CI, their own job so place-rest keeps its budget; and the first turn after launch against the turns
+            # after it, 150 estimated
             tests: >-
               NavigationPlaceUITests/testScrolledAfterAStalledSwitchToScrollKeepsWhereHeScrolled
               NavigationPlaceUITests/testScrolledAfterASwitchToScrollWhoseScriptStalledKeepsWhereHeScrolled
+              FirstTurnUITests
             skip: ""
             pr_tests: none
             cold: false
@@ -1197,12 +1199,13 @@ jobs:
             lane: 16
           - shard: duo-turnback
             # The folded Duo's turn checks (#61): within 12 reads and 24 looks, a TURNWAIT line each: 120 + 99, about
-            # 600 for the listing's page scene reading ready 0 on eight opens, and a link and a highlight in a turn zone
-            # still open (the iPad's text never reaches one, so they run here)
+            # 600 for the listing's page scene reading ready 0 on eight opens, a link and a highlight in a turn zone
+            # still open (the iPad's text never reaches one, so they run here), and the first turn after launch against the
+            # turns after it, 150 estimated
             tests: >-
               PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptly PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptlyWithinAChapter
               FirstLayoutAnchorUITests/testThePageSceneReadsReadyZeroOnEveryOpen
-              TurnZoneTapUITests/testALinkInATurnZoneStillOpens TurnZoneTapUITests/testAHighlightInATurnZoneStillOpens
+              TurnZoneTapUITests/testALinkInATurnZoneStillOpens TurnZoneTapUITests/testAHighlightInATurnZoneStillOpens FirstTurnUITests
             skip: ""
             pr_tests: none
             cold: false

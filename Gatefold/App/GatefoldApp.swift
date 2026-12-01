@@ -15,6 +15,7 @@ struct GatefoldApp: App {
         // it can only reach its own first (already Midnight) frame sooner, so the time is logged.
         let entered = LaunchClock.sinceLaunch
         #if DEBUG
+        if LaunchOptions.clearMetalCache { CurlPrime.clearCacheForUITest() }
         MainThreadWatch.startIfUITest()
         ViewAnimationLedger.startIfUITest()
         TouchCount.startIfUITest()

@@ -29,6 +29,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// The reader outlives this controller in every path but a mid-turn close; callers in tasks guard `weakModel`.
     private var model: ReaderModel { weakModel! }
     private let curl = CurlModel()
+    /// The curl drawn ahead of the first turn while the shader cache is cold (`CurlPrime`), and the wait for its moment.
+    private var primeTask: Task<Void, Never>?
+    private var primeHost: UIViewController?
+    /// When a finger last came down on the page: the prime waits for a second without one.
+    private var lastTouchAt = ContinuousClock.now
     private lazy var curlHost = UIHostingController(rootView: CurlOverlay(model: curl))
     private var observers: [Any] = []
     /// Taps on the page, told by the glass when a finger comes down alone (gatefold#321).
@@ -268,6 +273,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             // A finger down with no other on the glass: no finger the page still waits on is down.
             if alone { self?.pageTaps.aloneOnTheGlass() }
             if LaunchOptions.isUITest { self?.noteTouchReach(at: point) }
+            self?.lastTouchAt = .now
             // Web views loaded since the last location change bring their own scroll pans; switch them
             // off before this touch can drag the page sideways under the curl.
             self?.disablePanningIfNeeded()
@@ -1144,6 +1150,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         keepKeys()
+        startCurlPrime()
         // Tests only: a standby page comes up under this one this long after the open, on this very page.
         if LaunchOptions.isUITest, let seconds = LaunchOptions.standbyAfter, !standbyScheduled {
             standbyScheduled = true
@@ -3215,6 +3222,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         curl.corner = CGPoint(x: forward ? size.width : 0, y: cornerY)
         curl.finger = curl.corner
         curl.isActive = true
+        if curl.style == .curl { endCurlPrime(turned: true) }
         await nextFrame()
 
         let chapterBefore = navigator.currentLocation?.href.string.split(separator: "#").first
@@ -6021,6 +6029,95 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return looks
     }
 
+    /// Draws the curl once ahead of the first turn, while the shader cache is cold (`CurlPrime`): once the open has
+    /// settled and the page has sat a second with no finger on it, no turn or reflow under way.
+    private func startCurlPrime() {
+        guard CurlPrime.arm != .none else { return }
+        guard primeTask == nil, !CurlPrime.settled else { return }
+        primeTask = Task { @MainActor [weak self] in
+            var stillSince: ContinuousClock.Instant?
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard let self, let model = self.weakModel, !model.isClosed, !CurlPrime.settled else { return }
+                let still = model.coverLifted && !model.isWarming && !self.isTurning && !self.curl.isActive
+                    && self.reflowCover == nil
+                    && (self.reflowGeneration == 0 || self.settledGeneration == self.reflowGeneration)
+                    && self.view.window != nil && UIApplication.shared.applicationState == .active
+                guard still else { stillSince = nil; continue }
+                let since = max(stillSince ?? .now, self.lastTouchAt)
+                if stillSince == nil { stillSince = since }
+                if ContinuousClock.now - since >= .seconds(1) { break }
+            }
+            guard !Task.isCancelled, let self else { return }
+            await self.primeCurl()
+        }
+    }
+
+    private func primeCurl() async {
+        guard let model = weakModel else { return }
+        guard model.pageTurn == .curl else {
+            CurlPrime.settled = true
+            readerLog.notice("curl prime: skipped, the turns are not the curl (\(String(describing: model.pageTurn), privacy: .public))")
+            return
+        }
+        guard CurlPrime.isCold else {
+            CurlPrime.settled = true
+            readerLog.notice("curl prime: skipped, the shader cache has the curl's pipelines")
+            return
+        }
+        let size = navigator.view.bounds.size
+        guard size.width >= 1, size.height >= 1 else { primeTask = nil; startCurlPrime(); return }
+        let before = await Task.detached(priority: .utility) { CurlPrime.cacheFiles() }.value
+        let page = await CurlPrime.paper(size: size, scale: view.window?.screen.scale ?? 2,
+                                         color: UIColor(model.theme.background))
+        // A finger came down, or a turn began, while the paper was made: wait for the page to sit still again.
+        guard !curl.isActive, !isTurning, ContinuousClock.now - lastTouchAt >= .seconds(1) else {
+            readerLog.notice("curl prime: put off, the page was touched")
+            primeTask = nil
+            startCurlPrime()
+            return
+        }
+        CurlPrime.settled = true
+        let host = UIHostingController(rootView: CurlPrimeCanvas(page: page, size: size, paper: model.theme.background,
+                                                                 ink: model.theme.text, isDark: model.theme.palette.isDark))
+        host.view.backgroundColor = .clear
+        host.view.frame = view.bounds
+        host.view.isUserInteractionEnabled = false
+        host.view.accessibilityElementsHidden = true
+        host.safeAreaRegions = []
+        addChild(host)
+        // Under the page, which covers it: drawn, never seen.
+        view.insertSubview(host.view, belowSubview: navigator.view)
+        host.didMove(toParent: self)
+        primeHost = host
+        let placed = ProcessInfo.processInfo.systemUptime
+        await nextFrame()
+        let firstFrame = ProcessInfo.processInfo.systemUptime
+        readerLog.notice("curl prime: placed at uptime \(placed, format: .fixed(precision: 3), privacy: .public), its first frame \(Int((firstFrame - placed) * 1000), privacy: .public) ms later")
+        // Kept a moment: the canvas renders on its own thread, after the frame that placed it.
+        try? await Task.sleep(for: .seconds(1))
+        endCurlPrime(turned: false)
+        CurlPrime.noteBuilt()
+        let after = await Task.detached(priority: .utility) { CurlPrime.cacheFiles() }.value
+        readerLog.notice("curl prime: done at uptime \(ProcessInfo.processInfo.systemUptime, format: .fixed(precision: 3), privacy: .public); shader cache \(before, privacy: .public) -> \(after, privacy: .public) files")
+    }
+
+    /// A curl turn began (it builds the pipelines itself), or the prime is done: the prime is taken away.
+    private func endCurlPrime(turned: Bool) {
+        guard CurlPrime.arm != .none else { return }
+        if turned {
+            CurlPrime.noteBuilt()
+            if !CurlPrime.settled { readerLog.notice("curl prime: a turn came first") }
+            CurlPrime.settled = true
+            primeTask?.cancel()
+        }
+        guard let host = primeHost else { return }
+        primeHost = nil
+        host.willMove(toParent: nil)
+        host.view.removeFromSuperview()
+        host.removeFromParent()
+    }
+
     private func nextFrame() async {
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
             DispatchQueue.main.async { c.resume() }
@@ -6136,6 +6233,10 @@ private final class TouchNoticer: UIGestureRecognizer {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        if LaunchOptions.isUITest, let touch = touches.first {
+            let now = ProcessInfo.processInfo.systemUptime
+            readerLog.notice("touch: landed at uptime \(touch.timestamp, format: .fixed(precision: 3), privacy: .public), reached the page \(Int((now - touch.timestamp) * 1000), privacy: .public) ms later")
+        }
         let down = event.allTouches?.filter { $0.phase != .ended && $0.phase != .cancelled }.count ?? touches.count
         onTouch(down <= touches.count, touches.first?.location(in: view) ?? .zero)
         if first == nil, let touch = touches.first { first = (touch, touch.location(in: view)) }
