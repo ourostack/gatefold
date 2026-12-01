@@ -37,11 +37,15 @@ final class SlipPage: ReaderPage {
 
     func slip(toProgression p: Double) { currentLocation = currentLocation?.copy(locations: { $0.progression = p }, text: { $0 = Locator.Text() }) }
 
+    /// Where the screen shows, when it differs from the place Readium names (`currentLocation`): a slip Readium never
+    /// reports. Nil: the screen shows what Readium names.
+    var screenAt: Double?
+
     private func range() -> VisibleRange? {
         guard let here = currentLocation else { return nil }
         // A spread of a 31-spread file, as on CI's iPad: his spread 0.19355..0.22581 holds his place 0.20968.
         let spread = 1.0 / 31
-        let start = ((here.locations.progression ?? 0) / spread).rounded(.down) * spread
+        let start = ((screenAt ?? here.locations.progression ?? 0) / spread).rounded(.down) * spread
         return VisibleRange(href: here.href.string, start: start, end: min(1, start + spread), text: "words at \(start)")
     }
 
@@ -185,6 +189,21 @@ final class SlipPage: ReaderPage {
         #expect(o.model.lateReportsOfThePageAsItStands == 1, "Readium's late report was not the one taken as late")
     }
 
+    /// Readium's late report is taken in full, not dropped: a page that slid again under the place Readium names (the
+    /// gatefold#780 slip, here after the put-back) has its ribbon judged again from what the screen shows.
+    @Test func readiumsLateReportIsTakenInFull() async throws {
+        let o = try await open(at: 0.20968)
+        o.page.slip(toProgression: 0)
+        await o.model.toggleBookmark()
+        await o.model.guardLanding()
+        #expect(!o.model.isBookmarked, "the report as it stands left the file start's ribbon up on his page")
+        // The screen slides back to the bookmarked file start while Readium still names his page.
+        o.page.screenAt = 0
+        await o.model.locationDidChange(try #require(o.page.currentLocation))
+        #expect(o.model.lateReportsOfThePageAsItStands == 1)
+        #expect(o.model.isBookmarked, "Readium's late report was dropped: the ribbon was not judged again from the screen")
+    }
+
     /// A reflow begun since (a rotation, a change of type) lays the page out anew: its report of the same page is the
     /// reflow's, never the report as it stands come late.
     @Test func aReportAfterAReflowIsNotTakenForTheLateOne() async throws {
@@ -204,8 +223,9 @@ final class SlipPage: ReaderPage {
         await o.model.guardLanding()
         let stood = try #require(o.page.currentLocation)
         let writes = o.model.placeRecords
+        // The turn's own report (`turnLook`) is the next one, naming the page it left.
         o.model.userTurnedPage()
-        await o.model.locationDidChange(stood)
+        #expect(o.page.currentLocation == stood)
         for _ in 0..<150 where o.model.placeRecords == writes { try await Task.sleep(for: .milliseconds(20)) }
         #expect(o.model.lateReportsOfThePageAsItStands == 0, "his turn's report was taken for Readium's late one")
         #expect(o.model.placeRecords > writes, "his turn's report wrote no place")
