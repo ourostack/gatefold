@@ -1747,6 +1747,14 @@ final class ReaderModel {
         readerLog.notice("veil: jump \(jump, privacy: .public) ended quietly by a move of his; no way back for it")
         return true
     }
+    /// A veil at its limit lets go only onto words or the spinner, never a bare page (`JumpLanding.letsGo`), unless it
+    /// has held one for `JumpLanding.veilHoldsAtMost`. With no page in front (tests' fake pages), it lets go as it
+    /// always has.
+    private func veilMayLetGo(_ limit: JumpLanding.VeilLimit) -> Bool {
+        guard let host else { return true }
+        return JumpLanding.letsGo(onto: host.pageShowsNow) || limit.held >= JumpLanding.veilHoldsAtMost
+    }
+
     private func watchVeil(jump: Int, toward: AnyURL?, _ watch: VeilWatch) {
         // On the clock as well as in beats (`JumpLanding.VeilLimit`): a beat stretches under load, and 150
         // of them took 31.9 s on CI's iPad at load 360 (main run 46165507672).
@@ -1759,6 +1767,19 @@ final class ReaderModel {
                 beats += 1
             }
             guard let self, !watch.lifted, !self.isClosed else { return }
+            // Its limit (or his tap) has come, but it lets go only onto words or the spinner, never a bare page: it
+            // holds, the loading sign over it, until the page shows something: this jump's chapter, the reload's or the
+            // last resort's, or a newer jump's. His tap meanwhile brings up the controls. A page that never shows
+            // anything is let go at `JumpLanding.veilHoldsAtMost`, onto the loading sign.
+            var heldBare = false
+            while !self.veilMayLetGo(limit) {
+                if !heldBare {
+                    heldBare = true
+                    readerLog.notice("veil: jump \(jump, privacy: .public) at its limit over a bare page; held until the page shows something")
+                }
+                await self.jumpBeat()
+                guard !watch.lifted, !self.isClosed else { return }
+            }
             if watch.back {
                 // Back, its page still being pictured under the veil (a chapter still loading): the veil lets go
                 // and the page shows its own loading. The jump has landed, so nothing is still on its way.
@@ -3867,7 +3888,7 @@ final class ReaderModel {
             read += 1
             // Looked at every read, so its look before (`VeilLimit.letGo`) is the read before.
             let reached = limit.reached(beats: read - 1)
-            if !letGo, budget.waited > 0 || limit.byTap, reached {
+            if !letGo, budget.waited > 0 || limit.byTap, reached, veilMayLetGo(limit) {
                 letGo = true
                 readerLog.notice("contents: the jump to \(fragment, privacy: .public) still on its way after \(read - 1, privacy: .public) reads (\(limit.heldSeconds, privacy: .public) s\(limit.byTap ? ", his tap" : "", privacy: .public)); the veil lets go, the jump goes on")
                 host?.abandonVeil(jump: jump, after: limit.letGo)
@@ -4205,7 +4226,7 @@ final class ReaderModel {
                 // up says so instead. On the clock as well as in beats (`JumpLanding.VeilLimit`): a beat stretches
                 // under load, so 30 s can come with plain reads still to go.
                 if !letGo, budget.waited > 0 || budget.spent < JumpLanding.reads, self.goingBack == trip,
-                   limit.reached(beats: beats) {
+                   limit.reached(beats: beats), self.veilMayLetGo(limit) {
                     letGo = true
                     readerLog.notice("back: trip \(trip, privacy: .public) still on its way after \(beats, privacy: .public) beats (\(limit.heldSeconds, privacy: .public) s\(limit.byTap ? ", his tap" : "", privacy: .public)); the veil lets go, the trip goes on")
                     self.tripsPastTheVeil += 1
@@ -4361,10 +4382,11 @@ final class ReaderModel {
     @ObservationIgnored var veilClock: () -> ContinuousClock.Instant = { .now }
     /// His taps on a jump's veil (`ReaderHostController`): a veil whose watch began before one lets go at once.
     @ObservationIgnored private var veilTaps = 0
-    /// A tap of his on a jump's veil: it lets go within a beat, and the jump goes on behind it.
+    /// A tap of his on a jump's veil: it lets go within a beat onto words or the spinner (over a bare page it holds, and
+    /// the host brings up the controls), and the jump goes on behind it.
     func veilTapped() {
         veilTaps += 1
-        readerLog.notice("veil: tapped; it lets go, the jump goes on")
+        readerLog.notice("veil: tapped; it lets go onto words or the spinner, the jump goes on")
     }
     /// A veil's limit from now: `JumpLanding.veilLimit` on `veilClock`, or his tap. A UI test's own limit
     /// (`-GatefoldVeilLimitSeconds`) is on the clock only, never reached by a count of beats however slow the runner.

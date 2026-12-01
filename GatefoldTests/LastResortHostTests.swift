@@ -193,6 +193,27 @@ import WebKit
         try await Self.expectHisAnchor(host, "the reload never placed")
     }
 
+    /// On the last resort's page Readium's navigator may refuse every jump (its go into the chapter never returned), so a
+    /// Contents jump to another chapter goes by a reload: that chapter's words show, and he is never stuck in the one.
+    @Test(.timeLimit(.minutes(4))) func fromTheLastResortsPageAJumpToAnotherChapterShowsIt() async throws {
+        let rig = try await Self.rig("last-resort-leaves")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        let elsewhere = try #require(rig.model.toc.first { $0.link.href.contains("pgepubid00096") }, "a chapter in h-3")
+        let elsewhereFile = "909196632077550380_1342-h-3.htm.html"
+        host.reloadFailsForTest = true
+        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil })
+        try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
+        host.reloadFailsForTest = false
+        Task { await rig.model.go(to: elsewhere) }
+        let shown = await Self.waitFor(60) {
+            Self.file(host.navigator.currentLocation) == elsewhereFile && host.webOnScreenForTest?.url?.lastPathComponent == elsewhereFile
+                && !host.screenForTest.veil && host.screenForTest.page == .words
+        }
+        print("LASTRESORT a jump from its page: at \(Self.file(host.navigator.currentLocation)), by reload \(host.jumpedByReloadForTest ?? "none"), \(host.screenForTest)")
+        #expect(shown, "the other chapter's words showed within 60 s of the jump from the last resort's page")
+    }
+
     private static func expectHisAnchor(_ host: ReaderHostController, _ why: String) async throws {
         let shown = try #require(host.lastResortShown)
         let web = try #require(host.webOnScreenForTest)
