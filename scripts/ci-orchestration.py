@@ -725,6 +725,33 @@ jobs:
     check(touches(["scripts/ci-green.py"], lambda path, side: None, lambda side: None), "an unreadable tree runs macOS")
     check(touches([APP], *tree({**repo, APP: None})), "an unreadable app.yml runs macOS")
     check(touches([], *same), "an empty list still fails closed")
+
+    # A change to macOS helpers alone (scripts and actions the macOS jobs run or load) runs one canary shard per device,
+    # not every shard: the helper runs on a Mac before main, at a fraction of the full suite's Macs. Anything else
+    # App's macOS side runs (app.yml's macOS jobs, a workflow they call) is the full suite; a map problem fails closed.
+    answer_of = globals().get("answer", lambda paths, read, listing: "yes" if touches(paths, read, listing) else "no")
+
+    def answered(path, old, new):
+        head = dict(repo)
+        head[path] = head[path].replace(old, new)
+        return answer_of([path], *tree(head))
+
+    for paths, want, what in (
+            (["scripts/ci-green.py"], "no", "a Linux-only script"),
+            (["scripts/ci-sim.py"], "canary", "a script a macOS job runs"),
+            (["scripts/ci-faults.py", "scripts/ci-green.py", "README.md"], "canary", "a loaded helper, a Linux-only script and Markdown"),
+            ([".github/scripts/boot.sh"], "canary", "a .github script a macOS job runs"),
+    ):
+        check(answer_of(paths, *same) == want, f"{what}: {want}")
+    check(answered(".github/actions/await-build/action.yml", "ci-await.py", "ci-await.py --x") == "canary",
+          "an action a macOS job uses: canary")
+    check(answered(APP, "pkill -f ci-sim.py", "pkill -f ci-sim.py -9") == "yes", "a macOS job's step in app.yml: the full suite")
+    check(answered(".github/workflows/ui-tests.yml", "bash scripts/ci-shard.sh", "bash scripts/ci-shard.sh x") == "yes",
+          "the shards' workflow: the full suite")
+    check(answer_of(["scripts/ci-sim.py", APP], *tree({**repo, APP: repo[APP].replace("  A: 1", "  A: 2")})) == "yes",
+          "a helper beside an app.yml edit the macOS jobs run with: the full suite")
+    check(answer_of(["scripts/ci-sim.py"], *tree(hidden, hidden)) == "yes", "a helper with a problem in the map: the full suite")
+    check(answer_of(["scripts/ci-sim.py"], lambda path, side: None, lambda side: None) == "yes", "an unreadable tree: the full suite")
     print("checks passed" if not bad else f"{bad} failed")
     return 1 if bad else 0
 
