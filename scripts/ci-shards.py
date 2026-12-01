@@ -1555,10 +1555,22 @@ def placement_selftest(wf, tests, ok):
             assert all(l in kept.splitlines() for l in lines.splitlines() if "|" in l.split("\t")[0] and l.count("|") == 2), \
                 f"write dropped the store's placement on the other tier: {kept!r}; {out.getvalue()}"
             assert "follows app.yml" not in out.getvalue(), out.getvalue()
-    # app.yml runs AUITests/testTwo on main only (s2, pr_tests none); the store also runs it on pull requests, in s1.
+    # app.yml runs AUITests/testTwo on main only (s2, pr_tests none); the store also runs it on pull requests, in s3,
+    # whose pull-request list is its own.
+    pr_list = ok.replace("""              BUITests
+            skip: ""
+            pr_tests: ""
+""", """              BUITests
+            skip: ""
+            pr_tests: >-
+              BUITests/testThree
+            pr_when: g
+""")
+    assert "pr_when: g" in pr_list
     case("write keeps a pull-request placement where app.yml runs the test on main only",
-         lambda: keeps_other_tier(ok, "AUITests/testTwo", f"main|{ipad}\npr|{ipad}|s1\n"))
-    # app.yml runs AUITests/testTwo on pull requests only (s3's pr_tests); the store runs it on main, in s1.
+         lambda: keeps_other_tier(pr_list, "AUITests/testTwo", f"main|{ipad}\npr|{ipad}|s3\n"))
+    # app.yml runs AUITests/testTwo on pull requests only (s3's pr_tests); the store runs it on main, in s1,
+    # whose pull-request list is none.
     pr_only = ok.replace("""              BUITests
             skip: ""
             pr_tests: ""
@@ -1576,8 +1588,15 @@ def placement_selftest(wf, tests, ok):
               none
             timeout: 30
             cold: false
-""", "")
-    assert "shard: s2" not in pr_only and "pr_when: g" in pr_only
+""", "").replace("""            timeout: 30 # with a comment
+            skip: ""
+            pr_tests: ""
+""", """            timeout: 30 # with a comment
+            skip: ""
+            pr_tests: >-
+              none
+""")
+    assert "shard: s2" not in pr_only and "pr_when: g" in pr_only and pr_only.count("none") == 1
     case("write keeps a main placement where app.yml runs the test on pull requests only",
          lambda: keeps_other_tier(pr_only, "AUITests/testTwo", f"pr|{ipad}\nmain|{ipad}|s1\n"))
 
