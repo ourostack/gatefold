@@ -251,7 +251,7 @@ final class ReaderModel {
     /// Counts every move of the page (a turn, a jump, a landing, the close). A settle or a landing
     /// that started before the latest move has been overtaken and must not move or record anything.
     /// Every move of his counts a step too (see `steps`).
-    private var moves = 0 { didSet { layoutOnly = false; if moves > oldValue { steps += 1 } } }
+    private var moves = 0 { didSet { layoutOnly = false; reportedAsItStands = nil; if moves > oldValue { steps += 1 } } }
     /// His own moves only (his turns, the jumps and links he chose, the offer he took): never the app's (a
     /// launch jump, a Cloud landing, the close). A restore gives way once this has changed since its reflow
     /// began; a restore's own moves go straight to the navigator and are not counted at all.
@@ -2587,10 +2587,12 @@ final class ReaderModel {
         refreshBookmarkState(shown)
     }
 
-    private func recheckLanding(afterRestore: Bool = false) {
+    /// `counts`: false for the late report of a page already reported as it stands (`reportedAsItStands`), whose check
+    /// is that report's again.
+    private func recheckLanding(afterRestore: Bool = false, counts: Bool = true) {
         guard !hasMoved || afterRestore, !touchedSinceLocation, !isClosed, !isWarming, keeper.reflowing == nil,
               let anchor = keeper.anchor, anchor.text != nil, landingChecks < 3 else { return }
-        landingChecks += 1
+        if counts { landingChecks += 1 }
         let movesNow = moves
         let stillWanted: @MainActor () -> Bool = { [weak self] in
             guard let self else { return false }
@@ -2843,16 +2845,22 @@ final class ReaderModel {
         guard let here = page?.currentLocation, !isClosed else { return }
         readerLog.notice("place: no report from Readium after \(why, privacy: .public); the page reported as it stands (\(Self.placeTag(here), privacy: .public))")
         host?.takeReport()
+        let reportsBefore = locationReports
         await locationDidChange(here, duringTurn: page?.isTurning == true)
-        // Set once it is taken: a report of Readium's own that came during it is not this one late.
-        reportedAsItStands = (here, reflowCount)
+        // Only if no other report came during it: one that did was Readium's late one, taken in full already, and the
+        // next is not. Nor under a reflow begun meanwhile (the guard's `still()` doesn't wait one out): the report stopped
+        // at the reflow, and the reflow's end refreshes the ribbon, the words and the page numbers from the page as it
+        // then stands (`refreshBookmarkState(visible)` and `refreshScreenNumbers(recount:)` as the restore places it), so
+        // its own report is the reflow's, with its landing check counted.
+        if locationReports == reportsBefore + 1, keeper.reflowing == nil, !isClosed { reportedAsItStands = (here, reflowCount, moves) }
     }
-    /// The page last reported as it stands, and the reflow it stood in, until the next report: Readium's own report of
-    /// the same page next, with no reflow begun since and no move, turn, leave or touch of his, is the same report late,
-    /// however late (no clock: the runners this exists for are the slow ones). A reflow's report (a rotation, a change
-    /// of type) is never it: the layout under the page has changed.
-    @ObservationIgnored private var reportedAsItStands: (page: Locator, reflow: Int)?
-    /// Readium's late reports of a page already reported as it stands, dropped.
+    /// The page last reported as it stands, the reflow it stood in and the move it was taken at, until the next report.
+    /// Readium's own report of the same page next, with no reflow begun and no move made since (any move clears it), and
+    /// no turn, leave or touch of his, is that report late: it is taken in full, every refresh in it the same again, but
+    /// its landing check is not counted, or it spent a second of the open's three on a page already checked. No clock:
+    /// the runners this exists for are the slow ones. A reflow's report (a rotation, a change of type) is never it.
+    @ObservationIgnored private var reportedAsItStands: (page: Locator, reflow: Int, moves: Int)?
+    /// Readium's late reports of a page already reported as it stands, their landing checks not counted.
     @ObservationIgnored private(set) var lateReportsOfThePageAsItStands = 0
 
     /// The open's bare place, if a restore should put it back now (gatefold#250): only while no anchor
@@ -2959,15 +2967,16 @@ final class ReaderModel {
                            leaving: Bool = false) async {
         locationReports += 1
         guard !isClosed || leaving else { return }
-        // Readium's own report of the page just reported as it stands, coming in late, is that report again: taken twice,
-        // it spent a second of the open's landing checks for nothing.
+        // Readium's own report of the page just reported as it stands, coming in late (`reportedAsItStands`): taken in
+        // full, but its landing check is not counted.
+        var landingCheckCounts = true
         if let stood = reportedAsItStands {
             reportedAsItStands = nil
             if !hisMove, !duringTurn, !leaving, !touchedSinceLocation, stood.reflow == reflowCount, keeper.reflowing == nil,
-               Self.samePage(stood.page, locator) {
+               stood.moves == moves, moves == movesAtLastReport, Self.samePage(stood.page, locator) {
                 lateReportsOfThePageAsItStands += 1
-                readerLog.notice("place: Readium's late report of the page reported as it stands (\(Self.placeTag(locator), privacy: .public)); already taken")
-                return
+                landingCheckCounts = false
+                readerLog.notice("place: Readium's late report of the page reported as it stands (\(Self.placeTag(locator), privacy: .public)); its landing check not counted")
             }
         }
         // A late report of the page a jump left, once the page has moved on and before the jump's move is
@@ -3109,7 +3118,7 @@ final class ReaderModel {
             } else {
                 readerLog.notice("location after reflow; anchor kept (reported \(Self.placeTag(locator), privacy: .public))")
             }
-            recheckLanding(afterRestore: isLayoutAfterRestore(hisMove: hisMove, duringTurn: duringTurn))
+            recheckLanding(afterRestore: isLayoutAfterRestore(hisMove: hisMove, duringTurn: duringTurn), counts: landingCheckCounts)
         } else if !readerMoved, keeper.anchor != nil {
             let afterRestore = isLayoutAfterRestore(hisMove: hisMove, duringTurn: duringTurn)
             // Words read before this page's start were read on a page he has left (gatefold#143: a slow
@@ -3126,7 +3135,7 @@ final class ReaderModel {
             } else {
                 readerLog.notice("location without a move; anchor and place kept, anchor at \(self.anchorLocator.map(Self.placeTag) ?? "none", privacy: .public) (reported \(Self.placeTag(locator), privacy: .public))")
             }
-            recheckLanding(afterRestore: afterRestore)
+            recheckLanding(afterRestore: afterRestore, counts: landingCheckCounts)
         } else {
             let held = keeper.anchor, heldLocator = anchorLocator
             await captureAnchor()
