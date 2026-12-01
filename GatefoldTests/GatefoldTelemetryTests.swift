@@ -264,8 +264,8 @@ struct GatefoldPlaceTelemetryTests {
         #expect(p["first_since_launch"] == .bool(false))
     }
 
-    /// A jump also says where he tapped for it, and whether it was the first chapter to arrive since launch (its
-    /// page process likely cold): CI's 5 to 12 s jump waits look made by the test rig, so only devices can say.
+    /// A jump also says where he tapped for it, and whether it was the first chapter to arrive since launch: CI's 5 to
+    /// 12 s jump waits look made by the test rig, so only devices can say.
     @Test func aJumpSaysWhereHeTappedAndWhetherItWasTheFirstSinceLaunch() {
         let p = GatefoldTelemetry.chapterArrivalProperties(.init(via: .jump, bucket: ChapterArrival.bucket(ms: 6_000), webView: .new,
                                                                  from: .contents), firstSinceLaunch: true)
@@ -273,6 +273,18 @@ struct GatefoldPlaceTelemetryTests {
         #expect(p["jump_from"] == .string("contents"))
         #expect(p["time_to_words"] == .string(">=5s"))
         #expect(p["first_since_launch"] == .bool(true))
+    }
+
+    /// Cold or warm is judged against the last run, which each launch then replaces.
+    @MainActor @Test func aSecondLaunchOfTheSameBuildSoonAfterIsWarm() throws {
+        let suite = "LaunchKind-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(LaunchHoldWatch.launchKind(build: "120", now: 1_000, defaults: defaults) == .cold, "the first ever")
+        #expect(LaunchHoldWatch.launchKind(build: "120", now: 1_100, defaults: defaults) == .warm)
+        #expect(LaunchHoldWatch.launchKind(build: "121", now: 1_200, defaults: defaults) == .cold, "an update")
+        LaunchHoldWatch.ran(now: 5_000, defaults: defaults)
+        #expect(LaunchHoldWatch.launchKind(build: "121", now: 8_000, defaults: defaults) == .warm, "ran until 5,000")
     }
 
     /// The launch's hold: only its bucket and whether the launch was cold or warm.

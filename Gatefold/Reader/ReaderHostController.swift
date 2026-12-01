@@ -3496,14 +3496,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                      documents: list.backList.count + (list.currentItem == nil ? 0 : 1), words: pageShows() == .words)
     }
 
-    /// No chapter has arrived yet in this process: the next is the first since launch, its page process likely
-    /// cold (CI's 5 to 12 s jump waits were mostly a cold WebContent on a starved runner).
+    /// No turn or jump in this process has moved into another chapter yet: the next is the first since launch, so
+    /// devices' numbers for it can be told from the rest.
     private static var noArrivalYet = true
+    /// The chapter on its way (or just arrived) is the first since launch.
+    private var arrivalIsFirst = false
 
     private func sendArrival(_ report: ChapterArrival.Report?, ms: Int) {
         guard let report else { return }
-        let first = Self.noArrivalYet
-        Self.noArrivalYet = false
+        let first = arrivalIsFirst
         readerLog.notice("chapter arrival: \(report.via.rawValue, privacy: .public) from \(report.from?.rawValue ?? "-", privacy: .public) showed its words \(report.bucket, privacy: .public) (\(ms, privacy: .public) ms), web view \(report.webView.rawValue, privacy: .public), first since launch \(first, privacy: .public)")
         GatefoldTelemetry.shared.capture("gatefold_chapter_arrival",
                                          properties: GatefoldTelemetry.chapterArrivalProperties(report, firstSinceLaunch: first))
@@ -3521,7 +3522,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// The navigator has moved. Into another chapter, the page is looked at until its words show.
     private func arrivalMoved() {
-        sendArrival(arrival.moved(arrivalLook()), ms: ReaderModel.ms(since: arrivalAsked))
+        let report = arrival.moved(arrivalLook())
+        if report != nil || arrival.isWatching {
+            arrivalIsFirst = Self.noArrivalYet
+            Self.noArrivalYet = false
+        }
+        sendArrival(report, ms: ReaderModel.ms(since: arrivalAsked))
         guard arrival.isWatching else { return }
         arrivalWatch = Task { [weak self] in
             while !Task.isCancelled {
