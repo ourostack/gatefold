@@ -128,11 +128,15 @@ def _shards():
     return module
 
 
-def app_shards(text):
+def app_shards(text, placed=None):
     """([{shard, device, sim, tests, skip, cold, lane}], {job id: its name's prefix, "iPad place"}). A retry's limit is
-    its shard's, which its caller reads from `changes` (scripts/ci-shards.py `timeouts`), as the first try's does."""
+    its shard's, which its caller reads from `changes` (scripts/ci-shards.py `timeouts`), as the first try's does. Its
+    lists are its shard's merged ones, app.yml's with the tests scripts/ci-shards/ places in it (ci-shards.py `shards`;
+    `placed` as there), the ones its first try ran (`changes`' `lists`)."""
     ci = _shards()
-    entries, prefixes = [], {}
+    entries, prefixes, merged = [], {}, {}
+    for job, _device, e in ci.shards(text, placed):
+        merged.setdefault(job, []).append(e)
     for job, lines in ci.jobs(text).items():
         body = "\n".join(lines)
         if "uses: ./.github/workflows/ui-tests.yml" not in body or job.startswith("retry"):
@@ -141,7 +145,7 @@ def app_shards(text):
         sim = re.search(r"^\s+sim:\s*(.+)$", body, re.M)
         device = re.search(r"^\s+device:\s*(.+)$", body, re.M)
         prefixes[job] = name.group(1)
-        for e in ci.matrix_entries(lines):
+        for e in merged.get(job, []):
             entries.append({
                 "shard": e["shard"], "device": ci.scalar(device.group(1)), "sim": ci.scalar(sim.group(1)),
                 "tests": e.get("tests", "").strip(), "skip": e.get("skip", "").strip(),
