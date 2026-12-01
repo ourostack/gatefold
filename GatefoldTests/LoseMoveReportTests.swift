@@ -50,6 +50,14 @@ struct LoseMoveReportTests {
         #expect(heard(page).isEmpty, "Readium hears none of the move's reports")
     }
 
+    @Test func onceThePageIsAskedAgainItsReportsGoThrough() {
+        let page = page(stale: 0.5)
+        report(page, 0.777778, 0.814815)
+        page.evaluateScript(ReaderJS.moveReportHeard)
+        report(page, 0.777778, 0.814815)
+        #expect(heard(page).map { $0[0] } == [0.5, 0.777778], "asked again, the page names itself to Readium")
+    }
+
     @Test func aReportAtTheStartGoesThrough() {
         let page = page(stale: 0.5)
         report(page, 0, 0.037037)

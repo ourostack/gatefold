@@ -527,6 +527,13 @@ final class NavigationPlaceUITests: XCTestCase {
         leaveAndRelaunch()
         XCTAssertTrue(readsUntil(240) { self.app.descendants(matching: .any)["reader.page"].exists }, "the book reopened")
         XCTAssertTrue(pageReady(), "the reopened page showed")
+        // The test's own premise first: Readium named the stale place (or, its report lost, the file's start) as the
+        // cover lifted. If the hook let the page's real report through, there was nothing to catch, and it says so.
+        let named = (app.descendants(matching: .any)["reader.namedAtLift"].value as? String) ?? ""
+        let stale = Double(lose) ?? 0
+        guard let heard = Double(named), abs(heard - stale) < 0.01 else {
+            return XCTFail("the stale report didn't hold: Readium named \(named.isEmpty ? "nothing" : named) as the cover lifted, not \(stale)")
+        }
         // The cover never waits on Readium's report: the page was asked again only once the cover had lifted.
         let asked = (app.descendants(matching: .any)["reader.askedAgain"].value as? String) ?? ""
         XCTAssertEqual(asked, "asked after the lift", "the cover lifted as it would have, and the page was asked again after it")
