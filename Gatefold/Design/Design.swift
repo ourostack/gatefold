@@ -152,6 +152,10 @@ enum LaunchOptions {
     /// a busy device, to show the old page holding until they paint.
     /// Tests only: every reflow's restore hangs after laying out, as a cold iPad's could; the page must still show.
     static var stallReflow: Bool { defaults.bool(forKey: "GatefoldStallReflow") }
+    /// Tests only: with `stallReflow`, the 12 s watchdog leaves the held page under its cover, so a test's tap meets the
+    /// hidden page however long XCTest takes to deliver it. Main's App run 46632243878 (ipad-taps-rest) delivered its tap
+    /// 8 s after the hold, and the watchdog had shown the page 0.9 s before it arrived.
+    static var holdReflowWatchdog: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldReflowWatchdog") }
     /// Tests only: the first new look's reflow (the switch to Scroll) never has its first script back, so the 12 s
     /// watchdog shows the page and starts the reflow again; the restart's script answers. As on main's starved iPad
     /// (run 46300269134), where six swipes after that restart moved nothing.

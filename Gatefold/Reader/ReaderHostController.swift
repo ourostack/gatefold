@@ -1601,6 +1601,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             if waited { try? await Task.sleep(for: .seconds(3)) }
             guard let self, generation == self.reflowGeneration, self.settledGeneration != generation,
                   self.weakModel != nil else { return }
+            if LaunchOptions.stallReflow, LaunchOptions.holdReflowWatchdog {
+                readerLog.notice("reflow: no settle after 12 s; the page stays covered for the test (GatefoldHoldReflowWatchdog)")
+                return
+            }
             // Twelve seconds is already too long to look at a picture of the old page: show the page as
             // it is now, then try the settle again behind nothing. A page still loading isn't shown:
             // that would be a blank page and a spinner.
