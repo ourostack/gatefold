@@ -1,12 +1,23 @@
-/// UI tests only: whether the app held XCTest's idle wait during a test, from the file the app writes each hold to.
+import Foundation
+
+/// UI tests only: whether the app held XCTest's idle wait during a test, read from the file the app writes each hold
+/// to. XCTest waits before each tap for the app's UIKit block animations to stop, 60 s at most; one open 10 s or more
+/// (the app's `ViewAnimationLedger` logs it as "xctest hold:") holds every tap after it, as the shelf's hidden
+/// navigation bar did for 27 taps in main run 46285674021 (job 141417793047). A test whose app held it fails, and says
+/// which layer.
 public enum IdleHolds {
     /// The file's first line, written as the app's ledger starts.
     public static let started = "ledger on"
     /// Each hold's line starts with this, then the ledger's own words for it.
     public static let prefix = "hold: "
-    /// Intentional indefinite UIKit animations, by the view their layer is on, each with why it may run.
+    /// Intentional indefinite UIKit animations, by the view their layer is on (the first in the ledger's chain), each
+    /// with why it may run. None today: a UIKit animation open 10 s holds every tap 60 s, whatever it is for. A spinner
+    /// (`UIActivityIndicatorView`, Readium's and the reader's loading sign) is Core Animation's own and never reaches
+    /// the ledger, so it needs no place here.
     public static let allowed: [String: String] = [:]
 
+    /// One animation the app held open: the ledger's words for it, and the view its layer is on ("no layer" when it
+    /// was on none).
     public struct Hold: Equatable, Sendable {
         public let text: String
         public let owner: String
@@ -17,9 +28,45 @@ public enum IdleHolds {
         public let report: String
     }
 
-    public static func holds(in file: String) -> [Hold] { [] }
+    /// Every animation the file's hold lines name, each line's in order. A line lists all that were open then, so one
+    /// held a while is named on several lines.
+    public static func holds(in file: String) -> [Hold] {
+        file.split(separator: "\n").filter { $0.hasPrefix(prefix) }.flatMap { line -> [Hold] in
+            // "N open 10 s or more: a; b"
+            var body = line.dropFirst(prefix.count)
+            if let colon = body.range(of: ": ") { body = body[colon.upperBound...] }
+            return body.components(separatedBy: "; ").map { Hold(text: $0, owner: owner(of: $0)) }
+        }
+    }
 
+    /// The view after "open <age> s on ": up to its first ancestor ("<"), its role or whose it is.
+    static func owner(of text: String) -> String {
+        guard let open = text.range(of: #" open [0-9.]+ s on "#, options: .regularExpression) else { return "?" }
+        let place = text[open.upperBound...]
+        if place.hasPrefix("no layer") { return "no layer" }
+        return String(place.prefix { $0 != "<" && $0 != " " && $0 != "," && $0 != "(" })
+    }
+
+    /// Passes when the app wrote its file and held nothing that isn't allowed. The report names every hold, allowed or
+    /// not, once each.
     public static func verdict(file: String?, allowed: [String: String] = allowed) -> Verdict {
-        Verdict(passes: true, report: "")
+        guard let file, file.split(separator: "\n").first.map(String.init) == started else {
+            return Verdict(passes: false, report: "the app never wrote its idle holds file, so nothing says whether it held XCTest's idle wait")
+        }
+        var seen = Set<String>()
+        var lines: [String] = []
+        var held = false
+        for hold in holds(in: file) {
+            // Once per animation: its age moves on from line to line.
+            let key = hold.text.replacing(/open [0-9.]+ s/, with: "open")
+            guard seen.insert(key).inserted else { continue }
+            if let why = allowed[hold.owner] {
+                lines.append("allowed (\(why)): \(hold.text)")
+            } else {
+                held = true
+                lines.append("held XCTest's idle wait: \(hold.text)")
+            }
+        }
+        return Verdict(passes: !held, report: lines.isEmpty ? "nothing held XCTest's idle wait" : lines.joined(separator: "\n"))
     }
 }
