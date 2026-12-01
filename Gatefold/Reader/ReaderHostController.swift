@@ -4476,11 +4476,21 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         marker.read = { [weak self] in self?.pageShowsNow.rawValue }
         view.addSubview(marker)
         screenMarker = marker
+        let seen = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        seen.isAccessibilityElement = true
+        seen.isUserInteractionEnabled = false
+        seen.accessibilityIdentifier = "reader.seen"
+        seen.read = { [weak self] in
+            guard let self else { return nil }
+            return LastResort.seen(sign: self.loadingSign.superview != nil, veil: self.veil != nil, page: self.pageShowsNow)
+        }
+        view.addSubview(seen)
     }
 
     /// UI tests: up with `reader.veilLetGo`, its value what the open book's page shows at the moment a test reads
     /// it (`PageShows`: "words", "spinner" or "bare"). Read off the screen at each look, it never lags the page
-    /// the way the words probe does.
+    /// the way the words probe does. Beside it `reader.seen`, what he sees in one look: the sign, a veil or the page
+    /// (`LastResort.seen`).
     private var screenMarker: UIView?
 
     /// UI tests: `reader.pageLoading`, "1" while the page in view is still loading its chapter (`isLoadingChapter`),

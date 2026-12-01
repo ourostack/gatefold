@@ -465,7 +465,11 @@ import WebKit
         let cover = try #require(located, "the cover's place")
         Task { await rig.model.go(to: cover, rememberBack: true) }
         try #require(await Self.waitFor(60) {
-            Self.file(host.navigator.currentLocation) == "wrap0000.html" && !host.screenForTest.veil && host.screenForTest.page == .words
+            // Its sign gone too: the jump's sign is taken down at the sign watch's next look, up to 100 ms after the
+            // words show, and a first look in that gap read words under the sign (run 46641415028). A sign that stays
+            // or comes back is still caught over the 5 s that follow.
+            Self.file(host.navigator.currentLocation) == "wrap0000.html" && !host.screenForTest.veil && !host.screenForTest.sign
+                && host.screenForTest.page == .words
         }, "the cover shown within 60 s of the jump back; screen \(host.screenForTest)")
         try await Self.expectAPage(host, "jumped back to its cover")
     }
