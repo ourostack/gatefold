@@ -33,7 +33,7 @@ while :; do
     ps -axo pid=,etime=,command= | awk '$3 ~ /(^|\/)(diagnosticd|logd|logd_sim)$/ { sub(/^ +/, ""); print "  daemon " $0 }'
     echo "  socket peers:"
     peers
-    app=$(pgrep -f 'Gatefold\.app/Gatefold$' | head -1)
+    app=$(pgrep -f 'Gatefold\.app/Gatefold( |$)' | head -1)
     if [ -n "$app" ]; then
       sample "$app" 1 -file "$RUNNER_TEMP/s.txt" > /dev/null 2>&1
       mkdir -p "$RUNNER_TEMP/samples" && cp "$RUNNER_TEMP/s.txt" "$RUNNER_TEMP/samples/$(date -u +%H%M%S).txt"
