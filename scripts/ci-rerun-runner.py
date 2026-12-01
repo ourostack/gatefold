@@ -61,8 +61,9 @@ def decide(failed):
 def superseded(run, newest_id):
     """`run`: the App run ({id, conclusion, event, head_branch}); `newest_id`: the newest App run of its branch and
     event. True when there is nothing to rerun: a pull request's run a newer push cancelled (only pull requests cancel
-    in progress), or a main push run, however it ended, once a newer main push run exists. Main's push runs share one
-    group, so that newer run covers this commit, and a rerun of this one would wait in the group and replace it."""
+    in progress), or a main push run, however it ended, once a newer main push run exists: that newer run covers this
+    commit, so a rerun of this one would spend Macs on a verdict main already has coming. (Until 2026-12-01 such a rerun
+    also waited in main's group and replaced the newer run; now a rerun waits in a group of its own run, app.yml.)"""
     newer = newest_id not in (None, run["id"])
     if run["event"] == "push" and run.get("head_branch") == "main":
         return newer
@@ -172,9 +173,8 @@ def selftest():
         # push run, it is rerun.
         (({"id": 1, "conclusion": "cancelled", "event": "push", "head_branch": "main"}, 1), False),
         (({"id": 1, "conclusion": "failure", "event": "push", "head_branch": "main"}, 1), False),
-        # Main's push runs share one group per workflow: a newer main push run covers this commit, and a rerun of this
-        # one would wait in that group and replace the newer one (2026-11-27: the coordinator's cancels of 13 stale App
-        # runs were each rerun once).
+        # A newer main push run covers this commit, so a rerun of this one is spent Macs (2026-11-27: the coordinator's
+        # cancels of 13 stale App runs were each rerun once, and each replaced a newer run in main's group then).
         (({"id": 1, "conclusion": "cancelled", "event": "push", "head_branch": "main"}, 2), True),
         (({"id": 1, "conclusion": "failure", "event": "push", "head_branch": "main"}, 2), True),
         (({"id": 1, "conclusion": "cancelled", "event": "push", "head_branch": "main"}, None), False),
