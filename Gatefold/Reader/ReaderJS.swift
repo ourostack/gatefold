@@ -420,17 +420,22 @@ enum ReaderJS {
           const text = norm(range.toString());
           return text ? text : null;
         },
-        // UI tests: a picture is drawn on screen (a book's cover has one and no words). An <img> counts once it has
-        // decoded (complete, with a width); an SVG <image> once the document has loaded, which waits for it. The
-        // window spans both pages of a spread, so a picture on either page counts.
+        // UI tests: a picture is drawn on screen (a book's cover has one and no words). Asked of WebKit's hit test at
+        // the points of a grid over the window: a picture taller than its column is painted on into the next page, and
+        // its box's rects still name the column it began in, so on the page after a cover its bottom slice read as off
+        // screen (Moby-Dick on the Duo, probe run 46618500140). An <img> counts once it has decoded (complete, with a
+        // width); an SVG once the document has loaded, which waits for its <image>s. The window spans both pages of a
+        // spread, so a picture on either page counts.
         visiblePicture: function () {
-          const w = window.innerWidth, h = window.innerHeight;
+          const w = window.innerWidth, h = window.innerHeight, n = 9;
           const loaded = document.readyState === "complete";
-          for (const el of document.querySelectorAll("img, image")) {
-            const drawn = el.tagName.toLowerCase() === "img" ? el.complete && el.naturalWidth > 0 : loaded;
-            if (!drawn || getComputedStyle(el).visibility === "hidden") { continue; }
-            for (const r of el.getClientRects()) {
-              if (r.width >= 1 && r.height >= 1 && r.right > 0 && r.left < w && r.bottom > 0 && r.top < h) { return true; }
+          for (let i = 0; i < n; i++) {
+            for (let j = 0; j < n; j++) {
+              const at = document.elementFromPoint((j + 0.5) * w / n, (i + 0.5) * h / n);
+              const pic = at && at.closest ? at.closest("img, svg") : null;
+              if (!pic || getComputedStyle(pic).visibility === "hidden") { continue; }
+              if (pic.tagName.toLowerCase() === "img" ? pic.complete && pic.naturalWidth > 0
+                  : loaded && pic.querySelector("image, path, rect, circle, ellipse, polygon, polyline, line, use")) { return true; }
             }
           }
           return false;
