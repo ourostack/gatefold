@@ -1579,6 +1579,7 @@ final class ReaderModel {
     /// Returns the jump's step; `step` is one the caller took for it beforehand.
     @discardableResult
     private func veiled(riffle: Bool = false, forward: Bool = true, step: Int? = nil, toward: AnyURL? = nil,
+                        from: ChapterArrival.From = .other,
                         keepsItsOwnWatch: Bool = false, recheck: (() async -> Bool)? = nil,
                         _ body: @escaping () async -> Void) async -> Int {
         let jump = step ?? takeStep()
@@ -1636,16 +1637,18 @@ final class ReaderModel {
         // Keyed on Back's own flag, not on a step taken beforehand: a Contents jump into a chapter's
         // fragment takes its step first too, and must still let go at the limit.
         if !keepsItsOwnWatch, Self.outerVeil == nil { watchVeil(jump: jump, toward: toward, watch) }
-        await Self.$outerVeil.withValue(Self.outerVeil ?? jump) {
+        // A veil inside another's (a landing's own step) is part of his jump, from where he tapped for it.
+        let tappedFrom = Self.outerFrom ?? from
+        await Self.$outerVeil.withValue(Self.outerVeil ?? jump) { await Self.$outerFrom.withValue(tappedFrom) {
             // Behind the cover placeholder there's nothing to veil.
             if let host, pageReady {
                 await host.veiledJump(riffle: riffle && !reduceMotion && pageTurn == .curl, forward: forward, jump: jump,
-                                      recheck: recheck, tracked)
+                                      from: tappedFrom, recheck: recheck, tracked)
             } else {
                 await tracked()
                 await landedPageBeingPictured()
             }
-        }
+        } }
         watch.back = true
         watch.lifted = true
         if strayJump?.jump == jump { strayJump = nil }
@@ -1727,6 +1730,8 @@ final class ReaderModel {
     /// alongside one still out is not taken as inside it. An unstructured `Task {}` started inside a veil
     /// inherits it too: a jump started from one would go unwatched and land on that veil's step.
     @TaskLocal private static var outerVeil: Int?
+    /// Where he tapped for the outermost veil's jump (`ChapterArrival.From`).
+    @TaskLocal private static var outerFrom: ChapterArrival.From?
     /// Late jumps put back where his newest move left the page (tests read it).
     @ObservationIgnored private(set) var jumpsPutBack = 0
     /// The search jump whose veil let go before its page was pictured: its look for the match is still owed.
@@ -3810,10 +3815,10 @@ final class ReaderModel {
         // Scrolled, Readium's own fragment scroll finds the chapter: only columns lose it.
         if pageTurn != .scroll, let fragment = entry.link.url().fragment?.removingPercentEncoding, !fragment.isEmpty {
             let move = moves, step = takeStep()
-            let jump = await veiled(step: step, toward: toward) { await self.land(on: entry.link, inside: fragment, placed: entry.placedInFile ? entry.progression : nil, move: move, jump: step) }
+            let jump = await veiled(step: step, toward: toward, from: .contents) { await self.land(on: entry.link, inside: fragment, placed: entry.placedInFile ? entry.progression : nil, move: move, jump: step) }
             if endedQuietly(jump, back: back) { return }
         } else {
-            let jump = await veiled(toward: toward) { await self.page?.go(to: entry.link) }
+            let jump = await veiled(toward: toward, from: .contents) { await self.page?.go(to: entry.link) }
             if endedQuietly(jump, back: back) { return }
         }
         await captureAnchor()
@@ -4010,7 +4015,7 @@ final class ReaderModel {
         moves += 1
         let back = rememberPlace()
         defer { publishBack(back) }
-        let jump = await veiled(toward: AnyURL(url: link.url().removingFragment().url)) { await self.page?.go(to: link) }
+        let jump = await veiled(toward: AnyURL(url: link.url().removingFragment().url), from: .link) { await self.page?.go(to: link) }
         if endedQuietly(jump, back: back) { return }
         await captureAnchor()
     }

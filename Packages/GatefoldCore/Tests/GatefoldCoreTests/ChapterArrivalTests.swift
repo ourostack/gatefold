@@ -130,4 +130,22 @@ struct ChapterArrivalTests {
             == .init(via: .turn, bucket: ">=5s", webView: .unknown))
         #expect(!a.isWatching)
     }
+
+    /// A jump says where he tapped for it: a Contents entry or a link in the book (or neither: a search, the scrubber).
+    @Test func aJumpSaysWhereHeTappedForIt() {
+        var a = ChapterArrival()
+        _ = a.ask(.jump, from: .contents, look: look(0, old, oldDocument, documents: 1, words: true))
+        _ = a.moved(look(60, next, nil, documents: 0, words: false))
+        #expect(a.look(look(700, next, nextDocument, documents: 1, words: true))?.from == .contents)
+        _ = a.ask(.jump, from: .link, look: look(0, next, nextDocument, documents: 1, words: true))
+        _ = a.moved(look(60, old, nil, documents: 0, words: false))
+        let slow = a.end(ms: 6_000)
+        #expect(slow?.from == .link, "a slow jump says so too")
+    }
+
+    @Test func aTurnSaysNoWhere() {
+        var a = asked()
+        _ = a.moved(look(60, next, nil, documents: 0, words: false))
+        #expect(a.look(look(700, next, nextDocument, documents: 1, words: true))?.from == nil)
+    }
 }

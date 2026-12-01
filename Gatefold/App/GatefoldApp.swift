@@ -134,6 +134,7 @@ enum LaunchClock {
     static func firstFrame() {
         guard !logged else { return }
         logged = true
+        LaunchHoldWatch.firstFrame()
         guard let started = processStarted else { return }
         readerLog.notice("launch: first frame \(Date().timeIntervalSince(started), privacy: .public) s after the process started")
     }
