@@ -52,6 +52,13 @@ public struct ContentsIndex: Equatable, Sendable {
         return before.last { order[$0.element.href] == latestFile }?.element.title
     }
 
+    /// Where a jump to `href` (with or without its `#fragment`) goes, as the contents name it and tidied as the running
+    /// head is (`Headings.tidy`): the loading sign's line. Nil for a file the contents don't reach.
+    public func destination(of href: String) -> String? {
+        let fragment = href.firstIndex(of: "#").map { String(href[href.index(after: $0)...]).removingPercentEncoding ?? "" }
+        return title(href: href, precedingFragment: fragment?.isEmpty == false ? fragment : nil).map(Headings.tidy)
+    }
+
     /// Whether two hrefs name the same resource (ignoring a leading slash, fragment and escaping).
     public static func sameResource(_ a: String, _ b: String) -> Bool { normalize(a) == normalize(b) }
 

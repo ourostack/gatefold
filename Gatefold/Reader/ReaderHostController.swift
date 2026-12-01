@@ -3846,15 +3846,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// A quiet loading sign over the page: over a veil held past a second, so he can tell his tap took, and over a page
     /// left bare under a jump still on its way (`LastResort.showsSign`).
-    private lazy var loadingSign: UIActivityIndicatorView = {
-        let sign = UIActivityIndicatorView(style: .medium)
-        sign.hidesWhenStopped = true
-        sign.isUserInteractionEnabled = false
-        sign.isAccessibilityElement = true
-        sign.accessibilityLabel = String(localized: "Loading the page")
-        sign.accessibilityIdentifier = "reader.loadingSign"
-        return sign
-    }()
+    private lazy var loadingSign = LoadingSignView()
     private var signWatch: Task<Void, Never>?
     /// Since when the page has been bare under a jump on its way, with no veil over it.
     private var bareSince: ContinuousClock.Instant?
@@ -3887,19 +3879,29 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             if loadingSign.superview == nil {
                 loadingSign.alpha = 0
                 view.insertSubview(loadingSign, belowSubview: curlHost.view)
-                UIView.animate(withDuration: 0.2) { self.loadingSign.alpha = 1 }
+                // After 0.2 s, so a page that is ready a moment later never flashes it.
+                UIView.animate(withDuration: 0.2, delay: 0.2, options: [.curveEaseOut]) { self.loadingSign.alpha = 1 }
                 readerLog.notice("veil: the loading sign shows (\(veilHeld != nil ? "a veil held past 1 s" : self.placementWatching ? "a bare page under a jump on its way" : "a bare page, nothing on its way", privacy: .public))")
             }
             if let veil, let v = view.subviews.firstIndex(of: veil), let s = view.subviews.firstIndex(of: loadingSign), s < v {
                 view.insertSubview(loadingSign, aboveSubview: veil)
             }
-            loadingSign.center = CGPoint(x: navigator.view.frame.midX, y: navigator.view.frame.midY)
+            loadingSign.show(destination: signDestination, ink: UIColor(weakModel?.theme.text ?? .primary), font: weakModel?.preferences.font ?? .original)
+            loadingSign.place(centeredOn: CGPoint(x: navigator.view.frame.midX, y: navigator.view.frame.midY), within: navigator.view.frame.width)
             loadingSign.startAnimating()
         } else if loadingSign.superview != nil {
             loadingSign.stopAnimating()
             loadingSign.removeFromSuperview()
         }
         return on
+    }
+
+    /// Where the loading sign says he's going: the watched jump's place as the contents name it. None with no jump
+    /// watched (a veil held over a turn), when the sign shows the spinner alone.
+    private var signDestination: String? {
+        guard placementWatching || reloadJumping, let target = watchedTarget, let model = weakModel else { return nil }
+        let file = target.href.string.split(separator: "#", maxSplits: 1).first.map(String.init) ?? target.href.string
+        return model.contents.destination(of: Self.anchorID(of: target).map { "\(file)#\($0)" } ?? file)
     }
 
     /// A resource's file name, as its web view's URL ends: no folders, no fragment.
