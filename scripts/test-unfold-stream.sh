@@ -7,6 +7,7 @@
 # begun)": `xcrun simctl spawn <udid> log stream` aborted at the first press (NSInternalInconsistencyException, "Invalid
 # parameter not satisfying: devicePair", in CoreSimulator's -[SimDeviceSet addDevicePairAsync:]), so reader.log held
 # only simctl's crash. The app had reached the spread (its screenshot shows two columns); nothing read it.
+# shellcheck disable=SC2016 # each case's commands are single-quoted for the case's own eval
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d)"
@@ -44,7 +45,7 @@ expect() {  # expect CASE WHAT ACTUAL WANTED
   if [ "$3" = "$4" ]; then echo "ok   $1: $2"
   else echo "FAIL $1: $2: got [$3], wanted [$4]"; fails=$((fails + 1)); fi
 }
-count() { grep -cF -- "$2" "$1" 2>/dev/null | tr -d ' ' || true; }  # count FILE TEXT: lines holding the text
+count() { [ -f "$1" ] || { echo 0; return; }; grep -cF -- "$2" "$1" | tr -d ' '; }  # count FILE TEXT: lines holding it
 
 # One case runs in a subshell of its own: the helper's state (the stream, its deaths) is the case's. CASE, then the
 # commands; the place's files are in $work/CASE, and the output in $work/CASE/said.
@@ -52,6 +53,7 @@ run() {
   local name="$1"; shift
   mkdir -p "$work/$name/fake"
   : > "$work/$name/marks.log"
+  # shellcheck disable=SC2034,SC2154,SC2329 # udid, stream and these functions are the helper's and the case's
   (
     export FAKE="$work/$name/fake" PATH="$work/bin:$PATH" STREAM_SETTLE=1
     out="$work/$name" udid=U-1
@@ -61,6 +63,7 @@ run() {
     redo_from_folded() { echo "folded" >> "$out/redone"; }
     # A round: its mark, the layout, the verdict. `die_in` NAME makes the stream die between the layout and the verdict.
     round() {
+      echo "$1" >> "$out/ran"
       echo "UNFOLD $1" >> "$out/marks.log"
       say "layout spread $1"
       if [ -f "$out/die-in-$1" ]; then rm -f "$out/die-in-$1"; touch "$FAKE/die"; sleep 0.5; fi
@@ -109,7 +112,8 @@ run twice eval 'stream_start && unit round 1 && unit eval "touch \"\$out/die-in-
 expect twice "the place ends" "$(count "$work/twice/said" rc=1)" 1
 expect twice "the fault, named" "$(cat "$work/twice/stream.fault" 2>/dev/null)" \
   "the app's log stream died a second time (simctl abort: Invalid parameter not satisfying: devicePair)"
-expect twice "round 3 never ran" "$(count "$work/twice/marks.log" "UNFOLD 3")" 0
+expect twice "round 3 never ran" "$(count "$work/twice/ran" "3")" 0
+expect twice "round 2 ran twice" "$(count "$work/twice/ran" "2")" 2
 expect twice "no partial verdict left in reader.log" "$(count "$work/twice/reader.log" "layout spread 2")" 0
 
 # 4. A second death in a later round is a second death all the same: one restart per place.
@@ -144,8 +148,9 @@ expect own "no fault" "$([ -f "$work/own/stream.fault" ] && echo yes || echo no)
 # 8. The place's step uses it: it sources the helper, starts the stream with it, and runs every launch, round, half
 # open and early unfold as a unit, from folded when redone.
 step="$here/../.github/workflows/real-unfold-place.yml"
-expect wiring "sources the helper" "$(count "$step" '. scripts/unfold-stream.sh')" 1
-expect wiring "starts the stream with it" "$(count "$step" 'stream_start ||')" 1
+expect wiring "sources the helper" "$(count "$step" 'source scripts/unfold-stream.sh')" 1
+expect wiring "starts the stream with it" "$(count "$step" 'stream_start || streamless=1')" 1
+expect wiring "no unfold when it didn't start" "$(count "$step" '[ "$streamless" = 1 ] || unfolds || true')" 1
 expect wiring "no stream of its own" "$(count "$step" 'log stream --style compact')" 0
 for u in "unit open_place" "unit unfold_round" "unit half_open" "unit early_unfold"; do
   expect wiring "$u" "$(count "$step" "$u ")" 1

@@ -27,7 +27,9 @@ runner never launched (`no_app_code`): its errors say "No app code ran" and are 
 out of time. Main's run 46413958149 failed duo-reviewer-numbers that way (its cache-key step timed out, then
 boot-sim.sh exited 97), nothing retried it, and main went red with no test run. So is a Real unfold place whose first
 launch found the simulator shut down, before any unfold began (`shut_down`): main's run 46371783539 failed 0.12 that
-way. One whose launch failed after app code ran (SpringBoard crashed after 5 of 6 unfolds) stays red. Any other failure, an assertion above
+way. One whose launch failed after app code ran (SpringBoard crashed after 5 of 6 unfolds) stays red. So is a place
+whose app log stream died twice, or wouldn't restart (`log_lost`, scripts/unfold-stream.sh): main's run 46657121020
+failed 0.83 "no unfold reached a spread" with the app at a spread, simctl's stream aborted. Any other failure, an assertion above
 all, is not retried and keeps its gate red. A shard or place whose runner was lost ("The hosted runner lost
 communication with the server", with no other error but exit codes) is retried like a cancelled one, once: main's
 Real unfold run 46419964540 failed 0.12 that way and nothing retried it. A runner starved of memory can drop, so `plan`
@@ -114,6 +116,21 @@ def shut_down(annotations):
             and all(SHUT_DOWN.search(m) or NONE_BEGUN.search(m) or FAULTS.EXIT_CODE.search(m) for m in errors))
 
 
+# A Real unfold place whose app log stream died twice, or wouldn't restart (scripts/unfold-stream.sh): its unfolds
+# can't be judged, so it is the runner's fault, retried once. Main's run 46657121020 at 141f5565 failed "Unfold at 0.83"
+# (job 142687060666) "no unfold reached a spread (5 of 5 begun)" with the app at a spread: simctl's log stream aborted
+# ("Invalid parameter not satisfying: devicePair"). Our own words, from scripts/unfold-verdicts.sh.
+LOG_LOST = re.compile(r"^the app's log stream died .*, so the unfolds after it were never judged \(\d+ of \d+ begun\)$")
+
+
+def log_lost(annotations):
+    """`annotations` of one failed place. True when one error says its log stream died for good and every other is a
+    step's exit code."""
+    errors = [a.get("message", "") for a in annotations if a.get("annotation_level") == "failure"]
+    return (sum(bool(LOG_LOST.search(m)) for m in errors) == 1
+            and all(LOG_LOST.search(m) or FAULTS.EXIT_CODE.search(m) for m in errors))
+
+
 # GitHub's words for a runner that dropped mid-job: a runner starved of memory can drop this way, so the plan counts them.
 LOST = re.compile(r"The hosted runner lost communication with the server")
 
@@ -182,11 +199,11 @@ def real_places(text):
 
 
 def classify(jobs, prefixes, group=None):
-    """`jobs`: [{name, conclusion, starved?, no_app_code?, shut_down?, lost_runner?, failed_test?}] of one run
-    (`starved`, `no_app_code`, `shut_down`, `lost_runner`: a failed job's annotations pass that test; `failed_test`: a
+    """`jobs`: [{name, conclusion, starved?, no_app_code?, shut_down?, log_lost?, lost_runner?, failed_test?}] of one run
+    (`starved`, `no_app_code`, `shut_down`, `log_lost`, `lost_runner`: a failed job's annotations pass that test; `failed_test`: a
     cancelled job's or a lost one's log passes `failed_test`, and such a shard counts as failed). Returns ({job id: "ok" |
     "bad"}, [shards to retry]): a cancelled shard or place, one whose runner was lost, a failed shard that is starved or
-    ran no app code, or a failed place whose simulator had shut down before any unfold; with
+    ran no app code, or a failed place whose simulator had shut down before any unfold or whose log stream died for good; with
     `group` (a job id of `prefixes`), only that group's shards are listed to retry."""
     first, retried = {}, {}
     for j in jobs:
@@ -198,7 +215,8 @@ def classify(jobs, prefixes, group=None):
                 first[m["shard"]] = (m["prefix"], "failure")
                 continue
             again = cancelled or lost or (j["conclusion"] == "failure" and (j.get("starved") is True or j.get("no_app_code") is True
-                                                                            or (m["inner"] == "Place" and j.get("shut_down") is True)))
+                                                                            or (m["inner"] == "Place" and (j.get("shut_down") is True
+                                                                                                           or j.get("log_lost") is True))))
             first[m["shard"]] = (m["prefix"], "retry" if again else j["conclusion"])
             continue
         m = RETRY.match(j["name"])
@@ -435,6 +453,7 @@ def gh_jobs(run_id):
                 j["no_app_code"] = no_app_code(annotations)
             if place:
                 j["shut_down"] = shut_down(annotations)
+                j["log_lost"] = log_lost(annotations)
             if j["lost_runner"] and ((m and m["inner"] == "Tests") or place):
                 j["failed_test"] = failed_test(gh_log(j["id"]))
         if j["conclusion"] == "cancelled" and m and m["inner"] == "Tests":
@@ -483,6 +502,7 @@ def main(mode):
                 why[m["shard"]] = ("cancelled" if j["conclusion"] == "cancelled" else "its runner was lost"
                                    if j.get("lost_runner") else "no app code ran" if j.get("no_app_code")
                                    else "the simulator had shut down before any unfold" if j.get("shut_down")
+                                   else "its app log stream died for good" if j.get("log_lost")
                                    else "a starved runner failed it")
         print(f"Shards to retry{f' in {group}' if group else ''}: "
               f"{', '.join(f'{s} ({why.get(s)})' for s in again) or 'none'}")
@@ -717,7 +737,7 @@ def selftest():
     # (job 142687060666) "no unfold reached a spread (5 of 5 begun)" with the app at a spread: simctl's log stream had
     # aborted ("Invalid parameter not satisfying: devicePair") and nothing retried it. The words are
     # scripts/unfold-verdicts.sh's own, from the fault scripts/unfold-stream.sh writes.
-    lost_log = globals().get("log_lost", lambda annotations: False)
+    lost_log = log_lost
     with tempfile.TemporaryDirectory() as d:
         with open(os.path.join(d, "marks.log"), "w") as f:
             f.write("UNFOLD place 0.83 round 1\nUNFOLD place 0.83 round 2\n")
