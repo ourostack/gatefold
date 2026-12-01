@@ -2810,9 +2810,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     private func handleTap(at point: CGPoint) -> Bool {
         let width = navigator.view.bounds.width
+        let zone = TapZones.zone(x: point.x, viewWidth: width, spread: model.layout.columns == .two)
         // While a jump's veil is up the page beneath is on its way somewhere: a tap then would turn
         // from wherever the jump has got to, and the place he chose is lost.
-        guard veil == nil, !jumpStarting else {
+        let answer = PageTap.answer(zone: zone, controlsUp: model.chromeVisible, scroll: model.pageTurn == .scroll,
+                                    veiled: veil != nil || jumpStarting)
+        guard answer != .veil else {
             // Logged, so a tap that does nothing still leaves a trace (gatefold#304's swallowed taps).
             readerLog.notice("tap: under a jump's veil at x \(Int(point.x), privacy: .public) of \(Int(width), privacy: .public); no turn, no controls\(self.veil != nil ? "; the veil lets go" : "", privacy: .public)")
             // A veil he taps lets go: the page and his taps are his again, and the jump goes on behind it.
@@ -2821,23 +2824,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             if veil != nil { weakModel?.veilTapped() }
             return true
         }
-        let zone = TapZones.zone(x: point.x, viewWidth: width, spread: model.layout.columns == .two)
         let sinceUp = model.chromeVisible ? controlsUpAt.map { ", up \(Int(Date().timeIntervalSince($0) * 1000)) ms" } ?? "" : ""
         readerLog.notice("tap: \(zone.rawValue, privacy: .public) at x \(Int(point.x), privacy: .public) y \(Int(point.y), privacy: .public) of \(Int(width), privacy: .public), controls \(self.model.chromeVisible, privacy: .public)\(sinceUp, privacy: .public)")
-        if model.chromeVisible {
-            model.controlsTapped(visible: false)
-            return true
-        }
-        if model.pageTurn == .scroll {
-            model.controlsTapped(visible: true)
-            return true
-        }
-        switch zone {
-        case .back: turn(forward: false)
-        case .forward: turn(forward: true)
-        case .middle:
-            controlsUpAt = Date()
-            model.controlsTapped(visible: true)
+        switch answer {
+        case .veil: break
+        case .turn(let forward): turn(forward: forward)
+        case .controls(let up):
+            // Timed from a tap on the middle of a paged book, for the log's "up N ms".
+            if up, model.pageTurn != .scroll { controlsUpAt = Date() }
+            model.controlsTapped(visible: up)
         }
         return true
     }
