@@ -2606,6 +2606,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             weakModel?.contentsFragment = found?.contents
         }
         readerLog.notice("anchor: heading \(found?.heading ?? "none", privacy: .public) contents \(found?.contents ?? "none", privacy: .public) in \(location.href.string, privacy: .public)")
+        if LaunchOptions.isUITest {
+            // UI tests only, numbers only: where the page's script stands as the words are read, beside Readium's
+            // progression, so a place written at 1.0 from a chapter's first words (:466, unconfirmed: a page put a
+            // screen past its end) shows its numbers if it comes back on an ordinary run.
+            let at = (try? await navigator.answer(ReaderJS.whereThePageStands) as? String) ?? "unread"
+            readerLog.notice("anchor numbers: [scrollWidth, scrollX, innerWidth, virtual column] \(at, privacy: .public); Readium progression \(location.locations.progression ?? -1, privacy: .public)")
+        }
         let anchor = ReadingAnchor(
             href: location.href.string,
             progression: location.locations.progression ?? 0,
