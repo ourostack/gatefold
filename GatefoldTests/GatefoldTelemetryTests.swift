@@ -272,7 +272,8 @@ struct GatefoldPlaceTelemetryTests {
     @Test func aChapterArrivalSendsOnlyItsBucketAndItsWebView() {
         let p = GatefoldTelemetry.chapterArrivalProperties(.init(via: .turn, bucket: ChapterArrival.bucket(ms: 1400), webView: .reused),
                                                            firstSinceLaunch: false)
-        #expect(Set(p.keys) == ["via", "time_to_words", "web_view", "first_since_launch"])
+        #expect(Set(p.keys) == ["via", "time_to_words", "web_view", "first_since_launch", "outcome"])
+        #expect(p["outcome"] == .string("arrived"))
         #expect(p["via"] == .string("turn"))
         #expect(p["time_to_words"] == .string("<2s"))
         #expect(p["web_view"] == .string("reused"))
@@ -284,7 +285,7 @@ struct GatefoldPlaceTelemetryTests {
     @Test func aJumpSaysWhereHeTappedAndWhetherItWasTheFirstSinceLaunch() {
         let p = GatefoldTelemetry.chapterArrivalProperties(.init(via: .jump, bucket: ChapterArrival.bucket(ms: 6_000), webView: .new,
                                                                  from: .contents), firstSinceLaunch: true)
-        #expect(Set(p.keys) == ["via", "time_to_words", "web_view", "first_since_launch", "jump_from"])
+        #expect(Set(p.keys) == ["via", "time_to_words", "web_view", "first_since_launch", "jump_from", "outcome"])
         #expect(p["jump_from"] == .string("contents"))
         #expect(p["time_to_words"] == .string(">=5s"))
         #expect(p["first_since_launch"] == .bool(true))
@@ -299,7 +300,17 @@ struct GatefoldPlaceTelemetryTests {
         let lastResort = GatefoldTelemetry.chapterArrivalProperties(.init(via: .jump, bucket: ">=5s", webView: .reused, from: .link,
                                                                           recovered: .lastResort), firstSinceLaunch: false)
         #expect(lastResort["recovered"] == .string("last_resort"))
-        #expect(Set(lastResort.keys) == ["via", "time_to_words", "web_view", "first_since_launch", "jump_from", "recovered"])
+        #expect(Set(lastResort.keys) == ["via", "time_to_words", "web_view", "first_since_launch", "jump_from", "recovered", "outcome"])
+    }
+
+    /// Every arrival says how its watch ended: its words showed, it was still waiting when sent as slow, or he left first.
+    @Test func aChapterHeLeftBeforeItArrivedSaysSo() {
+        let left = GatefoldTelemetry.chapterArrivalProperties(.init(via: .jump, bucket: "<5s", webView: .new, from: .contents,
+                                                                    outcome: .left), firstSinceLaunch: false)
+        #expect(left["outcome"] == .string("left"))
+        let waiting = GatefoldTelemetry.chapterArrivalProperties(.init(via: .turn, bucket: ">=5s", webView: .reused, outcome: .waiting),
+                                                                 firstSinceLaunch: false)
+        #expect(waiting["outcome"] == .string("waiting"))
     }
 
     /// Cold or warm is judged against the last run, which each launch then replaces.

@@ -14,6 +14,8 @@ public struct ChapterArrival: Sendable {
     public enum From: String, Sendable { case contents, link, other }
     /// How a jump's chapter that never placed was brought after all: by its reload, or by the last resort (gatefold#821).
     public enum Recovered: String, Sendable { case reload, lastResort = "last_resort" }
+    /// How the watch ended: its words showed, it was still waiting when reported as slow, or he left before they showed.
+    public enum Outcome: String, Sendable { case arrived, waiting, left }
 
     /// The page in view at one moment, `ms` after his ask.
     public struct Look: Sendable {
@@ -43,12 +45,15 @@ public struct ChapterArrival: Sendable {
         public var from: From?
         /// How its chapter was brought after it never placed; nil when it placed by itself.
         public var recovered: Recovered?
-        public init(via: Via, bucket: String, webView: WebView, from: From? = nil, recovered: Recovered? = nil) {
+        public var outcome: Outcome
+        public init(via: Via, bucket: String, webView: WebView, from: From? = nil, recovered: Recovered? = nil,
+                    outcome: Outcome = .arrived) {
             self.via = via
             self.bucket = bucket
             self.webView = webView
             self.from = from
             self.recovered = recovered
+            self.outcome = outcome
         }
     }
 

@@ -79,7 +79,7 @@ struct ChapterArrivalTests {
         _ = a.moved(look(30, next, nil, documents: 0, words: false))
         #expect(a.look(look(4990, next, nil, documents: 0, words: false)) == nil)
         // Nothing loaded in it yet: a new web view, whatever comes.
-        #expect(a.look(look(5010, next, nil, documents: 0, words: false)) == .init(via: .turn, bucket: ">=5s", webView: .new))
+        #expect(a.look(look(5010, next, nil, documents: 0, words: false)) == .init(via: .turn, bucket: ">=5s", webView: .new, outcome: .waiting))
         #expect(!a.isWatching)
     }
 
@@ -95,7 +95,7 @@ struct ChapterArrivalTests {
         var a = asked()
         _ = a.moved(look(30, next, oldDocument, documents: 1, words: false))
         _ = a.look(look(6000, next, oldDocument, documents: 1, words: false))
-        #expect(a.end(ms: 9000) == .init(via: .turn, bucket: ">=5s", webView: .unknown))
+        #expect(a.end(ms: 9000) == .init(via: .turn, bucket: ">=5s", webView: .unknown, outcome: .left))
         #expect(!a.isWatching)
     }
 
@@ -110,7 +110,7 @@ struct ChapterArrivalTests {
         var a = asked()
         _ = a.moved(look(30, next, nil, documents: 0, words: false))
         let ended = a.ask(.jump, look: look(7000, next, nil, documents: 0, words: false))
-        #expect(ended == .init(via: .turn, bucket: ">=5s", webView: .new))
+        #expect(ended == .init(via: .turn, bucket: ">=5s", webView: .new, outcome: .left))
     }
 
     @Test func aTurnLaidBackIsNotCounted() {
@@ -127,7 +127,7 @@ struct ChapterArrivalTests {
         var a = asked()
         _ = a.moved(look(30, next, oldDocument, documents: 1, words: false))
         #expect(a.look(look(ChapterArrival.limitMs, next, oldDocument, documents: 1, words: false))
-            == .init(via: .turn, bucket: ">=5s", webView: .unknown))
+            == .init(via: .turn, bucket: ">=5s", webView: .unknown, outcome: .waiting))
         #expect(!a.isWatching)
     }
 
@@ -195,5 +195,32 @@ struct ChapterArrivalTests {
         var b = asked(.jump)
         _ = b.moved(look(40, next, nil, documents: 0, words: false))
         #expect(b.look(look(900, next, nextDocument, documents: 1, words: true))?.recovered == nil)
+    }
+
+    // MARK: He left before it arrived
+
+    /// The worst arrivals are the likeliest to be cut short: he closes the book, leaves the reader or the app while a
+    /// chapter that never placed is still recovering. That is sent, with the time so far and that he left, never dropped,
+    /// even before 5 s.
+    @Test func aChapterStillRecoveringWhenHeLeavesIsSentAsLeft() {
+        var a = asked(.jump)
+        _ = a.moved(look(40, next, nil, documents: 0, words: false))
+        a.recovering()
+        #expect(a.end(ms: 4_000) == .init(via: .jump, bucket: "<5s", webView: .new, outcome: .left))
+        #expect(!a.isWatching)
+    }
+
+    @Test func aChapterHeLeftWhileItsReloadWasOnItsWaySaysHowLongHeWaited() {
+        var a = asked(.jump)
+        _ = a.moved(look(40, next, oldDocument, documents: 2, words: false))
+        a.recovering()
+        _ = a.look(look(20_000, next, oldDocument, documents: 2, words: false))
+        #expect(a.end(ms: 21_000) == .init(via: .jump, bucket: ">=5s", webView: .reused, outcome: .left))
+    }
+
+    @Test func theOutcomesAreNamedForTheirReports() {
+        #expect(ChapterArrival.Outcome.arrived.rawValue == "arrived")
+        #expect(ChapterArrival.Outcome.waiting.rawValue == "waiting")
+        #expect(ChapterArrival.Outcome.left.rawValue == "left")
     }
 }
