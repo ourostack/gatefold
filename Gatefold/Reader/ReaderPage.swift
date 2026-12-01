@@ -14,6 +14,10 @@ protocol ReaderPage: AnyObject {
     /// there is waited for, not given up on.
     var isLoadingChapter: Bool { get }
     func go(to link: ReadiumShared.Link) async
+    /// The caller's own send again for the jump under way (a trip's resend or landing), told apart from his choosing
+    /// the same place again: a last resort holding the chapter takes it as nothing new (`LastResortHold.send`).
+    @discardableResult func resend(to locator: Locator) async -> Bool
+    func resend(to link: ReadiumShared.Link) async
     /// What's on screen now: the resource, its progression range and the visible text.
     func visibleRange() async -> VisibleRange?
     /// The page on screen, start and end from one live read, in the document it names (a jump's landing).
@@ -88,4 +92,10 @@ extension ReaderPage {
     func spanOnScreenNow(of named: Locator) -> ClosedRange<Double>? { nil }
     func holdLandingPicture() -> Bool { false }
     func releaseLandingPicture(landed: Bool, current: @escaping @MainActor () -> Bool) async {}
+}
+
+extension ReaderPage {
+    /// A page with no last resort: a resend is a send.
+    @discardableResult func resend(to locator: Locator) async -> Bool { await go(to: locator) }
+    func resend(to link: ReadiumShared.Link) async { await go(to: link) }
 }

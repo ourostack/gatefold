@@ -71,11 +71,15 @@ public struct LastResortHold<Navigator: AnyObject, Web: AnyObject, Place: Equata
         web = nil
     }
 
-    /// A send to `place` in `file`, with `inFront` the navigator in front. Notes his newer place in the chapter.
+    /// A send to `place` in `file`, with `inFront` the navigator in front and `onScreen` the page in view. `resend`: the
+    /// caller's own send again for the jump under way (the Contents trip's resend and landing, Back's), which only the
+    /// caller can tell from his choosing the same place again. The hold takes his sends only while its page is shown
+    /// and in view: with none to move, his jump ends it. Notes his newer place in the chapter.
     public mutating func send(to place: Place, file: String, resend: Bool, inFront: Navigator?, onScreen: Web?) -> Send {
         guard let navigator, inFront === navigator else { return .leaves(watched: false) }
         guard phase != .leaving, file == self.file else { return .leaves(watched: true) }
-        if place == self.place { return .resend }
+        if resend { return .resend }
+        guard let web, onScreen === web else { return .leaves(watched: true) }
         self.place = place
         return .moves
     }
@@ -97,11 +101,20 @@ public struct LastResortHold<Navigator: AnyObject, Web: AnyObject, Place: Equata
 }
 
 extension LastResort {
-    /// Goes to the place `current` names (red: once).
+    /// Goes to the place `current` names, and on to a newer one that came while it went, until the place holds (at most
+    /// `tries` goes). Returns the last place gone to; nil when there was none, or it was no longer wanted.
+    ///
+    /// The fourth review of gatefold#821: the reload was placed at his place as it was swapped in, but a search hit in
+    /// the same chapter that came during that go moved the shown page, and the swap then put it back.
+    /// It runs on the caller's actor (`isolation`), as do its closures.
     public static func place<P: Equatable>(_ current: () -> P?, go: (P) async -> Bool, stillWanted: () -> Bool,
                                            tries: Int = 3, isolation: isolated (any Actor)? = #isolation) async -> P? {
-        guard stillWanted(), let p = current() else { return nil }
-        _ = await go(p)
-        return p
+        var placed: P?
+        for _ in 0..<tries {
+            guard stillWanted(), let p = current(), p != placed else { break }
+            _ = await go(p)
+            placed = p
+        }
+        return stillWanted() ? placed : nil
     }
 }

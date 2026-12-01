@@ -251,8 +251,8 @@ import WebKit
         let old = rig.host.navigator
         let target = try #require(await rig.model.publication.locate(rig.entry.link))
         let jumps = rig.host.jumpsSeenForTest
-        Task { await rig.host.go(to: rig.entry.link) }
-        Task { await rig.host.go(to: target) }
+        Task { await rig.host.resend(to: rig.entry.link) }
+        Task { await rig.host.resend(to: target) }
         #expect(await Self.waitFor(5) { rig.host.jumpsSeenForTest == jumps + 2 }, "both sends reached the page")
         rig.host.holdReloadForTest = false
         #expect(await Self.waitFor(60) { rig.host.navigator !== old }, "the reload was dropped by the trip's own sends")

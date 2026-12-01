@@ -3905,7 +3905,7 @@ final class ReaderModel {
                 } else { lastRead = nil }
             } else if read % JumpLanding.resendEvery == 0 {
                 // Refused while a web view loaded (the page never reached the file): asked again.
-                await page?.go(to: link)
+                await page?.resend(to: link)
             }
             if target == nil, !absent { await jumpBeat() }
         }
@@ -3938,7 +3938,7 @@ final class ReaderModel {
                 let locator = at.copy(locations: { $0.fragments = []; $0.progression = target }, text: { $0 = Locator.Text() })
                 landed = await JumpLanding.land(
                     target: place,
-                    go: { [weak self] in await self?.page?.go(to: locator) == true },
+                    go: { [weak self] in await self?.page?.resend(to: locator) == true },
                     visible: { [weak self] in await self?.page?.pageRange() },
                     reported: { [weak self] in
                         self?.page?.currentLocation.map { ReadingAnchor(href: $0.href.string, progression: $0.locations.progression ?? 0, text: nil) }
@@ -4287,7 +4287,8 @@ final class ReaderModel {
                 go: { [weak self] in
                     sends += 1
                     self?.backGoOut = trip
-                    let went = await self?.page?.go(to: back) == true
+                    // His Back is the first send; the rest are the trip's own (`ReaderPage.resend`).
+                    let went = sends == 1 ? await self?.page?.go(to: back) == true : await self?.page?.resend(to: back) == true
                     if self?.backGoOut == trip { self?.backGoOut = nil }
                     return went
                 },
