@@ -1834,15 +1834,20 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             restorePicture = nil
         }
         guard current() else { return }
-        model.keeper.restoreDidComplete()
-        model.reflowDidFinish(visible: after)
-        // Tests only: the held columns reach Readium now that the restore has finished.
+        // Tests only: the held columns reach Readium now that the restore has placed the page.
         releaseLateColumns()
-        // A page judged before its new columns had landed: the reflow isn't settled until they have, and his words
+        // A page judged before its new columns had landed: the restore isn't complete until they have, and his words
         // have been looked for in them (gatefold#482: back upright, the restore read two narrow columns, and the
         // reader called the reflow settled with his words 115 characters down a page about to be laid out again).
-        if await columnsLandedLate(generation: generation) {
-            guard generation == reflowGeneration, !Task.isCancelled else { return }
+        // Until then the reflow stays open: everything that takes the page as his once no reflow is running (his
+        // place taken from its first words, its place written, its page numbers counted, the landing guard's look)
+        // would read the old layout. Main's App run 46525758732: told the restore had finished, the reopen's first
+        // capture took the first words of a page still in one column, 963 characters before his, as his place.
+        let late = await columnsLandedLate(generation: generation)
+        guard current(), !Task.isCancelled else { return }
+        model.keeper.restoreDidComplete()
+        model.reflowDidFinish(visible: after)
+        if late {
             await model.lookAgainInNewColumns()
             guard generation == reflowGeneration, !Task.isCancelled else { return }
         }
@@ -1895,8 +1900,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     }
 
     /// Whether the page was still laid out in other columns than the reader's when the restore judged it. If so,
-    /// waits (8 s at most) for the new columns to land and the page to stand still in them. Meanwhile the 12 s
-    /// watchdog waits too, as it does for a restore placing his words.
+    /// waits (8 s at most) for the new columns to land and the page to stand still in them, with the reflow still
+    /// open. Meanwhile the 12 s watchdog waits too, as it does for a restore placing his words.
     private func columnsLandedLate(generation: Int) async -> Bool {
         func answer() async -> Any? { try? await navigator.answer(ReaderJS.columnsLaidOut) }
         func inColumns(_ answer: Any?) -> Bool? {
