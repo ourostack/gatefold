@@ -1,4 +1,5 @@
 #if DEBUG
+import GatefoldCore
 import ObjectiveC
 import SwiftUI
 import UIKit
@@ -35,6 +36,7 @@ enum ViewAnimationLedger {
     static func startIfUITest() {
         guard LaunchOptions.isUITest else { return }
         install()
+        let holds = HoldsFile.open()
         if LaunchOptions.holdAnAnimation { holdOne() }
         Task { @MainActor in
             var last = ""
@@ -48,6 +50,7 @@ enum ViewAnimationLedger {
                 last = key
                 lastAt = CACurrentMediaTime()
                 readerLog.notice("xctest hold: \(held, privacy: .public)")
+                holds?.write(IdleHolds.prefix + held)
             }
         }
     }
@@ -60,6 +63,33 @@ enum ViewAnimationLedger {
         started(animation)
         started(animation)
         stopped(animation)
+    }
+
+    /// Where the app writes the holds it logs (`IdleHolds`), named by the UI test in `GATEFOLD_IDLE_HOLDS`: the test
+    /// reads it as it ends, and fails on any.
+    private final class HoldsFile: @unchecked Sendable {
+        private let handle: FileHandle
+
+        private init(handle: FileHandle) { self.handle = handle }
+
+        static func open() -> HoldsFile? {
+            guard let path = ProcessInfo.processInfo.environment["GATEFOLD_IDLE_HOLDS"], !path.isEmpty else { return nil }
+            if !FileManager.default.fileExists(atPath: path) {
+                FileManager.default.createFile(atPath: path, contents: nil)
+            }
+            guard let handle = FileHandle(forWritingAtPath: path) else {
+                readerLog.notice("xctest hold: can't write the idle holds file at \(path, privacy: .public)")
+                return nil
+            }
+            let file = HoldsFile(handle: handle)
+            file.write(IdleHolds.started)
+            return file
+        }
+
+        func write(_ line: String) {
+            handle.seekToEndOfFile()
+            handle.write(Data((line + "\n").utf8))
+        }
     }
 
     static func install() {
