@@ -141,6 +141,8 @@ final class SlipPage: ReaderPage {
     /// report the slip, and so the put-back too. A put-back that lands with no report since is reported as it stands.
     @Test func aPutBackReadiumNeverReportsRefreshesWhatAReportWould() async throws {
         let o = try await open(at: 0.20968)
+        // Readium names his place as the restore places it, and goes on naming it through the slip and the put-back.
+        await o.model.locationDidChange(o.saved)
         o.page.slip(toProgression: 0)
         // A bookmark on the slipped page, the file's start: its ribbon is up while that page shows.
         await o.model.toggleBookmark()
@@ -164,10 +166,10 @@ final class SlipPage: ReaderPage {
         #expect(o.model.locationReports == before + 1, "the guard reported a put-back Readium had already reported")
     }
 
-    /// Readium's own report of the put-back page, coming in after the guard reported it as it stands (here 300 ms later;
-    /// on a starved runner it can be seconds), is the same report again: nothing more moves. No second landing check (each spends one of
-    /// the open's three), and the ribbon, the running head and the place stay as the first report left them.
-    @Test func readiumsLateReportOfThePageReportedAsItStandsChangesNothing() async throws {
+    /// Readium's own report of the put-back page, coming in after the guard reported it as it stands (on a starved
+    /// runner it can be seconds late), is that report again. It is taken in full, but its landing check is not counted
+    /// (each spends one of the open's three), and the ribbon, the running head and the place stay as they were.
+    @Test func readiumsLateReportOfThePageReportedAsItStandsSpendsNoLandingCheck() async throws {
         let o = try await open(at: 0.20968)
         o.page.slip(toProgression: 0)
         await o.model.toggleBookmark()
@@ -176,12 +178,11 @@ final class SlipPage: ReaderPage {
         let checks = o.model.landingChecks
         #expect(checks == 1, "the report as it stands checked no landing, so this test proves nothing about a second")
         let location = o.model.location
-        try await Task.sleep(for: .milliseconds(300))
         await o.model.locationDidChange(try #require(o.page.currentLocation))
-        #expect(o.model.landingChecks == checks, "Readium's late report of the page already reported checked its landing again")
+        #expect(o.model.landingChecks == checks, "Readium's late report of the page already reported spent a landing check")
         #expect(!o.model.isBookmarked, "the ribbon moved on Readium's late report")
         #expect(o.model.location == location, "the running head moved on Readium's late report")
-        #expect(o.model.lateReportsOfThePageAsItStands == 1, "Readium's late report was not the one dropped")
+        #expect(o.model.lateReportsOfThePageAsItStands == 1, "Readium's late report was not the one taken as late")
     }
 
     /// A reflow begun since (a rotation, a change of type) lays the page out anew: its report of the same page is the
@@ -193,6 +194,37 @@ final class SlipPage: ReaderPage {
         o.model.reflowDidBegin()
         await o.model.locationDidChange(try #require(o.page.currentLocation))
         #expect(o.model.lateReportsOfThePageAsItStands == 0, "a reflow's report of the page was dropped as the late one")
+    }
+
+    /// A keyboard turn (no touch) whose report names the page it left, as Readium does while the next chapter loads, is
+    /// his move: never taken for Readium's late report of the page reported as it stands. Its place is written.
+    @Test func aTurnReportedOnThePageReportedAsItStandsIsHisMove() async throws {
+        let o = try await open(at: 0.20968)
+        o.page.slip(toProgression: 0)
+        await o.model.guardLanding()
+        let stood = try #require(o.page.currentLocation)
+        let writes = o.model.placeRecords
+        o.model.userTurnedPage()
+        await o.model.locationDidChange(stood)
+        for _ in 0..<150 where o.model.placeRecords == writes { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(o.model.lateReportsOfThePageAsItStands == 0, "his turn's report was taken for Readium's late one")
+        #expect(o.model.placeRecords > writes, "his turn's report wrote no place")
+    }
+
+    /// A jump that lands on the page reported as it stands (a footnote or a link back on that page): its report is his
+    /// move's, never taken for Readium's late one. Its place is written and the way back to his own page goes down.
+    @Test func aJumpReportedOnThePageReportedAsItStandsIsHisMove() async throws {
+        let o = try await open(at: 0.20968)
+        o.page.slip(toProgression: 0)
+        await o.model.guardLanding()
+        let stood = try #require(o.page.currentLocation)
+        let writes = o.model.placeRecords
+        await o.model.go(to: stood, rememberBack: true)
+        await o.model.locationDidChange(stood)
+        for _ in 0..<150 where o.model.placeRecords == writes { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(o.model.lateReportsOfThePageAsItStands == 0, "the jump's report was taken for Readium's late one")
+        #expect(o.model.placeRecords > writes, "the jump's report wrote no place")
+        #expect(o.model.backLocator == nil, "the way back to the page he is on stayed up")
     }
 
     @Test func aPageThatSlipsAfterTheFirstLookIsPutBack() async throws {
