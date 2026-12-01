@@ -22,6 +22,7 @@ final class BookOpener {
     nonisolated static let nextChapterHoldLimit = Duration.seconds(600)
     private let holdNextChapter = LaunchOptions.holdNextChapterSeconds
     private let lateParagraphs = LaunchOptions.lateParagraphs
+    private let launchLabel = LaunchOptions.launchLabelSuffix
 
     private let httpClient = DefaultHTTPClient()
     private lazy var assetRetriever = AssetRetriever(httpClient: httpClient)
@@ -31,7 +32,7 @@ final class BookOpener {
             assetRetriever: assetRetriever,
             pdfFactory: DefaultPDFDocumentFactory()
         ),
-        onCreatePublication: { [lateLayout, lateParagraphs, holdNextChapter] manifest, container, _ in
+        onCreatePublication: { [lateLayout, lateParagraphs, holdNextChapter, launchLabel] manifest, container, _ in
             if holdNextChapter != nil, manifest.readingOrder.count > 1 {
                 let next = manifest.readingOrder[1].url().normalized.string
                 BookOpener.nextChapterHold.withLock { _ = $0.hrefs.insert(next) }
@@ -41,6 +42,7 @@ final class BookOpener {
                 guard BookStyle.applies(toPath: href.string) else { return resource }
                 let path = href.normalized.string
                 return resource.mapAsString { html in
+                    BookOpener.chapterAsked(launchLabel)
                     if let holdNextChapter { await BookOpener.waitOutNextChapterHold(path, seconds: holdNextChapter) }
                     let styled = BookStyle.inject(into: html)
                     guard BookOpener.lateLayoutArmed.withLock({ $0 }) else { return styled }
@@ -65,6 +67,23 @@ final class BookOpener {
             try? await Task.sleep(for: .milliseconds(100))
         }
         readerLog.notice("UI test: \(path, privacy: .public) served after \(String(describing: ContinuousClock.now - asked), privacy: .public) held")
+    }
+
+    /// When he last tapped a book open, until its first chapter was asked of the book.
+    nonisolated private static let tap = OSAllocatedUnfairLock<ContinuousClock.Instant?>(initialState: nil)
+
+    /// He tapped a book open: the first chapter asked of a book after this is logged with its wait.
+    nonisolated static func tapped() {
+        tap.withLock { $0 = .now }
+    }
+
+    /// A chapter was asked of the book (its document's request reached the navigator's server): the first after a tap
+    /// is logged with the time since the tap, the wait a warm WebKit shortens.
+    nonisolated static func chapterAsked(_ launchLabel: String) {
+        guard let tapped = tap.withLock({ value -> ContinuousClock.Instant? in defer { value = nil }; return value }) else { return }
+        let ms = (ContinuousClock.now - tapped).components
+        let total = ms.seconds * 1_000 + ms.attoseconds / 1_000_000_000_000_000
+        readerLog.notice("open: the first chapter was asked of the book \(total, privacy: .public) ms after the tap\(launchLabel, privacy: .public)")
     }
 
     /// UI tests only: the reader's first turn has landed; held chapters are served `holdNextChapterSeconds` after it.
