@@ -12,10 +12,13 @@ public struct ChapterArrival: Sendable {
     public enum WebView: String, Sendable { case new, reused, unknown }
     /// Where he tapped for a jump.
     public enum From: String, Sendable { case contents, link, other }
-    /// How a jump's chapter that never placed was brought after all: by its reload, or by the last resort (gatefold#821).
+    /// How a jump's chapter that never placed was brought after all: by its reload, or by the last resort (gatefold#821);
+    /// or how a chapter whose load stood still after its document was answered was: loaded again (gatefold#858).
     /// `lastResortReplaced`: by the last resort after another page took its reload's standby slot, so not a reload that
     /// was slow (`LastResort.ReloadMiss`).
-    public enum Recovered: String, Sendable { case reload, lastResort = "last_resort", lastResortReplaced = "last_resort_replaced" }
+    public enum Recovered: String, Sendable {
+        case reload, lastResort = "last_resort", lastResortReplaced = "last_resort_replaced", loadReload = "load_reload"
+    }
     /// How the watch ended: its words showed, it was still waiting when reported as slow, or he left before they showed.
     public enum Outcome: String, Sendable { case arrived, waiting, left }
 
@@ -47,14 +50,18 @@ public struct ChapterArrival: Sendable {
         public var from: From?
         /// How its chapter was brought after it never placed; nil when it placed by itself.
         public var recovered: Recovered?
+        /// A chapter loaded again (`Recovered.loadReload`): how long from its reload until it loaded, in `bucket(ms:)`'s
+        /// buckets; nil before it has, and for any other chapter.
+        public var reloadToLoaded: String?
         public var outcome: Outcome
         public init(via: Via, bucket: String, webView: WebView, from: From? = nil, recovered: Recovered? = nil,
-                    outcome: Outcome = .arrived) {
+                    reloadToLoaded: String? = nil, outcome: Outcome = .arrived) {
             self.via = via
             self.bucket = bucket
             self.webView = webView
             self.from = from
             self.recovered = recovered
+            self.reloadToLoaded = reloadToLoaded
             self.outcome = outcome
         }
     }
@@ -75,6 +82,7 @@ public struct ChapterArrival: Sendable {
         /// Its chapter never placed and is being recovered: it waits for the words its recovery shows.
         var recovering = false
         var recovered: Recovered?
+        var reloadToLoaded: String?
     }
     private var asked: Asked?
 
@@ -134,14 +142,14 @@ public struct ChapterArrival: Sendable {
         if look.words, look.view != nil, look.document != nil, look.document != now.document {
             asked = nil
             return Report(via: now.via, bucket: Self.bucket(ms: look.ms), webView: Self.webView(documents: look.documents, words: true),
-                          from: now.from, recovered: now.recovered)
+                          from: now.from, recovered: now.recovered, reloadToLoaded: now.reloadToLoaded)
         }
         guard look.ms >= Self.slowMs, !now.recovering || look.ms >= Self.limitMs else { return nil }
         let kind = Self.webView(documents: look.documents, words: false)
         guard kind != .unknown || look.ms >= Self.limitMs else { return nil }
         asked = nil
         return Report(via: now.via, bucket: Self.bucket(ms: look.ms), webView: kind, from: now.from, recovered: now.recovered,
-                      outcome: .waiting)
+                      reloadToLoaded: now.reloadToLoaded, outcome: .waiting)
     }
 
     /// Asked, and the navigator not yet seen to move.
@@ -175,6 +183,12 @@ public struct ChapterArrival: Sendable {
         asked?.recovered = how
     }
 
+    /// The chapter on its way, loaded again (`Recovered.loadReload`), loaded `ms` after its reload.
+    public mutating func reloadLoaded(ms: Int) {
+        guard asked?.moved == true, asked?.recovered == .loadReload else { return }
+        asked?.reloadToLoaded = Self.bucket(ms: ms)
+    }
+
     /// The move was taken back (a curl's leaf laid back down): there is no arrival to count.
     public mutating func drop() { asked = nil }
 
@@ -186,6 +200,6 @@ public struct ChapterArrival: Sendable {
         asked = nil
         guard now.moved, ms >= Self.slowMs || now.recovering else { return nil }
         return Report(via: now.via, bucket: Self.bucket(ms: ms), webView: Self.webView(documents: now.documents, words: false),
-                      from: now.from, recovered: now.recovered, outcome: .left)
+                      from: now.from, recovered: now.recovered, reloadToLoaded: now.reloadToLoaded, outcome: .left)
     }
 }

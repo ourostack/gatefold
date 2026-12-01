@@ -303,6 +303,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Taps, keys and touches on the page in view come here.
     private func wire(_ navigator: EPUBNavigatorViewController) {
         navigator.delegate = self
+        navigator.spreadLoadChanged = { [weak self, weak navigator] load, event in
+            guard let self, let navigator else { return }
+            self.spreadLoadMoved(load, event, in: navigator)
+        }
         watchLoads()
         if let noticer { navigator.view.addGestureRecognizer(noticer) }
         navigator.view.addGestureRecognizer(turnZoneTaps.recognizer)
@@ -321,6 +325,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         for case let token as InputObservableToken in observers { navigator.removeObserver(token) }
         observers = []
         navigator.delegate = nil
+        navigator.spreadLoadChanged = nil
+        // Its loads go with it: the page in front now has loads of its own.
+        endStalledLoads()
     }
 
     // MARK: The standby page
@@ -2868,6 +2875,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         // A move lays out new spreads beside the page, each with a load of its own.
         if navigator === self.navigator { watchLoads() }
+        // A page that said it didn't load says so while it is in view, and only then.
+        if navigator === self.navigator, stalledLoads.anySaysItDidntLoad { showLoadMessageIfDue() }
         if LaunchOptions.isUITest, navigator === self.navigator { notePageWebView() }
         if navigator === self.navigator { jumpMayHaveMoved() }
         if let until = losingReportsUntil, ContinuousClock.now < until {
@@ -3967,11 +3976,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             logLoads([shown])
         }
         web.scrollView.alpha = 1
-        func stopSpinner(_ v: UIView) {
-            if let a = v as? UIActivityIndicatorView { a.stopAnimating(); return }
-            v.subviews.forEach(stopSpinner)
-        }
-        if let spread = web.superview { stopSpinner(spread) }
+        if let spread = web.superview { Self.stopSpinners(in: spread) }
         lastResortPage = (watched, file, target)
         lastResortShown = (.now, how)
         arrival.recovered(recovered)
@@ -4574,6 +4579,209 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         foregroundObservers = []
         lookAtLoads()
         logLoads(chapterLoads.end(ms: ReaderModel.ms(since: loadsClock)))
+        endStalledLoads()
+    }
+
+    // MARK: Loads that stand still after their answer (gatefold#858)
+
+    /// Loads whose document was answered and that haven't loaded yet, and what is due for each (`StalledLoads`). A load
+    /// that stands still `StalledLoads.reloadAfter` past its answer is loaded again, once, in its own web view; one whose
+    /// reload stands still as long and a further `StalledLoads.messageAfter` has its page say it didn't load, in place of
+    /// Readium's spinner with no end. Waited on by the load's own events (`spreadLoadChanged`), never by looking again.
+    private var stalledLoads = StalledLoads<Int>()
+    private var stalledWaits: [Int: Task<Void, Never>] = [:]
+    /// The page's words that it didn't load and its Try again button, while a page in view says so, and whose load it is.
+    private var loadMessage: UIView?
+    private var loadMessageFor: Int?
+    /// Try again is loading the chapter in a new page.
+    private var tryingAgain = false
+
+    /// A spread's load moved on (Readium's `spreadLoadChanged`). Only the page in front's loads are waited on.
+    private func spreadLoadMoved(_ load: EPUBNavigatorViewController.SpreadLoad, _ event: EPUBNavigatorViewController.SpreadLoadEvent,
+                                 in page: EPUBNavigatorViewController) {
+        guard page === navigator, !closed else { return }
+        let ms = ReaderModel.ms(since: loadsClock)
+        switch event {
+        case .answered:
+            guard !load.isLoaded, let wait = stalledLoads.answered(load.id) else { return }
+            waitOnStalled(load.id, for: wait)
+        case .loaded: endStalled(load.id, .loaded, ms: ms)
+        case .failed: endStalled(load.id, .failed, ms: ms)
+        case .cleared: endStalled(load.id, .gone, ms: ms)
+        }
+    }
+
+    private func waitOnStalled(_ id: Int, for wait: Duration) {
+        stalledWaits[id]?.cancel()
+        stalledWaits[id] = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled, let self else { return }
+            self.stalledWaits[id] = nil
+            self.stalledWaitRanOut(id)
+        }
+    }
+
+    /// A wait on load `id` ran out with no event to end it: its load stands still.
+    private func stalledWaitRanOut(_ id: Int) {
+        guard !closed else { return }
+        let ms = ReaderModel.ms(since: loadsClock)
+        guard let load = navigator.spreadLoads.first(where: { $0.id == id }) else { return endStalled(id, .gone, ms: ms) }
+        guard !load.isLoaded else { return endStalled(id, .loaded, ms: ms) }
+        // Off the foreground its load is throttled, not stalled: it is waited on again.
+        if loadsPaused { return waitOnStalled(id, for: StalledLoads<Int>.reloadAfter) }
+        guard let due = stalledLoads.due(id, ms: ms) else { return }
+        let inView = navigator.viewIfLoaded.flatMap { Self.webViewOnScreen(in: $0) } === load.webView
+        switch due.step {
+        case .reload:
+            let again = load.webView.reload() != nil
+            readerLog.notice("chapter load: load \(id, privacy: .public) stood still \(StalledLoads<Int>.reloadAfter.components.seconds, privacy: .public) s after its document was answered\(inView ? ", in view" : ", beside the page", privacy: .public); \(again ? "loaded again" : "nothing to load again: its first load never began", privacy: .public) (gatefold#858)")
+            if inView, arrival.isWatching || arrival.awaitsMove {
+                arrivalRecovering()
+                arrival.recovered(.loadReload)
+            }
+            markForTest("reader.stalledLoad", "reloaded 1, waiting")
+            if let next = due.next { waitOnStalled(id, for: next) }
+        case .message:
+            let wait = StalledLoads<Int>.reloadAfter + StalledLoads<Int>.messageAfter
+            readerLog.notice("chapter load: load \(id, privacy: .public)'s reload stood still \(wait.components.seconds, privacy: .public) s\(inView ? ", in view" : ", beside the page", privacy: .public); its page says it didn't load (gatefold#858)")
+            markForTest("reader.stalledLoad", "reloaded 1, still \(wait.components.seconds) s")
+            showLoadMessageIfDue()
+        }
+    }
+
+    /// Load `id` ended at `ms`: its wait ends, and one that was loaded again says how it ended.
+    private func endStalled(_ id: Int, _ end: StalledLoads<Int>.End, ms: Int) {
+        stalledWaits.removeValue(forKey: id)?.cancel()
+        guard let report = stalledLoads.ended(id, end, ms: ms) else { return }
+        logStalled(report)
+        if loadMessageFor == id { hideLoadMessage() }
+    }
+
+    private func logStalled(_ report: StalledLoads<Int>.Report) {
+        let id = report.id
+        let message = report.messageShown ? ", after its page said it didn't load" : ""
+        switch report.end {
+        case .loaded:
+            let after = report.msAfterReload ?? 0
+            readerLog.notice("chapter load: load \(id, privacy: .public), loaded again, loaded \(after, privacy: .public) ms after its reload\(message, privacy: .public) (gatefold#858)")
+            arrival.reloadLoaded(ms: after)
+            markForTest("reader.stalledLoad", "reloaded 1, loaded \(after) ms after")
+        case .failed:
+            readerLog.notice("chapter load: load \(id, privacy: .public), loaded again, failed\(message, privacy: .public) (gatefold#858)")
+            markForTest("reader.stalledLoad", "reloaded 1, failed")
+        case .gone:
+            readerLog.notice("chapter load: load \(id, privacy: .public), loaded again, was taken down still loading\(message, privacy: .public) (gatefold#858)")
+            markForTest("reader.stalledLoad", "reloaded 1, gone")
+        }
+    }
+
+    /// The page in front's loads are all gone (it was swapped out, or the book closed): nothing is waited on.
+    private func endStalledLoads() {
+        stalledWaits.values.forEach { $0.cancel() }
+        stalledWaits = [:]
+        stalledLoads.end().forEach(logStalled)
+        hideLoadMessage()
+    }
+
+    /// The page in view says it didn't load while its load's reload stood still past both waits, in place of Readium's
+    /// spinner: a turn waiting on that spinner then lands. Any other page has no message. Its Try again loads the
+    /// chapter afresh in a new page (`tryAgain`).
+    private func showLoadMessageIfDue() {
+        let web = navigator.viewIfLoaded.flatMap { Self.webViewOnScreen(in: $0) }
+        guard !tryingAgain, let web,
+              let due = navigator.spreadLoads.first(where: { $0.webView === web && !$0.isLoaded && stalledLoads.saysItDidntLoad($0.id) }) else {
+            hideLoadMessage()
+            return
+        }
+        if let spread = web.superview { Self.stopSpinners(in: spread) }
+        let message = loadMessage ?? makeLoadMessage()
+        loadMessage = message
+        let ink = weakModel.map { UIColor($0.theme.text) } ?? .label
+        for case let label as UILabel in message.subviews { label.textColor = ink }
+        let frame = navigator.view.frame
+        let width = min(frame.width - 64, 420)
+        let size = message.systemLayoutSizeFitting(CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
+                                                   withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+        message.frame = CGRect(x: frame.midX - width / 2, y: frame.midY - size.height / 2, width: width, height: size.height)
+        if message.superview == nil {
+            view.insertSubview(message, belowSubview: curlHost.view)
+            UIAccessibility.post(notification: .layoutChanged, argument: message.subviews.first)
+            readerLog.notice("chapter load: the page in view says it didn't load (load \(due.id, privacy: .public), gatefold#858)")
+        }
+        loadMessageFor = due.id
+    }
+
+    private func makeLoadMessage() -> UIView {
+        let label = UILabel()
+        label.text = String(localized: "This page didn't load.")
+        label.numberOfLines = 0
+        label.textAlignment = .center
+        label.font = .preferredFont(forTextStyle: .body)
+        label.adjustsFontForContentSizeCategory = true
+        label.accessibilityIdentifier = "reader.loadMessage"
+        var config = UIButton.Configuration.bordered()
+        config.title = String(localized: "Try again")
+        let button = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in self?.tryAgain() })
+        button.accessibilityIdentifier = "reader.loadTryAgain"
+        let stack = UIStackView(arrangedSubviews: [label, button])
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 12
+        return stack
+    }
+
+    private func hideLoadMessage() {
+        loadMessage?.removeFromSuperview()
+        loadMessageFor = nil
+    }
+
+    /// He tapped Try again on a page that didn't load: its chapter is loaded afresh in a new navigator, with new web
+    /// views and so a new page process, should the old one be what stands still, and swapped in once it has loaded
+    /// (`prepareStandby`, `promoteStandby`). Never during a turn: the curl is left alone. One that doesn't load in 30 s
+    /// leaves the page saying it didn't load, as before.
+    private func tryAgain() {
+        guard !tryingAgain, !isTurning, !closed, let id = loadMessageFor,
+              let web = navigator.spreadLoads.first(where: { $0.id == id })?.webView,
+              let file = web.url?.lastPathComponent else { return }
+        tryingAgain = true
+        hideLoadMessage()
+        watchSign()
+        markForTest("reader.stalledLoad", "trying again")
+        readerLog.notice("chapter load: he tapped Try again on load \(id, privacy: .public); its chapter loads in a new page (gatefold#858)")
+        let started = ContinuousClock.now
+        let watched = navigator
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.tryingAgain = false }
+            var target = self.navigator.currentLocation.flatMap { Self.fileName($0.href.string) == file ? $0 : nil }
+            if target == nil, let link = self.publication.readingOrder.first(where: { Self.fileName($0.href) == file }) {
+                nonisolated(unsafe) let publication = self.publication
+                target = await publication.locate(link)
+            }
+            guard let target, self.navigator === watched, !self.closed else {
+                readerLog.notice("chapter load: Try again found no place for \(file, privacy: .public); the page says it didn't load")
+                self.showLoadMessageIfDue()
+                return
+            }
+            self.prepareStandby(at: target)
+            let still = { [weak self] in self.map { !$0.closed && $0.navigator === watched } ?? false }
+            guard await self.promoteStandby(for: target, within: .seconds(30), stillWanted: still) else {
+                readerLog.notice("chapter load: Try again's page didn't load in 30 s; the page says it didn't load (gatefold#858)")
+                self.markForTest("reader.stalledLoad", "tried again, still")
+                self.tryingAgain = false
+                self.showLoadMessageIfDue()
+                return
+            }
+            let ms = ReaderModel.ms(since: started)
+            readerLog.notice("chapter load: Try again's page loaded \(ms, privacy: .public) ms after his tap (gatefold#858)")
+            self.markForTest("reader.stalledLoad", "tried again, loaded \(ms) ms after")
+        }
+    }
+
+    /// Stops every spinner in `view`.
+    private static func stopSpinners(in view: UIView) {
+        if let spinner = view as? UIActivityIndicatorView { spinner.stopAnimating(); return }
+        view.subviews.forEach(stopSpinners)
     }
 
     /// Runs a jump with the old page left on screen, dimmed to 60 %, until the new page has painted;
@@ -5224,11 +5432,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 """, contentWorld: .page)
             guard (placed as? NSNumber)?.intValue == 1, web.superview === asked, web.scrollView.alpha < 0.01 else { continue }
             web.scrollView.alpha = 1
-            func stopSpinner(_ v: UIView) {
-                if let a = v as? UIActivityIndicatorView { a.stopAnimating(); return }
-                v.subviews.forEach(stopSpinner)
-            }
-            if let spread = web.superview { stopSpinner(spread) }
+            if let spread = web.superview { Self.stopSpinners(in: spread) }
             readerLog.notice("open: page shown once placed and painted, not after Readium's fixed wait")
         }
     }
