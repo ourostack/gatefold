@@ -44,8 +44,28 @@ private struct HingeObserver: ViewModifier {
     }
 }
 
+/// Calls `noticed` once the screen shows a hinge or a fold, at any time the app is open: telemetry's device class
+/// (`GatefoldTelemetry.noteFold`). A posture a test or the bell forces is no fold.
+private struct FoldNoticer: ViewModifier {
+    let noticed: @MainActor () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 27.1, *) {
+            content
+                .onHingeChange { _, new in if new.hinge != nil { noticed() } }
+                .onGeometryChange(for: Bool.self) { FoldReader.division(in: $0) != nil } action: { if $0 { noticed() } }
+        } else {
+            content
+        }
+    }
+}
+
 extension View {
     func observingHinge(_ hinge: Binding<HingeState>) -> some View {
         modifier(HingeObserver(hinge: hinge))
+    }
+
+    func noticingFold(_ noticed: @escaping @MainActor () -> Void) -> some View {
+        modifier(FoldNoticer(noticed: noticed))
     }
 }
