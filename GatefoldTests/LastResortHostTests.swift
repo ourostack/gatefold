@@ -19,6 +19,7 @@ import WebKit
         let window: UIWindow
         /// Chapter XXXVII: about a fifth of the way into its file, h-9, never on its first page.
         let entry: TOCEntry
+        let publication: Publication
     }
 
     private static let chapterFile = "909196632077550380_1342-h-9.htm.html"
@@ -66,7 +67,7 @@ import WebKit
             onTime = ContinuousClock.now - asked < .milliseconds(150) ? onTime + 1 : 0
         }
         print("LASTRESORT \(name): counting \(host.countingForTest), main on time for \(onTime) looks before the jump")
-        return Rig(model: model, host: host, window: window, entry: entry)
+        return Rig(model: model, host: host, window: window, entry: entry, publication: publication)
     }
 
     /// Jumps to Chapter XXXVII, its load messages lost, and samples the screen every 100 ms until `done` or `seconds`:
@@ -260,6 +261,37 @@ import WebKit
         print("LASTRESORT a newer jump in the same file: Chapter XXXIX's heading at \(at.map { "\($0.left) of \($0.width)" } ?? "none"), reloaded \(host.reloadedAnchorForTest ?? "none"), \(host.screenForTest)")
         #expect(host.reloadedAnchorForTest != "pgepubid00295", "Chapter XXXVII's reload was swapped in after he had jumped to Chapter XXXIX")
         #expect(shown, "Chapter XXXIX's heading came into view within 60 s of his jump to it")
+    }
+
+    /// A newer jump to a place in the same file with no anchor (a bookmark's, a scrub's: 0.8 into h-9) while the
+    /// anchored jump to Chapter XXXVII waits on its reload: he lands at that place, not on Chapter XXXVII. A jump with
+    /// no anchor is not the anchored jump's own correction; only the model's correction says it is (`go(correcting:)`).
+    @Test(.timeLimit(.minutes(4))) func aNewerJumpToAPlaceInTheSameFileLandsThereNotOnTheAnchoredReload() async throws {
+        let rig = try await Self.rig("newer-place-same-file")
+        defer { rig.host.holdReloadForTest = false; rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        nonisolated(unsafe) let book = rig.publication
+        let link = rig.entry.link
+        let located = await book.locate(link)
+        let chapter = try #require(located, "Chapter XXXVII's place")
+        let place = chapter.copy(locations: { $0.fragments = []; $0.progression = 0.8; $0.totalProgression = nil; $0.position = nil },
+                                 text: { $0 = Locator.Text() })
+        host.holdReloadForTest = true
+        let first = try await Self.jump(rig, until: { host.neverPlacedAt != nil }, seconds: 90)
+        try #require(first.done, "the judge called Chapter XXXVII within 90 s, its reload held")
+        let before = host.jumpsStartedForTest
+        Task { await rig.model.go(to: place, rememberBack: true) }
+        try #require(await Self.waitFor(10) { host.jumpsStartedForTest > before }, "the jump to 0.8 into h-9 began")
+        host.holdReloadForTest = false
+        let landed = await Self.waitFor(60) {
+            guard !host.screenForTest.veil, host.screenForTest.page == .words, let at = host.navigator.currentLocation,
+                  Self.file(at) == Self.chapterFile, let p = at.locations.progression else { return false }
+            return abs(p - 0.8) < 0.1
+        }
+        let at = host.navigator.currentLocation
+        print("LASTRESORT a newer jump to a place in the same file: at \(Self.file(at)) \(at?.locations.progression ?? -1), reloaded \(host.reloadedAnchorForTest ?? "none"), \(host.screenForTest)")
+        #expect(host.reloadedAnchorForTest != "pgepubid00295", "Chapter XXXVII's reload was swapped in after he had jumped to 0.8 into its file")
+        #expect(landed, "he landed 0.8 into h-9 within 60 s of his jump there")
     }
 
     /// A resend of the jump being watched (the model sends a refused jump again every 2 s) leaves its watch be: the judge
