@@ -95,6 +95,48 @@ final class QuickLeaveUITests: XCTestCase {
         XCTAssertTrue(landed, "the reopen is on \(shown), not the page of his last turn (\(last)); opened at \(opened)")
     }
 
+    /// He turns a page and leaves while the turn is still landing, and Readium never heard where the turn took the page
+    /// (gatefold#866: App run 46635087840's leave saved Readium's place, the page before the one his last turn showed).
+    /// `-GatefoldHoldTapTurnLanding` holds the landing 8 s with the page beneath on screen, `-GatefoldLoseTurnReport` keeps
+    /// Readium on the page he turned from, and the turn's own write is held for good: leaving itself must keep the page
+    /// shown. Judged by the place the reopen names: past the opened page in its file, never the opened page again.
+    func testAQuickLeaveWhileATurnLandsReopensOnItsPage() {
+        app.launchArguments = base + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES", "-GatefoldHoldTurnWrites", "YES",
+                                      "-GatefoldHoldTapTurnLanding", "8", "-GatefoldLoseTurnReport", "YES",
+                                      "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31"]
+        app.relaunch()
+        XCTAssertTrue(el("reader.page").waitForExistence(timeout: 120), "the book opened")
+        XCTAssertFalse(settle(120).isEmpty, "the page never came up")
+        XCTAssertTrue(reads(300) { probe("reader.pageReady") == "1" }, "the page never became ready for a turn")
+        let opened = shown
+        let (file, at) = place(opened)
+        XCTAssertFalse(file.isEmpty, "the opened page names no place (\(opened))")
+        el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        // Within the 8 s hold: the page beneath is on screen, the leaf not yet landed. Readium still names the opened page.
+        _ = reads(10) { false }
+        print("QUICKLEAVE held opened \(opened), Readium names \(shown) as he leaves")
+        XCUIDevice.shared.press(.home)
+        if !app.wait(for: .runningBackground, timeout: 3) {
+            XCUIApplication(bundleIdentifier: "com.apple.springboard").activate()
+        }
+        app.quit()
+        app.launchArguments = base
+        app.relaunch()
+        XCTAssertTrue(el("reader.page").waitForExistence(timeout: 120), "the book reopened")
+        XCTAssertFalse(settle(120).isEmpty, "the reopened page never came up")
+        XCTAssertTrue(reads(1200) { probe("reader.pageReady") == "1" }, "the reopened page never showed")
+        let past = reads(20) { let (f, p) = self.place(self.shown); return f == file && p > at + 0.001 }
+        print("QUICKLEAVE held reopened \(shown)")
+        XCTAssertTrue(past, "the reopen is on \(shown), not past the opened page (\(opened)): the leave kept the page he turned from")
+    }
+
+    /// "file@progression" as its file and progression, ("", -1) when it isn't one.
+    private func place(_ tag: String) -> (String, Double) {
+        let parts = tag.split(separator: "@")
+        guard parts.count == 2, let p = Double(parts[1]) else { return ("", -1) }
+        return (String(parts[0]), p)
+    }
+
     /// He leaves while a reopen's cover is still held for his place (gatefold#310), after the 12 s reflow watchdog
     /// has shown the page beneath it as it is: he never saw that page, so the reopen after keeps his saved place
     /// (gatefold#366). On the iPad's side the reopen begins a rotation's reflow, whose restore waits on the page's

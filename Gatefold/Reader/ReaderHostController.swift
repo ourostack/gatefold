@@ -91,11 +91,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard let model = weakModel, let named = navigator.currentLocation, shown.w > 0, shown.v > 0,
               generation == reflowGeneration else { return }
         let sameFile = ScreenPageGeometry.document(shown.doc, isChapter: named.href.string)
-        if sameFile, let progression = named.locations.progression,
-           ScreenPageGeometry.shows(progression: progression, scrollWidth: shown.w, scrollLeft: shown.l, viewportWidth: shown.v) {
-            return
-        }
-        let at = abs(shown.l) / shown.w
+        // The same rule as every place taken from the screen (`ReaderModel.placeAsShown`), measured here by the page's
+        // own script: the cover has lifted on a page laid out, and the scroll view can lag it.
+        guard let at = ScreenPageGeometry.placeAsShown(named: named.locations.progression, inShownFile: sameFile,
+                                                      scrollWidth: shown.w, scrollLeft: shown.l, viewportWidth: shown.v) else { return }
         readerLog.notice("place: Readium names \(Self.fileName(named.href.string), privacy: .public) @\(named.locations.progression ?? -1, privacy: .public)\(sameFile ? "" : " (another file)", privacy: .public), off the page at \(at, privacy: .public); the page as shown stands in, and Readium is asked again")
         askedAgainAt = ContinuousClock.now
         if LaunchOptions.isUITest { askedAgainProbe = "asked after the lift" }
@@ -111,6 +110,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             }
         }
     }
+    /// UI tests (`-GatefoldLoseTurnReport`): the page's reports have been stopped.
+    private var reportsLostForTest = false
     /// When the page was last asked to report again (`askAgainIfReadiumNamesAnotherPage`), until Readium's report.
     private var askedAgainAt: ContinuousClock.Instant?
     /// UI tests (`reader.askedAgain`): whether the page was asked to report again, and that it was after the cover lifted.
@@ -598,6 +599,20 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var countingInsets: CountingInsets?
     /// The standby page's delegate until it is the page (a navigator holds its delegate weakly).
     private var standbyInsets: CountingInsets?
+
+    /// The screen the web view on screen shows, off its own scroll view, at once and with no script (gatefold#866, #867):
+    /// a leave writes in the caller's own turn, where no script can answer. The page's script can sit seconds behind on a
+    /// starved runner; the scroll view is the page shown. Not while a chapter loads (the scroll view can still be at 0
+    /// as the page answers its place: App run 46612571034), nor in a right-to-left book, whose native offset counts
+    /// from the left where Readium counts from the right.
+    func screenNow() -> ScreenNow? {
+        guard !isLoadingChapter, navigator.settings.readingProgression == .ltr, let page = navigator.viewIfLoaded,
+              let web = Self.webViewOnScreen(in: page), let path = web.url?.path else { return nil }
+        let scroll = web.scrollView
+        guard scroll.contentSize.width > 0, scroll.bounds.width > 0 else { return nil }
+        return ScreenNow(path: path, scrollLeft: Double(scroll.contentOffset.x), scrollWidth: Double(scroll.contentSize.width),
+                         viewportWidth: Double(scroll.bounds.width))
+    }
 
     func screenGeometry() async -> (href: String, geometry: ScreenPageGeometry)? {
         await Self.geometry(of: navigator, columns: columns)
@@ -2967,6 +2982,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             userContentController.addUserScript(WKUserScript(source: ReaderJS.loseMoveReport(stale: stale), injectionTime: .atDocumentStart, forMainFrameOnly: true))
             readerLog.notice("UI test: this spread's first report of a place past its start is \(stale.map { "reported as @\($0)" } ?? "lost", privacy: .public) (GatefoldLoseMoveReport)")
         }
+        if LaunchOptions.loseTurnReport {
+            userContentController.addUserScript(WKUserScript(source: ReaderJS.loseReportsWhenAsked, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
     }
 
     func navigator(_ navigator: Navigator, presentError error: NavigatorError) {
@@ -3048,6 +3066,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 if moved, Self.probesLanding { let drawn = liveWebFrames(); Task { await reportLanding(drawn: drawn) } }
             }
         case .curl, .fade:
+            // UI tests: from his first tap's turn on, Readium hears nothing of where the page is. Sent before the turn
+            // moves the page, so it reaches the page first.
+            if LaunchOptions.loseTurnReport, !reportsLostForTest {
+                reportsLostForTest = true
+                readerLog.notice("UI test: Readium hears no more of where the page is, from this turn on (GatefoldLoseTurnReport)")
+                Task { _ = await navigator.evaluateJavaScript(ReaderJS.loseReportsFromNow) }
+            }
             Task { await animatedTurn(forward: forward, from: nil) }
         }
         return true

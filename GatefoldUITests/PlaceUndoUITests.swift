@@ -147,6 +147,23 @@ final class PlaceUndoUITests: XCTestCase {
         XCTAssertTrue(ContentsRow.tap(row, in: app).ok, "the contents list \(chapter)")
     }
 
+    /// Back after an open whose move Readium never heard of (gatefold#867, `-GatefoldLoseMoveReport`): the open moved the
+    /// page to his place while Readium still named its file's start (App run 46612571034: 4500 of 35100 pt shown, Readium
+    /// at @0), and Back remembered that start, so it took him to the chapter's first page. It returns to the page he saw.
+    func testBackAfterAnOpenWhoseMoveReadiumNeverHeardOfReturnsToHisPage() {
+        let first = openFresh(["-GatefoldLoseMoveReport", "YES"])
+        contentsJump(to: "Chapter XL")
+        let jump = landed(from: first)
+        XCTAssertNotEqual(opening(jump.words), opening(first), "the jump moved the page")
+        XCTAssertTrue(jump.ok, "the jump's veil lifts")
+        let back = control("reader.back")
+        XCTAssertTrue(readsUntil(reads: 50) { back.exists }.ok, "a way back after the jump")
+        back.tap()
+        let returned = landed(from: jump.words)
+        print("UNDOLOST back landed after \(returned.reads) reads")
+        XCTAssertEqual(opening(returned.words), opening(first), "Back went to the place Readium last heard of, not his page")
+    }
+
     /// A Contents jump, then the controls gone: "Back" is on the page, and one tap on it is his page again.
     func testAJumpIsOneTapToUndoWithTheControlsHidden() {
         let first = openFresh()

@@ -567,6 +567,23 @@ enum ReaderJS {
         """
     }
 
+    /// UI tests only (`LaunchOptions.loseTurnReport`): once `loseReportsFromNow` has run, Readium's script tells Readium
+    /// nothing more of where the page is (`progressionChanged`), so Readium keeps naming the page it last heard of.
+    static let loseReportsWhenAsked = """
+    (function () {
+      var handlers = window.webkit && window.webkit.messageHandlers;
+      var handler = handlers && handlers.progressionChanged;
+      if (!handler || window.gatefoldLosesReports !== undefined) { return; }
+      window.gatefoldLosesReports = false;
+      var proto = Object.getPrototypeOf(handler), post = proto.postMessage;
+      proto.postMessage = function (body) {
+        if (window.gatefoldLosesReports && body && typeof body.first === "number") { return; }
+        return post.apply(this, arguments);
+      };
+    })();
+    """
+    static let loseReportsFromNow = "window.gatefoldLosesReports = true; true"
+
     static func sideOf(_ quote: String) -> String {
         let q = (try? JSONEncoder().encode(quote)).map { String(decoding: $0, as: UTF8.self) } ?? "\"\""
         return "window.gatefold ? window.gatefold.sideOf(\(q)) : null"

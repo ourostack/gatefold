@@ -1,0 +1,4 @@
+main|iPad Pro 13-inch
+main|iPhone Duo
+iPad Pro 13-inch	150	# an estimate, as its sibling testTurnsThenAQuickLeaveReopenOnTheLastTurnsPage (117 s) with a held landing, until CI has timed it
+iPhone Duo	150	# an estimate, as its sibling testTurnsThenAQuickLeaveReopenOnTheLastTurnsPage (115 s) with a held landing, until CI has timed it

@@ -736,9 +736,9 @@ jobs:
             cold: false
             lane: 8
           - shard: ipad-place-late
-            # Main only: the other half of what ipad-place-rest ran, 239 + 150 + 175 + 200 + 117
+            # Main only: the other half of what ipad-place-rest ran, 239 + 150 + 175 + 200 + 117 + 150
             tests: >-
-              NavigationPlaceUITests/testAScrubberJumpLeftWhileItsChapterLoadsKeepsItsTarget NavigationPlaceUITests/testNoWordsAreReadUnderTheOpeningCover NavigationPlaceUITests/testTheCloudsOfferOverTheOpeningCoverTakesHisTap QuickLeaveUITests/testALeaveUnderTheReopensCoverAfterTheWatchdogKeepsHisPlace QuickLeaveUITests/testTurnsThenAQuickLeaveReopenOnTheLastTurnsPage
+              NavigationPlaceUITests/testAScrubberJumpLeftWhileItsChapterLoadsKeepsItsTarget NavigationPlaceUITests/testNoWordsAreReadUnderTheOpeningCover NavigationPlaceUITests/testTheCloudsOfferOverTheOpeningCoverTakesHisTap QuickLeaveUITests/testALeaveUnderTheReopensCoverAfterTheWatchdogKeepsHisPlace QuickLeaveUITests/testTurnsThenAQuickLeaveReopenOnTheLastTurnsPage QuickLeaveUITests/testAQuickLeaveWhileATurnLandsReopensOnItsPage
             skip: ""
             pr_tests: none
             cold: false
