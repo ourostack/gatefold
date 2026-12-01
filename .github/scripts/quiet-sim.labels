@@ -75,3 +75,8 @@ com.apple.email.maild
 # wait failed that way. The label is the one in the iOS 27.2 runtime's LaunchDaemons plist (com.apple.navd.plist,
 # RunAtLoad and KeepAlive). Gatefold uses no Maps.
 com.apple.navd
+# Apple Intelligence's task daemon: it crashed 11 to 15 times at each of 4 of Real unfold's 5 places in run 46371783539
+# (each crash is a report the simulator writes and launchd starts it again). The label is the one in the iOS 27.2
+# runtime's LaunchDaemons plist (com.apple.intelligencetasksd.plist, launch events only). Gatefold uses no Apple
+# Intelligence.
+com.apple.intelligencetasksd

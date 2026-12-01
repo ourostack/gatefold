@@ -359,6 +359,7 @@ final class ReaderModel {
             // A place with no words holds no anchor: a restore whose page stalled on the chapter's start
             // left him there (gatefold#250). Kept to put him back once, while the open's restore is pending.
             openedOnBarePlace = initial
+            landingGuardPlace = initial
         }
         let prefs = app.preferences.effective(for: book.id)
         if let page {
@@ -915,7 +916,9 @@ final class ReaderModel {
         guard openedOnBarePlace != nil, keeper.reflowing == nil, !barePutBackGoing, !pageReady, let page else { return }
         barePutBackGoing = true
         Task { [weak self] in
-            let first = await page.visibleRange()
+            // The page's own columns, both ends (gatefold#780): `visibleRange` starts at Readium's named place, and with
+            // Readium naming the file's start and an end read on his spread, a page at the start passed as on his place.
+            let first = await Self.ownRange(of: page)
             guard let self else { return }
             defer { self.barePutBackGoing = false }
             guard let first, !self.pageReady, !self.isClosed, self.keeper.reflowing == nil,
@@ -927,12 +930,19 @@ final class ReaderModel {
                 tries += 1
                 _ = await page.go(to: bare)
                 try? await Task.sleep(for: .milliseconds(160))
-                landed = await page.visibleRange()?.contains(anchor) == true
+                landed = await Self.ownRange(of: page)?.contains(anchor) == true
             }
             // The cover lifts on a loaded page, never a spinner (#38).
             await self.host?.waitWhileLoading()
             readerLog.notice("open: the bare place \(landed ? "put back" : "not reached", privacy: .public) under the cover in \(tries, privacy: .public) tries, no reflow having come")
         }
+    }
+
+    /// What the page itself shows, both ends from its own columns (`pageRange`); Readium's named place and the page's
+    /// end (`visibleRange`) only when its columns can't be read. A bare place is judged by it (gatefold#780).
+    static func ownRange(of page: ReaderPage) async -> VisibleRange? {
+        if let own = await page.pageRange() { return own }
+        return await page.visibleRange()
     }
 
     /// The cover stays while a reopen's place is still owed (gatefold#310). On CI's starved iPad, Readium put a
@@ -980,6 +990,7 @@ final class ReaderModel {
     private func showPage() {
         // Shown with no restore under way: nothing pending to put the open's bare place back.
         if keeper.reflowing == nil { openedOnBarePlace = nil }
+        if landingGuardPlace != nil { Task { [weak self] in await self?.guardLanding() } }
         withAnimation(.easeOut(duration: 0.3)) { pageReady = true } completion: { [weak self] in self?.coverLifted = true }
         if LaunchOptions.isUITest { host?.notePageWebView() }
         if anchorPutOff { anchorPutOff = false; Task { await captureAnchor() } }
@@ -1678,6 +1689,9 @@ final class ReaderModel {
     }
     /// The move whose newest jump has had its target sent again (`backOnLateLanding`), once.
     @ObservationIgnored private var resentTargetForMove: Int?
+    /// The move of his newest progression jump once it was back and its place never reported was checked
+    /// (`keepPlaceNeverReported`): a file's start named after that is checked again.
+    @ObservationIgnored private var placeCheckedForMove: Int?
     /// Pages overtaken jumps landed on since his place was last kept: Readium's report of one, with no
     /// touch or turn of his, while Readium already names another page (the newer move's) and that move
     /// isn't kept, is the overtaken jump's late report, not his move (a second jump made while the first
@@ -2580,8 +2594,9 @@ final class ReaderModel {
         let movesNow = moves
         let stillWanted: @MainActor () -> Bool = { [weak self] in
             guard let self else { return false }
+            // Words no longer his anchor (the landing guard set his place in their stead) are not put back.
             return !self.isClosed && self.moves == movesNow && (afterRestore || !self.hasMoved)
-                && !self.touchedSinceLocation && self.keeper.reflowing == nil
+                && !self.touchedSinceLocation && self.keeper.reflowing == nil && self.keeper.anchor == anchor
         }
         Task { [weak self] in
             guard let after = await self?.page?.keepWordsOnPage(anchor, placing: afterRestore, stillWanted: stillWanted),
@@ -2748,6 +2763,61 @@ final class ReaderModel {
     /// The saved place this reader opened on when it had no words (`init`): until the open's restore has
     /// landed or he has moved, a restore that finds the page elsewhere puts him back on it, once.
     @ObservationIgnored private var openedOnBarePlace: Locator?
+    /// The open's place with no words is still to be judged by a restore (`openPlaceToReapply`).
+    var holdsBarePlace: Bool { openedOnBarePlace != nil }
+
+    /// The open's saved place when it had no words (`init`), for the landing guard. Kept past the restore's own
+    /// put-back, which clears `openedOnBarePlace`; taken by the guard's one run.
+    @ObservationIgnored private var landingGuardPlace: Locator?
+    /// The landing guard's looks once the cover lifts, and the beat between them (gatefold#780): about 3 s.
+    @ObservationIgnored var landingGuardLooks = 12
+    @ObservationIgnored var landingGuardBeat: Duration = .milliseconds(250)
+    /// How many times this reader's landing guard has put the page back: 0 or 1.
+    @ObservationIgnored private(set) var landingGuardPutBacks = 0
+
+    /// gatefold#780's landing guard. A reopen on a place with no words was put back on his spread, then the page went
+    /// to its chapter file's first spread and stayed there, 6 spreads short (main's App run 46428376091); what moved it
+    /// isn't known yet. So once the cover lifts, the page's own range is read against his saved place for about 3 s.
+    /// Off it (another file, or the place outside the page's columns), the page is put back once, under a picture of
+    /// the page as it is, and its words are taken as his anchor. Never once he has moved, touched the page, asked a
+    /// turn of the reopen picture or begun a turn, and never once the reader closes. A reflow under way owns the page
+    /// until it ends. A place with his words isn't guarded: the anchor's reflow, settle and late looks find his words.
+    /// Counted: the log, `gatefold_landing_guard` and, in UI tests, `reader.landingGuard`.
+    func guardLanding() async {
+        guard let place = landingGuardPlace, let page else { return }
+        landingGuardPlace = nil
+        let anchor = ReadingAnchor(href: place.href.string, progression: place.locations.progression ?? 0, text: nil)
+        let still: @MainActor () -> Bool = { [weak self] in
+            guard let self, let page = self.page else { return false }
+            return !self.isClosed && self.hisMoves == 0 && !self.touchedSinceLocation && !page.isTurning
+                && self.app.reopenQueuedTurn == nil
+        }
+        for look in 0..<landingGuardLooks {
+            if look > 0 { try? await Task.sleep(for: landingGuardBeat) }
+            guard still() else { return }
+            if keeper.reflowing != nil || page.isLoadingChapter { continue }
+            guard let shown = await page.pageRange(), still(), keeper.reflowing == nil else { continue }
+            guard !shown.contains(anchor) else { continue }
+            readerLog.notice("landing guard: page at \(shown.href, privacy: .public) \(shown.start, privacy: .public)..\(shown.end, privacy: .public), his place \(Self.placeTag(place), privacy: .public), put back")
+            // Words read off his place are not his: taken as his anchor as the cover lifted, the next report kept them
+            // and its landing check put the page back on them (probe run 46475584623, round 3). His place stands in
+            // until the page is back on it, and his words are read there.
+            keeper.userSettled(on: anchor)
+            if keeper.anchor == anchor { anchorLocator = place }
+            let held = page.holdLandingPicture()
+            _ = await page.go(to: place)
+            try? await Task.sleep(for: .milliseconds(160))
+            var landed = false
+            if still() { landed = await page.pageRange()?.contains(anchor) == true }
+            await page.releaseLandingPicture(landed: landed && still(), current: still)
+            landingGuardPutBacks += 1
+            readerLog.notice("landing guard: look \(look + 1, privacy: .public), \(held ? "under a picture" : "with nothing over the page", privacy: .public), \(landed ? "on his place" : "not on it", privacy: .public) after the put-back")
+            GatefoldTelemetry.shared.capture("gatefold_landing_guard", properties: ["landed": .bool(landed), "look": .int(look + 1)])
+            host?.noteLandingGuard(landingGuardPutBacks)
+            if landed, still() { _ = await captureAnchor() }
+            return
+        }
+    }
 
     /// The open's bare place, if a restore should put it back now (gatefold#250): only while no anchor
     /// is held, the restore may still move the page, he hasn't moved since the open, and only once per
@@ -2758,12 +2828,16 @@ final class ReaderModel {
         guard let bare = openedOnBarePlace else { return nil }
         guard keeper.anchor == nil, hisMoves == 0, !touchedSinceLocation, page?.isTurning != true,
               underCover ? keeper.reflowing == nil && !pageReady : keeper.restoreMayMove(move: hisMoves), !isClosed else {
+            readerLog.notice("reflow: the open's place (no words) not put back: anchor \(self.keeper.anchor != nil, privacy: .public), moves \(self.hisMoves, privacy: .public), touched \(self.touchedSinceLocation, privacy: .public), closed \(self.isClosed, privacy: .public)")
             openedOnBarePlace = nil
             return nil
         }
         openedOnBarePlace = nil
         let anchor = ReadingAnchor(href: bare.href.string, progression: bare.locations.progression ?? 0, text: nil)
-        guard !visible.contains(anchor) else { return nil }
+        guard !visible.contains(anchor) else {
+            readerLog.notice("reflow: the open's place (no words) is on screen at \(visible.start, privacy: .public)..\(visible.end, privacy: .public); left there")
+            return nil
+        }
         readerLog.notice("reflow: the open's place (no words) is off screen at \(visible.start, privacy: .public)..\(visible.end, privacy: .public); put back once at \(anchor.progression, privacy: .public)")
         return (anchor, bare)
     }
@@ -2799,6 +2873,28 @@ final class ReaderModel {
               (jump.target.locations.progression ?? 0) > 0 else { return false }
         return true
     }
+
+    /// `keepPlaceNeverReported` for a file's start named after its jump was back: once the page has loaded and
+    /// painted, and the place's own report, which on a slow load comes a second or so behind the start's
+    /// (gatefold#450), has had `placeReportGraceLooks` more to come and keep the move itself. A touch or a
+    /// reflow since the start leaves the place to him or to the reflow: the veil is down by now, so a keep or a
+    /// resend could take a swipe's place or pull the page from under him.
+    private func keepPlaceNeverReportedOnceLoaded() async {
+        let start = lastReported
+        func his() -> Bool { touchedSinceLocation || keeper.reflowing != nil || isClosed || recordedMoves == moves || lastReported != start }
+        await host?.waitWhileLoading()
+        await host?.waitForSettledPage()
+        var looks = 0
+        while !his(), looks < Self.placeReportGraceLooks {
+            looks += 1
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        guard !his() else { return }
+        await keepPlaceNeverReported()
+    }
+    /// How many looks (50 ms each) a jump's place, its file's start named after the jump was back, is given to
+    /// be reported before it is kept without that report: 2 s, past gatefold#450's 1.4 s.
+    static let placeReportGraceLooks = 40
 
     /// A two-step jump back with only its first step reported: Readium named the file's start, dropped as a step
     /// on the way, and never the place, though the page shows it. Waiting for that report kept nothing, ever: on
@@ -2860,6 +2956,10 @@ final class ReaderModel {
         // place's report keeps the move, and a leave before it keeps the jump's target.
         if !hisMove, !duringTurn, !leaving, !touchedSinceLocation, isJumpsFileStart(locator) {
             readerLog.notice("place: the file's start on a jump's way to \(Self.placeTag(self.jumpOnItsWay!.target), privacy: .public); not his move, nothing kept")
+            // Named only after the jump is back, its check for a place never reported long since run and passed (the
+            // veil let go mid-load, 5 s on CI's starved Duo, and the start came 0.3 s later): checked again once the
+            // page has loaded and painted, or nothing is ever kept (SingleColumnUITests:126, run 46367440000).
+            if placeCheckedForMove == jumpOnItsWay?.move { Task { await keepPlaceNeverReportedOnceLoaded() } }
             return
         }
         // A landing records its place once it has settled; the steps on the way are not places. So does a
@@ -2955,6 +3055,7 @@ final class ReaderModel {
             // keep: the words on screen are his, or nothing takes any until he moves, and a change of posture then
             // has no place to keep (main's run 46206398808: 3 minutes on, still "no-anchor 1").
             if keeper.anchor == nil {
+                await host?.notePageAgainstReport("location after reflow, no anchor")
                 await captureAnchor()
                 readerLog.notice("location after reflow; no anchor to keep, \(self.keeper.anchor == nil ? "none taken" : "his words taken", privacy: .public) (reported \(Self.placeTag(locator), privacy: .public))")
             } else {
@@ -3612,11 +3713,13 @@ final class ReaderModel {
         defer { publishBack(back) }
         if let locator = await publication.locate(progression: progression) {
             // His own jumps only: a Cloud landing (`his: false`) records its place once it has settled.
-            if his { jumpOnItsWay = (locator, moves, lastReported ?? page?.currentLocation) }
+            let move = moves
+            if his { jumpOnItsWay = (locator, move, lastReported ?? page?.currentLocation) }
             isJumpingToPlace = his
             let jump = await veiled(toward: locator.href) { _ = await self.page?.go(to: locator) }
             isJumpingToPlace = false
             if endedQuietly(jump, back: back) { return true }
+            if his { placeCheckedForMove = move }
             await keepPlaceNeverReported()
             await captureAnchor()
             // Behind the cover nothing hides a chapter still loading, so keep the cover up until the

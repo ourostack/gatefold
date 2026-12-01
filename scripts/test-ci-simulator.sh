@@ -478,5 +478,20 @@ if CI_SIMULATOR_BUDGET= CI_SIMULATOR_LIST_TIMEOUT= CI_SIMULATOR_BOOT_ATTEMPT= CI
    python3 -I "$here/ci-simulator.py" --selftest >/dev/null 2>"$work/empty-err"; then echo "ok   empty overrides mean the defaults"
 else echo "FAIL empty overrides: $(tail -1 "$work/empty-err")"; fails=$((fails + 1)); fi
 
+# `quiet <udid>`: a device booted elsewhere (Real unfold boots its own with boot-sim.sh) has the same first-boot jobs
+# removed; `--disabledJob` at boot doesn't keep them off (run 46371783539: suggestd, homed, passd and 40 more ran at
+# every place).
+qd="$work/quiet-alone"; mkdir -p "$qd/fake"
+out="$(PATH="$work/bin:$PATH" FAKE="$qd/fake" CI_SIMULATOR_QUIET_LIMIT=20 python3 -I "$here/ci-simulator.py" quiet devQ 2>&1)"; code=$?
+if [ "$code" = 0 ] && grep -qF "removed $want of $want first-boot jobs" <<<"$out" \
+   && [ "$(grep -c '^simctl spawn devQ launchctl remove ' "$qd/fake/simctl")" = "$want" ]; then
+  echo "ok   quiet: a device booted elsewhere has its $want first-boot jobs removed"
+else echo "FAIL quiet: exit $code"; echo "$out" | tail -5; fails=$((fails + 1)); fi
+# It never fails the job: every removal hangs, and it still exits 0 at its limit.
+qd="$work/quiet-alone-hangs"; mkdir -p "$qd/fake"
+out="$(PATH="$work/bin:$PATH" FAKE="$qd/fake" FAKE_SPAWN_HANGS=1 CI_SIMULATOR_QUIET_LIMIT=3 python3 -I "$here/ci-simulator.py" quiet devQ 2>&1)"; code=$?
+if [ "$code" = 0 ] && grep -qF "stopped at its limit" <<<"$out"; then echo "ok   quiet: removals that hang stop at the limit, exit 0"
+else echo "FAIL quiet: hanging: exit $code"; echo "$out" | tail -3; fails=$((fails + 1)); fi
+
 echo "$fails failed"
 [ "$fails" = 0 ]

@@ -19,6 +19,7 @@ It exits 0 for every state; the workflow decides what each one means. It exits 2
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import urllib.request
@@ -123,6 +124,43 @@ def newer_green(sha, repo, token, limit=20):
     return ""
 
 
+WORKFLOWS = pathlib.Path(__file__).resolve().parent.parent / ".github" / "workflows"
+
+
+def push_producers(files, required):
+    """For each workflow that runs on pushes to main: (does its run-level group make main's pushes share one group, the
+    required check names its jobs can report). A group that main's pushes share lets a newer push replace the run still
+    waiting, so two such workflows can each drop a different commit, and no commit then has both verdicts."""
+    out = {}
+    for name, text in files.items():
+        on = re.search(r"^on:\n((?:[ #].*\n|\n)*)", text, re.M)
+        if not on or not re.search(r"^  push:", on.group(1), re.M):
+            continue
+        top = re.search(r"^concurrency:\n((?:  .*\n)+)", text, re.M)
+        shared = bool(top and "github.event_name == 'push' && 'main'" in top.group(1))
+        names = set()
+        for line in re.findall(r"^    name: (.+)$", text, re.M):
+            names |= {n for n in required if line.strip() == n or f"'{n}'" in line}
+        out[name] = (shared, names)
+    return out
+
+
+def one_run_per_commit(files, required):
+    """[] when every required check a main push needs comes from one run per commit; else what is wrong."""
+    prod = push_producers(files, required)
+    problems = []
+    queued = {w: names for w, (shared, names) in prod.items() if shared and names}
+    if len(queued) > 1:
+        problems.append(f"required checks come from {len(queued)} workflows whose main pushes each share one group "
+                        f"({', '.join(f'{w}: {sorted(n)}' for w, n in sorted(queued.items()))}): each can drop a "
+                        "different waiting commit, so no commit gets every verdict and TestFlight never publishes")
+    made = set().union(*(names for _, names in prod.values())) if prod else set()
+    for n in required:
+        if n not in made:
+            problems.append(f"no workflow that runs on pushes to main reports the required check {n!r}")
+    return problems
+
+
 def selftest():
     req = ["A", "B"]
     ok = lambda n, i=1: {"name": n, "status": "completed", "conclusion": "success", "id": i}
@@ -154,6 +192,34 @@ def selftest():
     assert judge(req, from_push([push_a, pr_run], set()))[0] == "pending"
     names = required_names()
     assert "Build and unit-test the app" in names and "Real unfold" in names, names
+    # The real case (2026-11-29): main's App run 46288899312 passed every App check on 32ca994a, but Real unfold's run
+    # for it, 46288899319, waited in its own main group and a newer push replaced it before it started a job. The only
+    # "Real unfold" on the commit was the merge queue's, which isn't main's, so the gate said "pending" for ever and
+    # TestFlight could never publish it (TestFlight run 46300590255). App suite 125213914766, Ouro actions 125213914549.
+    real = [
+        {"name": n, "status": "completed", "conclusion": "success", "id": i, "check_suite": {"id": 125213914766}}
+        for i, n in enumerate(["GatefoldCore tests", "Build and unit-test the app", "iPad (taps)", "iPad (place)",
+                               "iPad (reviewer)", "iPad (undo)", "Duo (the reviewers' checks)"], 141440018822)
+    ] + [{"name": "Ouro actions and X-ray", "status": "completed", "conclusion": "success", "id": 141427748856,
+          "check_suite": {"id": 125213914549}},
+         {"name": "Real unfold", "status": "completed", "conclusion": "success", "id": 141425808150,
+          "check_suite": {"id": 125212212083}}]  # the merge queue's
+    push = {125213914766, 125213914549, 125213914795}  # App, Ouro actions, and Real unfold's cancelled run (no jobs)
+    state, lines = judge(names, from_push(real, push))
+    assert state == "pending" and "Real unfold: not reported yet" in lines, (state, lines)
+    # So the workflows must make that case impossible: every required check a main push needs comes from runs that main's
+    # pushes can't drop separately. App's run reports Real unfold too (its `unfold` jobs; real-unfold.yml is gone), and
+    # Ouro actions and X-ray's workflow has no group to wait in.
+    files = {p.name: p.read_text() for p in sorted(WORKFLOWS.glob("*.yml"))}
+    problems = one_run_per_commit(files, names)
+    assert not problems, "\n".join(problems)
+    split = {"app.yml": "on:\n  push:\nconcurrency:\n  group: >-\n    app-${{ github.event_name == 'push' && 'main' || github.sha }}\njobs:\n  a:\n    name: A\n",
+             "real-unfold.yml": "on:\n  pull_request:\n  push:\n    branches: [main]\nconcurrency:\n  group: >-\n    r-${{ github.event_name == 'push' && 'main' || github.sha }}\njobs:\n  b:\n    name: B\n"}
+    assert one_run_per_commit(split, ["A", "B"]), "two workflows that main's pushes each queue separately are caught"
+    one = {"app.yml": split["app.yml"] + "  b:\n    name: B\n",
+           "real-unfold.yml": split["real-unfold.yml"].replace("  push:\n    branches: [main]\n", "")}
+    assert not one_run_per_commit(one, ["A", "B"]), one_run_per_commit(one, ["A", "B"])
+    assert one_run_per_commit({"app.yml": split["app.yml"]}, ["A", "B"]), "a required check no main push reports is caught"
     print(f"ci-green-gate selftest: {len(cases) + 3} cases pass; {len(names)} required checks listed")
 
 

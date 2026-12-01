@@ -7,8 +7,8 @@
     python3 -I scripts/ci-retry.py verdict   # writes <job id>=ok|bad for each UI shard job to $GITHUB_OUTPUT
     python3 -I scripts/ci-retry.py proof     # RESULTS = toJSON(needs) of App's proof job; fails unless each passed
 
-WORKFLOW names the workflow whose run is judged: app.yml (the default; its UI shards) or real-unfold.yml (its places,
-which real-unfold-place.yml runs; the one job `unfold` is judged as a group).
+GROUP=unfold judges Real unfold's places instead (App's job `unfold`, which calls real-unfold-place.yml once per place;
+the one job is judged as a group).
     python3 -I scripts/ci-retry.py --selftest
 
 A hosted macOS runner whose simulator is booting is cancelled from outside about 1 shard in 12 ("The operation was
@@ -47,13 +47,13 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.join(HERE, "..", ".github", "workflows", "app.yml")
-REAL = os.path.join(HERE, "..", ".github", "workflows", "real-unfold.yml")
 FIRST = re.compile(r"^(?P<prefix>.+) shard \((?P<shard>[^)]+)\) / (?P<inner>.+)$")
 RETRY = re.compile(r"^Retry \((?P<shard>[^)]+)\) / (?P<inner>.+)$")
-# Real unfold's job `unfold` calls real-unfold-place.yml once per place: "Unfold at 0.12 / Place", retried as
+# App's job `unfold` (Real unfold) calls real-unfold-place.yml once per place: "Unfold at 0.12 / Place", retried as
 # "Retry (0.12) / Place". Its one group is judged as a whole.
 FIRST_PLACE = re.compile(r"^(?P<prefix>Unfold) at (?P<shard>[^/]+?) / (?P<inner>Place)$")
 PASSED = {"success", "skipped"}
@@ -352,9 +352,10 @@ def build_uploads(text, changes, event):
     return bool(tests and upload and packs and evaluate(tests.group(1), ctx) is True and evaluate(upload.group(1), ctx) is True)
 
 
-def app_gate(text, results, changes, event):
-    """The gate's exit code and output, from its env and script as app.yml writes them."""
-    block = _shards().jobs(text)["app"]
+def app_gate(text, results, changes, event, job="app", outputs=None):
+    """A gate's exit code and output, from its env and script as app.yml writes them (`job`: `app`, the required
+    `Build and unit-test the app`, or `real-unfold`; `outputs`: other jobs' outputs, {"needs.<job>.outputs.<name>": v})."""
+    block = _shards().jobs(text)[job]
     env, script, where = {}, [], None
     for line in block:
         if re.match(r"^      - env:$", line):
@@ -370,7 +371,7 @@ def app_gate(text, results, changes, event):
             continue
         elif where == "env" and not line.startswith("          "):
             where = None
-    ctx = _ctx(results, changes, event)
+    ctx = {**_ctx(results, changes, event), **(outputs or {})}
     vals = {}
     for k, v in env.items():
         m = re.fullmatch(r"\$\{\{\s*(.*?)\s*\}\}", v)
@@ -381,9 +382,20 @@ def app_gate(text, results, changes, event):
     return run.returncode, run.stdout + run.stderr, vals
 
 
+GH_TRIES, GH_WAIT = 3, 10  # seconds between tries
+
+
 def gh_lines(path, jq):
-    out = subprocess.run(["gh", "api", "--paginate", path, "--jq", jq], check=True, capture_output=True, text=True).stdout
-    return [json.loads(line) for line in out.splitlines() if line.strip()]
+    """One JSON value per line of `gh api --paginate`. A read that fails (a 502, a dropped connection) is tried again,
+    up to GH_TRIES in all, printing gh's own error each time; the last failure ends the job as before."""
+    for attempt in range(1, GH_TRIES + 1):
+        r = subprocess.run(["gh", "api", "--paginate", path, "--jq", jq], capture_output=True, text=True)
+        if r.returncode == 0:
+            return [json.loads(line) for line in r.stdout.splitlines() if line.strip()]
+        print(f"gh api {path} failed (try {attempt} of {GH_TRIES}, exit {r.returncode}): {r.stderr.strip()}", file=sys.stderr)
+        if attempt < GH_TRIES:
+            time.sleep(GH_WAIT)
+    raise subprocess.CalledProcessError(r.returncode, r.args, output=r.stdout, stderr=r.stderr)
 
 
 def gh_jobs(run_id):
@@ -434,8 +446,8 @@ def main(mode):
         if not ok:
             print("::error::Not every required check passed, so this run proves nothing about its tree.")
         sys.exit(0 if ok else 1)
-    real = os.environ.get("WORKFLOW") == "real-unfold.yml"
-    entries, prefixes = (real_places if real else app_shards)(open(REAL if real else APP).read())
+    real = os.environ.get("GROUP") == "unfold"
+    entries, prefixes = (real_places if real else app_shards)(open(APP).read())
     key = "place" if real else "shard"
     jobs = gh_jobs(os.environ["RUN_ID"])
     group = os.environ.get("GROUP") or None
@@ -480,7 +492,7 @@ def selftest():
     check(set(prefixes.values()) >= {"iPad place", "iPad taps", "Duo"}, f"job names: {prefixes}")
     check(all(e["device"] and e["sim"] and e["tests"] or e["skip"] for e in entries), "each shard has its inputs")
     check(any(e["cold"] for e in entries) and any(not e["cold"] for e in entries), "cold is read as a boolean")
-    places, groups = real_places(open(REAL).read())
+    places, groups = real_places(text)
     check([p["place"] for p in places] == ["0.12", "0.31", "0.47", "0.66", "0.83"] and groups == {"unfold": "Unfold"}, f"places: {places}")
     check(all(p["early"] and p["timeout"] == 77 and 1 <= p["lane"] <= 2 and 1 <= p["main_lane"] <= 3 for p in places), f"each place has its inputs: {places}")
     j = lambda name, c: {"name": name, "conclusion": c}
@@ -611,11 +623,6 @@ def selftest():
         block = "\n".join(_shards().jobs(text)[job])
         check(re.search(r"^    permissions:\n(?:      \w+: \w+\n)*      checks: read$", block, re.M),
               f"{job} may read a failed shard's annotations (checks: read)")
-    real_text = open(REAL).read()
-    for job in ("retry-plan", "retry-verdict"):
-        block = "\n".join(_shards().jobs(real_text)[job])
-        check(re.search(r"^    permissions:\n(?:      \w+: \w+\n)*      checks: read$", block, re.M),
-              f"real-unfold.yml's {job} may read a failed place's annotations (checks: read), or a lost runner fails it")
     r = classify([t("Duo", "d", "success"), t("iPad taps", "a", "cancelled"), j("Retry (a) / Tests", "success")], prefixes)
     check(r[0]["duo"] == "ok" and r[0]["ipad-taps"] == "ok", "groups are judged apart")
     r = classify([j("iPad place shard (a) / Main only", "success"), j("Build for testing", "success")], prefixes)
@@ -713,6 +720,44 @@ def selftest():
     check(job_runs(text, "unit", {}, main, "push"), "main runs the unit tests")
     code, out, env = app_gate(text, {"build": "success", "release": "success", "unit": "skipped", "unit-retry": "skipped"}, main, "push")
     check(code != 0, f"main with its unit tests skipped: the gate is red: {out.strip()}")
+    # Real unfold, App's own since 32ca994a's Real unfold run was replaced while it waited and TestFlight never published
+    # it: it unfolds on main pushes that touch the reader and on demand, never on a pull request or in the merge queue,
+    # and its gate is red unless every place passed (or passed its retry). A failed `changes` (no `reader`) unfolds.
+    reader = {**main, "reader": "true"}
+    for event in ("pull_request", "merge_group"):
+        check(not job_runs(text, "unfold", {}, {**RUN_733_CHANGES, "reader": ""}, event), f"no unfold on {event}")
+        code, out, env = app_gate(text, {"build": "success", "unfold": "skipped"}, RUN_733_CHANGES, event, "real-unfold")
+        check(code == 0 and "run on main" in out, f"Real unfold reports green on {event} by saying so: {out.strip()}")
+    for event in ("push", "workflow_dispatch"):
+        check(job_runs(text, "unfold", {}, reader, event) and job_runs(text, "build", {}, reader, event), f"{event} unfolds")
+    check(not job_runs(text, "unfold", {}, {**main, "reader": "false"}, "push"), "a main push off the reader doesn't unfold")
+    check(job_runs(text, "unfold", {}, {}, "push") and job_runs(text, "build", {}, {}, "push"), "a failed `changes` unfolds")
+    proven = {**reader, "proven": "true"}
+    check(job_runs(text, "build", {}, proven, "push") and job_runs(text, "unfold", {}, proven, "push")
+          and not job_runs(text, "unit", {}, proven, "push"),
+          "a main push the proof passed still builds and unfolds when it touches the reader (nobody else unfolds)")
+    check(not job_runs(text, "build", {}, {**proven, "reader": "false"}, "push"), "a proven push off the reader builds nothing")
+    only = {"app": "false", "native": "true", "reader": "true"}
+    check(job_runs(text, "build", {}, only, "workflow_dispatch") and not job_runs(text, "core", {}, only, "workflow_dispatch"),
+          "an unfold-only dispatch builds and unfolds, and runs nothing else")
+    check(build_uploads(text, proven, "push") and build_uploads(text, only, "workflow_dispatch"), "a proven main push and an unfold-only dispatch upload the build the places install")
+    verdict = lambda v: {"needs.retry-verdict-unfold.outputs.unfold": v}
+    for results, out_, want, what in (
+        ({"build": "success", "unfold": "success"}, "", 0, "every place passed"),
+        ({"build": "success", "unfold": "failure"}, "ok", 0, "a cancelled place passed its retry"),
+        ({"build": "success", "unfold": "failure"}, "bad", 1, "a place failed"),
+        ({"build": "success", "unfold": "failure"}, "", 1, "no verdict"),
+        ({"build": "failure", "unfold": "failure"}, "", 1, "the build failed"),
+        ({"build": "failure", "unfold": "success"}, "", 1, "the build failed, whatever the places say"),
+        ({"build": "success", "unfold": "skipped"}, "ok", 1, "the places skipped"),
+        ({"build": "skipped", "unfold": "skipped"}, "", 1, "nothing ran on a push that touches the reader"),
+    ):
+        code, out, env = app_gate(text, results, reader, "push", "real-unfold", verdict(out_))
+        check((code == 0) == (want == 0), f"Real unfold on main, {what}: exit {code}, {out.strip()}")
+    code, out, env = app_gate(text, {"build": "skipped", "unfold": "skipped"}, {**main, "reader": "false"}, "push", "real-unfold")
+    check(code == 0 and "doesn't touch the reader" in out, f"a main push off the reader: green, by saying so: {out.strip()}")
+    code, out, env = app_gate(text, {"build": "skipped", "unfold": "skipped"}, {}, "push", "real-unfold")
+    check(code != 0, f"a failed `changes` on main never passes Real unfold: {out.strip()}")
     check(evaluate("a == 'x' && b || 'y'", {"a": "x", "b": "z"}) == "z" and evaluate("!(a == 'x')", {"a": "x"}) is False
           and evaluate("a != 'false' && c", {"a": "", "c": ""}) == "", "the expression evaluator")
     cond, needs, runs = proof_job(text)
@@ -720,6 +765,35 @@ def selftest():
           f"the proof job runs on always(), so a cancelled job under a gate can't skip it: {cond}")
     check(needs == PROOF_NEEDS, f"the proof job needs exactly the required checks, no shard job: {needs}")
     check(runs, "the proof job judges with `ci-retry.py proof`")
+    # One failed API read is tried again, not the plan's end: "Which duo shards to retry" (job 142005842067, #776's run
+    # 46418726335) died on its first `gh api` exit 1, so a starved shard it had marked never got its retry.
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        fake = os.path.join(d, "gh")
+        with open(fake, "w") as f:
+            f.write('#!/bin/sh\nn=$(cat "$0.n" 2>/dev/null || echo 0); echo $((n + 1)) > "$0.n"\n'
+                    '[ "$n" -ge "$FAILS" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }\necho \'{"id": 1}\'\n')
+        os.chmod(fake, 0o755)
+        global GH_WAIT
+        saved, wait, GH_WAIT = (os.environ.get("PATH", ""), os.environ.get("FAILS")), GH_WAIT, 0
+        os.environ["PATH"], os.environ["FAILS"] = d + os.pathsep + saved[0], "2"
+        try:
+            got = gh_lines("x", ".")
+        except subprocess.CalledProcessError:
+            got = None
+        check(got == [{"id": 1}], f"an API read that failed twice is answered on its third try: {got}")
+        os.remove(fake + ".n")
+        os.environ["FAILS"] = "3"
+        try:
+            gh_lines("x", ".")
+            check(False, "an API read that failed three times still fails")
+        except subprocess.CalledProcessError:
+            pass
+        os.environ["PATH"], GH_WAIT = saved[0], wait
+        if saved[1] is None:
+            del os.environ["FAILS"]
+        else:
+            os.environ["FAILS"] = saved[1]
     print("checks passed" if not bad else f"{bad} failed")
     return 1 if bad else 0
 

@@ -152,7 +152,20 @@ final class NavigationPlaceUITests: XCTestCase {
     /// (0.76 s on probe run 46245496638) found no words and no spinner on a page that showed its words
     /// (run 46236533019, `samples=17 bare=1`).
     func testAVeilLetGoMidLoadLeavesWordsOrTheLoadingSign() {
-        _ = openFresh(["-GatefoldHoldChapterLoad", "4000", "-GatefoldVeilLimitSeconds", "1"])
+        veilLetGoMidLoad()
+    }
+
+    /// The same let-go, come before the veil's cover went up: on a starved runner the old page took 2.3 s to picture,
+    /// the 1 s limit passed first, and the jump went on with no cover (#747's App run 46447095565, job 141948872298).
+    /// Its held load never armed, so the test had nothing to judge. Here the old page is pictured 2 s late
+    /// (`-GatefoldSlowOldPagePicture 2`), every time: the jump still goes on mid-load, and the page shows its words
+    /// or the loading sign.
+    func testAVeilLetGoBeforeItsCoverLeavesWordsOrTheLoadingSign() {
+        veilLetGoMidLoad(["-GatefoldSlowOldPagePicture", "2"], noCover: true)
+    }
+
+    private func veilLetGoMidLoad(_ extra: [String] = [], noCover: Bool = false) {
+        _ = openFresh(["-GatefoldHoldChapterLoad", "4000", "-GatefoldVeilLimitSeconds", "1"] + extra)
         showChrome()
         app.buttons["reader.contents"].tap()
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Chapter XXX")).firstMatch
@@ -166,6 +179,10 @@ final class NavigationPlaceUITests: XCTestCase {
         XCTAssertTrue(held.waitForExistence(timeout: 10), "the chapter's load is held open")
         // Long enough for a starved runner: the limit is on the app's clock, not this wait's.
         XCTAssertTrue(letGo.waitForExistence(timeout: 120), "the veil never let go at its 1 s limit")
+        if noCover {
+            let how = letGo.value as? String ?? ""
+            XCTAssertTrue(how.hasPrefix("no cover"), "the veil let go after its cover went up (\(how)): not the path under test")
+        }
         XCTAssertTrue(held.exists, "the veil let go only once the load had ended: no let-go mid-load to judge")
         XCTAssertTrue(screen.exists, "the app reads its screen once the veil lets go")
         var samples = 0, bare = 0, shows: [String: Int] = [:]

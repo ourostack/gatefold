@@ -155,6 +155,9 @@ enum LaunchOptions {
     /// kept its own place, a page before or after his (merge-queue runs 44355208879, 44371614305 and 44378147938,
     /// gatefold#482).
     static var lateColumns: Bool { isUITest && defaults.bool(forKey: "GatefoldLateColumns") }
+    /// Tests only: once a launch, just after a restore has placed the page, the page goes to its file's start, as a
+    /// reopen's did in gatefold#780's reds (main's App run 46428376091: put back on his spread, then on the file's first).
+    static var slipToFileStart: Bool { isUITest && defaults.bool(forKey: "GatefoldSlipToFileStart") }
     /// Tests only, with `slowRestorePage`: the page shown unsettled is noted as Readium names it and never by
     /// its words, as on a device whose page scripts wait on the stalled install too (gatefold#133).
     static var shownPageWithoutWords: Bool { isUITest && defaults.bool(forKey: "GatefoldShownPageWithoutWords") }
@@ -189,6 +192,13 @@ enum LaunchOptions {
     /// Debug only: a jump's chapter counts as still loading (Readium's spinner up) for this many looks,
     /// so a test can hold the load open as a slow device does and watch the veil (#38).
     static var holdChapterLoadLooks: Int? { defaults.object(forKey: "GatefoldHoldChapterLoad") == nil ? nil : defaults.integer(forKey: "GatefoldHoldChapterLoad") }
+    /// UI tests only: the first turn's page beneath counts as still loading (Readium's spinner up) for this many looks,
+    /// as a new chapter's page process can take most of a minute to start on CI's simulator (gatefold#783, #94). A turn's
+    /// wait reads it twice a look, so 2200 holds about 1100 of the turn's 1200 looks; past 2400 the hold outlasts that
+    /// wait and spills into later reads of the load.
+    static var holdFirstTurnLoadLooks: Int? {
+        isUITest && defaults.object(forKey: "GatefoldHoldFirstTurnLoad") != nil ? defaults.integer(forKey: "GatefoldHoldFirstTurnLoad") : nil
+    }
     /// UI tests only: a jump of his to a place (the scrubber) is never sent to the page, as a chapter that
     /// never finishes loading: Readium never reports it, and he leaves on the page before (gatefold#279).
     static var holdJumpSends: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldJumpSends") }
@@ -210,6 +220,14 @@ enum LaunchOptions {
     static var lateParagraphs: Double? {
         guard isUITest, defaults.object(forKey: "GatefoldLateParagraphs") != nil else { return nil }
         return defaults.double(forKey: "GatefoldLateParagraphs")
+    }
+    /// UI tests only: each book's second chapter in its reading order (the first past the cover) is served only this
+    /// many seconds after the reader's first turn has landed, so the first turn into it outlasts the turn's own wait and
+    /// lands while it loads, as on CI's starved iPad, where that chapter's page had no words for over 3 minutes (App run
+    /// 46504895029, gatefold#94).
+    static var holdNextChapterSeconds: Double? {
+        guard isUITest, defaults.object(forKey: "GatefoldHoldNextChapterSeconds") != nil else { return nil }
+        return defaults.double(forKey: "GatefoldHoldNextChapterSeconds")
     }
     /// UI tests only: a brush's leaf waits a second before it lays back, so Readium has reported the page beneath, and
     /// Readium's reports for the second after it lays back are lost: the report of the page put back never comes, as on
@@ -242,6 +260,11 @@ enum LaunchOptions {
         #else
         nil
         #endif
+    }
+    /// Tests only: a jump's old page is pictured this many seconds late, as on CI's starved iPad, where it took 2.3 s
+    /// and the veil's 1 s limit passed before its cover went up (#747's App run 46447095565).
+    static var slowOldPagePictureSeconds: Double? {
+        isUITest && defaults.object(forKey: "GatefoldSlowOldPagePicture") != nil ? defaults.double(forKey: "GatefoldSlowOldPagePicture") : nil
     }
     /// Debug only: a veil's limit in seconds in place of `JumpLanding.veilLimit`, so a UI test can tap a
     /// veil still up however slow the runner is.

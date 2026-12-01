@@ -1,9 +1,9 @@
 name: Real unfold at one place
 
-# One place of Real unfold, called by real-unfold.yml: its `unfold` job for each place, and its `retry` job for a place
+# One place of Real unfold, called by app.yml: its `unfold` job for each place, and its `retry-unfold` job for a place
 # GitHub cancelled from outside while the simulator booted (gatefold#404; scripts/ci-retry.py). The place boots its own
 # iPhone Duo and opens DeviceHub while the run's `Build for testing` builds, waits for it (.github/actions/await-build),
-# installs it and unfolds at its place. See real-unfold.yml for the whole.
+# installs it and unfolds at its place. See "Real unfold" in app.yml for the whole.
 
 on:
   workflow_call:
@@ -30,7 +30,7 @@ on:
         required: true
       try:
         description: >-
-          "-retry" when real-unfold.yml's `retry` job runs this place again after GitHub cancelled it (gatefold#404): its
+          "-retry" when app.yml's `retry-unfold` job runs this place again after GitHub cancelled it (gatefold#404): its
           artifact takes the suffix, since the cancelled job's name is used
         type: string
         default: ""
@@ -78,7 +78,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/unfold"
           touch "$RUNNER_TEMP/unfold/.since"
           nohup sh scripts/ci-load-sample.sh "$RUNNER_TEMP/unfold/load.log" 20 > /dev/null 2>&1 &
+      # App's build's Xcode: the artifact is named by it, and the Duo shards drive DeviceHub on it too.
       - uses: ./.github/actions/select-xcode
+        with:
+          xcode: "27.2"
       - name: Create and boot an iPhone Duo
         id: sim
         run: |
@@ -89,6 +92,9 @@ jobs:
           python3 -I scripts/ci-simulator.py settle "$runtime"
           udid="$(.github/scripts/boot-sim.sh gatefold-duo com.apple.CoreSimulator.SimDeviceType.iPhone-Duo "$runtime")"
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
+          # The boot only disables the first-boot jobs, which doesn't keep them off; removing them does (gatefold#209).
+          # Bounded, and never fails the job: a device it couldn't quiet is tested as before.
+          python3 -I scripts/ci-simulator.py quiet "$udid" || true
       # Before the build lands: DeviceHub drives the simulator's hinge, not the app.
       - name: Open DeviceHub
         run: |
