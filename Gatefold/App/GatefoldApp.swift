@@ -15,6 +15,7 @@ struct GatefoldApp: App {
         // it can only reach its own first (already Midnight) frame sooner, so the time is logged.
         let entered = LaunchClock.sinceLaunch
         #if DEBUG
+        if LaunchOptions.clearMetalCache { CurlPrime.clearCacheForUITest() }
         MainThreadWatch.startIfUITest()
         ViewAnimationLedger.startIfUITest()
         TouchCount.startIfUITest()
@@ -311,6 +312,13 @@ struct RootView: View {
                     .opacity(0.01)
                     .accessibilityIdentifier("library.warmReady")
                     .accessibilityValue("\(warm.filter(\.pageReady).count) of \(warm.count)")
+                    .allowsHitTesting(false)
+                // UI tests only: the books behind the shelf, in order (`FirstTurnUITests` taps the first).
+                Text("warm books")
+                    .font(.system(size: 1))
+                    .opacity(0.01)
+                    .accessibilityIdentifier("library.warmBooks")
+                    .accessibilityValue(warm.map(\.bookID).joined(separator: ","))
                     .allowsHitTesting(false)
             }
         }
