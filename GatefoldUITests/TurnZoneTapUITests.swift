@@ -53,7 +53,10 @@ final class TurnZoneTapUITests: XCTestCase {
             "-GatefoldOpenBook", book, "-GatefoldForcePosture", "single",
         ] + extra
         app.launch()
-        XCTAssertTrue(readsUntil(reads: 600) { (el("reader.pageReady").value as? String) == "1" }, "the page came up")
+        // Looked for before its value is read: the reader can still be opening at the first look (a slow launch, or a
+        // download), and reading `value` on a probe that isn't there fails the test at once (main run 46525758732).
+        XCTAssertTrue(readsUntil(reads: 600) { el("reader.pageReady").exists && (el("reader.pageReady").value as? String) == "1" },
+                      "the page came up")
         // A first open lands on the cover picture, which has no words to settle on: tap on to words (each test
         // counts its own taps from where it starts). A page forced ready under a slow open can still be under the
         // open's cover, which takes the tap (probe run 46374261961), so a tap that turns nothing is made again. A tap
