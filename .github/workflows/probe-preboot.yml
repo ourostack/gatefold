@@ -38,7 +38,8 @@ jobs:
     timeout-minutes: 40
     strategy:
       fail-fast: false
-      max-parallel: 4
+      # 2 at once, so the rounds run one after another: PR shards are starved for Macs.
+      max-parallel: 2
       matrix:
         arm: [write, control]
         round: [1, 2]
