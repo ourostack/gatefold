@@ -1,0 +1,130 @@
+import Testing
+@testable import GatefoldCore
+
+/// The launch's bar: none of Gatefold's own work holds the main thread more than 100 ms in the 5 s after the first
+/// frame, when he may already be scrolling the shelf. On CI, the cover decodes, the web warm-up and the curl primer's
+/// preferences read were the holds whose stacks were ours (gatefold probe run 46546704347: 10 of 64 samples taken in
+/// holds of 1 s or more, beside Metal's shader compiles and the system's own work).
+struct LaunchWorkTests {
+    @Test func workAfterTheFirstFrameCountsInFull() {
+        var work = LaunchWork()
+        work.firstFrame(at: 10.0)
+        work.did("covers", from: 10.5, to: 10.65)
+        #expect(work.longest == .init(name: "covers", atMs: 500, ms: 150))
+        #expect(!work.isWithinBar)
+    }
+
+    /// Before the first frame is the launch's own time (measured as the time to the first frame), not a hold of the
+    /// shelf; work that runs across it counts from the first frame.
+    @Test func onlyThePartAfterTheFirstFrameCounts() {
+        var work = LaunchWork()
+        work.did("before", from: 9.0, to: 9.9)
+        work.did("across", from: 9.9, to: 10.08)
+        work.firstFrame(at: 10.0)
+        #expect(work.pieces == [.init(name: "across", atMs: 0, ms: 80)])
+        #expect(work.isWithinBar)
+    }
+
+    /// Work starting 5 s or more after the first frame is outside the window; work running across its end counts to it.
+    @Test func onlyTheFiveSecondsAfterTheFirstFrameCount() {
+        var work = LaunchWork()
+        work.firstFrame(at: 10.0)
+        work.did("across the end", from: 14.95, to: 15.5)
+        work.did("after", from: 15.1, to: 16.0)
+        #expect(work.pieces == [.init(name: "across the end", atMs: 4_950, ms: 50)])
+    }
+
+    @Test func theLongestPieceIsTheHold() {
+        var work = LaunchWork()
+        work.firstFrame(at: 0)
+        work.did("a", from: 0.1, to: 0.16)
+        work.did("b", from: 0.2, to: 0.301)
+        work.did("c", from: 0.4, to: 0.49)
+        #expect(work.longest?.name == "b")
+        #expect(work.longest?.ms == 101)
+        #expect(!work.isWithinBar, "101 ms is over the bar")
+    }
+
+    @Test func exactly100msIsWithinTheBar() {
+        var work = LaunchWork()
+        work.firstFrame(at: 0)
+        work.did("a", from: 1.0, to: 1.1)
+        #expect(work.longest?.ms == 100)
+        #expect(work.isWithinBar)
+    }
+
+    @Test func nothingDoneIsWithinTheBar() {
+        var work = LaunchWork()
+        work.firstFrame(at: 0)
+        #expect(work.longest == nil)
+        #expect(work.isWithinBar)
+        #expect(work.text == "none")
+    }
+
+    /// The window closes 5 s after the first frame; before the first frame it hasn't opened.
+    @Test func theWindowClosesFiveSecondsAfterTheFirstFrame() {
+        var work = LaunchWork()
+        #expect(!work.isClosed(at: 100))
+        work.firstFrame(at: 10)
+        #expect(!work.isClosed(at: 14.99))
+        #expect(work.isClosed(at: 15))
+    }
+
+    /// The marker's text: the longest first, then the rest by length, each `name:ms@ms after the first frame`.
+    @Test func textListsThePiecesLongestFirst() {
+        var work = LaunchWork()
+        work.firstFrame(at: 0)
+        work.did("covers", from: 0.5, to: 0.6)
+        work.did("web view", from: 0.7, to: 1.0)
+        #expect(work.text == "web view:300@700, covers:100@500")
+    }
+
+    @Test func theFirstFrameIsTakenOnce() {
+        var work = LaunchWork()
+        work.firstFrame(at: 10)
+        work.firstFrame(at: 20)
+        work.did("a", from: 12, to: 12.05)
+        #expect(work.pieces.map(\.atMs) == [2_000])
+    }
+}
+
+/// The web warm-up waits for the shelf to go quiet after the first frame: main ran under 100 ms of the last 500 ms.
+struct ShelfQuietTests {
+    @Test func aShelfThatRanLittleIsQuietHalfASecondAfterTheFirstFrame() {
+        var quiet = ShelfQuiet(firstFrameMs: 1_000)
+        quiet.ran(from: 1_100, to: 1_120)
+        #expect(!quiet.isQuiet(at: 1_400), "not half a second since the first frame")
+        #expect(quiet.isQuiet(at: 1_500))
+    }
+
+    @Test func aBusyShelfIsNotQuiet() {
+        var quiet = ShelfQuiet(firstFrameMs: 0)
+        quiet.ran(from: 100, to: 300)
+        #expect(!quiet.isQuiet(at: 500))
+        #expect(!quiet.isQuiet(at: 700), "100 ms of the last 500 is not under 100")
+        #expect(quiet.isQuiet(at: 800), "nothing ran from 300 to 800")
+    }
+
+    /// Main's short turns add up: 30 turns of 5 ms in half a second is 150 ms, not quiet.
+    @Test func manyShortTurnsAddUp() {
+        var quiet = ShelfQuiet(firstFrameMs: 0)
+        for start in stride(from: 1_000, to: 1_500, by: 16) { quiet.ran(from: start, to: start + 5) }
+        #expect(!quiet.isQuiet(at: 1_500))
+    }
+
+    /// A run across the window's start counts only its part inside.
+    @Test func aRunAcrossTheWindowsStartCountsItsPartInside() {
+        var quiet = ShelfQuiet(firstFrameMs: 0)
+        quiet.ran(from: 0, to: 590)
+        #expect(quiet.isQuiet(at: 1_000), "90 ms of 500 to 1000")
+        #expect(!quiet.isQuiet(at: 900), "190 ms of 400 to 900")
+    }
+
+    /// However busy the shelf, the warm-up starts 2 s after the first frame: his first tap is usually later.
+    @Test func aShelfNeverQuietGetsItsTurnTwoSecondsAfterTheFirstFrame() {
+        var quiet = ShelfQuiet(firstFrameMs: 1_000)
+        quiet.ran(from: 1_000, to: 9_000)
+        #expect(!quiet.isQuiet(at: 2_999))
+        #expect(quiet.isQuiet(at: 3_000))
+    }
+}
