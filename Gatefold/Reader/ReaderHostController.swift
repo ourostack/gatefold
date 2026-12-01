@@ -66,18 +66,56 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Where the page is in its chapter, from its own columns, against where Readium last named it, and what a read
     /// of it gave: numbers only. A reopen on a place with no words showed its file's first spread while Readium still
     /// named his place (main's App run 46413958149), and the log could not say which of the two the restore saw.
-    func notePageAgainstReport(_ when: StaticString, read: VisibleRange? = nil) async {
+    /// Returns the screen it measured, nil when the page didn't answer.
+    @discardableResult
+    func notePageAgainstReport(_ when: StaticString, read: VisibleRange? = nil) async -> ShownScreen? {
         let named = navigator.currentLocation
-        let live: String? = await Self.onSpread {
+        let screen: ShownScreen? = await Self.onSpread {
             guard let json = try await self.navigator.answer(ReaderJS.geometry) as? String,
-                  let data = json.data(using: .utf8) else { return nil }
-            struct Columns: Decodable { var w: Double; var l: Double; var v: Double }
-            guard let found = try? JSONDecoder().decode(Columns.self, from: data), found.w > 0 else { return nil }
-            return String(format: "%.5f..%.5f of %.0f pt", abs(found.l) / found.w, min(1, (abs(found.l) + found.v) / found.w), found.w)
+                  let data = json.data(using: .utf8),
+                  let found = try? JSONDecoder().decode(ShownScreen.self, from: data), found.w > 0 else { return nil }
+            return found
         }
+        let live = screen.map { String(format: "%.5f..%.5f of %.0f pt", abs($0.l) / $0.w, min(1, (abs($0.l) + $0.v) / $0.w), $0.w) }
         let readPart = read.map { String(format: "; read %.5f..%.5f", $0.start, $0.end) } ?? ""
         readerLog.notice("place check (\(when, privacy: .public)): the page is at \(live ?? "unknown", privacy: .public); Readium names \(named.map { Self.fileName($0.href.string) } ?? "none", privacy: .public) @\(named?.locations.progression ?? -1, privacy: .public)\(readPart, privacy: .public)")
+        return screen
     }
+    /// Readium names the page from its script's report of each scroll (`progressionChanged`). A move whose report never
+    /// came leaves it naming another page than the one shown: main's iPad reopened on chapter XL, 0.78 into its file,
+    /// while Readium named the file's start (App run 46643836298), and no report came until his next move, so the running
+    /// head, the page number, the ribbon and the Cloud's "here" all followed the start. Once the restore's cover has
+    /// lifted (never later: the page under it is right), the screen as measured stands in for Readium's report, and the
+    /// page is asked to report its scroll again, so Readium names it too. The wait is never the cover's.
+    private func askAgainIfReadiumNamesAnotherPage(_ shown: ShownScreen, generation: Int) {
+        guard let model = weakModel, let named = navigator.currentLocation, shown.w > 0, shown.v > 0,
+              generation == reflowGeneration else { return }
+        let sameFile = ScreenPageGeometry.document(shown.doc, isChapter: named.href.string)
+        if sameFile, let progression = named.locations.progression,
+           ScreenPageGeometry.shows(progression: progression, scrollWidth: shown.w, scrollLeft: shown.l, viewportWidth: shown.v) {
+            return
+        }
+        let at = abs(shown.l) / shown.w
+        readerLog.notice("place: Readium names \(Self.fileName(named.href.string), privacy: .public) @\(named.locations.progression ?? -1, privacy: .public)\(sameFile ? "" : " (another file)", privacy: .public), off the page at \(at, privacy: .public); the page as shown stands in, and Readium is asked again")
+        askedAgainAt = ContinuousClock.now
+        if LaunchOptions.isUITest { askedAgainProbe = "asked after the lift" }
+        Task { [weak self] in
+            // In another file, the page's own place isn't known here: Readium's report is waited for alone.
+            if sameFile { await model.reportPageAsShown(named, at: at) }
+            guard let self else { return }
+            _ = try? await self.navigator.answer(ReaderJS.reportScroll)
+            try? await Task.sleep(for: .seconds(3))
+            if let asked = self.askedAgainAt, ReaderModel.ms(since: asked) >= 3000 {
+                self.askedAgainAt = nil
+                readerLog.notice("place: no report from Readium within 3 s of being asked again")
+            }
+        }
+    }
+    /// When the page was last asked to report again (`askAgainIfReadiumNamesAnotherPage`), until Readium's report.
+    private var askedAgainAt: ContinuousClock.Instant?
+    /// UI tests (`reader.askedAgain`): whether the page was asked to report again, and that it was after the cover lifted.
+    private var askedAgainProbe = ""
+
     /// Tests only (`-GatefoldSlowRestorePage`): when the slow reflow's page starts answering.
     private var slowRestoreDeadline: ContinuousClock.Instant?
     /// The old page, held over the web view while it repaginates, so a reflow never shows bare paper.
@@ -199,7 +237,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             heldUntilWordsBeneath = true
         }
         if LaunchOptions.holdOpeningLoadUntilCatchUp { heldUntilCatchUp = true; holdLoadForTest(looks: 0) }
-        if LaunchOptions.isUITest { addLoadingProbe(); addPictureProbe() }
+        if LaunchOptions.isUITest { addLoadingProbe(); addPictureProbe(); addAskedAgainProbe() }
         view.clipsToBounds = true
         // A book opened ahead of the tap waits behind the shelf, out of accessibility's reach until it is tapped.
         if weakModel?.isWarming == true { Self.sealed(view, true) }
@@ -1943,7 +1981,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return
         }
         reflowStage("cover lifts", generation: generation)
-        await notePageAgainstReport("restore's cover lifts")
+        let shownAtLift = await notePageAgainstReport("restore's cover lifts")
         unfolding = false
         dropLeaf()
         // The new layout takes the old page's place in one frame. A fade showed both at once for a quarter second,
@@ -1952,6 +1990,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         UIView.performWithoutAnimation { navigator.view.alpha = 1 }
         cover?.removeFromSuperview()
         weakModel?.reflowShown(shownNumber)
+        if let shownAtLift { askAgainIfReadiumNamesAnotherPage(shownAtLift, generation: generation) }
     }
 
     /// Whether the page was still laid out in other columns than the reader's when the restore judged it. If so,
@@ -2787,6 +2826,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     func navigator(_ navigator: Navigator, locationDidChange locator: Locator) {
         guard let model = weakModel else { return }
+        if navigator === self.navigator, let asked = askedAgainAt {
+            askedAgainAt = nil
+            readerLog.notice("place: Readium reported again \(ReaderModel.ms(since: asked), privacy: .public) ms after it was asked (\(ReaderModel.placeTag(locator), privacy: .public))")
+        }
         // A move lays out new spreads beside the page, each with a load of its own.
         if navigator === self.navigator { watchLoads() }
         if LaunchOptions.isUITest, navigator === self.navigator { notePageWebView() }
@@ -2915,6 +2958,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard navigator === self.navigator else { return }
         chapterLoads.spreadMade()
         watchLoads()
+        if let lose = LaunchOptions.loseMoveReport {
+            let stale = Double(lose)
+            userContentController.addUserScript(WKUserScript(source: ReaderJS.loseMoveReport(stale: stale), injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            readerLog.notice("UI test: this spread's first report of a place past its start is \(stale.map { "reported as @\($0)" } ?? "lost", privacy: .public) (GatefoldLoseMoveReport)")
+        }
     }
 
     func navigator(_ navigator: Navigator, presentError error: NavigatorError) {
@@ -3297,7 +3345,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if putBack, let lifted { await model.pageLaidBack(on: lifted) }
     }
 
-    private struct ShownScreen: Decodable { var w: Double; var l: Double; var v: Double; var doc: String }
+    struct ShownScreen: Decodable { var w: Double; var l: Double; var v: Double; var doc: String }
 
     /// Lands a turn whose leaf was lifted on the reopen picture: the live page moves on beneath the
     /// picture, the leaf's underside becomes that page, and the leaf turns away over it. Returns false
@@ -4706,6 +4754,17 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// (`PageShows.words`: a web view in view, unhidden and opaque), so one drawn in a hidden web view never does.
     /// The page's own answer (`ReaderJS.visiblePicture`) comes from a script, so a look gives the last answer and asks
     /// again; it is asked only of a ready page with no words, so a page of words runs no script for it.
+    /// UI tests: `reader.askedAgain`, "asked after the lift" once a restore's cover has lifted on a page Readium named
+    /// wrongly and the page was asked to report again (`askAgainIfReadiumNamesAnotherPage`), empty before.
+    private func addAskedAgainProbe() {
+        let marker = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        marker.isAccessibilityElement = true
+        marker.isUserInteractionEnabled = false
+        marker.accessibilityIdentifier = "reader.askedAgain"
+        marker.read = { [weak self] in self?.askedAgainProbe ?? "" }
+        view.addSubview(marker)
+    }
+
     private func addPictureProbe() {
         let marker = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
         marker.isAccessibilityElement = true

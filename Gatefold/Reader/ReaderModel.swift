@@ -2909,6 +2909,18 @@ final class ReaderModel {
         // its own report is the reflow's, with its landing check counted.
         if locationReports == reportsBefore + 1, keeper.reflowing == nil, !isClosed { reportedAsItStands = (here, reflowCount, moves) }
     }
+    /// The page as the screen shows it (`at`: the screen's left edge over the chapter's width, in `named`'s file), taken
+    /// in place of a report Readium owes: Readium named another page under it (`askAgainIfReadiumNamesAnotherPage`).
+    /// Its words and Readium's position are left out, as they were the other page's. Not his move: nothing is written.
+    func reportPageAsShown(_ named: Locator, at progression: Double) async {
+        guard !isClosed else { return }
+        var shown = named.copy(locations: { $0.progression = progression; $0.position = nil }, text: { $0 = Locator.Text() })
+        shown = shown.copy(locations: { $0.totalProgression = self.totalProgression(of: shown) ?? $0.totalProgression })
+        readerLog.notice("place: the page as shown stands in for Readium's report (\(Self.placeTag(shown), privacy: .public))")
+        host?.takeReport()
+        await locationDidChange(shown, duringTurn: page?.isTurning == true)
+    }
+
     /// The page last reported as it stands, the reflow it stood in and the move it was taken at, until the next report.
     /// Readium's own report of the same page next, with no reflow begun and no move made since (any move clears it), and
     /// no turn, leave or touch of his, is that report late: it is taken in full, every refresh in it the same again, but
