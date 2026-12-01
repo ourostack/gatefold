@@ -2826,6 +2826,10 @@ final class ReaderModel {
     /// The landing guard's looks once the cover lifts, and the beat between them (gatefold#780): about 3 s.
     @ObservationIgnored var landingGuardLooks = 12
     @ObservationIgnored var landingGuardBeat: Duration = .milliseconds(250)
+    /// How long the landing guard waits for a page it can judge (gatefold#868). Not used yet.
+    @ObservationIgnored var landingGuardCap: Duration = .seconds(15)
+    /// Why the landing guard last ended without judging the page, empty when it judged it.
+    @ObservationIgnored private(set) var landingGuardGaveUp = ""
     /// How many times this reader's landing guard has put the page back: 0 or 1.
     @ObservationIgnored private(set) var landingGuardPutBacks = 0
 
