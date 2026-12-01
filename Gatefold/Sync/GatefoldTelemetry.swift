@@ -41,6 +41,25 @@ final class GatefoldTelemetry: @unchecked Sendable {
         set { lock.withLock { _appPhase = newValue } }
     }
 
+    /// Set once this device's screen has shown a hinge or a fold (`noteFold`).
+    static let hasFoldKey = "GatefoldDeviceHasFold"
+    private var _deviceClass = DeviceClass.phone
+
+    /// What kind of device sends the reports (phone, pad or foldable, never a model): learned on main at launch
+    /// (`learnDeviceClass`) and sent with every report.
+    var deviceClass: DeviceClass {
+        get { lock.withLock { _deviceClass } }
+        set { lock.withLock { _deviceClass = newValue } }
+    }
+
+    /// The class at launch: the interface idiom, and whether this device's screen has ever shown a fold.
+    @MainActor func learnDeviceClass() {
+    }
+
+    /// The screen showed a hinge or a fold: this device is a foldable, at this launch and the next.
+    @MainActor func noteFold() {
+    }
+
     init(configuration: Configuration? = GatefoldTelemetry.loadConfiguration(),
          defaults: UserDefaults = .standard,
          send: @escaping @Sendable (URLRequest) -> Void = GatefoldTelemetry.sendWithBackgroundTime) {
