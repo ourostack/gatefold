@@ -223,4 +223,30 @@ struct ChapterArrivalTests {
         #expect(ChapterArrival.Outcome.waiting.rawValue == "waiting")
         #expect(ChapterArrival.Outcome.left.rawValue == "left")
     }
+
+    /// One arrival is sent once. One sent as `waiting` at 5 s is done: its words showing later, his leaving, or his next
+    /// ask send nothing more for it, so counts of arrivals and of slow ones never double up. (Its bucket was already the
+    /// last, >=5s; only whether it came at last goes unsaid.)
+    @Test func anArrivalSentAsWaitingIsNeverSentAgain() {
+        var a = asked(.jump)
+        _ = a.moved(look(30, next, nil, documents: 0, words: false))
+        #expect(a.look(look(5_010, next, nil, documents: 0, words: false))?.outcome == .waiting)
+        #expect(a.look(look(9_000, next, nextDocument, documents: 1, words: true)) == nil, "its words were sent again as arrived")
+        #expect(a.end(ms: 12_000) == nil, "it was sent again as left")
+        #expect(a.ask(.turn, look: look(13_000, next, nextDocument, documents: 1, words: true)) == nil, "its next ask sent it again")
+    }
+
+    /// Nor is one sent as arrived or left sent again.
+    @Test func anArrivalSentAsArrivedOrLeftIsNeverSentAgain() {
+        var a = asked(.jump)
+        _ = a.moved(look(30, next, nil, documents: 0, words: false))
+        #expect(a.look(look(800, next, nextDocument, documents: 1, words: true))?.outcome == .arrived)
+        #expect(a.end(ms: 9_000) == nil)
+        var b = asked(.jump)
+        _ = b.moved(look(30, next, nil, documents: 0, words: false))
+        b.recovering()
+        #expect(b.end(ms: 4_000)?.outcome == .left)
+        #expect(b.look(look(4_500, next, nextDocument, documents: 1, words: true)) == nil)
+        #expect(b.end(ms: 9_000) == nil)
+    }
 }
