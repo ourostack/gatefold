@@ -492,6 +492,18 @@ def selftest():
     check(set(prefixes.values()) >= {"iPad place", "iPad taps", "Duo"}, f"job names: {prefixes}")
     check(all(e["device"] and e["sim"] and e["tests"] or e["skip"] for e in entries), "each shard has its inputs")
     check(any(e["cold"] for e in entries) and any(not e["cold"] for e in entries), "cold is read as a boolean")
+    # A retry runs its shard's merged lists, as the first try does: app.yml's and the tests scripts/ci-shards/ places
+    # in it (a `tier|device|shard` line in a test's file).
+    try:
+        placed = {("main", "iPhone Duo", "NewUITests/testNew"): "duo-turnback"}
+        merged = {e["shard"]: e for e in app_shards(text, placed)[0]}
+        plain = {e["shard"]: e for e in app_shards(text, {})[0]}
+        check(merged["duo-turnback"]["tests"].split()[-1] == "NewUITests/testNew"
+              and merged["duo-turnback"]["tests"].split()[:-1] == plain["duo-turnback"]["tests"].split(),
+              f"a retried shard runs the test the store places in it: {merged['duo-turnback']['tests']}")
+        check(all(merged[s] == plain[s] for s in plain if s != "duo-turnback"), "every other shard's lists as they were")
+    except Exception as err:  # noqa: BLE001 - counted, so the selftest names it
+        check(False, f"a retried shard runs the test the store places in it: {type(err).__name__}: {err}")
     places, groups = real_places(text)
     check([p["place"] for p in places] == ["0.12", "0.31", "0.47", "0.66", "0.83"] and groups == {"unfold": "Unfold"}, f"places: {places}")
     check(all(p["early"] and p["timeout"] == 77 and 1 <= p["lane"] <= 2 and 1 <= p["main_lane"] <= 3 for p in places), f"each place has its inputs: {places}")
