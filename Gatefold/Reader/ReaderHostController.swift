@@ -3187,7 +3187,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard model.pageTurn == .curl || model.pageTurn == .fade else { return }
         // A swipe on the last resort's page turns it natively once it ends, as far and fast as a swipe that turns
         // (`lastResortTurn`).
-        if pan.state == .began, veil == nil, lastResortWeb != nil, model.pageTurn != .scroll {
+        if pan.state == .began, veil == nil, model.pageTurn != .scroll, lastResortCanTurn() {
             panToLastResort = true
             return
         }
@@ -3430,10 +3430,17 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// alone, so the opened page shows first (gatefold run 46354763577 lost the launch jump's and never showed it).
     private func jumpStarts(toward target: Locator, losesLoadForTest: Bool = false) {
         jumpsSeenForTest += 1
-        // Any jump, one within the chapter too, is his newer place: a reload still on its way is no longer wanted.
-        jumpGeneration += 1
         let file = Self.fileName(target.href.string)
-        guard file != navigator.currentLocation.map({ Self.fileName($0.href.string) }) else { return }
+        // A send to the chapter the last resort shows: the Contents trip's own resend and landing, or his newer jump
+        // into that chapter. Its reload is what brings the chapter's turns and place back, so it goes on, and the
+        // jump's own trip lands on the reload once it is swapped in.
+        if let held = reloadTarget, Self.fileName(held.href.string) == file { return }
+        // Any other jump, one within a chapter too, is his newer place: a reload still on its way is no longer wanted.
+        jumpGeneration += 1
+        // While a last resort is his, the navigator's place is the chapter before it (its reports were lost): the jump
+        // is watched wherever it goes.
+        let lastResortWasHis = reloadTarget != nil
+        guard lastResortWasHis || file != navigator.currentLocation.map({ Self.fileName($0.href.string) }) else { return }
         if losesLoadForTest, loseNextChapterLoad || (LaunchOptions.isUITest && LaunchOptions.loseChapterLoad), !chapterLoadLost {
             loseNextChapterLoad = false
             loseLoadMessages(of: file)
@@ -3445,6 +3452,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var placementWatch: Task<Void, Never>?
     /// Counts his jumps (`jumpStarts`), so a reload swapped in late can tell one came after its own.
     private var jumpGeneration = 0
+    /// The jump whose chapter the last resort shows and reloads, until the reload ends or another jump begins.
+    private var reloadTarget: Locator?
     /// Tests: how many jumps reached the page.
     private(set) var jumpsSeenForTest = 0
 
@@ -3456,6 +3465,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         placementWatch?.cancel()
         // A new jump: the last resort's page, if one showed, is his no longer.
         lastResortWeb = nil
+        reloadTarget = nil
         let watched = navigator
         var judge = NeverPlaced(file: Self.fileName(target.href.string))
         placementGeneration += 1
@@ -3508,9 +3518,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         readerLog.notice("place: a chapter that never placed is shown at once and reloaded: \(look.file ?? "none", privacy: .public) hidden\(look.spinner ? " under its spinner" : ", its spinner gone", privacy: .public), unchanged for \(limit.components.seconds, privacy: .public) s, at \(look.place ?? "no place", privacy: .public)")
         let jump = jumpGeneration
         let watched = navigator
-        // Still his: no newer jump (his turn past the chapter's edge, a Contents tap, one within the chapter), and
+        // Still his: no newer jump (his turn past the chapter's edge, a Contents tap, one within another chapter), and
         // the same page in front.
         let wanted = { [weak self] in !Task.isCancelled && self?.jumpGeneration == jump && self?.navigator === watched }
+        reloadTarget = target
+        defer { if jumpGeneration == jump, reloadTarget == target { reloadTarget = nil } }
         await showAtAnchor(target, file: file, on: watched)
         guard wanted() else { return }
         markForTest("reader.neverPlaced", "reloading \(file)")
@@ -3523,12 +3535,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let promoted = await promoteStandby(for: target, within: .seconds(30),
                                             placing: { [weak self] in self?.hisLastResortPlace(in: target) },
                                             stillWanted: wanted)
-        // A newer jump took over: its own watch goes on.
-        guard wanted() else { return }
         guard promoted else {
-            readerLog.notice("place: the reload of a chapter that never placed didn't load in 30 s; the chapter stays shown")
+            // A newer jump or another page took over (their own watch goes on), or the reload never loaded.
+            if wanted() { readerLog.notice("place: the reload of a chapter that never placed didn't load in 30 s; the chapter stays shown") }
             return
         }
+        // Swapped in: the navigator in front is the reload's own, and only a newer jump ends its watch.
+        guard !Task.isCancelled, jumpGeneration == jump else { return }
         lastResortWeb = nil
         lastResortReloaded = file
         markForTest("reader.neverPlaced", "reloaded \(file)")
@@ -3577,16 +3590,18 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// page itself is asked where the anchor is, and the miss logged in pages.
     private func showAtAnchor(_ target: Locator, file: String, on watched: EPUBNavigatorViewController) async {
         guard let page = navigator.viewIfLoaded, let web = Self.webViewOnScreen(in: page), web.scrollView.alpha < 0.01 else { return }
+        let jump = jumpGeneration
         // Still the page this jump watched, in front, with no newer jump: each wait below may outlive it.
         func current() -> Bool {
-            !Task.isCancelled && !closed && navigator === watched && navigator.viewIfLoaded.flatMap({ Self.webViewOnScreen(in: $0) }) === web
+            !Task.isCancelled && !closed && jumpGeneration == jump && navigator === watched
+                && navigator.viewIfLoaded.flatMap({ Self.webViewOnScreen(in: $0) }) === web
         }
         let id = Self.anchorID(of: target)
         var how = "its scripts"
         if await !landByScript(web, target: target, id: id) {
             guard current() else { return }
             how = "an estimate"
-            await landByEstimate(web, target: target, id: id)
+            guard await landByEstimate(web, target: target, id: id, stillCurrent: current) else { return }
         }
         guard current(), web.scrollView.alpha < 0.01 else { return }
         // The reader's to see from now on: its load is no longer watched.
@@ -3666,9 +3681,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// Scrolls the page natively to the anchor's share of the chapter's text (`LastResort.textPlace`), or to the
     /// target's progression when it names no id the file has.
-    private func landByEstimate(_ web: WKWebView, target: Locator, id: String?) async {
+    /// False, without scrolling, when the page is no longer this jump's once the text is counted (`stillCurrent`).
+    private func landByEstimate(_ web: WKWebView, target: Locator, id: String?, stillCurrent: () -> Bool) async -> Bool {
         nonisolated(unsafe) let book = publication
         let fraction = await Self.textShare(of: id, at: target.href, in: book) ?? target.locations.progression ?? 0
+        guard stillCurrent() else { return false }
         let scroll = web.scrollView
         let width = scroll.bounds.width, height = scroll.bounds.height
         if scroll.contentSize.width > width * 1.01 || height <= 0 {
@@ -3680,6 +3697,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: y), animated: false)
         }
         readerLog.notice("place: the page's scripts didn't answer; scrolled natively to \(String(format: "%.3f", fraction), privacy: .public) of its chapter's text")
+        return true
     }
 
     /// The share of its chapter's text before the element with `id`, read and counted off the main thread.
@@ -3712,17 +3730,23 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return target.copy(locations: { $0 = Locator.Locations(progression: progression) }, text: { $0 = Locator.Text() })
     }
 
-    /// His turn while the last resort shows a chapter: the page moves natively, a page at a time, whatever its scripts
-    /// do; past the chapter's edge he goes on to the neighbouring chapter, or the page bounces at the book's ends.
-    /// False when no last resort is his.
-    private func lastResortTurn(forward: Bool) -> Bool {
+    /// A last resort is his and can turn its page: the page is in view, and the book runs left to right (a
+    /// right-to-left book's pages run the other way, and its turns go as usual). A page no longer in view is his no
+    /// longer.
+    private func lastResortCanTurn() -> Bool {
         guard let web = lastResortWeb else { return false }
         guard web.window != nil, let page = navigator.viewIfLoaded, Self.webViewOnScreen(in: page) === web else {
             lastResortWeb = nil
             return false
         }
-        // Paged left to right only: a right-to-left book's pages run the other way, and its turns go as usual.
-        guard navigator.settings.readingProgression == .ltr else { return false }
+        return navigator.settings.readingProgression == .ltr
+    }
+
+    /// His turn while the last resort shows a chapter: the page moves natively, a page at a time, whatever its scripts
+    /// do; past the chapter's edge he goes on to the neighbouring chapter, or the page bounces at the book's ends.
+    /// False when no last resort is his.
+    private func lastResortTurn(forward: Bool) -> Bool {
+        guard lastResortCanTurn(), let web = lastResortWeb else { return false }
         let scroll = web.scrollView
         // Quick turns step on from where the last one is going, not from where its animation has got to.
         let from = lastResortX(scroll)
@@ -3738,7 +3762,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             guard let i = order.firstIndex(where: { (Self.fileName($0.href).removingPercentEncoding ?? Self.fileName($0.href)) == file }),
                   order.indices.contains(i + (forward ? 1 : -1)) else {
                 readerLog.notice("place: his turn past the book's \(forward ? "end" : "start", privacy: .public) bounced")
-                let x = scroll.contentOffset.x
+                // From the page his last turn is going to, not from midway through its animation.
+                let x = from
+                lastResortTurnX = nil
                 UIView.animate(withDuration: 0.12, animations: { scroll.contentOffset.x = x + (forward ? 24 : -24) }) { _ in
                     UIView.animate(withDuration: 0.2) { scroll.contentOffset.x = x }
                 }
@@ -3749,7 +3775,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             lastResortWeb = nil
             // The reload of this chapter is his no longer: it must not be swapped in over the next.
             placementWatch?.cancel()
-            dropStandby()
+            if let held = reloadTarget, standby?.locator == held { dropStandby() }
+            reloadTarget = nil
             readerLog.notice("place: his turn past the last resort's \(forward ? "last" : "first", privacy: .public) page goes on to \(Self.fileName(next.href), privacy: .public)")
             Task { await weakModel?.goToNeighbour(next, forward: forward) }
         }

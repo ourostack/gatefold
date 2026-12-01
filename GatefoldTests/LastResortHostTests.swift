@@ -91,11 +91,17 @@ import WebKit
     /// A swipe made by hand: its state, travel and speed set by the test.
     private final class Swipe: UIPanGestureRecognizer {
         var travel: CGFloat = 0, speed: CGFloat = 0
+        /// Its own state, past UIKit's checks on how a recognizer's state may change.
+        private var told: UIGestureRecognizer.State = .possible
+        override var state: UIGestureRecognizer.State {
+            get { told }
+            set { told = newValue }
+        }
         init(_ state: UIGestureRecognizer.State, travel: CGFloat = 0, speed: CGFloat = 0) {
             super.init(target: nil, action: nil)
             self.travel = travel
             self.speed = speed
-            self.state = state
+            told = state
         }
         override func translation(in view: UIView?) -> CGPoint { CGPoint(x: travel, y: 0) }
         override func velocity(in view: UIView?) -> CGPoint { CGPoint(x: speed, y: 0) }
@@ -205,17 +211,16 @@ import WebKit
         defer { rig.model.close(); rig.window.isHidden = true }
         _ = try await Self.jumpUntilTheLastResort(rig)
         let web = try #require(rig.host.lastResortWebForTest)
-        web.isHidden = true
-        rig.host.handlePan(Swipe(.began, speed: -900))
-        #expect(!rig.host.panTakenByLastResortForTest, "a swipe was taken for a page off screen, which it can't turn")
-        rig.host.handlePan(Swipe(.cancelled))
-        web.isHidden = false
         let width = web.scrollView.bounds.width
         let x0 = web.scrollView.contentOffset.x
         rig.host.handlePan(Swipe(.began, speed: -900))
         #expect(rig.host.panTakenByLastResortForTest)
         rig.host.handlePan(Swipe(.ended, travel: -width / 2, speed: -900))
         #expect(await Self.waitFor(3) { abs(web.scrollView.contentOffset.x - (x0 + width)) < 1 }, "the swipe turned the page a page on")
+        web.isHidden = true
+        rig.host.handlePan(Swipe(.began, speed: -900))
+        #expect(!rig.host.panTakenByLastResortForTest, "a swipe was taken for a page off screen, which it can't turn")
+        rig.host.handlePan(Swipe(.cancelled))
     }
 
     /// Once the reload is swapped in, the last resort is done: its page is let go, the reload's page is watched, and a
