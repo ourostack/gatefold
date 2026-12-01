@@ -1194,6 +1194,17 @@ final class ScriptedPage: ReaderPage {
         #expect(landings == 1)
     }
 
+    /// The cover, before the first chapter in the contents (Pride and Prejudice's wrap0000 has no entry): the head
+    /// names the book, not the chapter after it (Moby-Dick's cover read "Chapter 1. Loomings", probe run 46609675351).
+    @Test func theHeadOverTheCoverNamesTheBook() async throws {
+        let f = try await Self.make(remote: { _, _ in nil }, startAt: 0)
+        await f.model.load()
+        let at = try #require(f.model.location, "the reader has a place")
+        try #require(at.href.string.contains("wrap0000"), "opened on the cover, at \(at.href.string)")
+        #expect(f.model.chapterTitle == nil, "the cover named a chapter: \(f.model.chapterTitle ?? "")")
+        #expect(f.model.runningHeadWords == f.model.title)
+    }
+
     @Test func theRunningHeadStaysWithThePageOnScreenUntilTheNewOneIsRevealed() async throws {
         let f = try await Self.make(remote: { _, _ in nil }, startAt: 0.05)
         await f.model.load()
