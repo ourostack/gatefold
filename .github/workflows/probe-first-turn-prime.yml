@@ -1,8 +1,10 @@
 name: "Probe: the curl drawn ahead of the first turn (canvas, main, none), cold shader cache"
 
+# Pushing probe/first-turn-prime starts nothing: the run starts when this commit is pushed as probe/first-turn-prime-go
+# (git push origin probe/first-turn-prime:probe/first-turn-prime-go), once the lane has 2 Macs free.
 on:
   push:
-    branches: [probe/first-turn-prime]
+    branches: [probe/first-turn-prime-go]
 
 concurrency:
   group: probe-first-turn-prime-${{ github.ref_name }}-${{ github.sha }}
