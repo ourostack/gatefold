@@ -312,6 +312,130 @@ jobs:
           "a folded list at the end of a job: lists only")
     check(not lists_only(last, last.replace("              CUITests/testOne", "              ${{ github.event.pull_request.title }}")),
           "an expression in a folded list at the end of a job is orchestration")
+    # What App's macOS jobs run, read from the workflows (gatefold#630's rule, narrowed 2026-12-01): a pull request
+    # runs them only when it changes one of those, so a change to a Linux-only script or to app.yml outside the macOS
+    # jobs (#822's concurrency group) spends no macOS minute, and one to a script a macOS job runs, or a script that
+    # one loads, still runs them on its pull request rather than first on main.
+    repo = {
+        APP: """name: App
+on: [push]
+concurrency:
+  group: app-${{ github.sha }}
+env:
+  A: 1
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    steps:
+      - run: python3 -I scripts/ci-plan.py
+  shard:
+    needs: changes
+    uses: ./.github/workflows/ui-tests.yml
+  build:
+    needs: changes
+    runs-on: xcode-27
+    steps:
+      - uses: ./.github/actions/await-build
+      # Each test's slowest pass (scripts/ci-mentioned.py)
+      - run: |
+          python3 -I "$GITHUB_WORKSPACE/scripts/ci-sim.py" start
+          sh .github/scripts/boot.sh
+          pkill -f ci-sim.py || true
+  gate:
+    needs: [changes, build]
+    runs-on: ubuntu-latest
+    steps:
+      - run: python3 -I scripts/ci-judge.py
+  ci-scripts:
+    needs: changes
+    runs-on: ubuntu-latest
+    steps:
+      - run: python3 -I scripts/ci-green.py --selftest
+      - uses: ./.github/actions/linux-only
+""",
+        ".github/workflows/ui-tests.yml": """on: workflow_call
+jobs:
+  run:
+    runs-on: xcode-27
+    steps:
+      # A comment
+      - run: bash scripts/ci-shard.sh
+""",
+        ".github/workflows/other.yml": "jobs:\n  x:\n    runs-on: xcode-27\n    steps:\n      - run: sh scripts/ci-other.sh\n",
+        ".github/actions/await-build/action.yml": "runs:\n  steps:\n    - run: python3 -I scripts/ci-await.py\n",
+        ".github/actions/linux-only/action.yml": "runs:\n  steps:\n    - run: echo hi\n",
+        "scripts/ci-plan.py": "print('plan')\n",
+        "scripts/ci-sim.py": 'FAULTS = load("ci-faults.py")\n\ndef selftest():\n    check("scripts/ci-green.py")\n',
+        "scripts/ci-faults.py": "STARVED = 1\n",
+        "scripts/ci-await.py": "",
+        "scripts/ci-shard.sh": 'labels="$(dirname "$0")/ci-shard.labels"\n# not ci-green.py\n',
+        "scripts/ci-shard.labels": "",
+        "scripts/ci-judge.py": "",
+        "scripts/ci-green.py": "",
+        "scripts/ci-mentioned.py": "",
+        "scripts/ci-other.sh": "",
+        "scripts/changelog.py": "",
+        ".github/scripts/boot.sh": "",
+    }
+
+    def tree(head, base=None):
+        both = {"base": dict(repo if base is None else base), "head": dict(head)}
+        return (lambda path, side: both[side].get(path)), (lambda side: set(both[side]))
+
+    same = tree(repo)
+    mapped, problems = macos_map(lambda path: repo.get(path), set(repo))
+    check(problems == [], f"the fixture's macOS jobs run only what the map can place: {problems}")
+    for path in ("scripts/ci-plan.py", "scripts/ci-sim.py", "scripts/ci-faults.py", "scripts/ci-await.py",
+                 "scripts/ci-shard.sh", "scripts/ci-shard.labels", "scripts/ci-judge.py", ".github/scripts/boot.sh"):
+        check(path in mapped, f"{path} is run or loaded by a macOS job, or by a job one needs or that needs one")
+    for path in ("scripts/ci-green.py", "scripts/ci-mentioned.py", "scripts/ci-other.sh", "scripts/changelog.py"):
+        check(path not in mapped, f"{path}: only a Linux job, a comment, a selftest or another workflow names it")
+    for paths, want, what in (
+            (["scripts/ci-green.py"], False, "a script only a Linux job runs"),
+            (["scripts/ci-green.py", "README.md"], False, "a Linux-only script and Markdown"),
+            (["scripts/ci-other.sh", ".github/workflows/other.yml"], False, "another workflow and its script"),
+            (["scripts/ci-new.py"], False, "a new script nothing runs yet"),
+            (["scripts/ci-sim.py"], True, "a script a macOS job runs"),
+            (["scripts/ci-faults.py"], True, "a script one loads"),
+            (["scripts/ci-shard.labels"], True, "a file a macOS job's script reads"),
+            (["scripts/ci-plan.py"], True, "a script the job the macOS jobs need runs"),
+            (["scripts/ci-judge.py"], True, "a script the gate after them runs"),
+            ([".github/scripts/boot.sh"], True, "a .github script a macOS job runs"),
+            ([".github/actions/await-build/action.yml"], True, "an action a macOS job uses"),
+            ([".github/actions/linux-only/action.yml"], False, "an action only a Linux job uses"),
+    ):
+        check(touches(paths, *same) is want, f"{what}: {'runs' if want else 'no'} macOS")
+
+    def edited(path, old, new, also=None):
+        head = dict(repo)
+        head[path] = head[path].replace(old, new)
+        assert head[path] != repo[path], (path, old)
+        return touches([path] + (also or []), *tree(head))
+
+    check(not edited(APP, "app-${{ github.sha }}", "app-${{ github.ref }}"), "app.yml's concurrency group: no macOS")
+    check(not edited(APP, "      - run: python3 -I scripts/ci-green.py --selftest",
+                     "      - run: python3 -I scripts/ci-green.py --selftest --more"), "a Linux-only job's step: no macOS")
+    check(not edited(APP, "      # Each test's slowest pass", "      # Each test's slowest passes"), "a comment in a macOS job: no macOS")
+    check(not edited(".github/workflows/ui-tests.yml", "# A comment", "# Another"), "a comment in the shards' workflow: no macOS")
+    for path, old, new, what in (
+            (APP, "pkill -f ci-sim.py", "pkill -f ci-sim.py -9", "a macOS job's step"),
+            (APP, "python3 -I scripts/ci-plan.py", "python3 -I scripts/ci-plan.py --x", "the step of a job the macOS jobs need"),
+            (APP, "python3 -I scripts/ci-judge.py", "python3 -I scripts/ci-judge.py --x", "the gate after them"),
+            (APP, "  A: 1", "  A: 2", "the workflow's env"),
+            (APP, "on: [push]", "on: [push, pull_request]", "the workflow's triggers"),
+            (APP, "  ci-scripts:\n    needs: changes", "  ci-scripts:\n    needs: [changes, build]", "a Linux job made to need a macOS one"),
+            (".github/workflows/ui-tests.yml", "bash scripts/ci-shard.sh", "bash scripts/ci-shard.sh x", "the shards' workflow"),
+    ):
+        check(edited(path, old, new), f"{what}: macOS runs")
+    # Fail closed: a macOS job that runs something the map can't place, an unreadable side or an unknown listing.
+    hidden = dict(repo)
+    hidden[APP] = hidden[APP].replace('sh .github/scripts/boot.sh', 'python3 -I "$here/ci-hidden.py"')
+    mapped, problems = macos_map(lambda path: hidden.get(path), set(hidden))
+    check(problems and "ci-hidden.py" in problems[0], f"a run the map can't place is a problem: {problems}")
+    check(touches(["scripts/ci-green.py"], *tree(hidden, hidden)), "with a problem in the map, every script runs macOS")
+    check(touches(["scripts/ci-green.py"], lambda path, side: None, lambda side: None), "an unreadable tree runs macOS")
+    check(touches([APP], *tree({**repo, APP: None})), "an unreadable app.yml runs macOS")
+    check(touches([], *same), "an empty list still fails closed")
     print("checks passed" if not bad else f"{bad} failed")
     return 1 if bad else 0
 
