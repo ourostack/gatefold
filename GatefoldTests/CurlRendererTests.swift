@@ -69,7 +69,8 @@ struct CurlRendererTests {
         desc.usage = [.renderTarget, .shaderRead]
         desc.storageMode = .shared
         guard let target = built.device.makeTexture(descriptor: desc), let buffer = built.queue.makeCommandBuffer(),
-              CurlRenderer.shared.encode(frame, scale: CGFloat(scale), into: target, buffer: buffer, built: built) else { return nil }
+              CurlRenderer.shared.encode(frame, scale: CGFloat(scale), into: target, buffer: buffer, built: built,
+                                                 textures: CurlTextures()) else { return nil }
         buffer.commit()
         buffer.waitUntilCompleted()
         var bytes = [UInt8](repeating: 0, count: w * h * 4)

@@ -74,22 +74,24 @@ final class CurlRenderer: @unchecked Sendable {
         guard let pipeline = try? device.makeRenderPipelineState(descriptor: descriptor) else { return nil }
         return Built(device: device, queue: queue, pipeline: pipeline)
     }
+}
 
-    /// Textures for the turn's pictures, kept while their image is the same one.
-    private var textures: [(image: ObjectIdentifier, texture: MTLTexture)] = []
+/// The textures of one curl's pictures (the leaf, its back and the page beneath), each kept while its picture is the
+/// one drawn. Each overlay has its own, released with it, so no page's texture outlives its turn.
+@MainActor
+final class CurlTextures {
+    private var kept: [(image: UIImage, texture: MTLTexture)] = []
 
-    @MainActor
     func texture(for image: UIImage, device: MTLDevice) -> MTLTexture? {
-        let id = ObjectIdentifier(image)
-        if let kept = textures.first(where: { $0.image == id }) { return kept.texture }
+        if let found = kept.first(where: { $0.image === image }) { return found.texture }
         guard let cg = image.cgImage else { return nil }
         let loader = MTKTextureLoader(device: device)
         guard let texture = try? loader.newTexture(cgImage: cg, options: [
             .SRGB: false, .textureUsage: MTLTextureUsage.shaderRead.rawValue, .textureStorageMode: MTLStorageMode.private.rawValue,
         ]) else { return nil }
-        // A turn shows at most three pictures (the leaf, its back and the page beneath).
-        textures.append((id, texture))
-        if textures.count > 4 { textures.removeFirst(textures.count - 4) }
+        kept.append((image, texture))
+        // A turn draws at most three pictures; an older one is a page already turned.
+        if kept.count > 3 { kept.removeFirst(kept.count - 3) }
         return texture
     }
 }
@@ -139,6 +141,7 @@ private struct CurlArgs {
 final class CurlMetalView: UIView {
     override class var layerClass: AnyClass { CAMetalLayer.self }
     private var metal: CAMetalLayer { layer as! CAMetalLayer }
+    private let textures = CurlTextures()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -164,7 +167,8 @@ final class CurlMetalView: UIView {
         guard let built = CurlRenderer.shared.built() else { return }
         if metal.device == nil { metal.device = built.device }
         guard let drawable = metal.nextDrawable(), let buffer = built.queue.makeCommandBuffer(),
-              CurlRenderer.shared.encode(frame, scale: scale, into: drawable.texture, buffer: buffer, built: built) else { return }
+              CurlRenderer.shared.encode(frame, scale: scale, into: drawable.texture, buffer: buffer, built: built,
+                                         textures: textures) else { return }
         buffer.commit()
         buffer.waitUntilScheduled()
         drawable.present()
@@ -175,10 +179,11 @@ extension CurlRenderer {
     /// Encodes `frame` at `scale` into `target` (the drawable, or a test's texture). False if a picture couldn't be
     /// made a texture.
     @MainActor
-    func encode(_ frame: CurlFrame, scale: CGFloat, into target: MTLTexture, buffer: MTLCommandBuffer, built: Built) -> Bool {
-        guard let top = texture(for: frame.top, device: built.device),
-              let back = texture(for: frame.back, device: built.device) else { return false }
-        let beneath = frame.beneath.flatMap { texture(for: $0, device: built.device) }
+    func encode(_ frame: CurlFrame, scale: CGFloat, into target: MTLTexture, buffer: MTLCommandBuffer, built: Built,
+                textures: CurlTextures) -> Bool {
+        guard let top = textures.texture(for: frame.top, device: built.device),
+              let back = textures.texture(for: frame.back, device: built.device) else { return false }
+        let beneath = frame.beneath.flatMap { textures.texture(for: $0, device: built.device) }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .dontCare
