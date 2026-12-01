@@ -2547,7 +2547,7 @@ final class ReaderModel {
     }
 
     private var reflowSettledAt: Date?
-    @ObservationIgnored private var landingChecks = 0
+    @ObservationIgnored private(set) var landingChecks = 0
 
     /// The move whose reflow's restore last put his words on screen. A report with no move, jump or touch of
     /// his since then is the layout's (`isLayoutAfterRestore`).
