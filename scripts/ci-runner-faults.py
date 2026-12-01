@@ -42,6 +42,10 @@ MORE = [
     # gatefold#135: "(Mach error -308 - (ipc/mig) server died)" as the test runner launched.
     ("Mach error -308 (the simulator's server died)", re.compile(r"Mach error -308")),
     ("no test started", re.compile(r"No test started")),
+    # #632's run 46579994536, duo-place-finetune (job 142411994393): simctl died of SIGABRT (-6) listing the runtimes
+    # as ci-simulator.py began the boot, so boot-sim.sh exited 97 and no app code ran.
+    ("simctl aborted listing the simulator runtimes",
+     re.compile(r"CalledProcessError\(-6, \['xcrun', 'simctl', 'list', 'runtimes'")),
 ]
 
 FAULTS = XCODEBUILD + MARKS + MORE
