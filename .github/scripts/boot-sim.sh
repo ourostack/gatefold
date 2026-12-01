@@ -257,6 +257,11 @@ for attempt in 1 2 3; do
   fi
   udid="$(xcrun simctl create "$name" "$type" "$runtime")" || { echo "attempt $attempt: create failed" >&2; restart_service; continue; }
   created="$created $udid"
+  # Probe only (not for merge): the disabled list written before the first boot, and each label's state from it.
+  if [[ -n ${PROBE_PREBOOT:-} ]]; then
+    [[ $PROBE_PREBOOT == write ]] && bash "$(dirname "$0")/../../scripts/probe-preboot.sh" write "$udid"
+    nohup bash "$(dirname "$0")/../../scripts/probe-preboot.sh" read "$udid" > /dev/null 2>&1 &
+  fi
   if try_boot "$udid"; then echo "$udid"; exit 0; fi
   diagnose "$udid"
   if [[ $attempt == 2 ]]; then

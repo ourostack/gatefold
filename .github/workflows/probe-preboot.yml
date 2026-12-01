@@ -1,0 +1,102 @@
+name: Probe a disabled list before the first boot (not for merge)
+# A scratch probe (AGENTS.md "Scratch runs end green"): its verdict is in the summary, never its colour.
+# B2 (gatefold#404): a new iPad's first-boot jobs run the runner into swap before `wait` removes them, and
+# `simctl boot --disabledJob` doesn't keep them off. Does a launchd disabled list written into the new device before its
+# first boot? Arm `write` writes every label in quiet-sim.labels as disabled to each candidate path, then boots as
+# today; arm `control` boots as today. Both log each label's state at launchd's first answer and again 10 min in, with
+# ci-simulator.py's removal off (CI_SIMULATOR_QUIET_LIMIT 0) so it can't hide the result, and find where launchd keeps
+# its own list (a marker `launchctl disable`). Each job boots a new iPad Pro 13-inch by the shards' path.
+on:
+  push:
+    branches: ["probe/preboot-disabled"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  # Yields to main: waits while main's App push runs have a job waiting for a Mac (each minute, up to 5 h).
+  yield:
+    name: Wait for main's queued App jobs
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          while :; do
+            q=$(bash scripts/probe-yield.sh)
+            [ "$q" = 0 ] && { echo "$(date -u +%T) main has no App job queued: going"; break; }
+            echo "$(date -u +%T) main has $q jobs queued: waiting"
+            sleep 60
+          done
+  probe:
+    name: ${{ matrix.arm }} ${{ matrix.round }}
+    needs: yield
+    runs-on: xcode-27
+    continue-on-error: true
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        arm: [write, control]
+        round: [1, 2]
+    steps:
+      - run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+      - name: Give the Mac back if main is waiting for one
+        id: mac
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          q=$(bash scripts/probe-yield.sh)
+          [ "$q" = 0 ] || { echo "PROBE ${{ matrix.arm }} ${{ matrix.round }}: yielded, main has $q jobs queued" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
+      - uses: ./.github/actions/select-xcode
+        with:
+          xcode: "27.2"
+      - run: nohup python3 -I scripts/ci-runner-priority.py 1500 > /dev/null 2>&1 &
+      - name: Start a new iPad Pro 13-inch booting
+        env:
+          PROBE_PREBOOT: ${{ matrix.arm == 'write' && 'write' || 'read' }}
+        run: python3 -I scripts/ci-simulator.py start gatefold-ipad "iPad Pro 13-inch"
+      - run: nohup sh scripts/ci-load-sample.sh "$RUNNER_TEMP/load.log" 20 > /dev/null 2>&1 &
+      - name: The iPad finished booting (no removal)
+        timeout-minutes: 30
+        env:
+          CI_SIMULATOR_BUDGET: "1740"
+          CI_SIMULATOR_QUIET_LIMIT: "0"
+        run: python3 -I scripts/ci-simulator.py wait gatefold-ipad "iPad Pro 13-inch" 1200 2>&1 | tee "$RUNNER_TEMP/wait.log"
+      - name: Each label's state again, 10 min into the job
+        run: |
+          rest=$(( JOB_START + 600 - $(date +%s) ))
+          [ "$rest" -gt 0 ] && sleep "$rest" || true
+          echo "PROBE --- 10 min in ---" >> "$RUNNER_TEMP/preboot.log"
+          bash scripts/probe-preboot.sh read "$UDID"
+      - name: Verdict
+        if: always() && steps.mac.outcome == 'success'
+        run: |
+          pkill -f ci-load-sample.sh || true
+          python3 -I - "$RUNNER_TEMP/load.log" <<'EOF' | tee -a "$GITHUB_STEP_SUMMARY"
+          import re, sys
+          s, cur = [], None
+          for line in open(sys.argv[1], errors="replace"):
+              m = re.match(r"== (\d\d):(\d\d):(\d\d) \{ ([\d.]+)", line)
+              if m:
+                  cur = dict(load=float(m[4])); s.append(cur); continue
+              m = re.match(r"memory: free (\d+)%, swap ([\d.]+)M", line)
+              if m and cur: cur.update(free=int(m[1]), swap=float(m[2]))
+          print(f"PROBE ${{ matrix.arm }} ${{ matrix.round }}: peak load {max((x['load'] for x in s), default=0):.0f}, "
+                f"max swap {max((x.get('swap', 0) for x in s), default=0):.0f} MB, min free {min((x['free'] for x in s if 'free' in x), default=-1)}%")
+          EOF
+          grep -hE "^PROBE (write|runtime|read|print-disabled|labels|list file|marker|---)" "$RUNNER_TEMP/preboot.log" 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY" || true
+      - if: always() && steps.mac.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: probe-preboot-${{ matrix.arm }}-${{ matrix.round }}
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/load.log
+            ${{ runner.temp }}/preboot.log
+            ${{ runner.temp }}/wait.log
