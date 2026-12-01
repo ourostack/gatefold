@@ -126,6 +126,11 @@ def selftest():
         ("##[error]Gatefold-2026-11-28-190032.ips: Apple's accessibility code (AXBinaryMonitor) crashed on its own "
          "queue, with no app frame. Apple's accessibility code crashed, not the app; rerun it (gatefold#695).",
          "Apple's accessibility code crashed"),
+        # #632's run 46579994536, duo-place-finetune (job 142411994393): simctl aborted listing the runtimes, as boot
+        # began.
+        ("2026-12-01T06:54:15.0753740Z ci-simulator start failed: CalledProcessError(-6, ['xcrun', 'simctl', 'list', "
+         "'runtimes', '-j'])", "simctl aborted listing the simulator runtimes"),
+        ("ci-simulator start failed: CalledProcessError(1, ['xcrun', 'simctl', 'list', 'runtimes', '-j'])", None),
         ("##[error]The app crashed during the tests: Gatefold-2026-11-15-233401.ips", None),
         ("##[error]Process completed with exit code 65.", None),
         ("", None),
