@@ -111,6 +111,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             }
         }
     }
+    /// UI tests (`-GatefoldLoseTurnReport`): the page's reports have been stopped.
+    private var reportsLostForTest = false
     /// When the page was last asked to report again (`askAgainIfReadiumNamesAnotherPage`), until Readium's report.
     private var askedAgainAt: ContinuousClock.Instant?
     /// UI tests (`reader.askedAgain`): whether the page was asked to report again, and that it was after the cover lifted.
@@ -2967,6 +2969,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             userContentController.addUserScript(WKUserScript(source: ReaderJS.loseMoveReport(stale: stale), injectionTime: .atDocumentStart, forMainFrameOnly: true))
             readerLog.notice("UI test: this spread's first report of a place past its start is \(stale.map { "reported as @\($0)" } ?? "lost", privacy: .public) (GatefoldLoseMoveReport)")
         }
+        if LaunchOptions.loseTurnReport {
+            userContentController.addUserScript(WKUserScript(source: ReaderJS.loseReportsWhenAsked, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
     }
 
     func navigator(_ navigator: Navigator, presentError error: NavigatorError) {
@@ -3048,6 +3053,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 if moved, Self.probesLanding { let drawn = liveWebFrames(); Task { await reportLanding(drawn: drawn) } }
             }
         case .curl, .fade:
+            // UI tests: from his first tap's turn on, Readium hears nothing of where the page is. Sent before the turn
+            // moves the page, so it reaches the page first.
+            if LaunchOptions.loseTurnReport, !reportsLostForTest {
+                reportsLostForTest = true
+                readerLog.notice("UI test: Readium hears no more of where the page is, from this turn on (GatefoldLoseTurnReport)")
+                Task { _ = await navigator.evaluateJavaScript(ReaderJS.loseReportsFromNow) }
+            }
             Task { await animatedTurn(forward: forward, from: nil) }
         }
         return true

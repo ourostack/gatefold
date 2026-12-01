@@ -267,6 +267,10 @@ enum LaunchOptions {
     /// iPad lost the report of a reopen's move after its load (App run 46643836298: the page on chapter XL, 0.78 into its
     /// file, and Readium still naming the file's start). "YES" drops it; a number reports that progression instead, so
     /// Readium names a stale place partway through the file. Nil when off.
+    /// UI tests only: from his first tap's turn on, the page's reports of where it is never reach Readium, so Readium goes
+    /// on naming the page he turned from while the page beneath is shown (gatefold#866: App run 46635087840's leave saved
+    /// Readium's place, the page before the one his last turn showed).
+    static var loseTurnReport: Bool { isUITest && defaults.bool(forKey: "GatefoldLoseTurnReport") }
     static var loseMoveReport: String? {
         guard isUITest, let value = defaults.string(forKey: "GatefoldLoseMoveReport"), value != "NO" else { return nil }
         return value
