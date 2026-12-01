@@ -16,15 +16,19 @@ public enum LastResort {
     /// lets go onto one only past its longest hold (`JumpLanding.letsGo`), and Readium's own spinner stops after 2 s on a
     /// spread that never begins loading.
     public static let bareSignAfter: Duration = .zero
+    /// Any other page left bare with no veil over it shows the loading sign after this, whatever left it so (a jump
+    /// whose reload made no page, a veil let go at its longest hold): never blank for longer than the bar's second.
+    /// Not at once, so a page between two of Readium's spreads doesn't flash it.
+    public static let bareAloneSignAfter: Duration = .seconds(1)
     /// How long the page's own scripts get to answer a landing before it is made natively.
     public static let scriptWait: Duration = .milliseconds(500)
 
-    /// Whether the loading sign shows: over a veil held `veilSignAfter` or longer, or over a page left bare under a jump
-    /// still on its way for `bareSignAfter` or longer. `veilHeld` is nil with no veil up, `bareFor` nil with words or a
-    /// spinner on the page, or no jump on its way.
-    public static func showsSign(veilHeld: Duration?, bareFor: Duration?) -> Bool {
+    /// Whether the loading sign shows: over a veil held `veilSignAfter` or longer, or over a page left bare for
+    /// `bareSignAfter` or longer under a jump still on its way (`underAJump`), `bareAloneSignAfter` with none.
+    /// `veilHeld` is nil with no veil up, `bareFor` nil with words, a spinner or a picture on the page.
+    public static func showsSign(veilHeld: Duration?, bareFor: Duration?, underAJump: Bool = true) -> Bool {
         if let veilHeld { return veilHeld >= veilSignAfter }
-        if let bareFor { return bareFor >= bareSignAfter }
+        if let bareFor { return bareFor >= (underAJump ? bareSignAfter : bareAloneSignAfter) }
         return false
     }
 

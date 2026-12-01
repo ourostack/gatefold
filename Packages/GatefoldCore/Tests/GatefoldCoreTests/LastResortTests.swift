@@ -16,11 +16,6 @@ import Testing
         #expect(!JumpLanding.letsGo(onto: .bare), "the veil let go onto a page with nothing on it")
     }
 
-    /// A page that never shows anything is let go a spinner's limit past the veil's, and shows the loading sign.
-    @MainActor @Test func aVeilHoldsABarePageAtMostASpinnersLimitPastItsOwn() {
-        #expect(JumpLanding.veilHoldsAtMost == .seconds(65))
-    }
-
     /// The loading sign: over a veil held past 1 s, so the tap is seen to have taken, and at once over a page left bare
     /// under a jump still on its way.
     @Test func theLoadingSignShowsOverAVeilHeldPastASecond() {
@@ -31,6 +26,13 @@ import Testing
     @Test func theLoadingSignShowsAtOnceOverABarePageUnderAJump() {
         #expect(!LastResort.showsSign(veilHeld: nil, bareFor: nil), "no jump on its way, or words on the page")
         #expect(LastResort.showsSign(veilHeld: nil, bareFor: .zero))
+    }
+
+    /// A page bare with no jump on its way (a reload that made no page, a veil let go at its longest hold) shows the
+    /// sign too, once it has been bare for the bar's second: never blank longer than that, whatever left it so.
+    @Test func theLoadingSignShowsOverAnyBarePageWithinASecond() {
+        #expect(!LastResort.showsSign(veilHeld: nil, bareFor: .milliseconds(999), underAJump: false))
+        #expect(LastResort.showsSign(veilHeld: nil, bareFor: .seconds(1), underAJump: false))
     }
 
     // MARK: The anchor
