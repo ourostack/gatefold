@@ -507,22 +507,39 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// its words) can come before it.
     func promoteStandby(for locator: Locator, within limit: Duration = .milliseconds(1500),
                         stillWanted: () -> Bool = { true }, keepsUnloaded: Bool = false, beforeSwap: () -> Void = {}) async -> Bool {
-        guard let next = standby, next.locator == locator else { return false }
+        await promote(for: locator, within: limit, stillWanted: stillWanted, keepsUnloaded: keepsUnloaded, beforeSwap: beforeSwap) == .swapped
+    }
+
+    /// How `promote` ended.
+    enum StandbyPromotion {
+        case swapped
+        /// The slot didn't hold `locator`'s page, or another took the slot while it loaded.
+        case notInSlot
+        /// Its page didn't load within the limit.
+        case notLoaded
+        /// It loaded, and `stillWanted` said no.
+        case unwanted
+    }
+
+    /// `promoteStandby`, saying how it ended, so a reload can tell a page that didn't load from one another replaced.
+    func promote(for locator: Locator, within limit: Duration, stillWanted: () -> Bool = { true },
+                 keepsUnloaded: Bool = false, beforeSwap: () -> Void = {}) async -> StandbyPromotion {
+        guard let next = standby, next.locator == locator else { return .notInSlot }
         let loaded = await Self.finished(next.ready, within: limit)
         guard loaded else {
             if keepsUnloaded {
                 readerLog.notice("standby: not loaded within \(String(describing: limit), privacy: .public); kept, for its page to be shown as it stands")
-                return false
+                return .notLoaded
             }
             readerLog.notice("standby: not loaded within \(String(describing: limit), privacy: .public); dropped, and the caller goes its own way")
             dropStandby()
-            return false
+            return .notLoaded
         }
-        guard standby?.navigator === next.navigator else { return false }
-        guard stillWanted() else { dropStandby(); return false }
+        guard standby?.navigator === next.navigator else { return .notInSlot }
+        guard stillWanted() else { dropStandby(); return .unwanted }
         beforeSwap()
         swapIn(next)
-        return true
+        return .swapped
     }
 
     /// Puts `locator`'s standby page in front though it never loaded, when its web view has `locator`'s file: a reload
@@ -3718,7 +3735,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// A jump Readium's navigator may refuse (`goesByReload`): a reload at its place, as a chapter that never placed
     /// gets (`prepareStandby`, `promoteStandby`), without waiting for a verdict. `reloadJump` is true once swapped in.
-    /// One that doesn't load in 30 s (its load lost too) is swapped in as it stands and shown at his anchor by the last
+    /// One that doesn't load in `LastResort.reloadLimit` (its load lost too) is swapped in as it stands and shown at his anchor by the last
     /// resort, as a chapter that never placed is (`showAtAnchor`). With no page made at all, the page in front keeps
     /// the loading sign (`updateSign`).
     private func jumpByReload(to target: Locator) {
@@ -3742,17 +3759,21 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             defer { if self.placementGeneration == generation { self.placementWatching = false; self.reloadJumping = false } }
             let wanted = { [weak self] in self.map { !$0.closed && Self.sameJump($0.newestJump, target) && $0.navigator === watched } ?? false }
             self.prepareStandby(at: target)
-            guard await self.promoteStandby(for: target, within: .seconds(30), stillWanted: wanted, keepsUnloaded: true) else {
+            let made = self.standby?.locator == target
+            let limit = self.reloadLimit
+            let promotion = await self.promote(for: target, within: limit, stillWanted: wanted, keepsUnloaded: true)
+            guard promotion == .swapped else {
                 guard wanted() else {
                     readerLog.notice("place: the reload for the jump to \(file, privacy: .public) was dropped: a newer jump of his took over")
                     if self.standby?.locator == target { self.dropStandby() }
                     return false
                 }
+                let miss = LastResort.ReloadMiss(made: made, stillInSlot: promotion == .notLoaded)
                 guard self.swapInUnloadedStandby(for: target) else {
-                    readerLog.notice("place: the reload for the jump to \(file, privacy: .public) didn't load in 30 s and made no page; the page in front keeps its sign")
+                    readerLog.notice("place: the reload for the jump to \(file, privacy: .public) \(miss.said(limit: limit), privacy: .public), and left no page of its own; the page in front keeps its sign")
                     return false
                 }
-                readerLog.notice("place: the reload for the jump to \(file, privacy: .public) didn't load in 30 s; its page is shown as it stands")
+                readerLog.notice("place: the reload for the jump to \(file, privacy: .public) \(miss.said(limit: limit), privacy: .public); its page is shown as it stands")
                 await self.showAtAnchor(target, on: self.navigator)
                 return self.lastResortPage.map { Self.sameJump($0.target, target) } ?? false
             }
@@ -3841,7 +3862,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     }
 
     /// Reloads a jump's chapter that never placed its page: a new navigator at the jump's place, swapped in once it
-    /// has loaded (`prepareStandby`, `promoteStandby`). One that doesn't load within 30 s is shown at his anchor by the
+    /// has loaded (`prepareStandby`, `promoteStandby`). One that doesn't load within `LastResort.reloadLimit` is shown at his anchor by the
     /// last resort (`showAtAnchor`). A newer jump of his to another chapter drops it unswapped.
     private func reloadNeverPlaced(at target: Locator, look: NeverPlaced.Look, generation: Int) async {
         let file = Self.fileName(target.href.string)
@@ -3851,18 +3872,22 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let watched = navigator
         let wanted = { [weak self] in self.map { !$0.closed && Self.sameJump($0.newestJump, target) && $0.navigator === watched } ?? false }
         if !reloadFailsForTest { prepareStandby(at: target) }
-        if holdReloadForTest, reloadHeld == nil { await withCheckedContinuation { reloadHeld = $0 } }
+        let made = standby?.locator == target
+        if holdReloadForTest, !reloadHolding { await holdReload(for: target) }
         // Its arrival says it was reloaded before the swap can show the reload's words: set after, a report sent as the
         // new page reported itself (the swap's own location report) would go without it.
-        guard await promoteStandby(for: target, within: .seconds(30), stillWanted: wanted,
-                                   beforeSwap: { [weak self] in self?.arrival.recovered(.reload) }) else {
+        let wait = reloadLimit
+        let promotion = await promote(for: target, within: wait, stillWanted: wanted,
+                                      beforeSwap: { [weak self] in self?.arrival.recovered(.reload) })
+        guard promotion == .swapped else {
             guard wanted() else {
                 readerLog.notice("place: the reload of a chapter that never placed was dropped: a newer jump of his took over")
                 if standby?.locator == target { dropStandby() }
                 return
             }
-            readerLog.notice("place: the reload of a chapter that never placed didn't load in 30 s, or was never made")
-            await showAtAnchor(target, on: watched)
+            let miss = LastResort.ReloadMiss(made: made, stillInSlot: promotion == .notLoaded)
+            readerLog.notice("place: the reload of a chapter that never placed \(miss.said(limit: wait), privacy: .public)")
+            await showAtAnchor(target, on: watched, recovered: miss.recovered)
             return
         }
         markForTest("reader.neverPlaced", "reloaded \(file)")
@@ -3917,7 +3942,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// is; a miss is scrolled away once, and what is left logged in pages.
     /// Readium's navigator under it may still be `.jumping` (its go into the chapter never returned): it may refuse his
     /// turns there, and his place there isn't saved (gatefold#831). A jump from it goes by a reload (`goesByReload`).
-    private func showAtAnchor(_ target: Locator, on watched: EPUBNavigatorViewController) async {
+    /// `recovered`: how its chapter's arrival reports it (`LastResort.ReloadMiss`).
+    private func showAtAnchor(_ target: Locator, on watched: EPUBNavigatorViewController,
+                              recovered: ChapterArrival.Recovered = .lastResort) async {
         let file = Self.fileName(target.href.string)
         guard navigator === watched, let page = navigator.viewIfLoaded, let web = Self.webViewOnScreen(in: page),
               web.scrollView.alpha < 0.01 else { return }
@@ -3947,7 +3974,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if let spread = web.superview { stopSpinner(spread) }
         lastResortPage = (watched, file, target)
         lastResortShown = (.now, how)
-        arrival.recovered(.lastResort)
+        arrival.recovered(recovered)
         lastAnchorMissChecked = false
         updateSign()
         readerLog.notice("place: a chapter that never placed is shown at his place in it, landed by \(how, privacy: .public)")
@@ -4175,8 +4202,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     var chapterLoadsToLose = 1
     /// Tests: the reload's page is never made, so the reload fails at once.
     var reloadFailsForTest = false
-    /// Tests: the next reload waits, made but not swapped in, until this is set false again (one at a time: a later
-    /// reload meanwhile goes on).
+    /// Tests: the next reload of a chapter that never placed waits, its page made and loaded but not swapped in, until
+    /// this is set false again (one at a time: a later reload meanwhile goes on). Let go onto a page already loaded,
+    /// it is swapped in or dropped at once: no limit of its own runs out first, however long the test's next jump takes.
+    /// Let go onto a page still loading, a test of a newer jump passed on its bug when the reload's wait ran out first,
+    /// or another page took its slot (probe run 46720832123).
     var holdReloadForTest = false {
         didSet {
             guard !holdReloadForTest, let held = reloadHeld else { return }
@@ -4185,6 +4215,32 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
     }
     private var reloadHeld: CheckedContinuation<Void, Never>?
+    /// A reload is held (`holdReloadForTest`), from its page's load on.
+    private var reloadHolding = false
+    /// Tests: the held reload's page has loaded, or left the slot unloaded (dropped, or another took it).
+    private(set) var heldReloadLoadedForTest = false
+
+    private func holdReload(for target: Locator) async {
+        reloadHolding = true
+        defer { reloadHolding = false }
+        if let made = standby, made.locator == target { await made.ready.value }
+        heldReloadLoadedForTest = true
+        readerLog.notice("UI test: the held reload's page has loaded; it waits to be let go")
+        guard holdReloadForTest else { return }
+        await withCheckedContinuation { reloadHeld = $0 }
+    }
+
+    #if DEBUG
+    /// Tests: how long a reload waits on its page before the last resort, for `LastResort.reloadLimit`. Tests whose
+    /// reload's load is lost wait less for a page that never loads.
+    var reloadLimitForTest: Duration?
+    #endif
+    private var reloadLimit: Duration {
+        #if DEBUG
+        if let reloadLimitForTest { return reloadLimitForTest }
+        #endif
+        return LastResort.reloadLimit
+    }
     /// Tests: the last resort's page doesn't answer scripts, so it lands by the estimate.
     var scriptsDeadForTest = false
     /// Tests: the page's scripts answer too late to land it (after `LastResort.scriptWait`), so it lands by the

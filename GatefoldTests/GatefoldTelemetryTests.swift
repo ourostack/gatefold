@@ -330,6 +330,10 @@ struct GatefoldPlaceTelemetryTests {
                                                                           recovered: .lastResort), firstSinceLaunch: false)
         #expect(lastResort["recovered"] == .string("last_resort"))
         #expect(Set(lastResort.keys) == ["via", "time_to_words", "web_view", "first_since_launch", "jump_from", "recovered", "outcome"])
+        // A reload whose page another took the standby slot from, shown by the last resort: not a reload that was slow.
+        let replaced = GatefoldTelemetry.chapterArrivalProperties(.init(via: .jump, bucket: ">=5s", webView: .new, from: .contents,
+                                                                        recovered: .lastResortReplaced), firstSinceLaunch: false)
+        #expect(replaced["recovered"] == .string("last_resort_replaced"))
     }
 
     /// Every arrival says how its watch ended: its words showed, it was still waiting when sent as slow, or he left first.

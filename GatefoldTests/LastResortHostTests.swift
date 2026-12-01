@@ -23,6 +23,10 @@ import WebKit
     }
 
     private static let chapterFile = "909196632077550380_1342-h-9.htm.html"
+    /// How long the tests whose reload never loads wait on it before the last resort, for the reader's 30 s: their
+    /// reload's load is lost, so it never loads however long it waits. Long enough that its web view has its page's
+    /// file by then (the last resort shows that page as it stands), which CI's slowest standby asked for in about 6 s.
+    private static let reloadLimit: Duration = .seconds(10)
 
     private static func rig(_ name: String) async throws -> Rig {
         let publication = try await HighlightTests.publication()
@@ -206,31 +210,30 @@ import WebKit
     }
 
     /// A jump elsewhere while the veil waits on the chapter: the other chapter shows by its own reload, and the first
-    /// chapter's reload, late, never replaces it. Its own reload takes the one standby slot, so the old one finds
-    /// another page there and is never swapped in (`promoteStandby`); the `stillWanted` guard is reached by a newer
-    /// jump in the same file instead (`aNewerJumpInTheSameFileLandsThereNotOnTheOldReload`).
-    // Counts pages, unlike most of the suite: at f25d8746 this test caught its bug (the old reload swapped in
-    // over the jump elsewhere) only when the jump showed inside the old reload's 30 s; with no count, probe run
-    // 46720832123's jump took 44 s, the reload had given up, and the test passed on the bug.
-    @Test(.timeLimit(.minutes(5))) func aJumpElsewhereEndsTheWaitByItsOwnReloadInTheOldOnesPlace() async throws {
+    /// chapter's reload, its page loaded and let go as the jump begins, never replaces it. Its own reload takes the one
+    /// standby slot, so the old one finds another page there and is never swapped in (`promoteStandby`).
+    /// The old reload is let go onto its loaded page as soon as the jump elsewhere begins, so nothing but the fix stops
+    /// its swap, however long that jump takes. Let go once the jump had shown, it passed on the bug whenever the jump
+    /// was slow enough to be reloaded itself first: probe run 46720832123's took 42.8 s, and its reload took the slot.
+    @Test(.timeLimit(.minutes(5)), .noPageCount) func aJumpElsewhereEndsTheWaitByItsOwnReloadInTheOldOnesPlace() async throws {
         let rig = try await Self.rig("never-blank-elsewhere")
         defer { rig.host.holdReloadForTest = false; rig.model.close(); rig.window.isHidden = true }
         let host = rig.host
         let elsewhere = try #require(rig.model.toc.first { $0.link.href.contains("pgepubid00096") }, "a chapter in h-3")
         let elsewhereFile = "909196632077550380_1342-h-3.htm.html"
         host.holdReloadForTest = true
-        let first = try await Self.jump(rig, until: { host.neverPlacedAt != nil }, seconds: 90)
-        try #require(first.done, "the judge called Chapter XXXVII within 90 s")
+        let first = try await Self.jump(rig, until: { host.heldReloadLoadedForTest }, seconds: 90)
+        try #require(first.done, "Chapter XXXVII's reload, held, loaded its page within 90 s")
+        let before = host.jumpsStartedForTest
         Task { await rig.model.go(to: elsewhere) }
-        let shown = await Self.waitFor(60) {
+        try #require(await Self.waitFor(10) { host.jumpsStartedForTest > before }, "the jump elsewhere began")
+        host.holdReloadForTest = false
+        let shown = await Self.waitFor(90) {
             Self.file(host.navigator.currentLocation) == elsewhereFile && !host.screenForTest.veil && host.screenForTest.page == .words
         }
         print("LASTRESORT the jump elsewhere: at \(Self.file(host.navigator.currentLocation)), by reload \(host.jumpedByReloadForTest ?? "none"), \(host.screenForTest)")
-        #expect(shown, "the other chapter showed its words with no veil within 60 s")
-        // The first chapter's reload, let go now, finds a newer jump: it is dropped.
-        host.holdReloadForTest = false
-        try await Task.sleep(for: .seconds(8))
         #expect(host.reloadedForTest != Self.chapterFile, "the old chapter's reload was swapped in over the jump elsewhere")
+        #expect(shown, "the other chapter showed its words with no veil within 90 s")
         #expect(Self.file(host.navigator.currentLocation) == elsewhereFile, "the page is at \(Self.file(host.navigator.currentLocation))")
         #expect(host.screenForTest.page == .words)
     }
@@ -245,6 +248,7 @@ import WebKit
         let elsewhere = try #require(rig.model.toc.first { $0.link.href.contains("pgepubid00096") }, "a chapter in h-3")
         let elsewhereFile = "909196632077550380_1342-h-3.htm.html"
         host.chapterLoadsToLose = 2
+        host.reloadLimitForTest = Self.reloadLimit
         let tapped = ContinuousClock.now
         let first = try await Self.jump(rig, until: {
             ContinuousClock.now - tapped >= .milliseconds(1_500) && host.screenForTest.page == .bare
@@ -265,24 +269,23 @@ import WebKit
     }
 
     /// A newer jump to another chapter in the same file (Chapter XXXIX, in h-9 too) while the first one's reload is on
-    /// its way: he lands on the newer one. The first one's reload, loaded once he has jumped again, is dropped by its
-    /// `stillWanted` guard rather than swapped in over his newer jump.
-    // Counts pages, as `aJumpElsewhereEndsTheWaitByItsOwnReloadInTheOldOnesPlace` does: it too holds the old reload and
-    // lets it go late, so it catches its bug only when the newer jump lands inside that reload's 30 s.
-    @Test(.timeLimit(.minutes(4))) func aNewerJumpInTheSameFileLandsThereNotOnTheOldReload() async throws {
+    /// its way: he lands on the newer one. The first one's reload, its page loaded and let go as he jumps again, is
+    /// dropped by its `stillWanted` guard rather than swapped in over his newer jump. Let go onto a loaded page, it
+    /// meets that guard at once: let go onto a page still loading, it could run out its 30 s first and pass on the bug.
+    @Test(.timeLimit(.minutes(4)), .noPageCount) func aNewerJumpInTheSameFileLandsThereNotOnTheOldReload() async throws {
         let rig = try await Self.rig("newer-same-file")
         defer { rig.host.holdReloadForTest = false; rig.model.close(); rig.window.isHidden = true }
         let host = rig.host
         let next = try #require(rig.model.toc.first { $0.link.href.contains("pgepubid00307") }, "Chapter XXXIX is in the contents")
         host.holdReloadForTest = true
-        let first = try await Self.jump(rig, until: { host.neverPlacedAt != nil }, seconds: 90)
-        try #require(first.done, "the judge called Chapter XXXVII within 90 s, its reload held")
+        let first = try await Self.jump(rig, until: { host.heldReloadLoadedForTest }, seconds: 90)
+        try #require(first.done, "Chapter XXXVII's reload, held, loaded its page within 90 s")
         let before = host.jumpsStartedForTest
         Task { await rig.model.go(to: next) }
         try #require(await Self.waitFor(10) { host.jumpsStartedForTest > before }, "the jump to Chapter XXXIX began")
         host.holdReloadForTest = false
         var at: (left: Double, width: Double)?
-        let shown = await Self.waitFor(60) {
+        let shown = await Self.waitFor(90) {
             guard !host.screenForTest.veil, host.screenForTest.page == .words, let at else { return false }
             return at.left >= 0 && at.left < at.width
         } refresh: {
@@ -290,7 +293,7 @@ import WebKit
         }
         print("LASTRESORT a newer jump in the same file: Chapter XXXIX's heading at \(at.map { "\($0.left) of \($0.width)" } ?? "none"), reloaded \(host.reloadedAnchorForTest ?? "none"), \(host.screenForTest)")
         #expect(host.reloadedAnchorForTest != "pgepubid00295", "Chapter XXXVII's reload was swapped in after he had jumped to Chapter XXXIX")
-        #expect(shown, "Chapter XXXIX's heading came into view within 60 s of his jump to it")
+        #expect(shown, "Chapter XXXIX's heading came into view within 90 s of his jump to it")
     }
 
     /// A newer jump to a place in the same file with no anchor (a bookmark's, a scrub's: 0.8 into h-9) while the
@@ -364,13 +367,14 @@ import WebKit
         try await Self.expectHisAnchor(host, "the reload failed")
     }
 
-    /// The reload's own page loses its load messages too, so it never loads: after its 30 s the last resort shows the
+    /// The reload's own page loses its load messages too, so it never loads: after its limit the last resort shows the
     /// chapter at his anchor. (A reload that loads is swapped in; a lost load is the one way this rig makes it fail.)
     @Test(.timeLimit(.minutes(5)), .noPageCount) func whenTheReloadNeverLoadsEitherTheLastResortShowsHisAnchor() async throws {
         let rig = try await Self.rig("last-resort-twice")
         defer { rig.model.close(); rig.window.isHidden = true }
         let host = rig.host
         host.chapterLoadsToLose = 2
+        host.reloadLimitForTest = Self.reloadLimit
         let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil }, seconds: 150)
         try #require(run.done, "the last resort showed the chapter within 150 s and the veil lifted; screen \(host.screenForTest)")
         #expect(host.reloadedForTest == nil, "the reload never loaded, so it was never swapped in; swapped in \(host.reloadedForTest ?? "none")")
