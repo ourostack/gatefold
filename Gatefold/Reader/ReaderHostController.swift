@@ -4603,7 +4603,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let ms = ReaderModel.ms(since: loadsClock)
         switch event {
         case .answered:
-            guard !load.isLoaded, let wait = stalledLoads.answered(load.id) else { return }
+            guard !load.isLoaded, let wait = stalledLoads.answered(load.id, ms: ms) else { return }
             waitOnStalled(load.id, for: wait)
         case .loaded: endStalled(load.id, .loaded, ms: ms)
         case .failed: endStalled(load.id, .failed, ms: ms)
@@ -4632,6 +4632,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard let due = stalledLoads.due(id, ms: ms) else { return }
         let inView = navigator.viewIfLoaded.flatMap { Self.webViewOnScreen(in: $0) } === load.webView
         switch due.step {
+        case .wait:
+            readerLog.notice("chapter load: load \(id, privacy: .public)'s wait ran out more than \(StalledLoads<Int>.lateMs, privacy: .public) ms late, the main thread held; it waits again (gatefold#858)")
+            if let next = due.next { waitOnStalled(id, for: next) }
         case .reload:
             let again = load.webView.reload() != nil
             readerLog.notice("chapter load: load \(id, privacy: .public) stood still \(StalledLoads<Int>.reloadAfter.components.seconds, privacy: .public) s after its document was answered\(inView ? ", in view" : ", beside the page", privacy: .public); \(again ? "loaded again" : "nothing to load again: its first load never began", privacy: .public) (gatefold#858)")

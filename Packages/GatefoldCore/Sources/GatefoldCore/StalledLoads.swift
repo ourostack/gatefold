@@ -16,9 +16,14 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
     /// A reload that stands still past its own `reloadAfter` gets this much longer before the page says it didn't load:
     /// a spinner any longer than that is too long a wait to give him nothing.
     public static var messageAfter: Duration { .seconds(10) }
+    /// A wait that runs out later than this ran out on a main thread that was held, with the load's own events held
+    /// behind it: it waits again (`Step.wait`) rather than count the held time as standing still. Why 1 s: a 3 s wait
+    /// that is a second late has already been held a third of its length.
+    public static var lateMs: Int { 1_000 }
 
     /// What is due when a wait runs out.
-    public enum Step: Equatable, Sendable { case reload, message }
+    /// `wait`: the wait ran out late (`lateMs`), so it is waited again, `reloadAfter`, before the step it was waiting for.
+    public enum Step: Equatable, Sendable { case wait, reload, message }
     public struct Due: Equatable, Sendable {
         public var step: Step
         /// The next wait, if another step may follow.
@@ -48,30 +53,41 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
         }
     }
 
+    /// Where a load stands, and when its wait runs out.
     private enum Stage: Sendable {
-        case answered
-        case reloaded(ms: Int)
+        case answered(dueMs: Int)
+        case reloaded(ms: Int, dueMs: Int)
         case told(reloadedMs: Int)
     }
     private var loads: [ID: Stage] = [:]
 
     public init() {}
 
-    /// Load `id`'s document was answered: the wait before it is loaded again, or nil when it is already waited on.
-    public mutating func answered(_ id: ID) -> Duration? {
+    /// Load `id`'s document was answered at `ms`: the wait before it is loaded again, or nil when it is already waited on.
+    public mutating func answered(_ id: ID, ms: Int) -> Duration? {
         guard loads[id] == nil else { return nil }
-        loads[id] = .answered
+        loads[id] = .answered(dueMs: ms + Self.reloadAfter.ms)
         return Self.reloadAfter
     }
 
     /// The wait on load `id` ran out at `ms`, with the load still standing still: what is due. Nil for a load no
     /// longer waited on.
     public mutating func due(_ id: ID, ms: Int) -> Due? {
+        let again = Due(step: .wait, next: Self.reloadAfter)
         switch loads[id] {
-        case .answered:
-            loads[id] = .reloaded(ms: ms)
-            return Due(step: .reload, next: Self.reloadAfter + Self.messageAfter)
-        case let .reloaded(reloadedMs):
+        case let .answered(dueMs):
+            if ms - dueMs > Self.lateMs {
+                loads[id] = .answered(dueMs: ms + Self.reloadAfter.ms)
+                return again
+            }
+            let next = Self.reloadAfter + Self.messageAfter
+            loads[id] = .reloaded(ms: ms, dueMs: ms + next.ms)
+            return Due(step: .reload, next: next)
+        case let .reloaded(reloadedMs, dueMs):
+            if ms - dueMs > Self.lateMs {
+                loads[id] = .reloaded(ms: reloadedMs, dueMs: ms + Self.reloadAfter.ms)
+                return again
+            }
             loads[id] = .told(reloadedMs: reloadedMs)
             return Due(step: .message, next: nil)
         case .told, nil:
@@ -93,7 +109,7 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
     /// Load `id` ended at `ms`. A report for one that was loaded again; nil for any other.
     public mutating func ended(_ id: ID, _ end: End, ms: Int) -> Report? {
         switch loads.removeValue(forKey: id) {
-        case let .reloaded(reloadedMs):
+        case let .reloaded(reloadedMs, _):
             return Report(id: id, end: end, msAfterReload: end == .loaded ? ms - reloadedMs : nil, messageShown: false)
         case let .told(reloadedMs):
             return Report(id: id, end: end, msAfterReload: end == .loaded ? ms - reloadedMs : nil, messageShown: true)
@@ -113,4 +129,8 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
             }
         }
     }
+}
+
+private extension Duration {
+    var ms: Int { Int(components.seconds) * 1_000 + Int(components.attoseconds / 1_000_000_000_000_000) }
 }
