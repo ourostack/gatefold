@@ -85,6 +85,28 @@ def write(only, skip):
     print("\n".join(lines))
 
 
+VERIFY_REF = "${{ github.event.inputs.sha }}"
+
+
+def unpinned(text):
+    """The 1-based lines of each `actions/checkout` step in a workflow that doesn't check out the verify run's commit
+    (`ref: ${{ github.event.inputs.sha }}`), which empty is the run's own commit."""
+    lines = text.splitlines()
+    out = []
+    for i, line in enumerate(lines):
+        m = re.match(r"(\s*)- uses: actions/checkout@", line)
+        if not m:
+            continue
+        step = []
+        for nxt in lines[i + 1:]:
+            if not nxt.startswith(m.group(1) + "  ") or nxt.lstrip().startswith("- "):
+                break
+            step.append(nxt.strip())
+        if f"ref: {VERIFY_REF}" not in step:
+            out.append(i + 1)
+    return out
+
+
 def selftest():
     shards = {"ipad-rotate-midturn": 1, "ipad-place-counting": 1, "duo-scroll": 1, "ipad-taps-edges": 1}
     ok = True
@@ -126,13 +148,12 @@ def selftest():
     for name in ("app.yml", "ui-tests.yml", "real-unfold-place.yml"):
         with open(os.path.join(root, name)) as fh:
             text = fh.read()
-        left = unpinned(text) if "unpinned" in globals() else ["(no check)"]
+        left = unpinned(text)
         note(not left, f"{name}: every checkout takes the verify run's commit ({len(left)} don't: {left[:3]})")
         note("\n      sha:" in text if name == "app.yml" else True, f"{name}: a manual run takes the commit to test as `sha`")
-    if "unpinned" in globals():
-        note(unpinned("    steps:\n      - uses: actions/checkout@v4\n      - run: x\n") == [3], "a bare checkout is caught")
-        note(unpinned("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n") == [1], "one with other inputs too")
-        note(unpinned(f"      - uses: actions/checkout@v4\n        with:\n          ref: {VERIFY_REF}\n") == [], "a pinned one passes")
+    note(unpinned("    steps:\n      - uses: actions/checkout@v4\n      - run: x\n") == [2], "a bare checkout is caught")
+    note(unpinned("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n") == [1], "one with other inputs too")
+    note(unpinned(f"      - uses: actions/checkout@v4\n        with:\n          ref: {VERIFY_REF}\n") == [], "a pinned one passes")
     return ok
 
 

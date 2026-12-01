@@ -1,4 +1,7 @@
 name: App
+# A verify run (input `sha`, below) is named for the commit it tests, which is how red-main finds it: its own commit is
+# main's head. Every other run keeps GitHub's name for it (an empty run-name).
+run-name: ${{ github.event.inputs.sha && format('Verify {0}', github.event.inputs.sha) || '' }}
 
 # The macOS jobs below run on pushes to main only, never on a pull request or in the merge queue (`changes` output `native`); the gate jobs
 # report success without them there, so a pull request is judged by the Linux checks. A red main is the alarm.
@@ -60,6 +63,14 @@ on:
       verify_jobs:
         description: Run only these failed jobs, one name per line (red-main's verify run); empty runs everything
         type: string
+      # red-main's verify run tests a red main commit dispatched on main, with that commit here: every job checks it out
+      # (`ref:` on each checkout, here, in ui-tests.yml and in real-unfold-place.yml; scripts/ci-verify-jobs.py checks
+      # them all). A branch made at an older commit whose workflow files differ from main's is refused (HTTP 403:
+      # GITHUB_TOKEN can't write workflow files; ourostack/.github#540). The run uses main's workflow files with that
+      # commit's code, scripts and actions. Empty: this run's own commit.
+      sha:
+        description: Test this main commit instead of the branch's (red-main's verify run); empty tests the branch
+        type: string
         default: ""
 
 # A newer push to a pull request cancels its older run. Main's pushes share one group, `main`, that never cancels the
@@ -76,13 +87,15 @@ on:
 # push 2 min later, 2026-12-01, and build 78 could not publish). It doesn't make a second full run on main: a rerun runs
 # only the failed jobs and the jobs that need them, in main's own lanes beside the newest run, and its shards wait in
 # those lanes like any other. A pull request's rerun keeps its pull request's group. A manual run
-# has a group per commit of its own, and the merge queue one per commit. TestFlight is its own workflow, outside these
-# groups.
+# has a group per commit of its own, and the merge queue one per commit; a verify run (input `sha`) one per commit it
+# tests, since its own commit is main's head and a second red commit's verify run would otherwise replace the first's.
+# TestFlight is its own workflow, outside these groups.
 concurrency:
   group: >-
     app-${{ github.event_name == 'pull_request' && github.ref
     || github.event_name == 'push' && github.run_attempt != '1' && format('main-rerun-{0}', github.run_id)
-    || github.event_name == 'push' && 'main' || github.sha }}
+    || github.event_name == 'push' && 'main'
+    || github.event.inputs.sha && format('verify-{0}', github.event.inputs.sha) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # macOS lanes (gatefold#286). The Ouro Labs enterprise has 50 macOS slots, shared by every org in it (spoonjoy too).
@@ -154,7 +167,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.inputs.sha }}
           fetch-depth: 0
+      - name: A verify run tests a commit on main (input `sha`)
+        if: github.event.inputs.sha != ''
+        env:
+          SHA: ${{ github.event.inputs.sha }}
+        run: |
+          git merge-base --is-ancestor HEAD origin/main || { echo "::error title=Verify run::$SHA is not a commit on main: a verify run tests main's commits only."; exit 1; }
+          echo "::notice::Verify run: testing $(git rev-parse --short HEAD) with main's workflow files (its own commit is ${GITHUB_SHA:0:8})."
       - id: tree
         name: The tree this run tests (the proof job names it)
         run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
@@ -398,6 +419,8 @@ jobs:
       actions: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       # Here, not in `changes` (not required): a red build turns every required check red.
       - name: The simulator boot and wait logic passes its selftest (#78)
         run: python3 -I scripts/ci-simulator.py --selftest
@@ -471,6 +494,8 @@ jobs:
         run: echo "::notice::GatefoldCore tests and the CI scripts passed on this tree in $PROOF; not run again."
       - uses: actions/checkout@v4
         if: needs.changes.outputs.proven != 'true'
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - name: Toolchain
         if: needs.changes.outputs.proven != 'true'
         run: swift --version
@@ -498,6 +523,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - name: Toolchain
         run: python3 --version && bash --version | head -1
       - name: The simulator helper, offline (a fake xcrun; no simulator)
@@ -1294,6 +1321,8 @@ jobs:
       count: ${{ steps.plan.outputs.count }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1342,6 +1371,8 @@ jobs:
       ipad-place: ${{ steps.verdict.outputs.ipad-place }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - id: verdict
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1365,6 +1396,8 @@ jobs:
       count: ${{ steps.plan.outputs.count }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1413,6 +1446,8 @@ jobs:
       ipad-undo: ${{ steps.verdict.outputs.ipad-undo }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - id: verdict
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1436,6 +1471,8 @@ jobs:
       count: ${{ steps.plan.outputs.count }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1484,6 +1521,8 @@ jobs:
       ipad-taps: ${{ steps.verdict.outputs.ipad-taps }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - id: verdict
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1507,6 +1546,8 @@ jobs:
       count: ${{ steps.plan.outputs.count }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1555,6 +1596,8 @@ jobs:
       ipad-reviewer: ${{ steps.verdict.outputs.ipad-reviewer }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - id: verdict
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1578,6 +1621,8 @@ jobs:
       count: ${{ steps.plan.outputs.count }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1626,6 +1671,8 @@ jobs:
       duo: ${{ steps.verdict.outputs.duo }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - id: verdict
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1722,6 +1769,8 @@ jobs:
       count: ${{ steps.plan.outputs.count }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1765,6 +1814,8 @@ jobs:
       unfold: ${{ steps.verdict.outputs.unfold }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - id: verdict
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1950,6 +2001,8 @@ jobs:
       actions: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - uses: ./.github/actions/select-xcode
         with:
           xcode: "27.2"
@@ -2027,6 +2080,8 @@ jobs:
       - name: Note when the job began, so each test step can stop in time to upload its logs (gatefold#126)
         run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - uses: ./.github/actions/select-xcode
         with:
           xcode: "27.2"
@@ -2221,6 +2276,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.inputs.sha }}
           persist-credentials: false
       - env:
           RESULTS: ${{ toJSON(needs) }}

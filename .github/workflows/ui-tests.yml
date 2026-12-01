@@ -139,6 +139,8 @@ jobs:
       - name: Note when the job began, so each test step can stop in time to upload its logs (gatefold#126)
         run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - uses: ./.github/actions/select-xcode
         with:
           xcode: "27.2"
