@@ -1759,6 +1759,19 @@ final class ReaderModel {
                 beats += 1
             }
             guard let self, !watch.lifted, !self.isClosed else { return }
+            // Its limit has come, but it lets go only onto words or the spinner, never a bare page: it holds, the
+            // loading sign over it, until the page shows something or the last resort does (`JumpLanding.letsGo`). His
+            // tap lets it go whatever is under it. A page that never shows anything is let go a spinner's limit on.
+            var heldBare = false
+            while let host = self.host, !JumpLanding.letsGo(onto: host.pageShowsNow, byTap: limit.byTap),
+                  limit.held < JumpLanding.veilLimit + NeverPlaced.spinnerLimit {
+                if !heldBare {
+                    heldBare = true
+                    readerLog.notice("veil: jump \(jump, privacy: .public) at its limit over a bare page; held until the page shows something")
+                }
+                await self.jumpBeat()
+                guard !watch.lifted, !self.isClosed else { return }
+            }
             if watch.back {
                 // Back, its page still being pictured under the veil (a chapter still loading): the veil lets go
                 // and the page shows its own loading. The jump has landed, so nothing is still on its way.
@@ -4009,6 +4022,18 @@ final class ReaderModel {
         else { return nil }
         let end = i + 1 < resourceStarts.count ? resourceStarts[i + 1] : 1
         return Self.contentsJumpPlace(jump, fileStart: resourceStarts[i], fileEnd: end)
+    }
+
+    /// His turn past the edge of a chapter the last resort showed (`ReaderHostController.lastResortTurn`): on to
+    /// `link`'s chapter, at its start going forward and at its end going back.
+    func goToNeighbour(_ link: ReadiumShared.Link, forward: Bool) async {
+        if forward { return await follow(link) }
+        let file = link.url().removingFragment()
+        guard let i = publication.readingOrder.firstIndex(where: { $0.url().removingFragment().isEquivalentTo(file) }),
+              i < resourceStarts.count else { return await follow(link) }
+        let end = i + 1 < resourceStarts.count ? resourceStarts[i + 1] : 1
+        // Just short of the next chapter's start: its last page.
+        _ = await go(toProgression: max(resourceStarts[i], end - 0.0001), rememberBack: true)
     }
 
     func follow(_ link: ReadiumShared.Link) async {
