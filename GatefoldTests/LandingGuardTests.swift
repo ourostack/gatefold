@@ -181,6 +181,7 @@ final class SlipPage: ReaderPage {
         #expect(o.model.landingChecks == checks, "Readium's late report of the page already reported checked its landing again")
         #expect(!o.model.isBookmarked, "the ribbon moved on Readium's late report")
         #expect(o.model.location == location, "the running head moved on Readium's late report")
+        #expect(o.model.lateReportsOfThePageAsItStands == 1, "Readium's late report was not the one dropped")
     }
 
     @Test func aPageThatSlipsAfterTheFirstLookIsPutBack() async throws {

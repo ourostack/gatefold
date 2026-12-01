@@ -2844,7 +2844,17 @@ final class ReaderModel {
         readerLog.notice("place: no report from Readium after \(why, privacy: .public); the page reported as it stands (\(Self.placeTag(here), privacy: .public))")
         host?.takeReport()
         await locationDidChange(here, duringTurn: page?.isTurning == true)
+        // Set once it is taken: a report of Readium's own that came during it is not this one late.
+        reportedAsItStands = (here, Date())
     }
+    /// The page last reported as it stands, and when, until the next report: one of Readium's own of the same page soon
+    /// after is the same report late.
+    @ObservationIgnored private var reportedAsItStands: (page: Locator, at: Date)?
+    /// How long after a report as it stands Readium's own of the same page counts as that one late: Readium's reports
+    /// trail the page by up to a second on CI's starved iPad (round 1 of build 78: 0.3 s after the put-back).
+    static let lateReportWindow: TimeInterval = 2
+    /// Readium's late reports of a page already reported as it stands, dropped.
+    @ObservationIgnored private(set) var lateReportsOfThePageAsItStands = 0
 
     /// The open's bare place, if a restore should put it back now (gatefold#250): only while no anchor
     /// is held, the restore may still move the page, he hasn't moved since the open, and only once per
@@ -2950,6 +2960,17 @@ final class ReaderModel {
                            leaving: Bool = false) async {
         locationReports += 1
         guard !isClosed || leaving else { return }
+        // Readium's own report of the page just reported as it stands, coming in late, is that report again: taken twice,
+        // it spent a second of the open's landing checks for nothing.
+        if let stood = reportedAsItStands {
+            reportedAsItStands = nil
+            if !hisMove, !duringTurn, !leaving, !touchedSinceLocation, Date().timeIntervalSince(stood.at) < Self.lateReportWindow,
+               Self.samePage(stood.page, locator) {
+                lateReportsOfThePageAsItStands += 1
+                readerLog.notice("place: Readium's late report of the page reported as it stands (\(Self.placeTag(locator), privacy: .public)); already taken")
+                return
+            }
+        }
         // A late report of the page a jump left, once the page has moved on and before the jump's move is
         // kept, is that page's, not a move of his: kept, it took the jump's move and his place was saved
         // as the page he had left; the jump's own report then found it kept (gatefold#174, CI's iPad: the
