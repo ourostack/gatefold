@@ -89,6 +89,17 @@ import WebKit
         return done()
     }
 
+    /// `waitFor`, with `refresh` run before each look.
+    private static func waitFor(_ seconds: Int, _ done: () -> Bool, refresh: () async -> Void) async -> Bool {
+        for _ in 0..<(seconds * 5) {
+            await refresh()
+            if done() { return true }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        await refresh()
+        return done()
+    }
+
     private static func file(_ locator: Locator?) -> String {
         locator.map { $0.href.string.split(separator: "/").last.map(String.init) ?? "" } ?? "none"
     }
@@ -213,6 +224,33 @@ import WebKit
         }
         print("LASTRESORT a jump from its page: at \(Self.file(host.navigator.currentLocation)), by reload \(host.jumpedByReloadForTest ?? "none"), \(host.screenForTest)")
         #expect(shown, "the other chapter's words showed within 60 s of the jump from the last resort's page")
+    }
+
+    /// From the last resort's page, a jump to another chapter in its own file (Chapter XXXIX, in h-9 too) goes by a
+    /// reload as well: its heading comes into view.
+    @Test(.timeLimit(.minutes(4))) func fromTheLastResortsPageAJumpWithinItsFileShowsThatChapter() async throws {
+        let rig = try await Self.rig("last-resort-within")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        let next = try #require(rig.model.toc.first { $0.link.href.contains("pgepubid00307") }, "Chapter XXXIX is in the contents")
+        host.reloadFailsForTest = true
+        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil })
+        try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
+        host.reloadFailsForTest = false
+        Task { await rig.model.go(to: next) }
+        var left = -1.0, width = 0.0
+        let shown = await Self.waitFor(60) {
+            guard !host.screenForTest.veil, host.screenForTest.page == .words else { return false }
+            return left >= 0 && left < width
+        } refresh: {
+            guard let web = host.webOnScreenForTest, let rect = try? await web.evaluateJavaScript(
+                "(function(){var e=document.getElementById('pgepubid00307');if(!e)return null;var r=e.getBoundingClientRect();return [r.left, window.innerWidth];})()"
+            ) as? [Double], rect.count == 2 else { return }
+            left = rect[0]
+            width = rect[1]
+        }
+        print("LASTRESORT a jump within its file: Chapter XXXIX's heading at \(left) of \(width), by reload \(host.jumpedByReloadForTest ?? "none"), \(host.screenForTest)")
+        #expect(shown, "Chapter XXXIX's heading came into view within 60 s of the jump from the last resort's page")
     }
 
     private static func expectHisAnchor(_ host: ReaderHostController, _ why: String) async throws {
