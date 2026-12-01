@@ -528,8 +528,18 @@ enum ReaderJS {
     static let removeVerso = "window.gatefold ? window.gatefold.removeVerso() : null"
     /// 1 on a page our script hasn't been installed on yet: one loaded since the last look.
     static let isFresh = "window.gatefold ? 0 : 1"
-    /// The column count the page's style lays it out in (Readium's), or 0 when the style leaves it to the width.
-    static let cssColumns = "(function(){var n=parseInt(getComputedStyle(document.documentElement).columnCount,10);return isNaN(n)?0:n;})()"
+    /// The page's columns, for `ColumnsLanded`: the count its style asks for (Readium's, 0 when the style leaves it to
+    /// the width); of the first 20 paragraphs over 200 characters as laid out, the widest column's width of one and
+    /// whether any starts in the right half of a page (1 or 0); and the page's width. A paragraph's client rects are
+    /// its pieces, one per column it runs through, each that column's width.
+    static let columnsLaidOut = """
+        (function(){var n=parseInt(getComputedStyle(document.documentElement).columnCount,10),W=window.innerWidth,
+        wide=0,right=0,k=0,ps=document.querySelectorAll('p');
+        for(var i=0;i<ps.length&&k<20;i++){if((ps[i].textContent||'').length<=200)continue;k++;
+        var rs=ps[i].getClientRects();for(var j=0;j<rs.length;j++){var r=rs[j];if(r.width>wide)wide=r.width;
+        if(W>0&&((r.left%W)+W)%W>=W/2)right=1;}}
+        return [isNaN(n)?0:n,wide,right,W];})()
+        """
 
     static func setColumns(_ n: Int) -> String { "window.gatefoldColumns = \(n); true" }
 
@@ -538,5 +548,44 @@ enum ReaderJS {
 
     static func normalize(_ s: String) -> String {
         s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+}
+
+/// Whether a page is laid out in the reader's columns: one definition for the restore's wait for the page to take its
+/// size and for its wait for columns that land late.
+enum ColumnsLanded {
+    /// `answer` is `ReaderJS.columnsLaidOut`'s, `width` the width the page should be laid out in, in points; nil when
+    /// the page gave no answer.
+    ///
+    /// A style changes at once; the page is laid out in it later, and until then the old columns stand (ReopenAfterControls
+    /// round 5: the style read 2 while a paragraph ran 1100 pt wide on a 1376 pt spread). So the style's count must be
+    /// the reader's (or left to the width), the page laid out at that width, and its paragraphs in those columns: in
+    /// two, none wider than half the page; in one, none starting in a page's right half. One column is never judged
+    /// by how wide its lines are: Readium caps a line's length, and a capped line in one column can be under half the
+    /// page. A page with no long paragraph is judged by its style alone.
+    static func landed(_ answer: Any?, wanted: Int, width: Double) -> Bool? {
+        guard let page = read(answer) else { return nil }
+        guard page.css == 0 || page.css == wanted else { return false }
+        guard width <= 0 || abs(page.width - width) < 1 else { return false }
+        guard page.widest > 0, page.width > 0 else { return true }
+        switch wanted {
+        case 2: return page.widest <= page.width / 2 + 1
+        case 1: return !page.inRightHalf
+        default: return true
+        }
+    }
+
+    /// For the log, with no book text.
+    static func describe(_ answer: Any?) -> String {
+        guard let page = read(answer) else { return "no answer" }
+        return "style \(page.css) columns, paragraphs up to \(Int(page.widest.rounded())) pt wide"
+            + (page.inRightHalf ? ", one in a page's right half" : "") + ", on a page \(Int(page.width.rounded())) pt wide"
+    }
+
+    private static func read(_ answer: Any?) -> (css: Int, widest: Double, inRightHalf: Bool, width: Double)? {
+        guard let a = answer as? [Any], a.count == 4, let css = (a[0] as? NSNumber)?.intValue,
+              let widest = (a[1] as? NSNumber)?.doubleValue, let right = (a[2] as? NSNumber)?.intValue,
+              let width = (a[3] as? NSNumber)?.doubleValue else { return nil }
+        return (css, widest, right != 0, width)
     }
 }
