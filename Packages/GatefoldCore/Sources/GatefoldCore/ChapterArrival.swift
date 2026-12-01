@@ -12,6 +12,8 @@ public struct ChapterArrival: Sendable {
     public enum WebView: String, Sendable { case new, reused, unknown }
     /// Where he tapped for a jump.
     public enum From: String, Sendable { case contents, link, other }
+    /// How a jump's chapter that never placed was brought after all: by its reload, or by the last resort (gatefold#821).
+    public enum Recovered: String, Sendable { case reload, lastResort = "last_resort" }
 
     /// The page in view at one moment, `ms` after his ask.
     public struct Look: Sendable {
@@ -39,11 +41,14 @@ public struct ChapterArrival: Sendable {
         public var webView: WebView
         /// Where he tapped for a jump; nil for a turn.
         public var from: From?
-        public init(via: Via, bucket: String, webView: WebView, from: From? = nil) {
+        /// How its chapter was brought after it never placed; nil when it placed by itself.
+        public var recovered: Recovered?
+        public init(via: Via, bucket: String, webView: WebView, from: From? = nil, recovered: Recovered? = nil) {
             self.via = via
             self.bucket = bucket
             self.webView = webView
             self.from = from
+            self.recovered = recovered
         }
     }
 
@@ -127,6 +132,12 @@ public struct ChapterArrival: Sendable {
         asked = nil
         return Report(via: now.via, bucket: Self.bucket(ms: look.ms), webView: kind, from: now.from)
     }
+
+    /// The chapter on its way never placed, and is being recovered.
+    public mutating func recovering() {}
+
+    /// The chapter on its way was brought by `how`.
+    public mutating func recovered(_ how: Recovered) {}
 
     /// The move was taken back (a curl's leaf laid back down): there is no arrival to count.
     public mutating func drop() { asked = nil }

@@ -290,6 +290,18 @@ struct GatefoldPlaceTelemetryTests {
         #expect(p["first_since_launch"] == .bool(true))
     }
 
+    /// A chapter that never placed and was recovered says how: by its reload, or by the last resort (gatefold#821).
+    /// One that wasn't recovered sends no such key.
+    @Test func aRecoveredChapterSaysHowAndOnlyThen() {
+        let reloaded = GatefoldTelemetry.chapterArrivalProperties(.init(via: .jump, bucket: ">=5s", webView: .new, from: .contents,
+                                                                        recovered: .reload), firstSinceLaunch: false)
+        #expect(reloaded["recovered"] == .string("reload"))
+        let lastResort = GatefoldTelemetry.chapterArrivalProperties(.init(via: .jump, bucket: ">=5s", webView: .reused, from: .link,
+                                                                          recovered: .lastResort), firstSinceLaunch: false)
+        #expect(lastResort["recovered"] == .string("last_resort"))
+        #expect(Set(lastResort.keys) == ["via", "time_to_words", "web_view", "first_since_launch", "jump_from", "recovered"])
+    }
+
     /// Cold or warm is judged against the last run, which each launch then replaces.
     @MainActor @Test func aSecondLaunchOfTheSameBuildSoonAfterIsWarm() throws {
         let suite = "LaunchKind-\(UUID().uuidString)"

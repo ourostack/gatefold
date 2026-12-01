@@ -148,4 +148,52 @@ struct ChapterArrivalTests {
         _ = a.moved(look(60, next, nil, documents: 0, words: false))
         #expect(a.look(look(700, next, nextDocument, documents: 1, words: true))?.from == nil)
     }
+
+    // MARK: A chapter that never placed (gatefold#821)
+
+    /// A jump whose chapter never placed is recovered by a reload or, failing that, the last resort. While it recovers it
+    /// isn't reported as slow at 5 s: it waits for the words its recovery shows, and says which recovery showed them.
+    @Test func aChapterBroughtByItsReloadSaysSo() {
+        var a = asked(.jump)
+        _ = a.moved(look(40, next, oldDocument, documents: 2, words: false))
+        a.recovering()
+        #expect(a.look(look(6_000, next, nextDocument, documents: 2, words: false)) == nil,
+                "reported as slow while its reload was still on its way")
+        a.recovered(.reload)
+        let reloaded = View(), reloadedDocument = Document()
+        let report = a.look(look(9_000, reloaded, reloadedDocument, documents: 1, words: true))
+        #expect(report == .init(via: .jump, bucket: ">=5s", webView: .new, recovered: .reload))
+    }
+
+    @Test func aChapterTheLastResortShowedSaysSo() {
+        var a = asked(.jump)
+        _ = a.moved(look(40, next, nil, documents: 0, words: false))
+        a.recovering()
+        a.recovered(.lastResort)
+        let report = a.look(look(34_000, next, nextDocument, documents: 1, words: true))
+        #expect(report?.recovered == .lastResort)
+        #expect(ChapterArrival.Recovered.lastResort.rawValue == "last_resort")
+        #expect(ChapterArrival.Recovered.reload.rawValue == "reload")
+    }
+
+    /// He asked again before the recovered chapter's words were seen: the slow report still says how it was recovered.
+    @Test func aRecoveredChapterEndedEarlySaysSoToo() {
+        var a = asked(.jump)
+        _ = a.moved(look(40, next, nil, documents: 0, words: false))
+        a.recovering()
+        a.recovered(.reload)
+        #expect(a.end(ms: 8_000)?.recovered == .reload)
+    }
+
+    /// An arrival with no recovery says nothing of one, and a recovery marked with no chapter on its way is not kept for
+    /// the next.
+    @Test func anArrivalWithNoRecoverySaysNothingOfOne() {
+        var a = asked(.jump)
+        a.recovered(.reload)
+        #expect(a.moved(look(40, next, nextDocument, documents: 1, words: true))?.recovered == nil,
+                "a recovery marked before the chapter was on its way was kept")
+        var b = asked(.jump)
+        _ = b.moved(look(40, next, nil, documents: 0, words: false))
+        #expect(b.look(look(900, next, nextDocument, documents: 1, words: true))?.recovered == nil)
+    }
 }
