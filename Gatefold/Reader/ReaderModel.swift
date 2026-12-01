@@ -2845,14 +2845,13 @@ final class ReaderModel {
         host?.takeReport()
         await locationDidChange(here, duringTurn: page?.isTurning == true)
         // Set once it is taken: a report of Readium's own that came during it is not this one late.
-        reportedAsItStands = (here, Date())
+        reportedAsItStands = (here, reflowCount)
     }
-    /// The page last reported as it stands, and when, until the next report: one of Readium's own of the same page soon
-    /// after is the same report late.
-    @ObservationIgnored private var reportedAsItStands: (page: Locator, at: Date)?
-    /// How long after a report as it stands Readium's own of the same page counts as that one late: Readium's reports
-    /// trail the page by up to a second on CI's starved iPad (round 1 of build 78: 0.3 s after the put-back).
-    static let lateReportWindow: TimeInterval = 2
+    /// The page last reported as it stands, and the reflow it stood in, until the next report: Readium's own report of
+    /// the same page next, with no reflow begun since and no move, turn, leave or touch of his, is the same report late,
+    /// however late (no clock: the runners this exists for are the slow ones). A reflow's report (a rotation, a change
+    /// of type) is never it: the layout under the page has changed.
+    @ObservationIgnored private var reportedAsItStands: (page: Locator, reflow: Int)?
     /// Readium's late reports of a page already reported as it stands, dropped.
     @ObservationIgnored private(set) var lateReportsOfThePageAsItStands = 0
 
@@ -2964,7 +2963,7 @@ final class ReaderModel {
         // it spent a second of the open's landing checks for nothing.
         if let stood = reportedAsItStands {
             reportedAsItStands = nil
-            if !hisMove, !duringTurn, !leaving, !touchedSinceLocation, Date().timeIntervalSince(stood.at) < Self.lateReportWindow,
+            if !hisMove, !duringTurn, !leaving, !touchedSinceLocation, stood.reflow == reflowCount, keeper.reflowing == nil,
                Self.samePage(stood.page, locator) {
                 lateReportsOfThePageAsItStands += 1
                 readerLog.notice("place: Readium's late report of the page reported as it stands (\(Self.placeTag(locator), privacy: .public)); already taken")

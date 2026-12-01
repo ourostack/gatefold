@@ -164,8 +164,8 @@ final class SlipPage: ReaderPage {
         #expect(o.model.locationReports == before + 1, "the guard reported a put-back Readium had already reported")
     }
 
-    /// Readium's own report of the put-back page, coming in after the guard reported it as it stands (300 ms later, as a
-    /// busy runner's can), is the same report again: nothing more moves. No second landing check (each spends one of
+    /// Readium's own report of the put-back page, coming in after the guard reported it as it stands (here 300 ms later;
+    /// on a starved runner it can be seconds), is the same report again: nothing more moves. No second landing check (each spends one of
     /// the open's three), and the ribbon, the running head and the place stay as the first report left them.
     @Test func readiumsLateReportOfThePageReportedAsItStandsChangesNothing() async throws {
         let o = try await open(at: 0.20968)
@@ -182,6 +182,17 @@ final class SlipPage: ReaderPage {
         #expect(!o.model.isBookmarked, "the ribbon moved on Readium's late report")
         #expect(o.model.location == location, "the running head moved on Readium's late report")
         #expect(o.model.lateReportsOfThePageAsItStands == 1, "Readium's late report was not the one dropped")
+    }
+
+    /// A reflow begun since (a rotation, a change of type) lays the page out anew: its report of the same page is the
+    /// reflow's, never the report as it stands come late.
+    @Test func aReportAfterAReflowIsNotTakenForTheLateOne() async throws {
+        let o = try await open(at: 0.20968)
+        o.page.slip(toProgression: 0)
+        await o.model.guardLanding()
+        o.model.reflowDidBegin()
+        await o.model.locationDidChange(try #require(o.page.currentLocation))
+        #expect(o.model.lateReportsOfThePageAsItStands == 0, "a reflow's report of the page was dropped as the late one")
     }
 
     @Test func aPageThatSlipsAfterTheFirstLookIsPutBack() async throws {
