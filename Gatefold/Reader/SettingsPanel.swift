@@ -432,7 +432,7 @@ struct SearchSheet: View {
                     ContentUnavailableView.search(text: query)
                         .listRowBackground(Color.clear)
                 }
-                ForEach(Array(results.enumerated()), id: \.offset) { _, locator in
+                ForEach(Array(results.enumerated()), id: \.offset) { index, locator in
                     Button {
                         TapToWordsProbe.tapped()
                         Task { await model.go(to: locator, rememberBack: true, markingTheMatch: true) }
@@ -454,6 +454,8 @@ struct SearchSheet: View {
                     }
                     .foregroundStyle(Color.primary)
                     .accessibilityIdentifier("search.result")
+                    // UI tests: the result's file and its place in the list, to pick one in the chapter he reads or another.
+                    .accessibilityValue(LaunchOptions.isUITest ? "\(locator.href.string)#\(index)" : "")
                 }
             }
             .listStyle(.plain)
