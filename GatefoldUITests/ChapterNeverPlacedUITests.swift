@@ -1,7 +1,8 @@
 import UIKit
 import XCTest
 
-/// A jump's chapter that loads but never places its page is reloaded, so the page is never left blank. On CI's Duo
+/// A jump's chapter that loads but never places its page is reloaded, and the screen is never left blank meanwhile: from
+/// 1 s after the tap the veil holds with the loading sign over it until the chapter's words show. On CI's Duo
 /// (run 46322979529) a Contents jump's spread never heard its script say it had loaded: Readium's spinner stopped on its
 /// timeout, the spread stayed hidden at its file's start, and the page was blank from then on. Here the jump's spread
 /// loses those messages on purpose (`-GatefoldLoseChapterLoad`). Judged by the screen itself: once no veil covers the
@@ -78,15 +79,53 @@ final class ChapterNeverPlacedUITests: XCTestCase {
         let up = readsUntil(reads: 60) { rows.firstMatch.exists }
         XCTAssertTrue(up.ok, "Contents opened\(up.hung ? " (hang guard)" : "")")
         let window = app.windows.firstMatch.frame
-        // A row well inside the list, a few chapters from his: another file, never his own.
-        let inView = rows.allElementsBoundByIndex.filter { window.insetBy(dx: 0, dy: 120).contains($0.frame) }
-        guard let row = inView.last else { XCTFail("a chapter row in view"); return }
+        // Chapters XXXVII to XL, in h-9 after the tail of XXXVI: each heading well inside its file, so a landing at the
+        // file's head is a miss (main run 46568767335 showed h-9's head for XXXVII). Another file than his, at 0.52.
+        let midFile = (37...40).map { rows.matching(identifier: "contents.entry.\($0)").firstMatch }
+        var inView: [XCUIElement] = []
+        for _ in 0..<4 {
+            inView = midFile.filter { $0.exists && window.insetBy(dx: 0, dy: 120).contains($0.frame) }
+            if !inView.isEmpty { break }
+            let below = midFile.contains { $0.exists && $0.frame.minY > window.midY }
+            // A drag across the list's middle, slow, so it scrolls by about half a screen and no row is tapped.
+            let w = app.windows.firstMatch
+            let from = w.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: below ? 0.7 : 0.35))
+            from.press(forDuration: 0.05, thenDragTo: w.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: below ? 0.35 : 0.7)))
+            _ = readsUntil(reads: 5) { false }
+        }
+        guard let row = inView.last else { XCTFail("Chapters XXXVII to XL in view (contents.entry.37 to 40)"); return }
         print("NEVERPLACED jumping to \(row.identifier)")
         row.tap()
+        let tapped = Date()
 
         let lost = readsUntil(reads: 150) { el("reader.chapterLoadLost").exists }
         XCTAssertTrue(lost.ok, "the jump's chapter lost its load messages\(lost.hung ? " (hang guard)" : "")")
         print("NEVERPLACED \((el("reader.chapterLoadLost").value as? String) ?? "?") lost its load messages, read \(lost.reads)")
+
+        // From 1 s after the tap until the reload is swapped in, every read finds the loading sign, or no veil and a page
+        // with words or Readium's spinner (`reader.screen`, as the app reads its page). A frozen veil or a bare page is
+        // allowed no stretch longer than 1 s (main run 46568767335: bare with the controls up for 31 s).
+        let sign = el("reader.loadingSign"), veil = el("reader.veil"), screen = el("reader.screen"), recovery = el("reader.neverPlaced")
+        // A blank stretch runs from the last read that wasn't (or from 1 s after the tap) to the read that finds it.
+        let allowed = tapped.addingTimeInterval(1)
+        var reads = 0, bad = 0, worst = 0.0, lastFine = tapped
+        while Date().timeIntervalSince(tapped) < 150 {
+            if recovery.exists, (recovery.value as? String ?? "").hasPrefix("reloaded") { break }
+            reads += 1
+            let shows = screen.exists ? (screen.value as? String ?? "") : "unread"
+            let fine = sign.exists || (!veil.exists && (shows == "words" || shows == "spinner"))
+            let now = Date()
+            if fine {
+                lastFine = now
+            } else if now > allowed {
+                bad += 1
+                worst = max(worst, now.timeIntervalSince(max(lastFine, allowed)))
+                print("NEVERPLACED read \(reads) at \(String(format: "%.1f", now.timeIntervalSince(tapped))) s: no sign, veil \(veil.exists), page \(shows)")
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        let recovered = recovery.exists ? recovery.value as? String : nil
+        let miss = el("reader.anchorMiss").exists ? el("reader.anchorMiss").value as? String : nil
 
         // The old page is gone by now (its spread was taken down for the jump's), so ink with no veil over the page
         // is the jump's chapter itself.
@@ -96,12 +135,11 @@ final class ChapterNeverPlacedUITests: XCTestCase {
             ink = inkShare()
             return ink > 0.004
         }
-        // Read only when it is there: a missing element's value fails the test here, before the assertions below.
-        let recovery = el("reader.neverPlaced").exists ? el("reader.neverPlaced").value as? String : nil
-        print("NEVERPLACED the page's ink after the jump: \(String(format: "%.3f", ink)), read \(shown.reads); recovery: \(recovery ?? "none")")
+        print("NEVERPLACED reads \(reads), \(bad) with neither words nor the sign, longest \(String(format: "%.1f", worst)) s; anchor miss \(miss ?? "none") pages; ink \(String(format: "%.3f", ink)), read \(shown.reads); recovery: \(recovered ?? "none")")
+        XCTAssertLessThanOrEqual(worst, 1.0, "the screen showed no words and no loading sign for \(String(format: "%.1f", worst)) s")
         XCTAssertTrue(shown.ok, "the jump's chapter showed its words; the page stayed blank (ink \(String(format: "%.3f", ink)))\(shown.hung ? " (hang guard)" : "")")
         // Named by file: a reload of another chapter (a cold launch's slow first page) doesn't stand in for this one.
         let lostFile = (el("reader.chapterLoadLost").value as? String) ?? "?"
-        XCTAssertEqual(recovery, "reloaded \(lostFile)", "the jump's chapter came back by the reload")
+        XCTAssertEqual(recovered, "reloaded \(lostFile)", "the jump's chapter came back by the reload")
     }
 }

@@ -773,7 +773,7 @@ struct ReaderScreen: View {
         if model.pageTurn == .scroll {
             EmptyView()
         } else if let camera, textTop - camera.maxY >= -camera.height / 2, textTop >= 40,
-           let words = model.runningHead ?? Optional(model.title) {
+           let words = Optional(model.runningHeadWords) {
             // Clear of the folded "read on" tab, which hangs at the page's leading edge in this band.
             let tab: CGFloat = model.aheadTab != nil && model.slipFolded && model.slip != nil ? 16 + 112 : 0
             // Whichever side of the camera has the more room.
@@ -871,7 +871,7 @@ struct ReaderScreen: View {
             [CGRect(x: frame.minX, y: frame.minY, width: g.midX - frame.minX, height: frame.height),
              CGRect(x: g.midX, y: frame.minY, width: frame.maxX - g.midX, height: frame.height)]
         } ?? [frame]
-        let chapter = model.runningHead ?? model.title
+        let chapter = model.runningHeadWords
         let heads = pages.count == 2 ? [model.title, chapter] : [chapter]
         ZStack(alignment: .topLeading) {
             ForEach(Array(pages.enumerated()), id: \.offset) { i, r in

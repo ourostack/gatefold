@@ -154,6 +154,46 @@ final class DriftingPage: ReaderPage {
         f.model.close()
     }
 
+    /// #759's :297 (job 142033627884): the restore put his words on screen before the new columns had landed. While
+    /// they were on their way, Readium reported the page the layout brought, with no move of his, and that report
+    /// started a look of the landing guard's. When the columns landed, the restore's own look was turned away by the
+    /// one still running, the check judged a page mid-move, and the cover lifted while the page moved under it. The
+    /// reflow stays open until the columns land, so such a report starts no look, and the restore's late look is
+    /// the only one, placing his words as the restore would.
+    @Test func aLayoutReportWhileTheNewColumnsAreLateStartsNoLookOfItsOwn() async throws {
+        let f = try await Self.open()
+        // His move: a swipe brings his page.
+        f.model.noteInteraction()
+        let his = try Self.nextChapter(f)
+        f.page.words = Self.nextWords
+        f.page.currentLocation = his
+        await f.model.locationDidChange(his)
+        try await Task.sleep(for: .milliseconds(300))
+        let anchor = try #require(f.model.keeper.anchor)
+        try #require(anchor.text == ReaderJS.normalize(Self.nextWords), "the swipe's page is his")
+        // The iPad turns: a reflow whose restore finds his words on screen, in columns that aren't the new ones yet.
+        f.model.keeper.reflowWillBegin(.rotation)
+        f.model.reflowDidBegin()
+        let placed = await f.page.visibleRange()
+        var lookedWhileLate: [ReadingAnchor] = []
+        let finished = await f.model.finishRestore(visible: placed) {
+            // The new columns on their way: Readium lays the page out and reports its own place, the page after his.
+            let after = Locator(href: his.href, mediaType: .xhtml, locations: .init(progression: 0.1, totalProgression: 0.335))
+            f.page.words = "the words that start the page after his in the new columns"
+            f.page.currentLocation = after
+            await f.model.locationDidChange(after)
+            for _ in 0..<20 where f.page.lookedForWords.isEmpty { try? await Task.sleep(for: .milliseconds(25)) }
+            lookedWhileLate = f.page.lookedForWords
+            return true
+        }
+        #expect(lookedWhileLate.isEmpty, "a report while the new columns were late started a look of its own beside the restore's")
+        #expect(finished, "the restore didn't finish")
+        #expect(f.page.lookedForWords == [anchor], "his words weren't looked for once in the new columns")
+        #expect(f.page.placingLooks == [true], "the restore's late look couldn't place his words as the restore would")
+        #expect(f.model.keeper.anchor == anchor, "his words were read again from the page the layout moved to")
+        f.model.close()
+    }
+
     /// gatefold#534: the reflow's check judges his words, never progressions. A page whose text wasn't read is
     /// unproven, not his (build 46's check fell back to Readium's report and the page's end clamped to it); a page
     /// whose text holds other words is a loss, even where the progressions overlap.
