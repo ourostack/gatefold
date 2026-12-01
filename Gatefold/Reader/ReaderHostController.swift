@@ -1063,6 +1063,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         super.viewDidLayoutSubviews()
         let size = view.bounds.size
         guard size != lastSize, size.width > 0 else { return }
+        // A new size lays the spreads out again, at the same place, which Readium reports no move for.
+        watchLoads()
         readerLog.notice("host size \(size.width, privacy: .public)x\(size.height, privacy: .public)")
         let first = lastSize == .zero
         lastSize = size
@@ -1093,6 +1095,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             lateColumns = nil
             navigator.submitPreferences(preferences)
         }
+        // New preferences can lay the spreads out again at the same place, which Readium reports no move for.
+        watchLoads()
         if reflow { settleReflowSoon() }
         Task {
             _ = await Self.onSpread { () async throws -> Void? in
@@ -1117,6 +1121,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         lateColumns = nil
         readerLog.notice("reflow: the new columns reach Readium after the restore has finished (GatefoldLateColumns)")
         navigator.submitPreferences(held)
+        watchLoads()
     }
 
     // MARK: Reflow and the reading anchor
@@ -3533,8 +3538,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     // MARK: Stalled loads (gatefold#94)
 
-    /// The spreads still loading, and which to load again (`StalledLoads`): a load that stalls is otherwise never
-    /// recovered, and its page stays blank for good.
+    /// The spreads still loading, each by its spread view, and which to load again (`StalledLoads`): a load that
+    /// stalls is otherwise never recovered, and its page stays blank for good. Only spreads Readium can load again are
+    /// watched.
     private var stalledLoads = StalledLoads<ObjectIdentifier>()
     private var loadsWatch: Task<Void, Never>?
     private let loadsClock = ContinuousClock.now
@@ -3560,25 +3566,29 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// One look at the navigator's spreads: loads again those whose load has stalled, and reports the reloaded ones
     /// that ended. False while the navigator has no spread laid out.
     private func lookAtLoads() -> Bool {
-        let spreads = navigator.spreadLoads
+        let laidOut = navigator.spreadLoads
+        let spreads = laidOut.filter(\.canReload)
         let looks = spreads.map { spread in
             let web = spread.webView, list = web.backForwardList
             return StalledLoads<ObjectIdentifier>.Look(
-                id: ObjectIdentifier(web), loaded: spread.isLoaded,
+                id: spread.id, loaded: spread.isLoaded,
                 state: .init(loading: web.isLoading, progress: web.estimatedProgress,
                              document: list.currentItem.map(ObjectIdentifier.init),
                              documents: list.backList.count + (list.currentItem == nil ? 0 : 1)))
         }
-        let step = stalledLoads.look(looks, ms: ReaderModel.ms(since: loadsClock))
+        let ms = ReaderModel.ms(since: loadsClock)
+        let step = stalledLoads.look(looks, ms: ms)
         for id in step.reload {
-            guard let web = spreads.first(where: { ObjectIdentifier($0.webView) == id })?.webView else { continue }
-            let reloaded = navigator.reloadStalledSpread(in: web)
-            let reload = stalledLoads.reloads(of: id)
-            readerLog.notice("chapter load: a spread's load stalled; reload \(reload, privacy: .public) of \(StalledLoads<ObjectIdentifier>.maxReloads, privacy: .public) \(reloaded ? "began" : "found no spread still loading", privacy: .public) (gatefold#94)")
-            if reloaded, LaunchOptions.stallChapter { BookOpener.stalledSpreadReloaded() }
+            guard let web = spreads.first(where: { $0.id == id })?.webView, navigator.reloadStalledSpread(in: web) else {
+                readerLog.notice("chapter load: a spread's stalled load was not loaded again: it loaded or went as it was asked (gatefold#94)")
+                continue
+            }
+            stalledLoads.reloaded(id, ms: ms)
+            readerLog.notice("chapter load: a spread's load stalled; reload \(self.stalledLoads.reloads(of: id), privacy: .public) of \(StalledLoads<ObjectIdentifier>.maxReloads, privacy: .public) began (gatefold#94)")
+            if LaunchOptions.stallChapter { BookOpener.stalledSpreadReloaded() }
         }
         sendReloads(step.ended)
-        return !spreads.isEmpty
+        return !laidOut.isEmpty
     }
 
     private func sendReloads(_ ended: [StalledLoads<ObjectIdentifier>.Ended]) {

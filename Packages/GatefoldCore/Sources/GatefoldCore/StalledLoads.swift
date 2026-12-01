@@ -1,6 +1,6 @@
 /// When a chapter's load has stalled, and is loaded again (gatefold#94). A page whose load stops getting anywhere stays
 /// blank for good: nothing in Readium or WebKit starts it again. The host looks at each spread still loading about once
-/// a second (`look`), and loads again the ones this names.
+/// a second (`look`), loads again the ones this names, and says which it did (`reloaded`).
 ///
 /// A load is still while nothing about it changes: whether its web view is loading, its progress, its document, and how
 /// many documents it has had. Still for `firstReloadMs`, it is loaded again; still for `laterReloadMs` after that, once
@@ -13,6 +13,9 @@
 /// times the slowest healthy arrival seen and three times the slow mark, room for a slow device or a loaded runner. A
 /// first web view's page process took 50 to 80 s to start on CI (gatefold#94); a reload doesn't start a new process, so
 /// it neither speeds nor stops that wait (inferred, unverified), and two reloads at most bound what it can cost.
+///
+/// Time not looked at is not still time: a look more than `gapMs` after the one before (the app was suspended, or its
+/// main thread held) starts every load's still time again, so a load paused with the app is not reloaded on its return.
 public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
     /// What can be seen of a load from outside its web view.
     public struct State: Equatable, Sendable {
@@ -69,6 +72,8 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
     public static var laterReloadMs: Int { 30_000 }
     /// Never more reloads than this for one load.
     public static var maxReloads: Int { 2 }
+    /// Looks further apart than this were not a watch: the still time starts again.
+    public static var gapMs: Int { 5_000 }
 
     private struct Watched: Sendable {
         var seen: Int
@@ -77,6 +82,7 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
         var reloads = 0
     }
     private var watched: [ID: Watched] = [:]
+    private var lastLook: Int?
 
     public init() {}
 
@@ -86,9 +92,13 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
     /// Some spread is still loading: look again.
     public var isWatching: Bool { !watched.isEmpty }
 
-    /// The spreads laid out at `ms`.
+    /// The spreads laid out at `ms`. The loads it names to load again count as reloaded only once the host says so.
     public mutating func look(_ looks: [Look], ms: Int) -> Step {
         var step = Step()
+        if let lastLook, ms - lastLook > Self.gapMs {
+            for id in watched.keys { watched[id]?.stillSince = ms }
+        }
+        lastLook = ms
         var here = Set<ID>()
         for look in looks {
             here.insert(look.id)
@@ -106,8 +116,6 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
                 load.stillSince = ms
             } else if load.reloads < Self.maxReloads,
                       ms - load.stillSince >= (load.reloads == 0 ? Self.firstReloadMs : Self.laterReloadMs) {
-                load.reloads += 1
-                load.stillSince = ms
                 step.reload.append(look.id)
             }
             watched[look.id] = load
@@ -119,9 +127,17 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
         return step
     }
 
+    /// The host loaded `id` again at `ms`: one more reload, and its still time starts again.
+    public mutating func reloaded(_ id: ID, ms: Int) {
+        guard var load = watched[id] else { return }
+        load.reloads += 1
+        load.stillSince = ms
+        watched[id] = load
+    }
+
     /// The book closed at `ms`: every reloaded load still watched is reported taken down.
     public mutating func end(ms: Int) -> [Ended] {
-        defer { watched = [:] }
+        defer { watched = [:]; lastLook = nil }
         return watched.values.filter { $0.reloads > 0 }.map { .init(reloads: $0.reloads, outcome: .gone, ms: ms - $0.seen) }
     }
 }

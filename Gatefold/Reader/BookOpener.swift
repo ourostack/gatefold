@@ -90,7 +90,8 @@ final class BookOpener {
         guard chapterStall.withLock({ $0.hrefs.contains(path) && !$0.reloaded }) else { return }
         readerLog.notice("UI test: \(path, privacy: .public) stalls until a reload (gatefold#94)")
         let began = ContinuousClock.now
-        // A read given up (its resource let go) ends here; a sleep cancelled would otherwise return at once, over and over.
+        // A reload doesn't end a held read (Readium's resource runs it in a task of its own, which nothing cancels): it
+        // waits out the limit. Cancelled all the same, it ends here, where a sleep would return at once, over and over.
         while ContinuousClock.now - began < stalledChapterLimit, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(500))
         }
