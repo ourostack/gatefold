@@ -3234,9 +3234,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             // on another (`EPUBNavigatorViewController.State`); left there, the overlay lifts on the page beneath and
             // the brush has turned it. It is asked again until it goes back.
             dropArrival()
-            if let hold = LaunchOptions.holdLayBackScroll, heldBeneath != nil {
+            if let hold = LaunchOptions.holdLayBackScroll, let held = heldBeneath {
+                // Its offset is taken now, with Readium still on the page beneath and the leaf down. Taken as the turn
+                // moved, WebKit's scroll view could still be on the page lifted from: on main's iPad (run 46736408045)
+                // it reached the page beneath 269 ms after the move, so the hold said the page was back at once.
+                let x = Self.webViewOnScreen(in: navigator.view)?.scrollView.contentOffset.x ?? held.x
+                heldBeneath?.x = x
                 heldBeneath?.until = .now + .seconds(hold)
-                readerLog.notice("UI test: the laid-back page reads as the page beneath for \(hold, privacy: .public) s (GatefoldHoldLayBackScroll)")
+                readerLog.notice("UI test: the laid-back page reads as the page beneath for \(hold, privacy: .public) s (GatefoldHoldLayBackScroll): the page beneath at \(Double(x), privacy: .public) pt (\(Double(held.x), privacy: .public) as the turn moved), lifted from \(self.liftedScrollX.map { "\(Double($0))" } ?? "unknown", privacy: .public)")
             }
             var laidBack = false
             for attempt in 1...Self.layBackTries {
@@ -3281,6 +3286,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             readerLog.notice("turn: the laid-back page's scroll view did not come back within \(Self.layBackScrollWait, privacy: .public); its words and bookmark read again as it stands")
         } else if ContinuousClock.now - started > .milliseconds(50) {
             readerLog.notice("turn: the laid-back page's scroll view came back after \(ReaderModel.ms(since: started), privacy: .public) ms; its words and bookmark read again")
+        }
+        // UI tests: whether this read came while the hold still had the page read as the page beneath, which would
+        // read the page beneath's words (`LaunchOptions.holdLayBackScroll`). The test fails on it, by name.
+        if LaunchOptions.holdLayBackScroll != nil {
+            let during = heldBeneath?.until.map { ContinuousClock.now < $0 } ?? false
+            if during { readerLog.notice("UI test: the laid-back page was read again while the hold still had it as the page beneath") }
+            markForTest("reader.layBackReread", during ? "during the hold" : "after the hold")
         }
         await model.remeasureShownPage()
     }
