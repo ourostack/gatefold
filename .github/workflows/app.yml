@@ -965,10 +965,12 @@ jobs:
             cold: false
             lane: 6
           - shard: ipad-reviewer-controls
-            # Main only: 900, the first two of five reopens (the other three are ipad-reviewer-controls-more)
+            # Main only: 900, the first two of five reopens (the other three are ipad-reviewer-controls-more), then one
+            # reopen whose columns come late
             tests: >-
               ReopenAfterControlsUITests/testAReturnAfterTheControlsAndNumbersShowsTheSameWords1
               ReopenAfterControlsUITests/testAReturnAfterTheControlsAndNumbersShowsTheSameWords2
+              ReopenAfterControlsUITests/testAReturnWhoseColumnsComeLateShowsTheSameWords
             skip: ""
             pr_tests: none
             cold: false
