@@ -604,6 +604,20 @@ def selftest():
     check(not no_app_code(unbooted + [assertion]), "an assertion next to the mark: a test ran, so not retried")
     failed_case = {"annotation_level": "failure", "title": "", "message": "Test Case '-[GatefoldUITests.A testB]' failed (12.0 seconds)."}
     check(not no_app_code(unbooted + [failed_case]), "a test case that failed next to the mark: not retried")
+    # Main's run 46676547102 at a5c05bf4, ipad-taps-edges (job 142749966827): XCTest's runner never connected and no test
+    # began, but ci-failures.py's error for the result bundle's record of it kept the shard from its retry. These are its
+    # annotations as GitHub gave them, with the mark ui-tests.yml now writes.
+    channel = {"annotation_level": "failure", "title": "System Failures/GatefoldUITests-Runner encountered an error",
+               "message": "Failed to establish communication with the test runner. (Underlying Error: Channel disconnected)"}
+    exit65 = {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 65."}
+    never = {"annotation_level": "failure", "title": "The runner, not the app", "message": "No test started: the test "
+             "runner never connected. No app code ran; rerun it on a fresh runner (gatefold#135)."}
+    check(no_app_code([unbooted[0], channel, never, exit65]), "a test runner that never connected: no app code ran")
+    check(no_app_code([unbooted[0], {**channel, "message": "Failed to install or launch the test runner."}, launch, exit65]),
+          "the result bundle's record of a runner that never launched, beside the mark: no app code ran")
+    check(not no_app_code([unbooted[0], channel, exit65]), "a disconnect after a test began (no mark): not retried")
+    check(not no_app_code([channel, never, exit65, failed_case]), "a test case that failed beside a disconnect: not retried")
+    check(not no_app_code([channel, never, exit65, assertion]), "an assertion beside a disconnect: not retried")
     check(not no_app_code(unbooted + [crash]), "an app crash next to the mark: not retried")
     check(not no_app_code(unbooted + [late]), "a job out of time next to the mark: not retried")
     check(not no_app_code(loading + [mark]), "a starved runner's failures are not this (they ran the app)")

@@ -127,6 +127,9 @@ def selftest():
          "queue, with no app frame. Apple's accessibility code crashed, not the app; rerun it (gatefold#695).",
          "Apple's accessibility code crashed"),
         ("##[error]The app crashed during the tests: Gatefold-2026-11-15-233401.ips", None),
+        # A runner that never connected is a fault only in a log where no test started (ci-bootstrap.py), so it is not
+        # one here: the readers of FAULTS cannot tell whether a test began.
+        ("##[error]Failed to establish communication with the test runner. (Underlying Error: Channel disconnected)", None),
         ("##[error]Process completed with exit code 65.", None),
         ("", None),
     ]
@@ -173,7 +176,18 @@ def selftest():
         if bool(EXIT_CODE.search(text)) != want:
             bad += 1
             print(f"FAIL: EXIT_CODE on {text!r} is not {want}")
-    total = len(cases) + len(tests) + len(names) + len(starving) + len(exits)
+    never = globals().get("NEVER_STARTED", [])
+    unstarted = [
+        ("Failed to establish communication with the test runner. (Underlying Error: Channel disconnected)",
+         "the test runner never connected"),
+        ("xcodebuild: error: Failed to install or launch the test runner.", "the test runner could not be installed or launched"),
+        ("Process completed with exit code 65.", None),
+    ]
+    for text, want in unstarted:
+        if fault(text, never) != want:
+            bad += 1
+            print(f"FAIL: NEVER_STARTED on {text[:70]!r}: got {fault(text, never)!r}, want {want!r}")
+    total = len(cases) + len(unstarted) + len(tests) + len(names) + len(starving) + len(exits)
     print(f"{total - bad} of {total} passed")
     return 1 if bad else 0
 

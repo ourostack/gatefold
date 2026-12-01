@@ -148,7 +148,18 @@ def selftest():
     swift = "\u25c7 Test aTurnIntoTheNextChapterWithNoWordsReadPutsBackItsStart() started.\n"
     swift_failed = ("\u2718 Test aTurnIntoTheNextChapterWithNoWordsReadPutsBackItsStart() recorded an issue at "
                     "PlaceTests.swift:40:9: Expectation failed\n\u2718 Test run with 1 test failed\n")
+    # Main's App run 46676547102 at a5c05bf4, ipad-taps-edges (job 142749966827): the end of its ui.log. XCTest's runner
+    # launched but never answered xcodebuild, 31 s in, before any test began.
+    channel = ("2026-12-01 15:31:09.890 xcodebuild[10961:41751] [MT] IDETestOperationsObserverDebug: 31.475 elapsed -- "
+               "Testing started completed.\n\nTest session results, code coverage, and logs:\n\t/Users/runner/work/_temp/"
+               "ui.xcresult\n\nTesting failed:\n\tGatefoldUITests-Runner encountered an error (Failed to establish "
+               "communication with the test runner. (Underlying Error: Channel disconnected))\n\n** TEST EXECUTE FAILED "
+               "**\n\nTesting started\n")
     cases = [
+        (channel, "the test runner never connected"),
+        # A disconnect after a test began stays the test's failure.
+        (started + channel, None),
+        (swift + channel, None),
         (unit, "the test runner could not be installed or launched"),
         # The unit tests' strict rule: once any test has started, whether XCTest's or Swift Testing's, a failure is the
         # test's and is never retried, whatever follows it.
