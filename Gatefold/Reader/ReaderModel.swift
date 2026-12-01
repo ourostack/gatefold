@@ -2664,9 +2664,9 @@ final class ReaderModel {
     /// still moving the page when the cover lifted. Columns that landed late are looked in once, by
     /// `lookAgainInNewColumns`.
     func finishRestore(visible: VisibleRange?, lateColumns: @MainActor () async -> Bool?) async -> Bool {
+        guard let late = await lateColumns() else { return false }
         keeper.restoreDidComplete()
         reflowDidFinish(visible: visible)
-        guard let late = await lateColumns() else { return false }
         if late { await lookAgainInNewColumns() }
         return true
     }
