@@ -174,36 +174,44 @@ enum WebWarmup {
             readerLog.notice("launch: web warm-up skipped; a book is already opening")
             return
         }
-        start()
+        await start()
     }
 
-    static func start() {
+    /// In three pieces, a frame apart, each its own piece of the launch's work (`OwnLaunchWork`): the web view, its
+    /// page, and its trip into the window. Whole, it held main 0.24 to 1.32 s on CI (median 0.51 s, 67 launches).
+    static func start() async {
         guard view == nil else { return }
         let began = Date()
-        defer { readerLog.notice("launch: web warm-up took \(Date().timeIntervalSince(began), privacy: .public) s on the main thread") }
-        OwnLaunchWork.measure("web warm-up") { startNow() }
-    }
-
-    private static func startNow() {
-        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 10, height: 10))
-        web.loadHTMLString("<html><body style='font-family:serif'>Gatefold</body></html>", baseURL: nil)
+        defer { readerLog.notice("launch: web warm-up took \(Date().timeIntervalSince(began), privacy: .public) s, a frame between its pieces") }
+        let web = OwnLaunchWork.measure("web warm-up: web view") { WKWebView(frame: CGRect(x: 0, y: 0, width: 10, height: 10)) }
         view = web
+        await nextFrame()
+        OwnLaunchWork.measure("web warm-up: page") {
+            web.loadHTMLString("<html><body style='font-family:serif'>Gatefold</body></html>", baseURL: nil)
+        }
+        await nextFrame()
         // A web view's first trip into a window loads WebKit's window-side services (Screen Time's page
-        // controller among them) on the main thread; pay that here, under the launch mark, not on the
-        // first open.
-        let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
-        web.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
-        web.alpha = 0.01
-        web.isUserInteractionEnabled = false
-        ReaderHostController.sealed(web, true)
-        window?.insertSubview(web, at: 0)
+        // controller among them) on the main thread; pay that here, not on the first open.
+        OwnLaunchWork.measure("web warm-up: window") {
+            let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+            web.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+            web.alpha = 0.01
+            web.isUserInteractionEnabled = false
+            ReaderHostController.sealed(web, true)
+            window?.insertSubview(web, at: 0)
+        }
         // Then out again, kept so the page process stays warm. Left in the window, its scroll view re-insets in
         // UIKit's animation each time the status bar shows or hides with the reader's controls, and a UI test's
         // taps wait on those animations (one that never stopped held every tap after it 60 s).
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(500))
-            web.removeFromSuperview()
+            OwnLaunchWork.measure("web warm-up: out of the window") { web.removeFromSuperview() }
         }
+    }
+
+    /// A frame on: what the shelf drew meanwhile is shown before the next piece.
+    private static func nextFrame() async {
+        try? await Task.sleep(for: .milliseconds(17))
     }
 }
 
