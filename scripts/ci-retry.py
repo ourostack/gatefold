@@ -129,7 +129,7 @@ def _shards():
 
 
 def app_shards(text, placed=None):
-    """([{shard, device, sim, tests, skip, cold, lane}], {job id: its name's prefix, "iPad place"}). A retry's limit is
+    """([{shard, device, sim, tests, skip, pr_tests, pr_when, cold, lane}], {job id: its name's prefix, "iPad place"}). A retry's limit is
     its shard's, which its caller reads from `changes` (scripts/ci-shards.py `timeouts`), as the first try's does. Its
     lists are its shard's merged ones, app.yml's with the tests scripts/ci-shards/ places in it (ci-shards.py `shards`;
     `placed` as there), the ones its first try ran (`changes`' `lists`)."""
@@ -149,6 +149,7 @@ def app_shards(text, placed=None):
             entries.append({
                 "shard": e["shard"], "device": ci.scalar(device.group(1)), "sim": ci.scalar(sim.group(1)),
                 "tests": e.get("tests", "").strip(), "skip": e.get("skip", "").strip(),
+                "pr_tests": e.get("pr_tests", "").strip(), "pr_when": e.get("pr_when", "").strip(),
                 "cold": e.get("cold") == "true", "lane": int(e["lane"]),
             })
     return entries, prefixes

@@ -1291,6 +1291,8 @@ jobs:
   # failure #363's "Failed to terminate" or an XCUITest query that timed out, no assertion (main's run 46191591093, whose
   # ipad-place-loading nothing ran again; gatefold#363), or when its runner was lost, once. Any other failure is never
   # retried (scripts/ci-retry.py has the rule and its self-test), and each plan logs the shards it retries and why.
+  # A retry runs what its first try ran: both tiers' lists from its plan, and `full`, `fired` and `extra` as its first
+  # try passes them, so on a pull request it runs the pull-request list (ci-retry.py `retry_caller_problems`).
   retry-plan-ipad-place:
     name: Which ipad-place shards to retry
     needs: [changes, ipad-place]
@@ -1334,6 +1336,10 @@ jobs:
       shard: ${{ matrix.shard }}
       tests: ${{ matrix.tests }}
       skip: ${{ matrix.skip }}
+      pr_tests: ${{ matrix.pr_tests }}
+      pr_when: ${{ matrix.pr_when }}
+      fired: ${{ needs.changes.outputs.fired }}
+      extra: ${{ needs.changes.outputs.edited-ipad }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
@@ -1405,6 +1411,10 @@ jobs:
       shard: ${{ matrix.shard }}
       tests: ${{ matrix.tests }}
       skip: ${{ matrix.skip }}
+      pr_tests: ${{ matrix.pr_tests }}
+      pr_when: ${{ matrix.pr_when }}
+      fired: ${{ needs.changes.outputs.fired }}
+      extra: ${{ needs.changes.outputs.edited-ipad }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
@@ -1476,6 +1486,10 @@ jobs:
       shard: ${{ matrix.shard }}
       tests: ${{ matrix.tests }}
       skip: ${{ matrix.skip }}
+      pr_tests: ${{ matrix.pr_tests }}
+      pr_when: ${{ matrix.pr_when }}
+      fired: ${{ needs.changes.outputs.fired }}
+      extra: ${{ needs.changes.outputs.edited-ipad }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
@@ -1547,6 +1561,10 @@ jobs:
       shard: ${{ matrix.shard }}
       tests: ${{ matrix.tests }}
       skip: ${{ matrix.skip }}
+      pr_tests: ${{ matrix.pr_tests }}
+      pr_when: ${{ matrix.pr_when }}
+      fired: ${{ needs.changes.outputs.fired }}
+      extra: ${{ needs.changes.outputs.edited-ipad }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
@@ -1618,6 +1636,10 @@ jobs:
       shard: ${{ matrix.shard }}
       tests: ${{ matrix.tests }}
       skip: ${{ matrix.skip }}
+      pr_tests: ${{ matrix.pr_tests }}
+      pr_when: ${{ matrix.pr_when }}
+      fired: ${{ needs.changes.outputs.fired }}
+      extra: ${{ needs.changes.outputs.edited-duo }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
