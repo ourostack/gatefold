@@ -2794,7 +2794,10 @@ final class ReaderModel {
         let anchor = ReadingAnchor(href: place.href.string, progression: place.locations.progression ?? 0, text: nil)
         let still: @MainActor () -> Bool = { [weak self] in
             guard let self, let page = self.page else { return false }
-            return !self.isClosed && self.hisMoves == 0 && !self.touchedSinceLocation && !page.isTurning
+            // Any step of his, not only `hisMoves`: a swipe in slide or scroll mode is Readium's move, never counted in
+            // `hisMoves`, and its report clears the touch that brought it; that report counts it in `hisSteps`. And never
+            // once the page has moved off the opened place (`hasMoved`: a Back of his, or a landing of ours).
+            return !self.isClosed && self.hisSteps == 0 && !self.hasMoved && !self.touchedSinceLocation && !page.isTurning
                 && self.app.reopenQueuedTurn == nil
         }
         for look in 0..<landingGuardLooks {
