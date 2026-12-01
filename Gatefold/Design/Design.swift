@@ -251,6 +251,14 @@ enum LaunchOptions {
     /// Readium's reports for the second after it lays back are lost: the report of the page put back never comes, as on
     /// main's starved iPad (run 46302878010: the place stayed on the page beneath while the page he sees was put back).
     static var loseLayBackReport: Bool { isUITest && defaults.bool(forKey: "GatefoldLoseLayBackReport") }
+    /// UI tests only: each page loses its script's first report to Readium of a place past the page's start, as main's
+    /// iPad lost the report of a reopen's move after its load (App run 46643836298: the page on chapter XL, 0.78 into its
+    /// file, and Readium still naming the file's start). "YES" drops it; a number reports that progression instead, so
+    /// Readium names a stale place partway through the file. Nil when off.
+    static var loseMoveReport: String? {
+        guard isUITest, let value = defaults.string(forKey: "GatefoldLoseMoveReport"), value != "NO" else { return nil }
+        return value
+    }
     /// UI tests only: a tap's turn holds this many seconds once Readium is on the page beneath, before its leaf
     /// falls and it lands, so a turn of the iPad straight after the tap always begins under the turn (gatefold#534).
     static var holdTapTurnLanding: Double? {
