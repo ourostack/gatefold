@@ -8,6 +8,29 @@ import Testing
 @Suite struct LastResortTests {
     // MARK: Never blank
 
+    /// What he sees is read in one look: the sign, else a veil, else the page. A UI test that read the page, then the
+    /// sign, then the veil as separate looks read a bare page from before a reload's swap and no sign from after it, when
+    /// the page already had its words, and called it 3 s blank (main run 46632243878: the recording shows the sign, then
+    /// words, never a blank frame).
+    @Test func whatHeSeesIsOneLookSignFirstThenVeilThenThePage() {
+        #expect(LastResort.seen(sign: true, veil: true, page: .bare) == "sign")
+        #expect(LastResort.seen(sign: true, veil: false, page: .bare) == "sign")
+        #expect(LastResort.seen(sign: false, veil: true, page: .words) == "veil")
+        #expect(LastResort.seen(sign: false, veil: false, page: .words) == "words")
+        #expect(LastResort.seen(sign: false, veil: false, page: .spinner) == "spinner")
+        #expect(LastResort.seen(sign: false, veil: false, page: .bare) == "bare")
+    }
+
+    /// Only the sign, words or Readium's spinner count as not blank; a veil or a bare page with no sign is blank.
+    @Test func blankIsAVeilOrABarePageWithNoSign() {
+        #expect(!LastResort.isBlank(seen: "sign"))
+        #expect(!LastResort.isBlank(seen: "words"))
+        #expect(!LastResort.isBlank(seen: "spinner"))
+        #expect(LastResort.isBlank(seen: "veil"))
+        #expect(LastResort.isBlank(seen: "bare"))
+        #expect(LastResort.isBlank(seen: "unread"))
+    }
+
     /// A veil lets go at its limit only onto words or Readium's spinner, never onto a bare page: there it holds, the
     /// loading sign over it, and his tap brings up the controls instead (main run 46568767335: bare, controls up, 31 s).
     @Test func aVeilAtItsLimitLetsGoOnlyOntoWordsOrTheSpinner() {
