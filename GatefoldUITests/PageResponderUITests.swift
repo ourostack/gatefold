@@ -350,11 +350,17 @@ final class PageResponderUITests: XCTestCase {
     }
 
     /// A long press is never a tap: it selects words and offers its menu, and the controls stay down, even when the
-    /// page hears of the selection only after the finger has lifted (`-GatefoldLateSelection`), as on a loaded runner
-    /// where a press selected a word and brought the controls up too, with no menu (gatefold run 46503733158, job
-    /// 142148737682). A quick tap on the page's middle still brings the controls, at its first try.
-    func testALongPressIsNeverATap() {
-        openBook(["-GatefoldLateSelection", "YES"])
+    /// page hears of the selection only after the finger has lifted, as on a loaded runner where a press selected a
+    /// word and brought the controls up too, with no menu (gatefold run 46503733158, job 142148737682). Here the page
+    /// never hears of it (`-GatefoldLateSelection`); in the next it hears 2 s late, after the 1.2 s press has lifted.
+    func testALongPressIsNeverATap() { aLongPressIsNoTap(["-GatefoldLateSelection", "YES"]) }
+
+    func testALongPressHeardLateIsNeverATap() { aLongPressIsNoTap(["-GatefoldLateSelectionMs", "2000"]) }
+
+    /// The press, with a quick tap on the page's middle before it and one where it was after it: each of those
+    /// brings the controls at its first try.
+    private func aLongPressIsNoTap(_ late: [String]) {
+        openBook(late)
         keyTurns(.rightArrow, "on into the prose")
         keyTurns(.rightArrow, "on again")
         XCTAssertFalse(el("reader.close").exists, "the controls are down before the tap")
@@ -363,11 +369,24 @@ final class PageResponderUITests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
         XCTAssertTrue(readsUntil(reads: 50) { !el("reader.close").exists }, "a second takes them down")
         _ = ReaderReads.settle(app, "after the controls", say: { print("RESPONDER \($0)") })
-        el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5)).press(forDuration: 1.2)
+        let spot = el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5))
+        spot.press(forDuration: 1.2)
         let offered = readsUntil(reads: 100) { highlightOffered() }
         print("RESPONDER long press: Highlight offered \(offered), controls \(el("reader.close").exists)")
         XCTAssertFalse(el("reader.close").exists, "a long press brings no controls")
         XCTAssertTrue(offered, "a long press offers Highlight")
+        // Let the selection go, and give the page the seam's 2 s to hear it has gone (until then Readium takes a touch
+        // for the selection's, by design); then the controls down again if letting go brought them.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        XCTAssertTrue(readsUntil(reads: 100) { !highlightOffered() }, "the selection let go")
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        if el("reader.close").exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+            XCTAssertTrue(readsUntil(reads: 50) { !el("reader.close").exists }, "the controls down again")
+        }
+        _ = ReaderReads.settle(app, "after the selection", say: { print("RESPONDER \($0)") })
+        spot.tap()
+        XCTAssertTrue(readsUntil(reads: 50) { el("reader.close").exists }, "a quick tap where the press was brings the controls")
     }
 
     /// His typing keeps its arrows and space: in the book's search field they edit the words and turn no page.

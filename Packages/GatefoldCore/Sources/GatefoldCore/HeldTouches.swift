@@ -10,18 +10,21 @@ import Foundation
 /// from a tap only by the page having seen the selection before the finger's lift. On a loaded runner the selection
 /// came after it: the press that selected a word was also a tap, the controls came up over it and its menu never
 /// showed (gatefold run 46503733158, job 142148737682: "tap: middle at x 405 y 682" under "Saintsbury" selected). The
-/// glass times each touch whatever the page is doing, so the decision rests on that: a touch held `pressSeconds` or
-/// more is a press, never a tap.
+/// glass times each touch whatever the page is doing, so the decision rests on that: a touch held a long press's time
+/// (`TurnZoneCatch.longPress`) is a press, never a tap.
 ///
-/// The glass hears a touch before the page reports it (`began`, `lifted`). The page's report of a finger down claims
-/// the oldest unclaimed touch the glass saw near there (`claim`), and every unclaimed touch older than it is dropped,
-/// as one the page will never report (its web view went away). Its lift is a press if that touch was held long enough
-/// (`wasPress`). A report that claims nothing, or a touch not yet lifted, is no press: a tap stays a tap.
+/// The glass hears a touch before the page reports it (`began`, `lifted`, `dragged`). The page's report of a finger
+/// down claims the unclaimed touch the glass saw nearest there (`claim`), the oldest of two as near; the page reports
+/// where the glass saw it, so a few points is room enough, and a touch the page never reports (a link's, a
+/// highlight's) is not taken for a later one beside it. Every unclaimed touch older than the one claimed is dropped,
+/// as one the page will never report. Its lift is no tap if that touch was held a long press's time
+/// (`TurnZoneCatch.longPress`) or dragged (`isNoTap`). A report that claims nothing, or a touch not yet lifted, is
+/// left a tap.
 public struct HeldTouches {
-    /// Held this long, a touch is a long press: UIKit's long-press time, which WebKit's word selection also waits.
-    public static var pressSeconds: Double { 0.5 }
     /// How far from where the glass saw a touch the page's report of it may be.
-    public static var matchPoints: CGFloat { 24 }
+    public static var matchPoints: CGFloat { 4 }
+    /// Two touches this close to a report are as near as each other: the older is claimed.
+    public static var tiePoints: CGFloat { 1 }
     /// Touches this old are no longer claimed.
     public static var keepSeconds: Double { 30 }
 
@@ -30,6 +33,7 @@ public struct HeldTouches {
         let at: CGPoint
         let began: Double
         var held: Double?
+        var dragged = false
         var claimed = false
     }
 
@@ -53,14 +57,24 @@ public struct HeldTouches {
         touches[i].held = time - touches[i].began
     }
 
-    /// The page reported a finger down at `point`: the oldest unclaimed touch near there, if the glass saw one in the
-    /// last `keepSeconds`. Unclaimed touches older than it are dropped.
+    /// The glass saw that finger travel a drag's distance.
+    public mutating func dragged(_ id: Int) {
+        guard let i = touches.firstIndex(where: { $0.id == id }) else { return }
+        touches[i].dragged = true
+    }
+
+    /// The page reported a finger down at `point`: the unclaimed touch nearest there, within `matchPoints`, if the
+    /// glass saw one in the last `keepSeconds`; of two within `tiePoints` of as near, the older. Unclaimed touches older
+    /// than it are dropped.
     public mutating func claim(at point: CGPoint, time: Double) -> Int? {
-        let near = touches.firstIndex {
-            !$0.claimed && time - $0.began <= Self.keepSeconds
-                && abs($0.at.x - point.x) <= Self.matchPoints && abs($0.at.y - point.y) <= Self.matchPoints
+        var near: (index: Int, distance: CGFloat)?
+        for (i, touch) in touches.enumerated() where !touch.claimed && time - touch.began <= Self.keepSeconds {
+            let distance = hypot(touch.at.x - point.x, touch.at.y - point.y)
+            guard distance <= Self.matchPoints else { continue }
+            if let best = near, distance >= best.distance - Self.tiePoints { continue }
+            near = (i, distance)
         }
-        guard let near else { return nil }
+        guard let near = near?.index else { return nil }
         let id = touches[near].id
         touches[near].claimed = true
         touches = touches.enumerated().filter { $0.offset >= near || $0.element.claimed }.map(\.element)
@@ -73,6 +87,10 @@ public struct HeldTouches {
         return touches.first(where: { $0.id == id })?.held
     }
 
-    /// Whether the claimed touch `id` was held as a long press. A touch not yet lifted, or none, is no press.
-    public func wasPress(_ id: Int?) -> Bool { (held(id) ?? 0) >= Self.pressSeconds }
+    /// Whether the claimed touch `id` was no tap: held a long press's time, or dragged. A touch not yet lifted and
+    /// not dragged, or none, is left a tap.
+    public func isNoTap(_ id: Int?) -> Bool {
+        guard let id, let touch = touches.first(where: { $0.id == id }) else { return false }
+        return touch.dragged || !TurnZoneCatch.isTap(heldFor: touch.held ?? 0)
+    }
 }

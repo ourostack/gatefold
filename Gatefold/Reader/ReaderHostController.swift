@@ -329,7 +329,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             self?.weakModel?.noteInteraction()
         }, onDrag: { [weak self] in self?.weakModel?.noteDrag() },
         onFirstDown: { [weak self] point, time in self?.pageTaps.glassDown(at: point, time: time) },
-        onFirstLift: { [weak self] time in self?.pageTaps.glassLifted(time: time) })
+        onFirstLift: { [weak self] time in self?.pageTaps.glassLifted(time: time) },
+        onFirstDrag: { [weak self] in self?.pageTaps.glassDragged() })
         noticer.delegate = self
         self.noticer = noticer
 
@@ -6977,6 +6978,12 @@ struct ReaderHostView: UIViewControllerRepresentable {
     /// The glass's first finger went down at `point` (in the navigator's view) at `time` (`UITouch.timestamp`).
     func glassDown(at point: CGPoint, time: TimeInterval) { onGlass = held.began(at: point, time: time) }
 
+    /// That finger travelled a drag's distance: no tap, however its page reports the drift.
+    func glassDragged() {
+        guard let onGlass else { return }
+        held.dragged(onGlass)
+    }
+
     /// That finger lifted, or its touch was cancelled.
     func glassLifted(time: TimeInterval) {
         guard let onGlass else { return }
@@ -6998,9 +7005,9 @@ struct ReaderHostView: UIViewControllerRepresentable {
         let claim = claims[id]
         if phase == .up || phase == .cancel { claims[id] = nil }
         guard tracker.receive(phase, id: id, at: event.location, plain: event.modifiers == []) else { return false }
-        if held.wasPress(claim) {
+        if held.isNoTap(claim) {
             let ms = Int((held.held(claim) ?? 0) * 1000)
-            readerLog.notice("tap: none; the glass held that touch \(ms, privacy: .public) ms, a long press at x \(Int(event.location.x), privacy: .public) y \(Int(event.location.y), privacy: .public)")
+            readerLog.notice("tap: none; the glass held that touch \(ms, privacy: .public) ms or saw it drag, no tap, at x \(Int(event.location.x), privacy: .public) y \(Int(event.location.y), privacy: .public)")
             return false
         }
         return await onTap(event)
@@ -7018,16 +7025,19 @@ private final class TouchNoticer: UIGestureRecognizer {
     /// tap times its touches by these (`PageTapObserver`).
     private let onFirstDown: (CGPoint, TimeInterval) -> Void
     private let onFirstLift: (TimeInterval) -> Void
+    private let onFirstDrag: () -> Void
     /// The first finger down and where it went down, until it travels far enough to be a drag (a tap
     /// never does). Only that finger is measured: two fingers apart are no drag.
     private var first: (touch: UITouch, at: CGPoint)?
 
     init(onTouch: @escaping (Bool, CGPoint) -> Void, onDrag: @escaping () -> Void,
-         onFirstDown: @escaping (CGPoint, TimeInterval) -> Void, onFirstLift: @escaping (TimeInterval) -> Void) {
+         onFirstDown: @escaping (CGPoint, TimeInterval) -> Void, onFirstLift: @escaping (TimeInterval) -> Void,
+         onFirstDrag: @escaping () -> Void) {
         self.onTouch = onTouch
         self.onDrag = onDrag
         self.onFirstDown = onFirstDown
         self.onFirstLift = onFirstLift
+        self.onFirstDrag = onFirstDrag
         super.init(target: nil, action: nil)
         cancelsTouchesInView = false
         delaysTouchesBegan = false
@@ -7052,6 +7062,7 @@ private final class TouchNoticer: UIGestureRecognizer {
         let here = first.touch.location(in: view)
         guard hypot(here.x - first.at.x, here.y - first.at.y) > 10 else { return }
         self.first = nil
+        onFirstDrag()
         onDrag()
         state = .failed
     }
