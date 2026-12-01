@@ -3496,25 +3496,38 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                      documents: list.backList.count + (list.currentItem == nil ? 0 : 1), words: pageShows() == .words)
     }
 
+    /// No turn or jump in this process has moved into another chapter yet: the next is the first since launch, so
+    /// devices' numbers for it can be told from the rest.
+    private static var noArrivalYet = true
+    /// The chapter on its way (or just arrived) is the first since launch.
+    private var arrivalIsFirst = false
+
     private func sendArrival(_ report: ChapterArrival.Report?, ms: Int) {
         guard let report else { return }
-        readerLog.notice("chapter arrival: \(report.via.rawValue, privacy: .public) showed its words \(report.bucket, privacy: .public) (\(ms, privacy: .public) ms), web view \(report.webView.rawValue, privacy: .public)")
-        GatefoldTelemetry.shared.capture("gatefold_chapter_arrival", properties: GatefoldTelemetry.chapterArrivalProperties(report))
+        let first = arrivalIsFirst
+        readerLog.notice("chapter arrival: \(report.via.rawValue, privacy: .public) from \(report.from?.rawValue ?? "-", privacy: .public) showed its words \(report.bucket, privacy: .public) (\(ms, privacy: .public) ms), web view \(report.webView.rawValue, privacy: .public), first since launch \(first, privacy: .public)")
+        GatefoldTelemetry.shared.capture("gatefold_chapter_arrival",
+                                         properties: GatefoldTelemetry.chapterArrivalProperties(report, firstSinceLaunch: first))
     }
 
     /// He asked for a page by `via`. A chapter still on its way is ended first.
-    private func askArrival(_ via: ChapterArrival.Via) {
+    private func askArrival(_ via: ChapterArrival.Via, from: ChapterArrival.From? = nil) {
         arrivalWatch?.cancel()
         arrivalWatch = nil
         let ms = ReaderModel.ms(since: arrivalAsked)
-        let ended = arrival.ask(via, look: arrivalLook())
+        let ended = arrival.ask(via, from: from, look: arrivalLook())
         sendArrival(ended, ms: ms)
         arrivalAsked = .now
     }
 
     /// The navigator has moved. Into another chapter, the page is looked at until its words show.
     private func arrivalMoved() {
-        sendArrival(arrival.moved(arrivalLook()), ms: ReaderModel.ms(since: arrivalAsked))
+        let report = arrival.moved(arrivalLook())
+        if report != nil || arrival.isWatching {
+            arrivalIsFirst = Self.noArrivalYet
+            Self.noArrivalYet = false
+        }
+        sendArrival(report, ms: ReaderModel.ms(since: arrivalAsked))
         guard arrival.isWatching else { return }
         arrivalWatch = Task { [weak self] in
             while !Task.isCancelled {
@@ -3534,10 +3547,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return moved
     }
 
-    /// A jump, `body` its move.
-    private func arrivalJump(_ body: @escaping () async -> Void) -> () async -> Void {
+    /// A jump from where he tapped for it, `body` its move.
+    private func arrivalJump(from: ChapterArrival.From, _ body: @escaping () async -> Void) -> () async -> Void {
         { [weak self] in
-            self?.askArrival(.jump)
+            self?.askArrival(.jump, from: from)
             await body()
             self?.arrivalMoved()
         }
@@ -3678,9 +3691,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// `recheck`, run once the page beneath is pictured and before the veil lifts, says whether it moved that page (a
     /// search's match that slipped off it is gone back to): if it did, the page is pictured again. A veil let go first
     /// leaves it to the model, which runs it once the page stands still.
-    func veiledJump(riffle: Bool, forward: Bool, jump: Int, recheck: (() async -> Bool)? = nil,
-                    _ body: @escaping () async -> Void) async {
-        let body = arrivalJump(body)
+    func veiledJump(riffle: Bool, forward: Bool, jump: Int, from: ChapterArrival.From = .other,
+                    recheck: (() async -> Bool)? = nil, _ body: @escaping () async -> Void) async {
+        let body = arrivalJump(from: from, body)
         guard veil == nil, !jumpStarting, !isTurning, view.window != nil else { return await body() }
         jumpStarting = true
         veilJump = jump
