@@ -1492,8 +1492,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard width > 0, abs(width - navigator.view.bounds.width) < 1,
               let inner = (try? await web.evaluateJavaScript("window.innerWidth")) as? NSNumber,
               abs(CGFloat(inner.doubleValue) - width) < 1 else { return false }
-        guard let css = (try? await navigator.answer(ReaderJS.cssColumns)) as? NSNumber else { return false }
-        return css.intValue == 0 || css.intValue == columns
+        return ColumnsLanded.landed(try? await navigator.answer(ReaderJS.columnsLaidOut), wanted: columns, width: Double(width)) == true
     }
 
     func endReflowForSwap() {
@@ -1844,8 +1843,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// waits (8 s at most) for the new columns to land and the page to stand still in them. Meanwhile the 12 s
     /// watchdog waits too, as it does for a restore placing his words.
     private func columnsLandedLate(generation: Int) async -> Bool {
-        func css() async -> Int? { ((try? await navigator.answer(ReaderJS.cssColumns)) as? NSNumber)?.intValue }
-        guard let first = await css(), first != 0, first != columns else { return false }
+        func answer() async -> Any? { try? await navigator.answer(ReaderJS.columnsLaidOut) }
+        func inColumns(_ answer: Any?) -> Bool? {
+            ColumnsLanded.landed(answer, wanted: columns, width: Double(navigator.view.bounds.width))
+        }
+        let first = await answer()
+        guard inColumns(first) == false else { return false }
         placingGeneration = generation
         defer { if placingGeneration == generation { placingGeneration = -1 } }
         let start = ContinuousClock.now, deadline = start + .seconds(8)
@@ -1853,7 +1856,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         var landed = false
         while waiting() {
             try? await Task.sleep(for: .milliseconds(250))
-            if let n = await css(), n == 0 || n == columns { landed = true; break }
+            if inColumns(await answer()) == true { landed = true; break }
         }
         // Readium lays the page out again once the style has changed, and moves it after: two reads that agree.
         var last = await liveVisibleRange().map { ($0.start, $0.end) }
@@ -1863,7 +1866,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             if let now, let was = last, now == was { break }
             last = now
         }
-        readerLog.notice("reflow: the restore judged the page in \(first, privacy: .public) columns, before its \(self.columns, privacy: .public) landed; \(landed ? "landed" : "still not landed", privacy: .public) after \(String(format: "%.1f", (ContinuousClock.now - start) / .seconds(1)), privacy: .public) s")
+        readerLog.notice("reflow: the restore judged the page laid out in other columns (\(ColumnsLanded.describe(first), privacy: .public)), before its \(self.columns, privacy: .public) landed; \(landed ? "landed" : "still not landed", privacy: .public) after \(String(format: "%.1f", (ContinuousClock.now - start) / .seconds(1)), privacy: .public) s")
         return true
     }
 
