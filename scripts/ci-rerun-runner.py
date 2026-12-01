@@ -227,6 +227,20 @@ def selftest():
         bad += 1
         print("FAIL: two pages of jobs did not read as two jobs")
     cases.append(pages)
+    # Only the job running at the cancel carries the note (run 46726004688: "What this change touches" alone), so
+    # every cancelled job is read until one does.
+    global gh
+    real, notes = gh, {1: "", 2: "The run was canceled by @arimendelow.\n"}
+    gh = lambda *args: notes[int(args[1].split("/")[-2])]
+    try:
+        found = cancelled_by("repos/o/r", [{"id": 1}, {"id": 2}])
+        none = cancelled_by("repos/o/r", [{"id": 1}])
+    finally:
+        gh = real
+    if not BY_HAND.search(found) or none:
+        bad += 1
+        print(f"FAIL: cancelled_by read {found!r} and {none!r}")
+    cases.append(notes)
     print(f"{len(cases) - bad} of {len(cases)} passed")
     return 1 if bad else 0
 
