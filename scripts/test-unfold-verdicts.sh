@@ -57,7 +57,7 @@ expect green "counts the spread's verdict" "$(says green "1 anchor-visible")" 1
 expect green "no error" "$(says green "::error::")" 0
 
 # 2. 0.66 at d56af9f7: no verdict at all, nothing flagged. It used to end silently at the count (bash -e and pipefail);
-# now it says no unfold reached a spread, and that the app saw no posture change after its last layout input.
+# now it says no unfold reached a spread, and that the app never saw the device open.
 MARKS="UNFOLD place 0.66 round 1 (at 22:46:43, load unread, free unread)
 " place silent <<EOF
 $(L 22:46:01.452 "layout input 0.000000x0.000000 fold none hinge none")
@@ -67,8 +67,17 @@ EOF
 verdicts silent 6 0 0 0
 expect silent "exit code" "$(cat "$work/silent/code")" 1
 expect silent "names the cause" "$(says silent "::error::no unfold reached a spread")" 1
-expect silent "names the last posture the app saw" "$(says silent "the app saw no posture change after 22:46:02")" 1
+expect silent "says the device never opened" "$(says silent "the app never saw the device open (none of its 2 layout inputs had a fold)")" 1
 expect silent "prints the device" "$(says silent "device: Booted; Gatefold running (pid 123)")" 1
+
+# 2b. The device opened but no verdict came: red, without the claim that the presses didn't reach it.
+place opened <<EOF
+$(L 22:47:05.100 "layout input 951.000000x669.000000 fold (455.5, 0.0, 40.0, 669.0) active false hinge open")
+EOF
+verdicts opened 6 0 0 0
+expect opened "exit code" "$(cat "$work/opened/code")" 1
+expect opened "no unfold reached a spread" "$(says opened "::error::no unfold reached a spread (0 of 6 begun)")" 1
+expect opened "no claim about the presses" "$(says opened "never saw the device open")" 0
 
 # 3. 0.12 at a06546c7: the first launch failed, nothing begun, an empty log. Red, and it says so.
 MARKS="" place nolaunch < /dev/null
