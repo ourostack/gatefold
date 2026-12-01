@@ -244,16 +244,17 @@ final class LibraryStore {
             return (book.id, url)
         }
         guard !wanted.isEmpty else { return }
-        await withTaskGroup(of: (String, Data?).self) { group in
+        let dir = coversDir
+        await withTaskGroup(of: (String, UIImage?).self) { group in
             for (id, url) in wanted {
                 group.addTask {
-                    if url.isFileURL { return (id, try? Data(contentsOf: url)) }
-                    return (id, try? await URLSession.shared.data(from: url).0)
+                    let data = url.isFileURL ? try? Data(contentsOf: url) : try? await URLSession.shared.data(from: url).0
+                    return (id, data.flatMap(UIImage.init(data:)).map { Self.prepared($0, savingTo: dir.appending(path: "\(id).jpg")) })
                 }
             }
-            for await (id, data) in group {
-                if let data, let image = OwnLaunchWork.measure("cover: decode", { UIImage(data: data) }) {
-                    OwnLaunchWork.measure("cover: store") { storeCover(image, id: id) }
+            for await (id, prepared) in group {
+                if let prepared {
+                    covers[id] = prepared
                 } else if covers[id] == nil {
                     coverless.insert(id)
                 }
@@ -382,7 +383,7 @@ final class LibraryStore {
             landed?.yield(book.id)
             if openAfterDownload.landed(id, shelfInFront: shelfInFront()) == .open { openRequest = id }
             if covers[book.id] == nil, let meta = try? await BookOpener.shared.metadata(of: target), let cover = meta.cover {
-                storeCover(cover, id: book.id)
+                await storeCover(cover, id: book.id)
                 coverless.remove(book.id)
             }
         } catch {
@@ -565,8 +566,9 @@ final class LibraryStore {
                 let meta = try await BookOpener.shared.metadata(of: target)
                 let book = LibraryBook(id: id, title: meta.title, author: meta.author, origin: .imported, source: source,
                                        digest: found.sha256, fileName: name, added: Date())
+                // Its cover first: on the shelf without one, an imported book shows its typeset cover a moment.
+                if let cover = meta.cover { await storeCover(cover, id: id) }
                 books.append(book)
-                if let cover = meta.cover { storeCover(cover, id: id) }
                 return .added(book)
             }
         } catch {
@@ -831,12 +833,20 @@ final class LibraryStore {
 
     func cover(for book: LibraryBook) -> UIImage? { covers[book.id] }
 
-    private func storeCover(_ image: UIImage, id: String) {
+    private func storeCover(_ image: UIImage, id: String) async {
+        let file = coversDir.appending(path: "\(id).jpg")
+        covers[id] = await Task.detached(priority: .userInitiated) { Self.prepared(image, savingTo: file) }.value
+    }
+
+    /// A cover scaled for the shelf, decoded, and saved as `file`. Off the main thread: on main, decoding, scaling and
+    /// encoding each cover of a fresh shelf held it in the seconds after launch (6 of the 64 samples in CI's launch
+    /// holds of 1 s or more, gatefold probe run 46546704347).
+    nonisolated private static func prepared(_ image: UIImage, savingTo file: URL) -> UIImage {
         let prepared = image.preparingThumbnail(of: CGSize(width: 600, height: 900 * image.size.height / max(image.size.width * 1.5, 1))) ?? image
-        covers[id] = prepared
         if let data = prepared.jpegData(compressionQuality: 0.85) {
-            try? data.write(to: coversDir.appending(path: "\(id).jpg"))
+            try? data.write(to: file)
         }
+        return prepared
     }
 
     // MARK: Persistence
