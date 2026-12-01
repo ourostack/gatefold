@@ -3412,6 +3412,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private func jumpStarts(toward target: Locator, losesLoadForTest: Bool = false) -> Bool {
         let file = Self.fileName(target.href.string)
         newestJumpFile = file
+        if let shown = lastResortPage, shown.navigator === navigator, shown.file != file {
+            jumpByReload(to: target)
+            return true
+        }
         let elsewhere = placementWatching && watchedFile != file
         guard elsewhere || file != navigator.currentLocation.map({ Self.fileName($0.href.string) }) else { return false }
         if losesLoadForTest, loseNextChapterLoad || (LaunchOptions.isUITest && LaunchOptions.loseChapterLoad), !chapterLoadLost {
