@@ -30,10 +30,13 @@ public enum JumpLanding {
     public static let veilLimit: Duration = .seconds(5)
 
     /// Whether a jump puts up the veil: the old page pictured and held, dimmed, until the new one is pictured under it.
-    /// `shown` is the document on screen, as Readium last named it; `target` the jump's. Not yet decided: every jump
-    /// veils.
+    /// `shown` is the document on screen, as Readium last named it; `target` the jump's. A jump within the document on
+    /// screen is a scroll of a page already laid out: ten search jumps inside the chapter he read never laid it out
+    /// again (probe run 46685892098), yet the veil held each for 1.0 to 1.5 s, most of it picturing the old page and the
+    /// new. Into another document, or with none named yet, the page loads and lays out, so the veil stays.
     public static func veils(from shown: String?, to target: String) -> Bool {
-        true
+        guard let shown else { return true }
+        return !ContentsIndex.sameResource(shown, target)
     }
 
     /// One veil's limit, from the moment its watch began: reached once `limit` (`veilLimit`) has passed on

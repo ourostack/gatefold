@@ -5433,9 +5433,25 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// `recheck`, run once the page beneath is pictured and before the veil lifts, says whether it moved that page (a
     /// search's match that slipped off it is gone back to): if it did, the page is pictured again. A veil let go first
     /// leaves it to the model, which runs it once the page stands still.
+    ///
+    /// `unveiled`: a jump within the document on screen (`JumpLanding.veils`) runs with no veil and no pictures: the
+    /// page is already laid out, so it only scrolls. Its match is looked for once it is back, as under a veil.
     func veiledJump(riffle: Bool, forward: Bool, jump: Int, from: ChapterArrival.From = .other,
-                    recheck: (() async -> Bool)? = nil, _ body: @escaping () async -> Void) async {
+                    recheck: (() async -> Bool)? = nil, unveiled: Bool = false, _ body: @escaping () async -> Void) async {
         let body = arrivalJump(from: from, body)
+        if unveiled, veil == nil, !jumpStarting, !isTurning {
+            let jumpTapped = ContinuousClock.now
+            if LaunchOptions.isUITest { jumpVeiledProbe = "unveiled" }
+            await body()
+            markJumpBack(jump)
+            let arrivedMs = ReaderModel.ms(since: jumpTapped)
+            if LaunchOptions.isUITest { notePageWebView() }
+            if let recheck { _ = await recheck() }
+            readerLog.notice("veil: jump \(jump, privacy: .public) stays in its document: no veil; arrived \(arrivedMs, privacy: .public) ms after it began, done \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms")
+            GatefoldTelemetry.shared.capture("gatefold_jump", properties: GatefoldTelemetry.jumpProperties(
+                riffled: false, msToArrive: arrivedMs, msToLift: arrivedMs))
+            return
+        }
         guard veil == nil, !jumpStarting, !isTurning, view.window != nil else { return await body() }
         jumpStarting = true
         veilJump = jump
