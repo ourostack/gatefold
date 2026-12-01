@@ -1,10 +1,10 @@
 import XCTest
 
-/// The launch's bar: none of Gatefold's own work holds the main thread over 100 ms in the 5 s after the first frame,
-/// when he may already be scrolling the shelf (`LaunchWork`). A fresh shelf on the fake Cloud: every book's cover
-/// fetched and stored, the books of Reading Now opening behind it, and the web warm-up. The app lists its own pieces
-/// on `launch.ownWork` once the 5 s are over, as `longest ms|name:ms@ms after the first frame, ...`; no query runs in
-/// those 5 s, since a query holds main.
+/// The launch's bar: none of Gatefold's own work spends over 100 ms of the main thread's CPU in the 5 s after the
+/// first frame, when he may already be scrolling the shelf (`LaunchWork`). A fresh shelf on the fake Cloud: every
+/// book's cover fetched and stored, the books of Reading Now opening behind it, and the web warm-up. The app lists its
+/// own pieces on `launch.ownWork` once the 5 s are over, as `longest ms|name:ms/cpu ms@ms after the first frame, ...`;
+/// no query runs in those 5 s, since a query holds main.
 ///
 /// WebKit's own start, the warm-up's web view and its trip into the window, is the one hold kept over the bar: it
 /// halves his first open's wait for its chapter, and waits for the shelf to go quiet (`WebWarmup.when`). It must still
@@ -31,18 +31,41 @@ final class LaunchHoldUITests: XCTestCase {
         XCTAssertEqual(parts.count, 2, "the marker's value: \(told)")
         let pieces = Self.pieces(parts.last ?? "")
         XCTAssertFalse(pieces.contains { $0.name == "web warm-up" }, "the warm-up comes in pieces: \(told)")
-        let over = pieces.filter { $0.ms > 100 && !Self.webKitsStart.contains($0.name) }
-        XCTAssertTrue(over.isEmpty, "our own work held main over 100 ms after the first frame: \(over.map(\.name)); all: \(told)")
+        let text = parts.last ?? ""
+        XCTAssertEqual(pieces.count, text == "none" ? 0 : text.components(separatedBy: ", ").count, "every piece read: \(told)")
+        // Main waiting for a CPU on a machine short of them (its 1-minute load at or above its CPUs; load 44 on 3 in main
+        // run 46580762257) is the runner's: the bar is on main's CPU time there, and on the wall time with CPUs to spare.
+        let mine = pieces.filter { !Self.webKitsStart.contains($0.name) }
+        let over = mine.filter { $0.counted > 100 }
+        let starved = mine.filter { $0.ms > 100 && $0.counted <= 100 }
+            .map { "\($0.name) \($0.ms) ms, \($0.cpu ?? 0) ms of CPU, load \($0.load ?? 0) on \($0.cpus ?? 0) CPUs" }
+        let overText = over.map { "\($0.name) \($0.ms) ms, \($0.cpu ?? -1) ms of CPU, load \($0.load ?? -1) on \($0.cpus ?? -1) CPUs" }
+        // Printed as well: CI's log withholds an assertion's text.
+        print("LAUNCHHOLD over the bar: \(overText); starved of the CPU, not counted: \(starved); all: \(told)")
+        XCTAssertTrue(over.isEmpty, "our own work held main over 100 ms after the first frame (CPU time where short of CPUs): \(overText); starved, not counted: \(starved); all: \(told)")
         app.quit()
     }
 
-    /// `name:ms@at, ...` (names may hold ": "), or "none".
-    private static func pieces(_ text: String) -> [(name: String, ms: Int)] {
+    private struct Piece {
+        let name: String, ms: Int, cpu: Int?, load: Double?, cpus: Int?
+        /// What counts against the bar: CPU time when the machine was short of CPUs, else wall time.
+        var counted: Int {
+            guard let cpu, let load, let cpus, cpus > 0, load >= Double(cpus) else { return ms }
+            return cpu
+        }
+    }
+
+    /// `name:ms@at` or `name:ms/cpu ms load L/N@at`, comma-separated (names may hold ": "), or "none".
+    private static func pieces(_ text: String) -> [Piece] {
         guard text != "none" else { return [] }
         return text.components(separatedBy: ", ").compactMap { piece in
-            guard let at = piece.lastIndex(of: "@"), let colon = piece[..<at].lastIndex(of: ":"),
-                  let ms = Int(piece[piece.index(after: colon)..<at]) else { return nil }
-            return (String(piece[..<colon]), ms)
+            guard let at = piece.lastIndex(of: "@"), let colon = piece[..<at].lastIndex(of: ":") else { return nil }
+            let fields = piece[piece.index(after: colon)..<at].components(separatedBy: " load ")
+            let times = fields[0].split(separator: "/").map { Int($0) }
+            guard let wall = times.first ?? nil else { return nil }
+            let machine = fields.count > 1 ? fields[1].split(separator: "/") : []
+            return Piece(name: String(piece[..<colon]), ms: wall, cpu: times.count > 1 ? times[1] : nil,
+                         load: machine.first.flatMap { Double($0) }, cpus: machine.count > 1 ? Int(machine[1]) : nil)
         }
     }
 }

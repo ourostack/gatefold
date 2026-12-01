@@ -140,13 +140,13 @@ enum LaunchClock {
     }
 }
 
-/// Starts WebKit's page process while the shelf is up, so the first book opens on a warm engine
-/// instead of paying for the process launch behind the cover.
+/// Starts WebKit while the shelf is up (its frameworks, network process and window-side services), so the first book
+/// opens on a warm engine instead of paying for its start behind the cover.
 @MainActor
 enum WebWarmup {
     private(set) static var view: WKWebView?
     /// A book opening (behind the shelf, or the reader's own at launch) starts WebKit itself, and
-    /// sooner; the warm-up would only hold the main thread and start a second page process beside it.
+    /// sooner; the warm-up would only hold the main thread beside it.
     static var bookIsOpening = false
 
     /// When the warm-up starts after the first frame.
@@ -163,7 +163,8 @@ enum WebWarmup {
     /// the shelf showed had its first chapter asked of the book a median 0.92 s later when the warm-up waited for the
     /// quiet, 1.19 s when it ran 600 ms after the first frame, and 2.33 s with none. Its cost is WebKit's own start on
     /// main, held to a quiet shelf: making the web view (126 to 294 ms there) and its trip into the window (up to
-    /// 141 ms), each a piece of the launch's work (`OwnLaunchWork`).
+    /// 141 ms), each a piece of the launch's work (`OwnLaunchWork`). Those runs loaded a page in the warm-up; it loads
+    /// none now (`start`).
     static var when: Start { LaunchOptions.webWarmup ?? .quiet }
 
     /// Starts WebKit after the first frame (`when`), unless a book has already begun to or `GatefoldNoWarm` is set.
@@ -183,20 +184,35 @@ enum WebWarmup {
         await start()
     }
 
-    /// In three pieces, a frame apart, each its own piece of the launch's work (`OwnLaunchWork`): the web view, its
-    /// page, and its trip into the window. Whole, it held main 0.24 to 1.32 s on CI (median 0.51 s, 67 launches).
+    /// In pieces, a frame apart, each its own piece of the launch's work (`OwnLaunchWork`): the web view, the start of
+    /// WebKit's network process, and the web view's trip into the window. Whole, with a page loaded, it held main 0.24
+    /// to 1.32 s on CI (median 0.51 s, 67 launches). It loads no page: its page process was one no book used (in main
+    /// run 46580762257's Duo shard each reader started its own, by RunningBoard's log), and the load held main 137 ms
+    /// on a runner short of CPUs there.
     static func start() async {
         guard view == nil else { return }
+        await startPieces()
+    }
+
+    /// Tests: the warm-up forgets its web view, so it can run again.
+    static func forgetForTest() {
+        view?.removeFromSuperview()
+        view = nil
+    }
+
+    private static func startPieces() async {
         let began = Date()
         defer { readerLog.notice("launch: web warm-up took \(Date().timeIntervalSince(began), privacy: .public) s, a frame between its pieces") }
         let web = OwnLaunchWork.measure("web warm-up: web view") { WKWebView(frame: CGRect(x: 0, y: 0, width: 10, height: 10)) }
         view = web
-        // A book that began to open meanwhile starts WebKit itself; a second page process beside it would only hold
-        // main and share the CPU with its first chapter.
+        // A book that began to open meanwhile starts WebKit itself; the rest would only hold main and share the CPU
+        // with its first chapter.
         await nextFrame()
         if bookIsOpening { return }
-        OwnLaunchWork.measure("web warm-up: page") {
-            web.loadHTMLString("<html><body style='font-family:serif'>Gatefold</body></html>", baseURL: nil)
+        // WebKit's network process, shared by every web view of the default store, the books' too: asked for its
+        // records, it starts, off the main thread.
+        OwnLaunchWork.measure("web warm-up: network") {
+            web.configuration.websiteDataStore.fetchDataRecords(ofTypes: [WKWebsiteDataTypeCookies]) { _ in }
         }
         await nextFrame()
         if bookIsOpening { return }
@@ -210,7 +226,7 @@ enum WebWarmup {
             ReaderHostController.sealed(web, true)
             window?.insertSubview(web, at: 0)
         }
-        // Then out again, kept so the page process stays warm. Left in the window, its scroll view re-insets in
+        // Then out again, and kept: WebKit stays started. Left in the window, its scroll view re-insets in
         // UIKit's animation each time the status bar shows or hides with the reader's controls, and a UI test's
         // taps wait on those animations (one that never stopped held every tap after it 60 s).
         Task { @MainActor in

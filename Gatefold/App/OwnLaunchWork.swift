@@ -1,6 +1,8 @@
 import GatefoldCore
 import Observation
 import os
+import Darwin
+import Foundation
 import QuartzCore
 
 let launchSignposts = OSSignposter(subsystem: "bot.ouro.gatefold", category: .pointsOfInterest)
@@ -8,7 +10,7 @@ let launchSignposts = OSSignposter(subsystem: "bot.ouro.gatefold", category: .po
 /// Gatefold's own main-thread work in the 5 s after the first frame (`LaunchWork`), each piece a signposted interval
 /// (Instruments' Points of Interest), so a hold on the shelf after launch can be laid against what was ours. When the
 /// window closes the pieces are logged, release-visible, and in a UI-test launch shown on `launch.ownWork` for the
-/// launch's bar: none over 100 ms.
+/// launch's bar: none over 100 ms (of main's CPU time where the machine was short of CPUs).
 @MainActor
 @Observable
 final class OwnLaunchWork {
@@ -20,16 +22,36 @@ final class OwnLaunchWork {
     @ObservationIgnored private var closing = false
     @ObservationIgnored private var closed = false
 
-    /// Runs `body`, Gatefold's own work on the main thread, as a piece of the launch's.
+    /// Runs `body`, Gatefold's own work on the main thread, as a piece of the launch's: its wall time, the main
+    /// thread's CPU time in it, and the machine's load and CPUs as it ends (`LaunchWork`'s bar is on the CPU time when
+    /// the machine is short of CPUs, which stretch the wall time).
     static func measure<T>(_ name: StaticString, _ body: () throws -> T) rethrows -> T {
         let interval = launchSignposts.beginInterval(name)
-        let start = CACurrentMediaTime()
+        let start = CACurrentMediaTime(), cpu = threadCPU()
         defer {
-            if !shared.closed { shared.work.did("\(name)", from: start, to: CACurrentMediaTime()) }
+            let end = CACurrentMediaTime(), used = threadCPU() - cpu
+            let load = loadAverage(), cpus = ProcessInfo.processInfo.activeProcessorCount
+            if !shared.closed { shared.work.did("\(name)", from: start, to: end, cpu: used, load: load, cpus: cpus) }
+            observe?("\(name)", end - start, used, load, cpus)
             launchSignposts.endInterval(name, interval)
         }
+        standIn["\(name)"]?()
         return try body()
     }
+
+    /// This thread's CPU time so far, in seconds.
+    static func threadCPU() -> Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1_000_000_000 }
+
+    /// The machine's 1-minute load average (a simulator's is its Mac's).
+    static func loadAverage() -> Double {
+        var loads = [0.0, 0.0, 0.0]
+        return getloadavg(&loads, 3) > 0 ? loads[0] : 0
+    }
+
+    /// Tests: each piece as it ends, with its wall and CPU seconds, and the machine's load and CPUs.
+    static var observe: ((_ name: String, _ wall: Double, _ cpu: Double, _ load: Double, _ cpus: Int) -> Void)?
+    /// Tests: work run inside the piece of that name, before its own (a slow stand-in for WebKit's).
+    static var standIn: [String: () -> Void] = [:]
 
     /// The first frame is up: the window opens now and closes 5 s on.
     static func firstFrame() {
@@ -46,7 +68,8 @@ final class OwnLaunchWork {
         closed = true
         let longest = work.longest?.ms ?? 0
         told = "\(longest)|\(work.text)"
-        readerLog.notice("launch: our own work in the 5 s after the first frame, longest \(longest, privacy: .public) ms (bar \(LaunchWork.barMs, privacy: .public) ms): \(self.work.text, privacy: .public)\(LaunchOptions.launchLabelSuffix, privacy: .public)")
+        let starved = work.starvedText
+        readerLog.notice("launch: our own work in the 5 s after the first frame, longest \(longest, privacy: .public) ms (bar \(LaunchWork.barMs, privacy: .public) ms; of main's CPU where the machine was short of CPUs\(starved.isEmpty ? "" : "; starved of the CPU, not counted: " + starved, privacy: .public)): \(self.work.text, privacy: .public)\(LaunchOptions.launchLabelSuffix, privacy: .public)")
     }
 }
 
