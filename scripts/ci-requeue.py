@@ -51,7 +51,7 @@ MARKED = re.compile(r"<!-- ci-requeue sha=(\w+) verdict=(\w+) -->")
 MINE = 300           # seconds between our marker comment and the queue entry it announced
 CONTEXT = 40         # log lines before an error line that may hold its cause (xcodebuild prints it above)
 QUEUE_BOT = "github-merge-queue"
-WATCHED = ("App", "Real unfold")  # requeue.yml's workflow_run list: the last of them to end decides
+WATCHED = ("App",)  # requeue.yml's workflow_run list: the last of them to end decides
 PR_OF_BRANCH = re.compile(r"^gh-readonly-queue/.+/pr-(\d+)-[0-9a-f]+$")
 
 

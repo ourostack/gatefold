@@ -82,7 +82,7 @@ jobs:
           say() { echo "::notice::$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
           if [[ "$EVENT" == workflow_run ]]; then
             # Most TestFlight runs publish nothing (the commit isn't green yet). Render only after one that tagged a
-            # build; otherwise a failed render of the last build retries on every App or Real unfold run on main.
+            # build; otherwise a failed render of the last build retries on every App run on main.
             tagged="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$TF_RUN/jobs" --jq '[.jobs[] | select(.name | startswith("Record the published build testflight/build-N")) | select(.conclusion == "success")] | length')"
             if [[ "$tagged" == 0 ]]; then
               say "TestFlight run $TF_RUN published no build: no screenshots."; echo "render=false" >> "$GITHUB_OUTPUT"; exit 0
