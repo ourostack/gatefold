@@ -272,3 +272,14 @@ public enum TabletPage {
         return Bands(top: (pageHeight * topShare).rounded(), bottom: (pageHeight * bottomShare).rounded(), headSize: 15, folioSize: 17)
     }
 }
+
+public extension ReaderLayout {
+    /// Laid out from a container that has a size. The zoom from the shelf sometimes lays the reader out at 0 by 0
+    /// first (gatefold#742): that pass places no page, so the first real size is the page's first, not a change.
+    var isMeasured: Bool { pageFrame.width > 0 && pageFrame.height > 0 }
+
+    /// Whether the change from `old` to this layout animates: only on a page he can see, from one that placed a page.
+    /// Before the page shows, a change animated from the size before the Duo's camera band was known sized the page
+    /// twice more on its way, two reflows before the page had a place to keep ("ready 2", Shots (duo)).
+    func animates(from old: ReaderLayout, pageShown: Bool) -> Bool { pageShown && old.isMeasured && isMeasured }
+}

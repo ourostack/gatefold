@@ -898,17 +898,19 @@ import Testing
         await f.model.go(toProgression: 0.7, rememberBack: true)
         let clock = StretchedBeats()
         f.model.veilClock = { clock.now }
+        clock.hasLetGo = { [weak model = f.model] in (model?.tripsPastTheVeil ?? 0) > 0 }
         f.model.backBeat = { @MainActor in
-            clock.beats += 1
+            clock.tick()
             await Task.yield()
         }
         f.page.holdsJumps = true
         f.page.loadingChapter = true
+        // The clock as the trip starts its veil's watch: only the trip's beats move it.
+        let before = clock.beats
         let trip = Task { await f.model.goBack() }
         for _ in 0..<(JumpLanding.reads * 4) where !f.model.isGoingBack { await Task.yield() }
-        let before = clock.beats
         for _ in 0..<(JumpLanding.reads * 20) where f.model.tripsPastTheVeil < 1 { await Task.yield() }
-        let beats = clock.beats - before
+        let beats = clock.beatsToTheLetGo(from: before)
         try #require(f.model.tripsPastTheVeil == 1, "the trip never got past its veil's limit")
         #expect(f.model.isGoingBack, "Back gave up while its chapter was still loading")
         #expect(beats <= StretchedBeats.limit, "Back's veil held the screen \(beats) beats of a second each, past its \(JumpLanding.veilLimit)")
@@ -929,16 +931,18 @@ import Testing
         await f.model.go(toProgression: 0.7, rememberBack: true)
         let clock = StretchedBeats()
         f.model.veilClock = { clock.now }
+        clock.hasLetGo = { [weak model = f.model] in (model?.tripsPastTheVeil ?? 0) > 0 }
         f.model.backBeat = { @MainActor in
-            clock.beats += 1
+            clock.tick()
             await Task.yield()
         }
         f.page.holdsJumps = true
+        // The clock as the trip starts its veil's watch: only the trip's beats move it.
+        let before = clock.beats
         let trip = Task { await f.model.goBack() }
         for _ in 0..<(JumpLanding.reads * 4) where !f.model.isGoingBack { await Task.yield() }
-        let before = clock.beats
         for _ in 0..<(JumpLanding.reads * 20) where f.model.tripsPastTheVeil < 1 && f.model.isGoingBack { await Task.yield() }
-        let beats = clock.beats - before
+        let beats = clock.beatsToTheLetGo(from: before)
         try #require(f.model.tripsPastTheVeil == 1, "Back's veil never let go before the trip gave up, after \(beats) beats of a second each")
         #expect(beats <= StretchedBeats.limit, "Back's veil held the screen \(beats) beats of a second each, past its \(JumpLanding.veilLimit)")
         f.page.holdsJumps = false
@@ -1054,10 +1058,11 @@ import Testing
     @Test func aVeilWhoseBeatsStretchLetsGoOnTheClock() async throws {
         let clock = StretchedBeats()
         let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05, jumpBeat: { @MainActor in
-            clock.beats += 1
+            clock.tick()
             await Task.yield()
         })
         f.model.veilClock = { clock.now }
+        clock.hasLetGo = { [weak model = f.model] in (model?.jumpsPastTheVeil ?? 0) > 0 }
         await f.model.load()
         await f.model.locationDidChange(try #require(f.page.currentLocation))
         f.page.holdsJumps = true
@@ -1065,7 +1070,7 @@ import Testing
         let before = clock.beats
         let jump = Task { await f.model.go(toProgression: 0.7, rememberBack: true) }
         await Self.settle { f.model.jumpsPastTheVeil == 1 }
-        let beats = clock.beats - before
+        let beats = clock.beatsToTheLetGo(from: before)
         try #require(f.model.jumpsPastTheVeil == 1, "the veil never let go")
         #expect(beats <= StretchedBeats.limit, "the veil held the screen \(beats) beats of a second each, past its \(JumpLanding.veilLimit)")
         f.page.loadingChapter = false
@@ -2121,4 +2126,18 @@ import Testing
     var beats = 0
     private let start = ContinuousClock.now
     var now: ContinuousClock.Instant { start + .seconds(beats) }
+    /// Whether the veil has let go. Read at each beat: the first beat after the let-go marks the clock as it
+    /// was at the let-go, before that beat counts.
+    var hasLetGo: @MainActor () -> Bool = { false }
+    /// The beats on the clock when the veil let go. Read after the let-go instead, the count takes in the
+    /// beats the trip goes on making until the test's own turn comes: #816's Unit run 46584578681 read 7
+    /// while the reader logged its veil letting go after 5 beats (5.0 s).
+    private(set) var atLetGo: Int?
+    /// One beat a second long.
+    func tick() {
+        if atLetGo == nil, hasLetGo() { atLetGo = beats }
+        beats += 1
+    }
+    /// The beats from `before` to the let-go (to now, when no beat has come since the let-go).
+    func beatsToTheLetGo(from before: Int) -> Int { (atLetGo ?? beats) - before }
 }

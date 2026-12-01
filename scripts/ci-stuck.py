@@ -14,7 +14,7 @@ callers) in that workflow file, or GitHub's default 360 min when a job there set
 the longest limit scripts/ci-shards.py derives from scripts/ci-shards/ for them. An App shard past that runs to its
 own limit, the one its run's `changes` job recorded (annotation "Shard limits"): a pull request's smoke shard counts
 the UI test classes it edits, and can run well past the usual longest. Never a guess: a job of
-.github/workflows/real-unfold.yml is over at 75 min, one of app.yml at its slowest shard's 118. A job is stuck when
+a Real unfold place (app.yml's `unfold`, timeout 77) counts App's limit, its slowest shard's 118. A job is stuck when
 it has been in_progress for that limit plus GRACE minutes, counted from its own `started_at` (a job waiting in a
 lane is queued, not in_progress, so its wait never counts). Merge-group runs go first, then pull requests, then the
 rest. A run younger than its workflow's limit plus GRACE can't have a stuck job, so its jobs are never read: a
@@ -368,7 +368,9 @@ def selftest():
     # Read, not pinned: a pinned 75 failed every watchdog run once #463 set 77, and a floor of 118 for App failed
     # them again when a shard's limit fell to 107. Each must be a literal the parser found (30 or more), below the
     # 360-minute default it falls back to.
-    assert 30 <= here[RU] < DEFAULT and 30 <= here[APP] < DEFAULT, f"this repository's limits: {here}"
+    # Real unfold's places are App's jobs (`unfold`, 77 min each), so App's limit covers them.
+    assert 30 <= here[APP] < DEFAULT and here[APP] >= 77, f"this repository's limits: {here}"
+    assert RU not in here, f"real-unfold.yml is folded into App: {here}"
     print(f"ci-stuck selftest: {len(cases) + 21} cases pass")
 
 

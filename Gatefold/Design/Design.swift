@@ -135,6 +135,19 @@ enum LaunchOptions {
     /// Measure a cold open: no book is opened ahead of the tap and WebKit isn't started early. Also the
     /// shelf's screenshot, whose CI simulator stopped answering under the hidden pages' WebKit (gatefold#150).
     static var noWarm: Bool { defaults.bool(forKey: "GatefoldNoWarm") }
+    /// UI tests only: when the web warm-up starts (`WebWarmup.Start`): `launch`, `quiet` or `none`; the app's own
+    /// choice otherwise. For measuring the launch's holds against the first chapter's wait (`LaunchWarmupUITests`).
+    static var webWarmup: WebWarmup.Start? {
+        guard isUITest else { return nil }
+        return defaults.string(forKey: "GatefoldWebWarmup").flatMap(WebWarmup.Start.init(rawValue:))
+    }
+    /// UI tests only: no book opens behind the shelf, as on a shelf with no book of Reading Now on the device; the
+    /// web warm-up still runs.
+    static var noWarmReaders: Bool { isUITest && defaults.bool(forKey: "GatefoldNoWarmReaders") }
+    /// UI tests only: a name for this launch in the log's launch lines.
+    static var launchLabel: String? { isUITest ? defaults.string(forKey: "GatefoldLaunchLabel") : nil }
+    /// ` (launch <label>)`, or nothing.
+    static var launchLabelSuffix: String { launchLabel.map { " (launch \($0))" } ?? "" }
     /// Films only: the spread's pages stay unpainted for this many seconds as the unfold swings, as on
     /// a busy device, to show the old page holding until they paint.
     /// Tests only: every reflow's restore hangs after laying out, as a cold iPad's could; the page must still show.
@@ -155,6 +168,14 @@ enum LaunchOptions {
     /// kept its own place, a page before or after his (merge-queue runs 44355208879, 44371614305 and 44378147938,
     /// gatefold#482).
     static var lateColumns: Bool { isUITest && defaults.bool(forKey: "GatefoldLateColumns") }
+    /// Tests only, with `lateColumns`: the held columns reach Readium 3 s after their release, not at once, and the
+    /// reader takes his place from the page as they are on their way, as a reopen's first capture did in round 2 of
+    /// main's App run 46525758732 (ReopenAfterControlsUITests:223): it read the first words of the page still laid out
+    /// in one column, 963 characters before his, and kept them as his place.
+    static var captureWhileColumnsLate: Bool { isUITest && defaults.bool(forKey: "GatefoldCaptureWhileColumnsLate") }
+    /// Tests only: once a launch, just after a restore has placed the page, the page goes to its file's start, as a
+    /// reopen's did in gatefold#780's reds (main's App run 46428376091: put back on his spread, then on the file's first).
+    static var slipToFileStart: Bool { isUITest && defaults.bool(forKey: "GatefoldSlipToFileStart") }
     /// Tests only, with `slowRestorePage`: the page shown unsettled is noted as Readium names it and never by
     /// its words, as on a device whose page scripts wait on the stalled install too (gatefold#133).
     static var shownPageWithoutWords: Bool { isUITest && defaults.bool(forKey: "GatefoldShownPageWithoutWords") }
@@ -217,6 +238,14 @@ enum LaunchOptions {
     static var lateParagraphs: Double? {
         guard isUITest, defaults.object(forKey: "GatefoldLateParagraphs") != nil else { return nil }
         return defaults.double(forKey: "GatefoldLateParagraphs")
+    }
+    /// UI tests only: each book's second chapter in its reading order (the first past the cover) is served only this
+    /// many seconds after the reader's first turn has landed, so the first turn into it outlasts the turn's own wait and
+    /// lands while it loads, as on CI's starved iPad, where that chapter's page had no words for over 3 minutes (App run
+    /// 46504895029, gatefold#94).
+    static var holdNextChapterSeconds: Double? {
+        guard isUITest, defaults.object(forKey: "GatefoldHoldNextChapterSeconds") != nil else { return nil }
+        return defaults.double(forKey: "GatefoldHoldNextChapterSeconds")
     }
     /// UI tests only: a brush's leaf waits a second before it lays back, so Readium has reported the page beneath, and
     /// Readium's reports for the second after it lays back are lost: the report of the page put back never comes, as on

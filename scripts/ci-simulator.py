@@ -5,6 +5,7 @@
     python3 -I scripts/ci-simulator.py wait <name> "<device name prefix>" [s] # wait for it (default 1200 s)
     python3 -I scripts/ci-simulator.py settle <runtime identifier> [s]        # wait for its image to settle (900 s)
     python3 -I scripts/ci-simulator.py key "<device name prefix>"            # key=<its warm device's cache key>, restore=<its fallback prefix>
+    python3 -I scripts/ci-simulator.py quiet <udid>                          # remove a booted device's first-boot jobs
     python3 -I scripts/ci-simulator.py --selftest
 
 `start` picks the newest iOS runtime the image already has that offers that device and is no newer than the selected
@@ -591,6 +592,11 @@ def main(argv):
         # For $GITHUB_OUTPUT: the key, and the device type and runtime it names (app.yml's warm-sim boots those). A
         # failure prints nothing to it, and the job boots a new device as before.
         print(key_output(*key(argv[1])))
+        return 0
+    if len(argv) == 2 and argv[0] == "quiet":
+        # A device booted elsewhere (Real unfold boots its own with boot-sim.sh): the same removal `wait` and `erase`
+        # run once a device passes. It never fails the job; QUIET_LIMIT bounds it.
+        quiet(argv[1])
         return 0
     if len(argv) in (2, 3) and argv[0] == "settle":
         return 0 if settle(argv[1], float(argv[2]) if len(argv) == 3 else None) is not None else 1
