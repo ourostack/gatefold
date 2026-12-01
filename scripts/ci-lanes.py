@@ -521,6 +521,16 @@ GOOD_CALLER = """
       shard: ${{ matrix.shard }}
       lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
 """
+# A shard's retry in the same run (app.yml's retry-<group>): its matrix is the retry plan's.
+RETRY_CALLER = """
+  retry-duo:
+    needs: [changes, retry-plan-duo]
+    strategy:
+      matrix: ${{ fromJSON(needs.retry-plan-duo.outputs.matrix) }}
+    uses: ./.github/workflows/ui-tests.yml
+    with:
+      shard: ${{ matrix.shard }}
+      lane: """ + RETRY_PICKED + "\n"
 
 
 def spread():
@@ -554,6 +564,15 @@ def selftest():
         # 2026-11-28: lanes fixed in the matrix queued about 35 shards in lane 2 while 34 lanes sat empty.
         "caller ignores the pick": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace(f"      lane: {PICKED}\n", "      lane: ${{ matrix.lane }}\n")},
                                     "must pass"),
+        # Pull request #632's run 46579994536: duo-place-finetune's retry (job 142473294616) waited from 07:27 in its
+        # first try's lane 3, behind every shard other pull requests had queued there since 06:55.
+        "a pull request's retry waits in the retries' lane": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER + RETRY_CALLER}, None),
+        "a retry waits in its first try's lane": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER + RETRY_CALLER.replace(RETRY_PICKED, PICKED)},
+                                                  "retry-duo must pass"),
+        "a first try waits in the retries' lane": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace(PICKED, RETRY_PICKED)},
+                                                   "duo must pass"),
+        "a matrix lane is the retries'": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("lane: 3\n", f"lane: {RETRY_LANE}\n")},
+                                          "needs `lane:`"),
         "caller doesn't need changes": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("    needs: changes\n", "")},
                                         "must need `changes`"),
         "nothing picks": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("python3 -I scripts/ci-lane-pick.py pick", "true")},

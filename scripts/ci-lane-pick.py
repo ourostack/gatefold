@@ -276,8 +276,11 @@ def selftest():
     }
     notes = {11: [{"title": TITLE, "message": '{"a":4,"b":5,"c":6}'}], 21: []}
     got = inflight(fake([{"id": 1}, {"id": 2}, {"id": 3}, {"id": 9}], {**jobs, 9: []}, notes), 9, {"a": 80, "b": 40})
-    check([(j["shard"], j["lane"], j["timeout"]) for j in got] == [("a", 4, 80), ("b", 5, 40)],
-          f"only unfinished shard jobs of runs that recorded picks count, this run left out: {got}")
+    check([(j["shard"], j["lane"], j["timeout"]) for j in got] == [("a", 4, 80), ("b", RETRY_LANE, 40)],
+          f"only unfinished shard jobs of runs that recorded picks count, this run left out, a retry in the retries' lane: {got}")
+    lanes, load = pick([{"shard": "x", "timeout": 60, "lane": 1, "pr_tests": "", "pr_when": ""}], got, now, "true", "")
+    check(RETRY_LANE not in load and lanes == {"x": 1} and max(load) == POOL < RETRY_LANE,
+          f"a retry's lane is never picked and weighs no picked lane: {lanes} {load}")
     got = inflight(fake([{"id": 4}], jobs, {41: [{"title": TITLE, "message": '{"a":7,"b":8}'}]}), 9, {})
     check(sorted((j["shard"], j["lane"], j["status"]) for j in got) == [("a", 7, "pending"), ("b", 8, "pending")],
           f"a run that picked before its shard jobs exist counts all its picks as waiting: {got}")
