@@ -2547,6 +2547,9 @@ final class ReaderModel {
     }
 
     private var reflowSettledAt: Date?
+    /// How long after a reflow ends a report is still the reflow's (its restore landing, the layout settling).
+    /// Tests that judge such a report lengthen it, so a slow runner can't push their reports past it.
+    @ObservationIgnored var reflowReportWindow: TimeInterval = 1.2
     @ObservationIgnored private(set) var landingChecks = 0
 
     /// The move whose reflow's restore last put his words on screen. A report with no move, jump or touch of
@@ -3107,7 +3110,7 @@ final class ReaderModel {
         // anchor, or repeated reflows would walk it backward a page at a time.
         if recordingOwed {
             readerLog.notice("location of a move a reflow held; anchor just taken (reported \(Self.placeTag(locator), privacy: .public))")
-        } else if let settled = reflowSettledAt, Date().timeIntervalSince(settled) < 1.2 {
+        } else if let settled = reflowSettledAt, Date().timeIntervalSince(settled) < reflowReportWindow {
             // A reflow that ended with no words held (it gave up waiting for a book still loading) left nothing to
             // keep: the words on screen are his, or nothing takes any until he moves, and a change of posture then
             // has no place to keep (main's run 46206398808: 3 minutes on, still "no-anchor 1").
@@ -3174,7 +3177,7 @@ final class ReaderModel {
         // A report that isn't his move leaves "where he is" on his words: the running head, the
         // Cloud's "here" and the scrubber read `location`, so it names the page on screen, not
         // Readium's boundary (build 19: the head said the next chapter while his words stayed put).
-        let justReflowed = !recordingOwed && reflowSettledAt.map { Date().timeIntervalSince($0) < 1.2 } == true
+        let justReflowed = !recordingOwed && reflowSettledAt.map { Date().timeIntervalSince($0) < reflowReportWindow } == true
         let notHisMove = layoutReport || !readerMoved || justReflowed
         // Not words read before the page on screen, though (gatefold#143: after a slow launch landing
         // his words were read on the chapter's start and his page came up with no move of his; the head,

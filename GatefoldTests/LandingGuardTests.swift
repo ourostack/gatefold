@@ -175,8 +175,16 @@ final class SlipPage: ReaderPage {
     /// Readium's own report of the put-back page, coming in after the guard reported it as it stands (on a starved
     /// runner it can be seconds late), is that report again. It is taken in full, but its landing check is not counted
     /// (each spends one of the open's three), and the ribbon, the running head and the place stay as they were.
+    ///
+    /// A report checks the landing only when it is the layout's, as one just after a reflow is: the reopen's restore has
+    /// just put the page up when the guard looks. With no reflow, neither report checked one, every run, and the test
+    /// proved nothing (PR run 46564307455: checks 0). The reflow's window is lengthened so a slow runner can't push the
+    /// reports past it.
     @Test func readiumsLateReportOfThePageReportedAsItStandsSpendsNoLandingCheck() async throws {
         let o = try await open(at: 0.20968)
+        o.model.reflowReportWindow = 600
+        o.model.reflowDidBegin()
+        o.model.reflowDidFinish(visible: await o.page.visibleRange())
         o.page.slip(toProgression: 0)
         await o.model.toggleBookmark()
         await o.model.guardLanding()
