@@ -485,7 +485,6 @@ struct RootView: View {
             open(book)
         }
         let asked = Date()
-        BookOpener.tapped()
         if !Self.tappedSinceLaunch {
             Self.tappedSinceLaunch = true
             let ready = warm.first(where: { $0.bookID == book.id && !$0.isClosed })
@@ -503,6 +502,8 @@ struct RootView: View {
             return true
         }
         WebWarmup.bookIsOpening = true
+        // A book not open behind the shelf: how long its first chapter takes to be asked of it.
+        BookOpener.tapped()
         // Its start and its end, so an open that hangs in the parse is told from one that never began (gatefold#432).
         readerLog.notice("open: \(book.id, privacy: .public) parsing (no warm page)")
         Task {
