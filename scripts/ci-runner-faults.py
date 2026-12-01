@@ -23,6 +23,17 @@ XCODEBUILD = [
     ("the simulator was gone from xcodebuild's devices", re.compile(r"Unable to find a device matching the provided destination")),
 ]
 
+# What xcodebuild says when XCTest's runner launched but never answered it. A fault only in a log where no test started:
+# the same words after a test began are that test's failure. So ci-bootstrap.py reads them, through NEVER_STARTED, and
+# they are not in FAULTS, whose readers cannot tell whether a test began. Main's run 46676547102, ipad-taps-edges (job
+# 142749966827): "Channel disconnected" 31 s in, no test started, and nothing retried it.
+UNSTARTED = [
+    ("the test runner never connected", re.compile(r"Failed to establish communication with the test runner")),
+]
+# Every reason a UI test run can fail before any test started (ci-bootstrap.py's why). ci-retry.py also excuses the
+# result bundle's own record of one of these, beside the mark ui-tests.yml writes for it.
+NEVER_STARTED = XCODEBUILD + UNSTARTED
+
 # The lines our own steps write when they find a runner fault, and GitHub's own for a lost runner (ci-rerun-runner.py
 # reads them from a failed job's error lines and annotations).
 MARKS = [
@@ -176,7 +187,7 @@ def selftest():
         if bool(EXIT_CODE.search(text)) != want:
             bad += 1
             print(f"FAIL: EXIT_CODE on {text!r} is not {want}")
-    never = globals().get("NEVER_STARTED", [])
+    never = NEVER_STARTED
     unstarted = [
         ("Failed to establish communication with the test runner. (Underlying Error: Channel disconnected)",
          "the test runner never connected"),

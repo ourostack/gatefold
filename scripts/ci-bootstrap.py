@@ -10,7 +10,8 @@
 
 The hosted simulators often fail to start XCTest's runner: "Failed to install or launch the test runner" (Mach error
 -308, "server died", or SpringBoard refusing the launch), the runner crashing or stalling "while preparing to run
-tests", or the device gone from xcodebuild's list ("Unable to find a device matching the provided destination").
+tests", the device gone from xcodebuild's list ("Unable to find a device matching the provided destination"), or the
+runner launched but never answered ("Failed to establish communication with the test runner"; run 46676547102).
 gatefold#135 has a dozen of them since 2026-11-09, and main's App run at 15fe8ab lost 3 of its 7 red shards this way
 (run 43799490331). None of them runs a line of the app. Erasing the device or booting another on the same host did not
 help (#429's first run: the boot hung or the erase ran out of time), so the shard's step fails with a line that
@@ -27,7 +28,7 @@ import sys
 # A test that started: XCTest's case line, or Swift Testing's, which the unit tests (GatefoldTests) use.
 STARTED = re.compile(r"^(?:Test Case '-\[\S+ \S+\]' started\.|\u25c7 (?:Test|Suite) .+ started\.)", re.M)
 
-# What xcodebuild says when the runner never got going: scripts/ci-runner-faults.py's XCODEBUILD, the one list.
+# What xcodebuild says when the runner never got going: scripts/ci-runner-faults.py's NEVER_STARTED, the one list.
 def _faults():
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ci-runner-faults.py")
     spec = importlib.util.spec_from_file_location("ci_runner_faults", path)
@@ -36,7 +37,7 @@ def _faults():
     return module
 
 
-REASONS = _faults().XCODEBUILD
+REASONS = _faults().NEVER_STARTED
 
 
 def why(log):

@@ -23,8 +23,8 @@ warning (scripts/ci-runner-faults.py's STARVED_TITLE: every failure in its resul
 terminate" or an XCUITest query that timed out) and no error but those and the step's exit code (`starved` below).
 Main's App run 46191591093 failed ipad-place-loading that way at load 354 to 406 with the app healthy throughout, and
 nothing ran it again, so TestFlight waited hours. So is a failed shard whose simulator never booted, or whose test
-runner never launched (`no_app_code`): its errors say "No app code ran" and are otherwise only exit codes or a step
-out of time. Main's run 46413958149 failed duo-reviewer-numbers that way (its cache-key step timed out, then
+runner never launched or never connected (`no_app_code`): its errors say "No app code ran" and are otherwise only
+exit codes, a step out of time, or the result bundle's record of that runner fault. Main's run 46413958149 failed duo-reviewer-numbers that way (its cache-key step timed out, then
 boot-sim.sh exited 97), nothing retried it, and main went red with no test run. So is a Real unfold place whose first
 launch found the simulator shut down, before any unfold began (`shut_down`): main's run 46371783539 failed 0.12 that
 way. One whose launch failed after app code ran (SpringBoard crashed after 5 of 6 unfolds) stays red. Any other failure, an assertion above
@@ -88,12 +88,15 @@ STEP_TIMED_OUT = re.compile(r"^The (action|step) '.+' has timed out after \d+ mi
 
 def no_app_code(annotations):
     """`annotations`: [{annotation_level, title, message}] of one failed job. True when one of its errors says no app
-    code ran and every other is a step's exit code or a step that ran out of time: the simulator never booted, or the
-    test runner never launched, so no test ran. A test case that failed, an assertion, a crash or a job out of time
+    code ran and every other is a step's exit code, a step that ran out of time, or the result bundle's own record of
+    why the runner never got going (scripts/ci-failures.py prints it; NEVER_STARTED's words, excused only beside the
+    mark, which ui-tests.yml writes only when no test started): the simulator never booted, or the test runner never
+    launched or never connected, so no test ran. A test case that failed, an assertion, a crash or a job out of time
     keeps it failed."""
     errors = [a.get("message", "") for a in annotations if a.get("annotation_level") == "failure"]
     return (any(NO_APP_CODE.search(m) for m in errors)
-            and all(NO_APP_CODE.search(m) or FAULTS.EXIT_CODE.search(m) or STEP_TIMED_OUT.search(m) for m in errors)
+            and all(NO_APP_CODE.search(m) or FAULTS.EXIT_CODE.search(m) or STEP_TIMED_OUT.search(m)
+                    or FAULTS.fault(m, FAULTS.NEVER_STARTED) for m in errors)
             and not any(FAULTS.TEST_FAILED.search(m) for m in errors))
 
 
