@@ -2805,6 +2805,7 @@ final class ReaderModel {
             keeper.userSettled(on: anchor)
             if keeper.anchor == anchor { anchorLocator = place }
             let held = page.holdLandingPicture()
+            let reportsBefore = locationReports
             _ = await page.go(to: place)
             try? await Task.sleep(for: .milliseconds(160))
             var landed = false
@@ -2814,9 +2815,35 @@ final class ReaderModel {
             readerLog.notice("landing guard: look \(look + 1, privacy: .public), \(held ? "under a picture" : "with nothing over the page", privacy: .public), \(landed ? "on his place" : "not on it", privacy: .public) after the put-back")
             GatefoldTelemetry.shared.capture("gatefold_landing_guard", properties: ["landed": .bool(landed), "look": .int(look + 1)])
             host?.noteLandingGuard(landingGuardPutBacks)
-            if landed, still() { _ = await captureAnchor() }
+            if landed, still() {
+                _ = await captureAnchor()
+                // Readium named his page all along (build 78's rounds 2 and 3: "Readium names …@0.193548" as the page
+                // showed its file's start), so neither the slip nor the put-back changed what it names, and it reported
+                // neither: the ribbon, the running head, the page number and the words on screen stayed on the slipped
+                // page. Round 1 went green only because Readium reported the slip, and so the put-back. With no report
+                // since the put-back, the page is reported as it stands.
+                if locationReports == reportsBefore, still() { await reportPageAsItStands(after: "the landing guard's put-back") }
+            }
             return
         }
+    }
+
+    /// Every report of the page taken (`locationDidChange`), Readium's own or the reader's, so a move can tell whether one
+    /// came after it.
+    @ObservationIgnored private(set) var locationReports = 0
+
+    /// Readium reports a page only when the place it names changes. A page moved under it without that (the landing
+    /// guard's put-back onto the page Readium still names) is never reported, and everything hanging off a report stays
+    /// on the page before: the ribbon and the words on screen (`refreshBookmarkState`), the running head, the scrubber and
+    /// the Cloud's "here" (`location`), the page number, the ahead tab, the end of the book, the place Readium last named, and
+    /// the host's panning, text band, neighbours and tap map. The page as it stands is reported through the same two
+    /// paths Readium's report takes (`ReaderHostController.takeReport`, then `locationDidChange`). Not his move: the
+    /// place he left is written only by a move of his.
+    func reportPageAsItStands(after why: String) async {
+        guard let here = page?.currentLocation, !isClosed else { return }
+        readerLog.notice("place: no report from Readium after \(why, privacy: .public); the page reported as it stands (\(Self.placeTag(here), privacy: .public))")
+        host?.takeReport()
+        await locationDidChange(here, duringTurn: page?.isTurning == true)
     }
 
     /// The open's bare place, if a restore should put it back now (gatefold#250): only while no anchor
@@ -2921,6 +2948,7 @@ final class ReaderModel {
 
     func locationDidChange(_ locator: Locator, duringTurn: Bool = false, hisMove: Bool = false, placeOnly: Bool = false,
                            leaving: Bool = false) async {
+        locationReports += 1
         guard !isClosed || leaving else { return }
         // A late report of the page a jump left, once the page has moved on and before the jump's move is
         // kept, is that page's, not a move of his: kept, it took the jump's move and his place was saved

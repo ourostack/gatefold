@@ -153,6 +153,17 @@ final class SlipPage: ReaderPage {
                 "the running head and the scrubber name a page other than his")
     }
 
+    /// A put-back Readium does report is that report's to refresh: the guard gives no second one.
+    @Test func aPutBackReadiumReportsIsNotReportedTwice() async throws {
+        let o = try await open(at: 0.20968)
+        o.page.slip(toProgression: 0)
+        o.page.onGo = { [model = o.model, saved = o.saved] in Task { await model.locationDidChange(saved) } }
+        let before = o.model.locationReports
+        await o.model.guardLanding()
+        #expect(o.page.sent.count == 1)
+        #expect(o.model.locationReports == before + 1, "the guard reported a put-back Readium had already reported")
+    }
+
     @Test func aPageThatSlipsAfterTheFirstLookIsPutBack() async throws {
         let o = try await open(at: 0.20968)
         o.page.beforeRead = { [page = o.page] read in if read == 2 { page.slip(toProgression: 0) } }
