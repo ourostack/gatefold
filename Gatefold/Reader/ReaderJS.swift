@@ -529,6 +529,9 @@ enum ReaderJS {
     /// 1 on a page our script hasn't been installed on yet: one loaded since the last look.
     static let isFresh = "window.gatefold ? 0 : 1"
     /// The column count the page's style lays it out in (Readium's), or 0 when the style leaves it to the width.
+    /// Probe only: the root's `--USER__colCount`, the computed column count and width, the layout's and the
+    /// viewport's widths and the first paragraph's width, joined by `|`.
+    static let columnsProbe = "(function(){var d=document.documentElement,c=getComputedStyle(d),p=document.querySelector('p');return [d.style.getPropertyValue('--USER__colCount').trim()||'-',c.columnCount,c.columnWidth,d.scrollWidth,window.innerWidth,p?Math.round(p.getBoundingClientRect().width):'-'].join('|');})()"
     static let cssColumns = "(function(){var n=parseInt(getComputedStyle(document.documentElement).columnCount,10);return isNaN(n)?0:n;})()"
 
     static func setColumns(_ n: Int) -> String { "window.gatefoldColumns = \(n); true" }

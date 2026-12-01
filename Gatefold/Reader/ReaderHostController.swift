@@ -1089,6 +1089,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         } else {
             lateColumns = nil
             navigator.submitPreferences(preferences)
+            watchColumns(columns, "apply")
         }
         if reflow { settleReflowSoon() }
         Task {
@@ -1107,6 +1108,39 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
     }
 
+    /// Probe only: follows the page's columns after each submit, until the page's root style and its computed columns
+    /// both read what was sent, 15 s at most, or a newer submit takes over.
+    private var columnsSubmits = 0
+    private func watchColumns(_ sent: Int, _ why: String) {
+        guard LaunchOptions.isUITest else { return }
+        columnsSubmits += 1
+        let n = columnsSubmits
+        let start = ContinuousClock.now
+        func ms(_ d: Duration) -> Int { Int((d / .milliseconds(1)).rounded()) }
+        readerLog.notice("columns watch \(n, privacy: .public): sent \(sent, privacy: .public) (\(why, privacy: .public))")
+        Task { [weak self] in
+            var last = ""
+            var landed = false
+            while ContinuousClock.now - start < .seconds(15) {
+                guard let self, self.columnsSubmits == n, !self.closed else {
+                    readerLog.notice("columns watch \(n, privacy: .public): ends at +\(ms(ContinuousClock.now - start), privacy: .public) ms, a newer submit or the reader closed; last \(last, privacy: .public)")
+                    return
+                }
+                let asked = ContinuousClock.now
+                let value: String
+                do { value = (try await self.navigator.answer(ReaderJS.columnsProbe) as? String) ?? "failed" } catch { value = "no spread" }
+                if value != last {
+                    readerLog.notice("columns watch \(n, privacy: .public): +\(ms(ContinuousClock.now - start), privacy: .public) ms (read took \(ms(ContinuousClock.now - asked), privacy: .public) ms) root|computed|colWidth|scrollWidth|innerWidth|bodyWidth: \(value, privacy: .public)")
+                    last = value
+                }
+                let parts = value.split(separator: "|")
+                if parts.count > 1, parts[0] == "\(sent)", parts[1] == "\(sent)" { landed = true; break }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            readerLog.notice("columns watch \(n, privacy: .public): \(landed ? "landed" : "not landed", privacy: .public) at +\(ms(ContinuousClock.now - start), privacy: .public) ms; \(last, privacy: .public)")
+        }
+    }
+
     /// Tests only (`LaunchOptions.lateColumns`): preferences with a new column count, held until the restore has finished.
     private var lateColumns: EPUBPreferences?
     private func releaseLateColumns() {
@@ -1114,6 +1148,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         lateColumns = nil
         readerLog.notice("reflow: the new columns reach Readium after the restore has finished (GatefoldLateColumns)")
         navigator.submitPreferences(held)
+        watchColumns(columns, "late release")
     }
 
     // MARK: Reflow and the reading anchor
