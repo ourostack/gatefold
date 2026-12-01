@@ -72,6 +72,13 @@ final class PageResponderUITests: XCTestCase {
         return readsUntil(reads: 100) { highlightOffered() }
     }
 
+    /// A page of prose: as many words as fill most of a page, so its middle has some to select. A title or contents
+    /// page has a few dozen at most.
+    private static func isProse(_ text: String) -> Bool { wordCount(text) >= 120 }
+    private static func wordCount(_ text: String) -> Int { text.split(whereSeparator: \.isWhitespace).count }
+    /// Turns past the open's first page before a test gives up looking for prose.
+    private static let turnsToProse = 8
+
     private func highlightOffered() -> Bool { app.menuItems["Highlight"].exists || app.buttons["Highlight"].exists }
 
     /// Opens the book; with `standbyAppearances`, first waits for a standby page to have come up under the page that
@@ -224,11 +231,17 @@ final class PageResponderUITests: XCTestCase {
     /// it is let go, the keys turn again.
     func testASelectionKeepsItsKeys() {
         openBook()
-        // The first page of words may be front matter with a bare middle (the long press found nothing to select there in
-        // probe run 46364733419): two pages on there is prose, as
-        // `testThePageAnswersKeysSelectionAndVoiceOverThroughTurns` finds.
+        // The first pages of words may be front matter with a bare middle, where a long press finds nothing to select and
+        // lands as a tap (probe run 46364733419; PR #842's run 46641531795, job 142622284084, still on the title page two
+        // turns on). So it turns on until a page of prose is up, whose middle has words.
         keyTurns(.rightArrow, "on into the prose")
-        keyTurns(.rightArrow, "on again")
+        var turns = 1
+        while !readsUntil(reads: 20, { Self.isProse(app.readerVisibleText) }), turns < Self.turnsToProse {
+            turns += 1
+            keyTurns(.rightArrow, "on to a page of prose (turn \(turns))")
+        }
+        print("RESPONDER prose after \(turns) turns: \(Self.wordCount(app.readerVisibleText)) words")
+        XCTAssertTrue(Self.isProse(app.readerVisibleText), "a page of prose within \(Self.turnsToProse) turns")
         XCTAssertTrue(select("on a still page"), "a long press offers Highlight")
         keyKeepsThePage(.rightArrow, "shift-right on a selection", modifiers: .shift)
         print("RESPONDER after shift-right: Highlight offered \(highlightOffered())")
