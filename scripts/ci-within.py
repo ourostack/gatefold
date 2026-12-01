@@ -13,9 +13,9 @@ later. It exits 124 when the time ran out, else with the command's own status. T
 backstop.
 
 With `--launch-watch`, it also stops a launch that never starts the app. XCUITest's "Launch bot.ouro.gatefold" now and
-then makes no app process at all: xcodebuild then waits for "-runningDidFinish" until the step's stop, 25 to 47 min
-later (probe run 46591457255's job 142470485551; in App's shards, jobs 140612214762, 141332681399 and 142073107496 in
-the 7 days to 2026-12-01). It reads the ui.log xcodebuild's output is teed to, and when the latest XCUITest step has
+then makes no app process at all: xcodebuild then waits for "-runningDidFinish" until the step's stop, 33 to 47 min
+later (probe run 46591457255's job 142470485551; in App's shards, jobs 141332681399 and 142073107496 in the 7 days to
+2026-12-01, whose RunningBoard logs show no app process after the launch). It reads the ui.log xcodebuild's output is teed to, and when the latest XCUITest step has
 been that launch for LAUNCH_LIMIT seconds and no app process has appeared on the device since, it prints LAUNCH_TITLE's
 line and stops the command as above, exiting LAUNCH_HUNG. scripts/ci-retry.py runs the shard once more on that line
 alone. A process that came up and went is not this: XCUITest reports that itself.
@@ -39,8 +39,9 @@ from contextlib import redirect_stdout
 GRACE = 120  # seconds before the step's end: the 90 s for the command to end, and a margin
 SETTLE = 90
 POLL = 5  # seconds between reads of the ui.log under --launch-watch
-# The first launch of job 142470485551 had its automation session 17 s after "Launch"; a launch with no process 90 s
-# on has not come up in any hung job read (the 7 days to 2026-12-01).
+# The app's process comes up well inside this even on a slow runner: the slowest launch in 47 shard logs read
+# (ipad-place-finetune, job 140612218630) took 244 s to its automation session, but RunningBoard had its app process
+# 22 s after "Launch". The watch waits on the process only, never on XCUITest's next step.
 LAUNCH_LIMIT = 90
 LAUNCH_HUNG = 125
 LAUNCH_TITLE = "The app never launched"

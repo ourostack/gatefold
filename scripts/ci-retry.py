@@ -26,11 +26,12 @@ nothing ran it again, so TestFlight waited hours. So is a failed shard whose sim
 runner never launched (`no_app_code`): its errors say "No app code ran" and are otherwise only exit codes or a step
 out of time. Main's run 46413958149 failed duo-reviewer-numbers that way (its cache-key step timed out, then
 boot-sim.sh exited 97), nothing retried it, and main went red with no test run. Any other failure, an assertion above
-all, is not retried and keeps its gate red. A failed shard is retried once too when a "Launch bot.ouro.gatefold" made no app process (`launch_hung`): ci-within.py stops
-it 90 s on with "The app never launched", where xcodebuild would have waited for it until the step's limit, 25 to 47
-min (App jobs 140612214762, 141332681399 and 142073107496 in the 7 days to 2026-12-01). Its other errors must be exit
-codes or the result bundle's "Testing was canceled". A launch that hangs again on its retry is bad: one that repeats is
-the test's or the app's (probe run 46591457255's Duo dwt hung in each of its attempts). A shard or place whose runner was lost ("The hosted runner lost
+all, is not retried and keeps its gate red. A failed shard is retried once too when a "Launch bot.ouro.gatefold" made
+no app process (`launch_hung`): ci-within.py stops it 90 s on with "The app never launched", where xcodebuild would
+have waited for it until the step's limit, 37 and 47 min in App jobs 142073107496 and 141332681399 (the 7 days to
+2026-12-01). Its other errors must be exit codes or the result bundle's "Testing was canceled". A launch that hangs
+again on its retry is bad: one that repeats is the test's or the app's (probe run 46591457255's Duo dwt hung in each
+of its attempts). A shard or place whose runner was lost ("The hosted runner lost
 communication with the server", with no other error but exit codes) is retried like a cancelled one, once: main's
 Real unfold run 46419964540 failed 0.12 that way and nothing retried it. A runner starved of memory can drop, so `plan`
 prints how many jobs in the run lost their runner, retries and builds included. A cancelled or lost shard is not
