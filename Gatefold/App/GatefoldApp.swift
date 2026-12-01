@@ -158,7 +158,12 @@ enum WebWarmup {
         case none
     }
 
-    static var when: Start { LaunchOptions.webWarmup ?? .launch }
+    /// Once the shelf is quiet. On CI's iPad, four launches each (gatefold probe run 46571708118), his tap 1.5 s after
+    /// the shelf showed had its first chapter asked of the book a median 0.92 s later when the warm-up waited for the
+    /// quiet, 1.19 s when it ran 600 ms after the first frame, and 2.33 s with none. Its cost is WebKit's own start on
+    /// main, held to a quiet shelf: making the web view (126 to 294 ms there) and its trip into the window (up to
+    /// 141 ms), each a piece of the launch's work (`OwnLaunchWork`).
+    static var when: Start { LaunchOptions.webWarmup ?? .quiet }
 
     /// Starts WebKit after the first frame (`when`), unless a book has already begun to or `GatefoldNoWarm` is set.
     static func startUnlessABookOpens() async {
