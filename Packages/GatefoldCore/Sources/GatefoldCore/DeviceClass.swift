@@ -6,6 +6,6 @@ public enum DeviceClass: String, CaseIterable, Sendable {
     /// `pad` is the interface idiom; `hasFold` whether the screen has ever shown a hinge or a fold on this device.
     /// A foldable says so whatever its idiom.
     public static func of(pad: Bool, hasFold: Bool) -> DeviceClass {
-        .phone
+        hasFold ? .foldable : pad ? .pad : .phone
     }
 }

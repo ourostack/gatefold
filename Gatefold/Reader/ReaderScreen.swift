@@ -278,6 +278,8 @@ struct ReaderScreen: View {
                 readerLog.notice("occlusions \(LogText.rects(new), privacy: .public) safe top \(proxy.safeAreaInsets.top, privacy: .public) status bar \(statusBarHidden ? "hidden" : "shown", privacy: .public) size \(proxy.size.width, privacy: .public)x\(proxy.size.height, privacy: .public)")
             }
             .onChange(of: input, initial: true) { _, new in
+                // The fold as the reader reads it: telemetry's device class, should the root not have seen it yet.
+                if new.division != nil || new.hinge != .none { GatefoldTelemetry.shared.noteFold() }
                 readerLog.notice("layout input \(new.containerSize.width, privacy: .public)x\(new.containerSize.height, privacy: .public) fold \(new.division.map { "\(LogText.rect($0.frame)) active \($0.isActive)" } ?? "none", privacy: .public) hinge \(String(describing: new.hinge), privacy: .public)")
             }
             .onChange(of: layout, initial: true) { old, new in
