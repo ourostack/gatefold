@@ -9,7 +9,7 @@ let launchSignposts = OSSignposter(subsystem: "bot.ouro.gatefold", category: .po
 /// Gatefold's own main-thread work in the 5 s after the first frame (`LaunchWork`), each piece a signposted interval
 /// (Instruments' Points of Interest), so a hold on the shelf after launch can be laid against what was ours. When the
 /// window closes the pieces are logged, release-visible, and in a UI-test launch shown on `launch.ownWork` for the
-/// launch's bar: none over 100 ms.
+/// launch's bar: none over 100 ms of main's CPU time.
 @MainActor
 @Observable
 final class OwnLaunchWork {
@@ -59,7 +59,8 @@ final class OwnLaunchWork {
         closed = true
         let longest = work.longest?.ms ?? 0
         told = "\(longest)|\(work.text)"
-        readerLog.notice("launch: our own work in the 5 s after the first frame, longest \(longest, privacy: .public) ms (bar \(LaunchWork.barMs, privacy: .public) ms): \(self.work.text, privacy: .public)\(LaunchOptions.launchLabelSuffix, privacy: .public)")
+        let starved = work.starved.map(\.name)
+        readerLog.notice("launch: our own work in the 5 s after the first frame, longest \(longest, privacy: .public) ms (bar \(LaunchWork.barMs, privacy: .public) ms of main's CPU\(starved.isEmpty ? "" : "; starved of the CPU: " + starved.joined(separator: ", "), privacy: .public)): \(self.work.text, privacy: .public)\(LaunchOptions.launchLabelSuffix, privacy: .public)")
     }
 }
 

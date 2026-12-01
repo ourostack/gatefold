@@ -183,8 +183,11 @@ enum WebWarmup {
         await start()
     }
 
-    /// In three pieces, a frame apart, each its own piece of the launch's work (`OwnLaunchWork`): the web view, its
-    /// page, and its trip into the window. Whole, it held main 0.24 to 1.32 s on CI (median 0.51 s, 67 launches).
+    /// In pieces, a frame apart, each its own piece of the launch's work (`OwnLaunchWork`): the web view, the start of
+    /// WebKit's network process, and the web view's trip into the window. Whole, with a page loaded, it held main 0.24
+    /// to 1.32 s on CI (median 0.51 s, 67 launches). It loads no page: its page process was one no book used (in main
+    /// run 46580762257's Duo shard each reader started its own, by RunningBoard's log), and the load held main 137 ms
+    /// on a runner short of CPUs there.
     static func start() async {
         guard view == nil else { return }
         await startPieces()
@@ -205,8 +208,10 @@ enum WebWarmup {
         // main and share the CPU with its first chapter.
         await nextFrame()
         if bookIsOpening { return }
-        OwnLaunchWork.measure("web warm-up: page") {
-            web.loadHTMLString("<html><body style='font-family:serif'>Gatefold</body></html>", baseURL: nil)
+        // WebKit's network process, shared by every web view of the default store, the books' too: asked for its
+        // records, it starts, off the main thread.
+        OwnLaunchWork.measure("web warm-up: network") {
+            web.configuration.websiteDataStore.fetchDataRecords(ofTypes: [WKWebsiteDataTypeCookies]) { _ in }
         }
         await nextFrame()
         if bookIsOpening { return }
@@ -220,7 +225,7 @@ enum WebWarmup {
             ReaderHostController.sealed(web, true)
             window?.insertSubview(web, at: 0)
         }
-        // Then out again, kept so the page process stays warm. Left in the window, its scroll view re-insets in
+        // Then out again, and kept: WebKit stays started. Left in the window, its scroll view re-insets in
         // UIKit's animation each time the status bar shows or hides with the reader's controls, and a UI test's
         // taps wait on those animations (one that never stopped held every tap after it 60 s).
         Task { @MainActor in
