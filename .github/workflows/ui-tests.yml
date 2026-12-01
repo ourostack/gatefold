@@ -128,7 +128,7 @@ jobs:
       group: >-
         ${{ github.event_name == 'pull_request'
         && format('gatefold-macos-pr-lane-shard-{0}', inputs.lane)
-        || github.event_name == 'push' && format('gatefold-macos-main-lane-shard-{0}', inputs.lane)
+        || github.event_name == 'push' && github.ref == 'refs/heads/main' && format('gatefold-macos-main-lane-shard-{0}', inputs.lane)
         || format('ui-tests-{0}-{1}-{2}', github.run_id, github.run_attempt, inputs.shard) }}
       queue: max
     timeout-minutes: ${{ inputs.timeout }}

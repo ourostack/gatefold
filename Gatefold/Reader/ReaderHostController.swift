@@ -4529,6 +4529,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             if LaunchOptions.isUITest { notePageWebView() }
             if let recheck { _ = await recheck() }
             readerLog.notice("veil: jump \(jump, privacy: .public) stays in its document: no veil; arrived \(arrivedMs, privacy: .public) ms after it began, done \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms")
+            TapToWordsProbe.arrived(jump: jump)
+            TapToWordsProbe.wordsOnScreen(jump: jump, "arrived, no veil")
             GatefoldTelemetry.shared.capture("gatefold_jump", properties: GatefoldTelemetry.jumpProperties(
                 riffled: false, msToArrive: arrivedMs, msToLift: arrivedMs))
             return
@@ -4626,6 +4628,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 arrived = true
                 arrivedMs = ReaderModel.ms(since: jumpTapped)
                 readerLog.notice("veil: jump \(jump, privacy: .public) arrived \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms after it began (riffle)")
+                TapToWordsProbe.arrived(jump: jump)
                 if LaunchOptions.isUITest { self.notePageWebView() }
             }
             await riffleLeaves(from: old, cover: cover, forward: forward, arrived: { arrived }) { [weak self] in
@@ -4638,6 +4641,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             // the jump is back: the model's put-back and its words wait on the landing, not on the leaves.
             await travel.value
             readerLog.notice("veil: jump \(jump, privacy: .public) lifted \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms after it began")
+            TapToWordsProbe.wordsOnScreen(jump: jump, "the veil lifted")
             GatefoldTelemetry.shared.capture("gatefold_jump", properties: GatefoldTelemetry.jumpProperties(
                 riffled: true, msToArrive: arrivedMs ?? ReaderModel.ms(since: jumpTapped), msToLift: ReaderModel.ms(since: jumpTapped)))
             cover.removeFromSuperview()
@@ -4650,6 +4654,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         markJumpBack(jump)
         let arrivedMs = ReaderModel.ms(since: jumpTapped)
         readerLog.notice("veil: jump \(jump, privacy: .public) arrived \(arrivedMs, privacy: .public) ms after it began")
+        TapToWordsProbe.arrived(jump: jump)
         if LaunchOptions.isUITest { notePageWebView() }
         // Let go of on its way (his tap, or its limit: `abandonVeil`), it has no cover left to picture the page
         // for or fade. The jump is back, so the caller gets it now: picturing the page waited on a chapter still
@@ -4686,6 +4691,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         cover.removeFromSuperview()
         readerLog.notice("veil: jump \(jump, privacy: .public) lifted \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms after it began")
+        TapToWordsProbe.wordsOnScreen(jump: jump, "the veil lifted")
         GatefoldTelemetry.shared.capture("gatefold_jump", properties: GatefoldTelemetry.jumpProperties(
             riffled: false, msToArrive: arrivedMs, msToLift: ReaderModel.ms(since: jumpTapped)))
         // Its own cover only: one abandoned meanwhile (`abandonVeil`) may have made way for a newer one.
@@ -5996,6 +6002,7 @@ enum NativeScroll {
             guard navigator.delegate is ReaderHostController else { return }
             let file = href.split(separator: "/").last.map(String.init) ?? href
             readerLog.notice("scroll view: \(file, privacy: .public) \(line, privacy: .public)")
+            TapToWordsProbe.pageScrolled()
         }
     }
 }

@@ -434,6 +434,7 @@ struct SearchSheet: View {
                 }
                 ForEach(Array(results.enumerated()), id: \.offset) { index, locator in
                     Button {
+                        TapToWordsProbe.tapped()
                         Task { await model.go(to: locator, rememberBack: true, markingTheMatch: true) }
                         dismiss()
                     } label: {
@@ -461,6 +462,7 @@ struct SearchSheet: View {
             .overlay { if searching && results.isEmpty { ProgressView() } }
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Words in this book")
             .task(id: query) { await search() }
+            .onAppear { TapToWordsProbe.watchKeyboard() }
             .navigationTitle("Search")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
