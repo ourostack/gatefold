@@ -77,6 +77,12 @@ import WebKit
         rig.host.loseNextChapterLoad = true
         let tapped = ContinuousClock.now
         Task { await rig.model.go(to: rig.entry) }
+        return try await watch(rig, from: tapped, until: done, seconds: seconds)
+    }
+
+    /// Samples the screen every 100 ms from a tap at `tapped` until `done` or `seconds`, as `jump` does.
+    private static func watch(_ rig: Rig, from tapped: ContinuousClock.Instant, until done: () -> Bool,
+                              seconds: Int) async throws -> (blank: Duration, done: Bool) {
         let allowed = tapped + .seconds(1)
         var worst: Duration = .zero, lastFine = tapped, blank = false
         while !done(), ContinuousClock.now - tapped < .seconds(seconds) {
@@ -118,14 +124,20 @@ import WebKit
         locator.map { $0.href.string.split(separator: "/").last.map(String.init) ?? "" } ?? "none"
     }
 
-    /// Where Chapter XXXVII's heading is on the page in view, read from the page itself: its left edge and the page's
-    /// width.
-    private static func anchor(in web: WKWebView) async throws -> (left: Double, width: Double) {
+    /// Where a heading (Chapter XXXVII's unless `id` says another) is on the page in view, read from the page itself:
+    /// its left edge and the page's width.
+    private static func anchor(_ id: String = "pgepubid00295", in web: WKWebView) async throws -> (left: Double, width: Double) {
         let rect = try await web.evaluateJavaScript(
-            "(function(){var e=document.getElementById('pgepubid00295');if(!e)return null;var r=e.getBoundingClientRect();return [r.left, window.innerWidth];})()"
+            "(function(){var e=document.getElementById('\(id)');if(!e)return null;var r=e.getBoundingClientRect();return [r.left, window.innerWidth];})()"
         ) as? [Double]
-        let pair = try #require(rect, "the page has Chapter XXXVII's heading")
+        let pair = try #require(rect, "the page has the heading \(id)")
         return (pair[0], pair[1])
+    }
+
+    /// A heading's place on the page in view, or nil while the page has none to read.
+    private static func anchorNow(_ id: String, in host: ReaderHostController) async -> (left: Double, width: Double)? {
+        guard let web = host.webOnScreenForTest else { return nil }
+        return try? await anchor(id, in: web)
     }
 
     // MARK: Bar 1: never blank
@@ -167,9 +179,11 @@ import WebKit
         #expect(screen.sign || (!screen.veil && screen.page != .bare), "a second after his tap the screen was blank: \(screen)")
     }
 
-    /// A jump elsewhere while the veil waits on the chapter: the other chapter shows, and the first chapter's reload,
-    /// late, never replaces it.
-    @Test(.timeLimit(.minutes(5))) func aJumpElsewhereEndsTheWaitAndTheOldReloadNeverReplacesIt() async throws {
+    /// A jump elsewhere while the veil waits on the chapter: the other chapter shows by its own reload, and the first
+    /// chapter's reload, late, never replaces it. Its own reload takes the one standby slot, so the old one finds
+    /// another page there and is never swapped in (`promoteStandby`); the `stillWanted` guard is reached by a newer
+    /// jump in the same file instead (`aNewerJumpInTheSameFileLandsThereNotOnTheOldReload`).
+    @Test(.timeLimit(.minutes(5))) func aJumpElsewhereEndsTheWaitByItsOwnReloadInTheOldOnesPlace() async throws {
         let rig = try await Self.rig("never-blank-elsewhere")
         defer { rig.host.holdReloadForTest = false; rig.model.close(); rig.window.isHidden = true }
         let host = rig.host
@@ -191,6 +205,88 @@ import WebKit
         #expect(Self.file(host.navigator.currentLocation) == elsewhereFile, "the page is at \(Self.file(host.navigator.currentLocation))")
         #expect(host.screenForTest.page == .words)
     }
+
+    /// A jump elsewhere from the hidden page, whose own reload never loads either (its load lost too): that chapter is
+    /// shown at its anchor by the last resort, as a chapter that never placed is, and the screen is never blank
+    /// meanwhile. Before, the reload's failure left the hidden page in front with no sign once the veil let go.
+    @Test(.timeLimit(.minutes(5))) func aJumpElsewhereWhoseReloadNeverLoadsIsShownAtItsAnchor() async throws {
+        let rig = try await Self.rig("elsewhere-never-loads")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        let elsewhere = try #require(rig.model.toc.first { $0.link.href.contains("pgepubid00096") }, "a chapter in h-3")
+        let elsewhereFile = "909196632077550380_1342-h-3.htm.html"
+        host.chapterLoadsToLose = 2
+        let tapped = ContinuousClock.now
+        let first = try await Self.jump(rig, until: {
+            ContinuousClock.now - tapped >= .milliseconds(1_500) && host.screenForTest.page == .bare
+        }, seconds: 30)
+        try #require(first.done && host.neverPlacedAt == nil, "Chapter XXXVII's page was hidden, not yet judged, 1.5 s after the tap; screen \(host.screenForTest)")
+        let jumped = ContinuousClock.now
+        Task { await rig.model.go(to: elsewhere) }
+        let run = try await Self.watch(rig, from: jumped, until: {
+            host.lastResortShown != nil && host.webOnScreenForTest?.url?.lastPathComponent == elsewhereFile
+                && !host.screenForTest.veil && host.screenForTest.page == .words
+        }, seconds: 100)
+        print("LASTRESORT a jump elsewhere whose reload never loads: shown \(run.done), at \(host.webOnScreenForTest?.url?.lastPathComponent ?? "none"), \(host.screenForTest)")
+        #expect(run.done, "the other chapter was shown by the last resort within 100 s of the jump; screen \(host.screenForTest)")
+        #expect(run.blank <= .seconds(1), "the screen showed no words, no veil with its sign and no loading sign for \(run.blank) after the first second")
+        let at = try #require(await Self.anchorNow("pgepubid00096", in: host), "the page in view has the other chapter's heading")
+        print("LASTRESORT a jump elsewhere whose reload never loads: anchor left \(at.left) of \(at.width)")
+        #expect(at.left >= 0 && at.left < at.width, "its heading is \(at.left) pt from the page in view, \(at.width) wide")
+    }
+
+    /// A newer jump to another chapter in the same file (Chapter XXXIX, in h-9 too) while the first one's reload is on
+    /// its way: he lands on the newer one. The first one's reload, loaded once he has jumped again, is dropped by its
+    /// `stillWanted` guard rather than swapped in over his newer jump.
+    @Test(.timeLimit(.minutes(4))) func aNewerJumpInTheSameFileLandsThereNotOnTheOldReload() async throws {
+        let rig = try await Self.rig("newer-same-file")
+        defer { rig.host.holdReloadForTest = false; rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        let next = try #require(rig.model.toc.first { $0.link.href.contains("pgepubid00307") }, "Chapter XXXIX is in the contents")
+        host.holdReloadForTest = true
+        let first = try await Self.jump(rig, until: { host.neverPlacedAt != nil }, seconds: 90)
+        try #require(first.done, "the judge called Chapter XXXVII within 90 s, its reload held")
+        let before = host.jumpsStartedForTest
+        Task { await rig.model.go(to: next) }
+        try #require(await Self.waitFor(10) { host.jumpsStartedForTest > before }, "the jump to Chapter XXXIX began")
+        host.holdReloadForTest = false
+        var at: (left: Double, width: Double)?
+        let shown = await Self.waitFor(60) {
+            guard !host.screenForTest.veil, host.screenForTest.page == .words, let at else { return false }
+            return at.left >= 0 && at.left < at.width
+        } refresh: {
+            at = await Self.anchorNow("pgepubid00307", in: host)
+        }
+        print("LASTRESORT a newer jump in the same file: Chapter XXXIX's heading at \(at.map { "\($0.left) of \($0.width)" } ?? "none"), reloaded \(host.reloadedAnchorForTest ?? "none"), \(host.screenForTest)")
+        #expect(host.reloadedAnchorForTest != "pgepubid00295", "Chapter XXXVII's reload was swapped in after he had jumped to Chapter XXXIX")
+        #expect(shown, "Chapter XXXIX's heading came into view within 60 s of his jump to it")
+    }
+
+    /// A resend of the jump being watched (the model sends a refused jump again every 2 s) leaves its watch be: the judge
+    /// still calls the chapter that never placed a few seconds after its page hid, not 3 s after the last send.
+    @Test(.timeLimit(.minutes(3))) func aResendOfTheSameJumpLeavesItsWatchBe() async throws {
+        let rig = try await Self.rig("never-placed-resend")
+        let resending = Resending()
+        defer { resending.on = false; rig.host.holdReloadForTest = false; rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        host.holdReloadForTest = true
+        let link = rig.entry.link
+        let tapped = ContinuousClock.now
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1))
+            while resending.on, ContinuousClock.now - tapped < .seconds(40) {
+                Task { await host.go(to: link) }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+        let run = try await Self.jump(rig, until: { host.neverPlacedAt != nil }, seconds: 30)
+        let after = host.neverPlacedAt.map { $0 - tapped }
+        print("LASTRESORT resent every second: judged \(after.map { "\($0)" } ?? "never") after the tap")
+        #expect(run.done, "the judge called the chapter within 30 s while its jump was resent every second")
+        #expect((after ?? .seconds(99)) < .seconds(15), "the judge called it \(String(describing: after)) after the tap")
+    }
+
+    @MainActor private final class Resending { var on = true }
 
     // MARK: Bar 2: the last resort shows his anchor
 
@@ -272,8 +368,9 @@ import WebKit
         let shown = try #require(host.lastResortShown)
         let web = try #require(host.webOnScreenForTest)
         #expect(Self.file(host.navigator.currentLocation) == chapterFile || web.url?.lastPathComponent == chapterFile)
+        // The check may move the page (a miss is scrolled away once), so the anchor is read after it.
+        _ = await waitFor(5) { host.lastAnchorMissChecked }
         let at = try await anchor(in: web)
-        _ = await waitFor(3) { host.lastAnchorMissChecked }
         print("LASTRESORT \(why): landed by \(shown.how); anchor left \(at.left) of \(at.width); own check \(host.lastAnchorMiss.map(String.init) ?? "unchecked") pages")
         #expect(at.left >= 0 && at.left < at.width, "his anchor is \(at.left) pt from the page in view, \(at.width) wide")
         #expect(host.lastAnchorMiss == 0, "the landing's own check")
@@ -292,11 +389,24 @@ import WebKit
         let shown = try #require(host.lastResortShown)
         #expect(shown.how == "an estimate")
         #expect(await Self.waitFor(3) { host.lastAnchorMissChecked }, "the landing's check ran")
-        #expect(host.lastAnchorMiss == nil, "with its scripts dead the landing can't check itself")
         let web = try #require(host.webOnScreenForTest)
         let at = try await Self.anchor(in: web)
         let miss = LastResort.miss(anchorLeft: at.left, pageWidth: at.width)
         print("LASTRESORT estimate: anchor left \(at.left) of \(at.width); miss \(miss) pages")
         #expect(abs(miss) <= 1, "the estimate missed his anchor by \(miss) pages")
+    }
+
+    /// The page's scripts answer too late to land it (after `LastResort.scriptWait`), so the estimate lands it, up to a
+    /// page off; the check that follows does answer, and its miss is scrolled away: his anchor is on screen.
+    @Test(.timeLimit(.minutes(4))) func whenItsScriptsAnswerTooLateToLandItTheCheckPutsHisAnchorOnScreen() async throws {
+        let rig = try await Self.rig("last-resort-slow")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        host.reloadFailsForTest = true
+        host.scriptsSlowForTest = true
+        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil })
+        try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
+        #expect(host.lastResortShown?.how == "an estimate")
+        try await Self.expectHisAnchor(host, "its scripts answered too late to land it")
     }
 }

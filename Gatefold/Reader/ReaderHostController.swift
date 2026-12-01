@@ -3416,6 +3416,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     @discardableResult
     private func jumpStarts(toward target: Locator, losesLoadForTest: Bool = false) -> Bool {
         let file = Self.fileName(target.href.string)
+        jumpsStartedForTest += 1
         newestJumpFile = file
         // Its own sends again while its reload loads (the Contents trip's) are the same jump.
         if reloadJumping, watchedFile == file { return true }
@@ -3461,6 +3462,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         reloadJumping = true
         watchSign()
         markScreen()
+        // Tests (`chapterLoadsToLose`): this jump's reload loses its load too, after the chapter's own.
+        if !lostLoads.isEmpty, lostLoads.count < chapterLoadsToLose { loseLoadMessages(of: file) }
         reloadJump = Task { @MainActor [weak self] in
             guard let self else { return false }
             defer { if self.placementGeneration == generation { self.placementWatching = false; self.reloadJumping = false } }
@@ -3563,6 +3566,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         markForTest("reader.neverPlaced", "reloaded \(file)")
         reloadedForTest = file
+        reloadedAnchorForTest = Self.anchorID(of: target)
         watchPlacement(toward: target, reloads: false)
     }
 
@@ -3660,6 +3664,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Asks the page's own scripts (Readium's) to scroll to the anchor, in the book's direction. True once they say
     /// they did.
     private func landByScript(_ web: WKWebView, target: Locator, id: String?) async -> Bool {
+        if scriptsSlowForTest {
+            try? await Task.sleep(for: LastResort.scriptWait)
+            return false
+        }
         if let id {
             return await ask(web, "readium.scrollToId(\(Self.jsString(id)), false)", within: LastResort.scriptWait) == "true"
         }
@@ -3810,6 +3818,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var reloadHeld: CheckedContinuation<Void, Never>?
     /// Tests: the last resort's page doesn't answer scripts, so it lands by the estimate.
     var scriptsDeadForTest = false
+    /// Tests: the page's scripts answer too late to land it (after `LastResort.scriptWait`), so it lands by the
+    /// estimate, but answer the check after it.
+    var scriptsSlowForTest = false
+    /// Tests: how many jumps have begun (`jumpStarts`), resends included.
+    private(set) var jumpsStartedForTest = 0
+    /// Tests: the anchor id of the jump whose reload was last swapped in.
+    private(set) var reloadedAnchorForTest: String?
     /// Tests: when the judge last called a chapter that never placed.
     private(set) var neverPlacedAt: ContinuousClock.Instant?
     /// Tests: the chapter whose reload was last swapped in.
