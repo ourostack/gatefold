@@ -4,8 +4,9 @@ import XCTest
 
 /// The launch's bar, on the main thread's CPU time (`LaunchWork`). On a CI runner at load 44 on 3 CPUs, the web
 /// warm-up's page load held main 137 ms of wall time, against 4 to 18 ms in the shard's other launches (main run
-/// 46580762257, LaunchHoldUITests:35): main was waiting for a CPU. A piece that only waits is starved, never over the
-/// bar; one that spends the CPU is.
+/// 46580762257, LaunchHoldUITests:35): main was waiting for a CPU. A piece that only waits while the machine is short
+/// of CPUs (its 1-minute load at or above its CPUs) is starved, never over the bar; one that waits with CPUs to spare
+/// is over it (a blocking read, a lock), and so is one that spends the CPU.
 @MainActor
 final class LaunchHoldHostTests: XCTestCase {
     /// The warm-up's pieces that are WebKit's own start, kept over the bar (`LaunchHoldUITests`).
@@ -24,13 +25,13 @@ final class LaunchHoldHostTests: XCTestCase {
         XCTAssertGreaterThan(x, 0)
     }
 
-    /// The pieces `body` measured, as the launch's bar reads them.
-    private static func work(_ body: () async -> Void) async -> LaunchWork {
+    /// The pieces `body` measured, as the launch's bar reads them; `load`, when given, in place of the machine's.
+    private static func work(load: Double? = nil, _ body: () async -> Void) async -> LaunchWork {
         var work = LaunchWork()
         work.firstFrame(at: 0)
         var at = 0.1
-        OwnLaunchWork.observe = { name, wall, cpu in
-            work.did(name, from: at, to: at + wall, cpu: cpu)
+        OwnLaunchWork.observe = { name, wall, cpu, measured, cpus in
+            work.did(name, from: at, to: at + wall, cpu: cpu, load: load ?? measured, cpus: cpus)
             at += wall + 0.01
         }
         await body()
@@ -38,21 +39,42 @@ final class LaunchHoldHostTests: XCTestCase {
         return work
     }
 
-    func testAPieceThatWaits150msWithNoCPUIsStarvedNotOverTheBar() async {
-        let work = await Self.work {
+    private static var cpus: Double { Double(ProcessInfo.processInfo.activeProcessorCount) }
+
+    func testEachPieceCarriesTheMachinesLoadAndCPUs() async {
+        var seen: (load: Double, cpus: Int)?
+        OwnLaunchWork.observe = { _, _, _, load, cpus in seen = (load, cpus) }
+        OwnLaunchWork.measure("looks") {}
+        XCTAssertEqual(seen?.cpus, ProcessInfo.processInfo.activeProcessorCount)
+        XCTAssertGreaterThan(seen?.load ?? -1, 0, "the 1-minute load average")
+    }
+
+    func testAPieceThatWaits150msShortOfCPUsIsStarvedNotOverTheBar() async {
+        let work = await Self.work(load: Self.cpus) {
             OwnLaunchWork.measure("waits") { Thread.sleep(forTimeInterval: 0.15) }
         }
         XCTAssertGreaterThanOrEqual(work.longest?.ms ?? 0, 150, "its wall time: \(work.text)")
-        XCTAssertTrue(work.isWithinBar, "a piece that only waited is over the bar: \(work.text)")
+        XCTAssertTrue(work.isWithinBar, "a piece that only waited for a CPU is over the bar: \(work.text)")
         XCTAssertEqual(work.starved.map(\.name), ["waits"], work.text)
     }
 
-    func testAPieceThatSpends150msOfCPUIsOverTheBar() async {
-        let work = await Self.work {
-            OwnLaunchWork.measure("spins") { Self.spin(0.15) }
+    func testAPieceThatWaits150msWithCPUsToSpareIsOverTheBar() async {
+        let work = await Self.work(load: 0) {
+            OwnLaunchWork.measure("waits") { Thread.sleep(forTimeInterval: 0.15) }
         }
-        XCTAssertFalse(work.isWithinBar, "a piece that spent 150 ms of CPU is within the bar: \(work.text)")
-        XCTAssertEqual(work.overBar.map(\.name), ["spins"], work.text)
+        XCTAssertFalse(work.isWithinBar, "a piece that blocked main with CPUs to spare is within the bar: \(work.text)")
+        XCTAssertEqual(work.overBar.map(\.name), ["waits"], work.text)
+        XCTAssertTrue(work.starved.isEmpty, work.text)
+    }
+
+    func testAPieceThatSpends150msOfCPUIsOverTheBarHoweverShortTheCPUs() async {
+        for load in [0, Self.cpus * 10] {
+            let work = await Self.work(load: load) {
+                OwnLaunchWork.measure("spins") { Self.spin(0.15) }
+            }
+            XCTAssertFalse(work.isWithinBar, "a piece that spent 150 ms of CPU is within the bar at load \(load): \(work.text)")
+            XCTAssertEqual(work.overBar.map(\.name), ["spins"], work.text)
+        }
     }
 
     /// The warm-up holds main over the bar only in WebKit's own start, even should a page load take 150 ms of CPU: it
@@ -67,9 +89,9 @@ final class LaunchHoldHostTests: XCTestCase {
         var names: [String] = []
         let work = await Self.work {
             let observe = OwnLaunchWork.observe
-            OwnLaunchWork.observe = { name, wall, cpu in
+            OwnLaunchWork.observe = { name, wall, cpu, load, cpus in
                 if name.hasPrefix("web warm-up") { names.append(name) }
-                observe?(name, wall, cpu)
+                observe?(name, wall, cpu, load, cpus)
             }
             await WebWarmup.start()
             try? await Task.sleep(for: .milliseconds(800))

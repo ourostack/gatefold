@@ -2,6 +2,7 @@ import GatefoldCore
 import Observation
 import os
 import Darwin
+import Foundation
 import QuartzCore
 
 let launchSignposts = OSSignposter(subsystem: "bot.ouro.gatefold", category: .pointsOfInterest)
@@ -28,8 +29,9 @@ final class OwnLaunchWork {
         let start = CACurrentMediaTime(), cpu = threadCPU()
         defer {
             let end = CACurrentMediaTime(), used = threadCPU() - cpu
-            if !shared.closed { shared.work.did("\(name)", from: start, to: end, cpu: used) }
-            observe?("\(name)", end - start, used)
+            let load = loadAverage(), cpus = ProcessInfo.processInfo.activeProcessorCount
+            if !shared.closed { shared.work.did("\(name)", from: start, to: end, cpu: used, load: load, cpus: cpus) }
+            observe?("\(name)", end - start, used, load, cpus)
             launchSignposts.endInterval(name, interval)
         }
         standIn["\(name)"]?()
@@ -39,8 +41,14 @@ final class OwnLaunchWork {
     /// This thread's CPU time so far, in seconds.
     static func threadCPU() -> Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1_000_000_000 }
 
-    /// Tests: each piece as it ends, with its wall and CPU seconds.
-    static var observe: ((_ name: String, _ wall: Double, _ cpu: Double) -> Void)?
+    /// The machine's 1-minute load average (a simulator's is its Mac's).
+    static func loadAverage() -> Double {
+        var loads = [0.0, 0.0, 0.0]
+        return getloadavg(&loads, 3) > 0 ? loads[0] : 0
+    }
+
+    /// Tests: each piece as it ends, with its wall and CPU seconds, and the machine's load and CPUs.
+    static var observe: ((_ name: String, _ wall: Double, _ cpu: Double, _ load: Double, _ cpus: Int) -> Void)?
     /// Tests: work run inside the piece of that name, before its own (a slow stand-in for WebKit's).
     static var standIn: [String: () -> Void] = [:]
 

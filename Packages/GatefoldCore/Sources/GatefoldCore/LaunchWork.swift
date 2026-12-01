@@ -16,11 +16,16 @@ public struct LaunchWork: Sendable {
         public var ms: Int
         /// The main thread's CPU time in it, when measured.
         public var cpuMs: Int?
-        public init(name: String, atMs: Int, ms: Int, cpuMs: Int? = nil) {
+        /// The machine's 1-minute load average and its CPUs as it ended, when measured.
+        public var load: Double?
+        public var cpus: Int?
+        public init(name: String, atMs: Int, ms: Int, cpuMs: Int? = nil, load: Double? = nil, cpus: Int? = nil) {
             self.name = name
             self.atMs = atMs
             self.ms = ms
             self.cpuMs = cpuMs
+            self.load = load
+            self.cpus = cpus
         }
     }
 
@@ -38,7 +43,8 @@ public struct LaunchWork: Sendable {
     }
 
     /// `name` ran on the main thread from `start` to `end`, spending `cpu` seconds of the main thread's CPU time.
-    public mutating func did(_ name: String, from start: Double, to end: Double, cpu: Double? = nil) {
+    public mutating func did(_ name: String, from start: Double, to end: Double, cpu: Double? = nil,
+                             load: Double? = nil, cpus: Int? = nil) {
         done.append((name, start, end, cpu))
     }
 
@@ -68,6 +74,8 @@ public struct LaunchWork: Sendable {
 
     /// The pieces over 100 ms of wall time but not of CPU time: main waited for a CPU (or another process).
     public var starved: [Piece] { pieces.filter { $0.ms > Self.barMs && ($0.cpuMs ?? $0.ms) <= Self.barMs } }
+
+    public var starvedText: String { "" }
 
     /// Whether the window is over at `seconds`: 5 s after the first frame.
     public func isClosed(at seconds: Double) -> Bool {
