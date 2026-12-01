@@ -30,10 +30,13 @@ packages:
     # runs out (ourostack/swift-toolkit#16), and a reflowable spread loading in the web view of the spread taken down
     # before it (ourostack/swift-toolkit#11), and a test hook that makes a spread lose its script's load messages
     # (ourostack/swift-toolkit#12), and a test hook that reports where each spread goes after its load
-    # (ourostack/swift-toolkit#17). Keep
-    # Packages/GatefoldCloud/Package.swift on the same revision: both are the package `swift-toolkit`.
+    # (ourostack/swift-toolkit#17), and a page scrolled to the end of a layout that just grew staying on its last
+    # screen (ourostack/swift-toolkit#18), also when the scroll view moves it back inside that screen
+    # (ourostack/swift-toolkit#19), and a test hook that reports each change to a spread's scroll view while it loads
+    # and moves (ourostack/swift-toolkit#20). Keep Packages/GatefoldCloud/Package.swift on the same revision: both are the
+    # package `swift-toolkit`.
     url: https://github.com/ourostack/swift-toolkit
-    revision: c732add53d400fcea147414bc664c815e6b9f236
+    revision: 62d852fe1c2215e80ac21fe2221fb8250e149bc5
   # Ouro UI for Apple: the shelf's empty states, the sync banner, Fine-Tune's rows and their buttons are its OuroHX;
   # the UI tests' Ouro Feel checks are its OuroFeel (Feel's reader checks shipped in 0.11.0,
   # ourostack/ouro-ui-apple#200).

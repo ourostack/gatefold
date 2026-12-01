@@ -37,9 +37,16 @@ final class PageResponderUITests: XCTestCase {
 
     private func isTurning() -> Bool { (el("reader.turning").value as? String) == "1" }
 
-    /// Waits for a turn begun after `before` landings to land and the page to settle.
+    /// Waits for a turn begun after `before` landings to land: a key that starts no turn fails within 300 reads; a turn
+    /// under way gets as long as its own wait for the page beneath.
+    private func turnLands(after before: Int, _ what: String) {
+        XCTAssertTrue(readsUntil(reads: 300) { landed() > before || isTurning() }, "\(what): no turn began, landed \(landed()), had \(before)")
+        XCTAssertTrue(readsUntil(reads: ReaderReads.turnLandReads) { landed() > before && !isTurning() }, "\(what): landed \(landed()), had \(before)")
+    }
+
+    /// Waits for a turn begun after `before` landings to land (`turnLands`) and the page to settle.
     private func lands(after before: Int, _ what: String) {
-        XCTAssertTrue(readsUntil(reads: 300) { landed() > before && !isTurning() }, "\(what): landed \(landed()), had \(before)")
+        turnLands(after: before, what)
         _ = ReaderReads.settle(app, what, say: { print("RESPONDER \($0)") })
     }
 
@@ -76,7 +83,10 @@ final class PageResponderUITests: XCTestCase {
             "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldForcePosture", "single",
         ] + extra
         app.launch()
-        XCTAssertTrue(readsUntil(reads: 600) { (el("reader.pageReady").value as? String) == "1" }, "the page came up")
+        // Looked for before its value is read: the reader can still be opening at the first look (a slow launch, or a
+        // download), and reading `value` on a probe that isn't there fails the test at once (main run 46525758732).
+        XCTAssertTrue(readsUntil(reads: 600) { el("reader.pageReady").exists && (el("reader.pageReady").value as? String) == "1" },
+                      "the page came up")
         if standbyAppearances > 0 {
             XCTAssertTrue(readsUntil(reads: 600) { standbyCount() >= standbyAppearances },
                           "a standby page came up \(standbyAppearances) times: \(el("reader.standby").label)")
@@ -118,6 +128,26 @@ final class PageResponderUITests: XCTestCase {
         keyTurns(.leftArrow, "an arrow back")
     }
 
+    /// A key's turn into a chapter still loading lands once the chapter has loaded, within the turn's own allowance
+    /// (`ReaderHostController.loadingLooks`). On CI's simulator a new chapter's page process can take most of a minute
+    /// to start (gatefold#94), and three runs gave up on the first turn past the cover while it was still under way
+    /// (gatefold#783). Here that turn's chapter is held loading for about 1100 of its 1200 looks.
+    func testAKeysTurnLandsAfterASlowChapter() {
+        openBook(["-GatefoldHoldFirstTurnLoad", "2200"])
+        keyTurns(.rightArrow, "an arrow after the slow chapter")
+    }
+
+    /// The first turn past the cover settles once its chapter comes, even when that chapter is still loading after the
+    /// turn's own wait has run out and the turn has landed on a page with no words. On CI's starved iPad that chapter
+    /// had no words for over 3 minutes after the turn (App run 46504895029, gatefold#94), and the test called the page
+    /// blank 200 reads after it landed. Here the chapter is served 180 s after the turn lands, past those 200 reads on
+    /// that runner (102 s), and the settle must have waited on the page loading.
+    func testATurnSettlesOnceItsSlowChapterComes() {
+        openBook(["-GatefoldHoldNextChapterSeconds", "180", "-GatefoldCounters", "0"])
+        print("RESPONDER settle read the page loading \(ReaderReads.lastLoadingReads) times")
+        XCTAssertGreaterThan(ReaderReads.lastLoadingReads, 0, "the turn landed on its chapter still loading, and settle waited for it")
+    }
+
     func testThePageAnswersKeysSelectionAndVoiceOverThroughTurns() throws {
         openBook()
 
@@ -144,7 +174,7 @@ final class PageResponderUITests: XCTestCase {
         // A long press right after a turn selects a word and offers Highlight.
         before = landed()
         app.typeKey(.rightArrow, modifierFlags: [])
-        XCTAssertTrue(readsUntil(reads: 300) { landed() > before && !isTurning() }, "the turn before the long press lands")
+        turnLands(after: before, "the turn before the long press")
         XCTAssertTrue(select("right after a turn"), "a long press right after a turn offers Highlight")
     }
 

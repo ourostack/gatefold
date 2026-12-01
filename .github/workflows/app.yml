@@ -48,6 +48,13 @@ on:
       - "**/*.md"
   workflow_dispatch:
     inputs:
+      unfold-only:
+        description: Only Real unfold (the build and its five places), none of the app's other checks
+        type: boolean
+        default: false
+      rounds:
+        description: Real unfold's unfolds at each place in the book
+        default: "3"
       # red-main's verify run (ourostack/.github tools/red-main, gatefold's `verifyInput`): the jobs that failed on main,
       # one per line. Only those run (scripts/ci-verify-jobs.py); empty, by hand, runs the full suite.
       verify_jobs:
@@ -59,7 +66,7 @@ on:
 # run in progress: one runs, one waits, and a newer push replaces the waiting one, so main always tests its newest
 # commit next. From 2026-11-22 to 11-27 each push to main had a group of its own (`main-<sha>`) so every commit got a
 # verdict, but a full run takes about 430 Mac minutes and merges came faster: on 2026-11-27 13 App runs and 6 Real
-# unfold runs were queued, and TestFlight, which publishes only the newest green commit, waited from build 67 on
+# unfold runs were queued (Real unfold was a workflow of its own until 2026-11-29; see `unfold`), and TestFlight, which publishes only the newest green commit, waited from build 67 on
 # 2026-11-23. A replaced commit is covered by the next verdict: a green one carries it to TestFlight, and auto-revert
 # reads a red run as a range of commits (ourostack/.github tools/red-main). scripts/ci-rerun-runner.py never reruns a
 # main run once a newer one exists, which would replace that newer one. On main pushes each shard, Release build and
@@ -78,11 +85,11 @@ concurrency:
 # job at a time and never cancels one, and the lanes are split into two pools that never share a lane. Before this
 # main's shards waited a median of 32 min for a Mac (11-27 17:30 to 11-28 18:02) behind pull-request shards that had
 # taken the Macs first, while pull requests' 51 lanes alone could fill all 50.
-# Main's pool, 24 lanes (main's App runs share one group, so one runs at a time, and Real unfold's likewise):
+# Main's pool, 24 lanes (main's App runs share one group, so one runs at a time):
 #   - UI test shards: 19 lanes, `gatefold-macos-main-lane-shard-<n>`. `changes` lays a main push's shards over them,
 #     longest first, reading no other run (scripts/ci-lane-pick.py); ui-tests.yml waits in the lane it picked.
 #   - Release build and Unit tests: `gatefold-macos-main-lane-release` and `-unit`, 1 each (`unit-retry` shares `-unit`).
-#   - Real unfold's five places: `-unfold-<main_lane>`, 3 lanes (real-unfold.yml).
+#   - Real unfold's five places: `-unfold-<main_lane>`, 3 lanes (`unfold` below; real-unfold-place.yml).
 # Pull requests' pool, 22 lanes, shared by every open pull request:
 #   - UI test shards: 16 lanes. `changes` picks each shard's lane when the run begins: the one with the fewest minutes
 #     of other pull requests' shards ahead of it, longest shard first, and records its picks for the runs after it.
@@ -93,7 +100,7 @@ concurrency:
 #   - Unit tests: 2 lanes, by whether the pull request's number is odd, which its one retry (`unit-retry`) shares.
 #     Release build: 1 lane.
 #   - Duo tour, the cloud package, and the screenshots' build and shots: 1 lane they share (`misc`).
-#   - Real unfold's five places: 2 lanes (real-unfold.yml).
+#   - Real unfold's five places: 2 lanes, unused while no pull request unfolds (real-unfold-place.yml).
 # 24 + 22 leaves 4 slots for what isn't laned: one Build for testing per run being pushed (the shards and Unit tests
 # wait for its artifact inside their own jobs), main's warm-sim and App Intents jobs, the merge queue's and dispatch
 # runs (each job's group there is its own: run id, attempt, shard), and the other ourostack repos. scripts/ci-lanes.py
@@ -116,6 +123,7 @@ jobs:
     outputs:
       app: ${{ steps.diff.outputs.app }}
       native: ${{ steps.diff.outputs.native }}
+      reader: ${{ steps.reader.outputs.reader }}
       compile: ${{ steps.diff.outputs.compile }}
       full: ${{ steps.diff.outputs.full }}
       fired: ${{ steps.diff.outputs.fired }}
@@ -183,6 +191,7 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
           GROUP_BASE: ${{ github.event.merge_group.base_sha }}
           GROUP_HEAD: ${{ github.event.merge_group.head_sha }}
+          UNFOLD_ONLY: ${{ inputs.unfold-only }}
         run: |
           set -eu
           # The macOS jobs (simulator UI shards, Release build, unit tests) run on pushes to main, never on a pull request or in the
@@ -219,6 +228,10 @@ jobs:
             else
               echo "compile=true" >> "$GITHUB_OUTPUT"
             fi
+          fi
+          if [ "$EVENT" = workflow_dispatch ] && [ "$UNFOLD_ONLY" = true ]; then
+            echo "::notice::Only Real unfold runs: the app's other checks report success without running."
+            printf 'app=false\nfull=true\nfired=\nedited-ipad=\nedited-duo=\n' >> "$GITHUB_OUTPUT"; exit 0
           fi
           if [ "$EVENT" != pull_request ]; then printf 'app=true\nfull=true\nfired=\nedited-ipad=\nedited-duo=\n' >> "$GITHUB_OUTPUT"; exit 0; fi
           git diff --name-only "$BASE...$HEAD" > changed.txt
@@ -264,6 +277,44 @@ jobs:
           if grep -qv '\.md$' changed.txt; then echo "app=true" >> "$GITHUB_OUTPUT"; else
             echo "::notice::Only Markdown changed: the app checks report success without running."
             echo "app=false" >> "$GITHUB_OUTPUT"
+          fi
+      # Real unfold (the `unfold` jobs below) runs on main pushes that touch the reader, the fold, the app shell it runs
+      # in, GatefoldCore, the Readium link, the project, the hinge driver or the CI that unfolds, and on demand. A new
+      # branch (no base) or a base the checkout can't read unfolds: it fails closed, and so does a failed `changes`,
+      # which leaves `reader` empty.
+      - id: reader
+        name: Does this main push touch the reader? (Real unfold)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.before }}
+          HEAD: ${{ github.event.after }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          if [ "$EVENT" = workflow_dispatch ] || [ -z "${BASE//0/}" ] || ! git diff --name-only "$BASE...$HEAD" > reader.txt; then echo "reader=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          # A main push skips only when the push before it passed Real unfold (its job "Real unfold", the required
+          # check, ended success in a push run there: this workflow's, or real-unfold.yml's before Real unfold moved
+          # here). Main's pushes share one group and a newer push replaces the one waiting, so a replaced push's changes
+          # are judged here or never: #762 changed real-unfold-place.yml and merged as 0708ba5f, whose run 46349907823
+          # was replaced while it waited, and de1fcc01 after it touched no reader file and passed on skipped places
+          # (#763). A push red on Real unfold, or one GitHub can't read, unfolds here too.
+          if [ "$EVENT" = push ]; then
+            passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$BASE&event=push&per_page=100" \
+              --jq '.workflow_runs[] | select(.path | test("/(app|real-unfold)\\.yml$")) | .id' 2>/dev/null | while read -r run; do
+                gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" \
+                  --jq '.jobs[] | select(.name == "Real unfold" and .conclusion == "success") | .id' 2>/dev/null || echo unread
+              done || echo unread)
+            if [ -z "$passed" ] || echo "$passed" | grep -qx unread; then
+              echo "::notice::The push before this one (${BASE:0:8}) didn't pass Real unfold, or GitHub couldn't say, so its changes unfold here."
+              echo "reader=true" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          fi
+          if grep -E '^(\.github/(workflows/(app|real-unfold-place)\.yml|scripts/duo/|scripts/boot-sim\.sh|actions/)|Gatefold/(Reader|Duo|App)/|Packages/GatefoldCore/|Packages/GatefoldCloud/(Package\.(swift|resolved)$|Sources/GatefoldCloudReadium/)|project\.yml$)' reader.txt; then
+            echo "reader=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Nothing here touches the reader: Real unfold reports success without unfolding."
+            echo "reader=false" >> "$GITHUB_OUTPUT"
           fi
       # Each UI shard's limit, derived from its tests' slowest passes in scripts/ci-shards/ by the shards' formula
       # (scripts/ci-shards.py; see "Each shard's limit" above ipad-place), on every event: every shard job and its
@@ -322,11 +373,14 @@ jobs:
   build:
     name: Build for testing
     needs: changes
-    # On main, for the shards and the unit tests. On a pull request, for the unit tests too (`unit`'s `if`); in the merge
-    # queue to compile only. `compile` (above) picks it, and the required `Build and unit-test the app` needs it to pass.
+    # On main, for the shards, the unit tests and Real unfold's places. On a pull request, for the unit tests too
+    # (`unit`'s `if`); in the merge queue to compile only. `compile` (above) picks it, and the required `Build and
+    # unit-test the app` needs it to pass. A main push the proof passed (`proven`) still builds when it touches the
+    # reader: no pull request or merge queue unfolds, so Real unfold always runs on main.
     if: >-
-      ${{ !cancelled() && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true'
-      && (needs.changes.outputs.native != 'false' || needs.changes.outputs.compile != 'false') }}
+      ${{ !cancelled() && (needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true'
+      && (needs.changes.outputs.native != 'false' || needs.changes.outputs.compile != 'false')
+      || (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.reader != 'false') }}
     runs-on: xcode-27
     # The compile-only build: twice the slowest of main's last 26 green builds (160 to 346 s, median 277 s; runs
     # 44921715866 back, 2026-11-21). Main's keeps its 35.
@@ -466,6 +520,8 @@ jobs:
         run: bash scripts/test-ci-publish-testflight.sh
       - name: TestFlight records each build as a deployment, never a tag GITHUB_TOKEN is refused, and reads it back first
         run: python3 -I scripts/ci-testflight-builds.py --selftest
+      - name: TestFlight's green gate, and every required check a main push needs comes from one run (32ca994a never published)
+        run: python3 -I scripts/ci-green-gate.py --selftest
       - name: UI test lists (not GatefoldCore) match scripts/ci-shards/; fix with `python3 -I scripts/ci-shards.py write` (gatefold#39)
         run: |
           python3 -I scripts/ci-shards.py --selftest
@@ -573,9 +629,11 @@ jobs:
             cold: false
             lane: 3
           - shard: ipad-place-numbers
-            # 303
+            # 303, and a turn whose chapter loads for 3 minutes after it lands, 361 (gatefold#94; here, not in
+            # ipad-taps-rest with its class, which would put lane 16 over its share)
             tests: >-
               NavigationPlaceUITests/testWithPageNumbersOnReadInPortraitRotatedThenLeftKeepsHisFirstWords
+              PageResponderUITests/testATurnSettlesOnceItsSlowChapterComes
             skip: ""
             pr_tests: none
             cold: false
@@ -808,6 +866,7 @@ jobs:
             tests: >-
               FineTuneTapUITests MarginTapUITests SwallowedTapUITests PageResponderUITests TurnZoneTapUITests
             skip: >-
+              PageResponderUITests/testATurnSettlesOnceItsSlowChapterComes
               MarginTapUITests/testABrushNeverTurnsInPortrait MarginTapUITests/testABrushNeverTurnsOnItsSide MarginTapUITests/testABrushWhoseLayBackGoesUnreportedKeepsThePlaceOnHisPage MarginTapUITests/testAnEdgeTapAlwaysTurnsInPortrait MarginTapUITests/testAnEdgeTapAlwaysTurnsOnItsSide
               FineTuneTapUITests/testAQuickTouchChangesEverySwitchOnce FineTuneTapUITests/testATapOnTheRowsNameChangesItsSwitch FineTuneTapUITests/testEveryTapFlipsJustifyPortrait FineTuneTapUITests/testEveryTapFlipsPageNumbersPortrait FineTuneTapUITests/testEveryTapFlipsPositionLabelPortrait FineTuneTapUITests/testEveryTapFlipsPagesLeftPortrait FineTuneTapUITests/testEveryTapFlipsJustifyLandscape FineTuneTapUITests/testEveryTapFlipsPageNumbersLandscape FineTuneTapUITests/testEveryTapFlipsPositionLabelLandscape FineTuneTapUITests/testEveryTapFlipsPagesLeftLandscape
             pr_tests: none
@@ -1092,10 +1151,12 @@ jobs:
             cold: false
             lane: 16
           - shard: duo-turnback
-            # The folded Duo's turn checks (#61): within 12 reads and 24 looks, a TURNWAIT line each: 120 + 99, and a
-            # link and a highlight in a turn zone still open (the iPad's text never reaches one, so they run here)
+            # The folded Duo's turn checks (#61): within 12 reads and 24 looks, a TURNWAIT line each: 120 + 99, about
+            # 600 for the listing's page scene reading ready 0 on eight opens, and a link and a highlight in a turn zone
+            # still open (the iPad's text never reaches one, so they run here)
             tests: >-
               PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptly PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptlyWithinAChapter
+              FirstLayoutAnchorUITests/testThePageSceneReadsReadyZeroOnEveryOpen
               TurnZoneTapUITests/testALinkInATurnZoneStillOpens TurnZoneTapUITests/testAHighlightInATurnZoneStillOpens
             skip: ""
             pr_tests: none
@@ -1564,6 +1625,170 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
         run: python3 -I scripts/ci-retry.py verdict
+
+  # Real unfold: opens and shuts an iPhone Duo simulator's hinge through DeviceHub (the Duo tour's helper) with a book
+  # open, and judges each unfold from the app's own "reflow check" log line: did the spread keep his words? It drives a
+  # window; it is the posture gate (the UI test can't move a hinge, and a spread forced on the folded cover is no
+  # reader's layout). It unfolds on main pushes that touch the reader (`changes` output `reader`) and on demand (a
+  # dispatch with `unfold-only` runs nothing else), never on a pull request or in the merge queue, where its gate
+  # reports success by saying so.
+  # It is part of App's run so a main commit is one run. Until 2026-11-29 it was its own workflow, real-unfold.yml,
+  # whose main pushes shared a group of their own: one ran, one waited and a newer push replaced the waiting one, in
+  # each workflow on its own, so App could pass a commit whose Real unfold run was replaced. 32ca994a had App green
+  # (run 46288899312) and its Real unfold run (46288899319) cancelled while it waited, so TestFlight's gate said
+  # "pending" for ever, and with merges every half hour that was most commits: one build (77) landed from 11-28 16:47
+  # to 11-29 19:30. scripts/ci-green-gate.py --selftest holds every required check a main push needs to one run.
+  # One build, five places at once (gatefold#39's pattern): each place's job boots its own iPhone Duo and opens
+  # DeviceHub while `build` builds, waits for its artifact (.github/actions/await-build), installs it and unfolds at its
+  # place: three rounds and a half open, then its share of the eight early unfolds. Each job stops starting unfolds in
+  # time to print its verdicts and upload its logs, and is red for the unfolds it never made (gatefold#391).
+  unfold:
+    name: Unfold at ${{ matrix.place }}
+    needs: changes
+    # Starts with the run, so the simulator boots and DeviceHub opens while `build` builds. A failed `changes` leaves
+    # `reader` empty, so the unfolds run rather than skipping as a pass.
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.reader != 'false' }}
+    strategy:
+      # Every place gives its verdict: one red place says nothing about the others.
+      fail-fast: false
+      matrix:
+        include:
+          # Five places in the book, and the eight early unfolds spread over them (0.12, 0.31 and 0.47 get two).
+          # `main_lane` is a main push's (1 to 3), longest place first: on main run 46244925124 they took 29.6 (0.12),
+          # 22.9 (0.47), 21.8 (0.66), 19.3 (0.83) and 13.6 min (0.31). `lane` (1 to 2) is the pull requests' place
+          # lane, which real-unfold-place.yml requires; no pull request unfolds.
+          - place: "0.12"
+            early: "0.12 0.12"
+            timeout: 77
+            lane: 1
+            main_lane: 1
+          - place: "0.31"
+            early: "0.31 0.31"
+            timeout: 77
+            lane: 2
+            main_lane: 2
+          - place: "0.47"
+            early: "0.47 0.47"
+            timeout: 77
+            lane: 2
+            main_lane: 2
+          - place: "0.66"
+            early: "0.66"
+            timeout: 77
+            lane: 2
+            main_lane: 3
+          - place: "0.83"
+            early: "0.83"
+            timeout: 77
+            lane: 1
+            main_lane: 3
+    # Read: the build's artifact (await-build). Write: the merge queue's fail-fast cancels (.github/actions/fail-fast).
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/real-unfold-place.yml
+    with:
+      place: ${{ matrix.place }}
+      early: ${{ matrix.early }}
+      rounds: ${{ inputs.rounds || '3' }}
+      timeout: ${{ matrix.timeout }}
+      lane: ${{ matrix.lane }}
+      main_lane: ${{ matrix.main_lane }}
+
+  # A place GitHub cancelled from outside (during the simulator's first boot; gatefold#404, as the shards) unfolds again
+  # in this run, on a fresh runner, as soon as every place has ended. The gate reads `retry-verdict-unfold`: green when
+  # every place passed, or was cancelled and passed on its retry. A place that failed is never retried
+  # (scripts/ci-retry.py, GROUP=unfold).
+  retry-plan-unfold:
+    name: Which places were cancelled
+    needs: [changes, unfold]
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.reader != 'false' }}
+    runs-on: ubuntu-latest
+    # checks: read, for a failed job's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          GROUP: unfold
+        run: python3 -I scripts/ci-retry.py plan
+
+  retry-unfold:
+    name: Retry (${{ matrix.place }})
+    needs: [changes, retry-plan-unfold]
+    if: ${{ !cancelled() && needs.retry-plan-unfold.outputs.count != '' && needs.retry-plan-unfold.outputs.count != '0' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.retry-plan-unfold.outputs.matrix) }}
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/real-unfold-place.yml
+    with:
+      place: ${{ matrix.place }}
+      early: ${{ matrix.early }}
+      rounds: ${{ inputs.rounds || '3' }}
+      timeout: ${{ matrix.timeout }}
+      lane: ${{ matrix.lane }}
+      main_lane: ${{ matrix.main_lane }}
+      try: "-retry"
+
+  retry-verdict-unfold:
+    name: Judge the places after their retries
+    needs: [changes, retry-plan-unfold, retry-unfold]
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.reader != 'false' }}
+    runs-on: ubuntu-latest
+    # checks: read, for a failed job's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    timeout-minutes: 5
+    outputs:
+      unfold: ${{ steps.verdict.outputs.unfold }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: verdict
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          GROUP: unfold
+        run: python3 -I scripts/ci-retry.py verdict
+
+  # The required check `Real unfold`. Always runs, so it reports on every pull request and merge-queue entry, where it
+  # is green by saying the unfolds run on main; on a main push that doesn't touch the reader; and when every place
+  # passed, or was cancelled and passed its retry.
+  real-unfold:
+    name: Real unfold
+    needs: [changes, build, unfold, retry-verdict-unfold]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - env:
+          EVENT: ${{ github.event_name }}
+          READER: ${{ needs.changes.outputs.reader }}
+          BUILD: ${{ needs.build.result }}
+          UNFOLD: ${{ needs.unfold.result }}
+          RETRIED: ${{ needs.retry-verdict-unfold.outputs.unfold }}
+        run: |
+          if [ "$EVENT" != push ] && [ "$EVENT" != workflow_dispatch ]; then echo "The unfolds run on main after the merge, not on a pull request or in the merge queue."; exit 0; fi
+          if [ "$READER" = false ]; then echo "This change doesn't touch the reader, so the unfolds have nothing to judge."; exit 0; fi
+          echo "Build: $BUILD; unfolds at every place: $UNFOLD; after retrying the cancelled ones: ${RETRIED:-not judged}"
+          # A place GitHub cancelled and `retry-unfold` unfolded again counts as passed; a failed place never does.
+          [ "$BUILD" = success ] || exit 1
+          [ "$UNFOLD" = success ] || { [ "$RETRIED" = ok ] && [ "$UNFOLD" != skipped ]; }
 
   ipad-place-gate:
     # The required check for the iPad's place: green when every shard passed, or when only Markdown changed (gatefold#42).
