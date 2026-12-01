@@ -10,6 +10,8 @@
 public struct ChapterArrival: Sendable {
     public enum Via: String, Sendable { case turn, jump }
     public enum WebView: String, Sendable { case new, reused, unknown }
+    /// Where he tapped for a jump.
+    public enum From: String, Sendable { case contents, link, other }
 
     /// The page in view at one moment, `ms` after his ask.
     public struct Look: Sendable {
@@ -35,10 +37,13 @@ public struct ChapterArrival: Sendable {
         public var via: Via
         public var bucket: String
         public var webView: WebView
-        public init(via: Via, bucket: String, webView: WebView) {
+        /// Where he tapped for a jump; nil for a turn.
+        public var from: From?
+        public init(via: Via, bucket: String, webView: WebView, from: From? = nil) {
             self.via = via
             self.bucket = bucket
             self.webView = webView
+            self.from = from
         }
     }
 
@@ -49,6 +54,7 @@ public struct ChapterArrival: Sendable {
 
     private struct Asked {
         var via: Via
+        var from: From?
         var view: ObjectIdentifier?
         var document: ObjectIdentifier?
         var moved = false
@@ -84,9 +90,9 @@ public struct ChapterArrival: Sendable {
     }
 
     /// He asked for a page, `look` the page as he did. A watch still going ends, and is reported if it was slow.
-    public mutating func ask(_ via: Via, look: Look) -> Report? {
+    public mutating func ask(_ via: Via, from: From? = nil, look: Look) -> Report? {
         let ended = end(ms: look.ms)
-        asked = Asked(via: via, view: look.view, document: look.document)
+        asked = Asked(via: via, from: from, view: look.view, document: look.document)
         return ended
     }
 
@@ -112,13 +118,14 @@ public struct ChapterArrival: Sendable {
         // Its own document's words: never those of the document he asked from, still in view.
         if look.words, look.view != nil, look.document != nil, look.document != now.document {
             asked = nil
-            return Report(via: now.via, bucket: Self.bucket(ms: look.ms), webView: Self.webView(documents: look.documents, words: true))
+            return Report(via: now.via, bucket: Self.bucket(ms: look.ms), webView: Self.webView(documents: look.documents, words: true),
+                          from: now.from)
         }
         guard look.ms >= Self.slowMs else { return nil }
         let kind = Self.webView(documents: look.documents, words: false)
         guard kind != .unknown || look.ms >= Self.limitMs else { return nil }
         asked = nil
-        return Report(via: now.via, bucket: Self.bucket(ms: look.ms), webView: kind)
+        return Report(via: now.via, bucket: Self.bucket(ms: look.ms), webView: kind, from: now.from)
     }
 
     /// The move was taken back (a curl's leaf laid back down): there is no arrival to count.
@@ -130,6 +137,7 @@ public struct ChapterArrival: Sendable {
         guard let now = asked else { return nil }
         asked = nil
         guard now.moved, ms >= Self.slowMs else { return nil }
-        return Report(via: now.via, bucket: Self.bucket(ms: ms), webView: Self.webView(documents: now.documents, words: false))
+        return Report(via: now.via, bucket: Self.bucket(ms: ms), webView: Self.webView(documents: now.documents, words: false),
+                      from: now.from)
     }
 }

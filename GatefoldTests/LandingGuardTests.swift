@@ -257,6 +257,58 @@ final class SlipPage: ReaderPage {
         #expect(o.model.backLocator == nil, "the way back to the page he is on stayed up")
     }
 
+    /// His swipe in slide or scroll mode, a spread on: its touch, the page moving, and Readium's report of it, which
+    /// clears the touch that brought it (`touchesSinceLocation`).
+    private func swipe(_ o: Opened, to progression: Double) async {
+        o.model.noteInteraction()
+        o.page.slip(toProgression: progression)
+        if let here = o.page.currentLocation { await o.model.locationDidChange(here) }
+    }
+
+    /// A swipe of his is Readium's own move: it raises no `hisMoves`, and its report clears its touch. Made before one of
+    /// the guard's looks, the look found the page off his saved place with no touch and no move counted, and pulled
+    /// the page back from under his swipe. Any step of his (`hisSteps`, which a swipe's report counts) ends the guard.
+    @Test func aSwipeOfHisBeforeALookIsNeverPulledBack() async throws {
+        let o = try await open(at: 0.20968)
+        // Readium reports the restore's page, as on a reopen once the cover lifts.
+        await o.model.locationDidChange(o.saved)
+        await swipe(o, to: 0.26)
+        await o.model.guardLanding()
+        #expect(o.page.sent.isEmpty, "the guard pulled the page back from under his swipe")
+    }
+
+    /// The same swipe with no report before it: the reader has no opened place yet, so it never sets `hasMoved`.
+    @Test func aSwipeOfHisAsTheFirstReportIsNeverPulledBack() async throws {
+        let o = try await open(at: 0.20968)
+        await swipe(o, to: 0.26)
+        await o.model.guardLanding()
+        #expect(o.page.sent.isEmpty, "the guard pulled the page back from under his first swipe")
+    }
+
+    /// The same swipe reported just after a reflow finished (a turn of the iPad inside the guard's looks): its report
+    /// is taken as the reflow's, which never sets `hasMoved`. The reflow's window is lengthened so the swipe's report
+    /// is the reflow's on any runner, however slow.
+    @Test func aSwipeOfHisJustAfterAReflowIsNeverPulledBack() async throws {
+        let o = try await open(at: 0.20968)
+        o.model.reflowReportWindow = 600
+        await o.model.locationDidChange(o.saved)
+        o.model.reflowDidBegin()
+        o.model.reflowDidFinish(visible: await o.page.visibleRange())
+        await swipe(o, to: 0.26)
+        await o.model.guardLanding()
+        #expect(o.page.sent.isEmpty, "the guard pulled the page back from under his swipe after a reflow")
+    }
+
+    /// A report of the slipped page that no touch brought is the layout's, not his: the guard still puts it back.
+    @Test func anUntouchedReportOfTheSlippedPageIsStillPutBack() async throws {
+        let o = try await open(at: 0.20968)
+        await o.model.locationDidChange(o.saved)
+        o.page.slip(toProgression: 0)
+        if let here = o.page.currentLocation { await o.model.locationDidChange(here) }
+        await o.model.guardLanding()
+        #expect(o.page.sent.count == 1, "a report of the slipped page with no touch stopped the guard")
+    }
+
     @Test func aPageThatSlipsAfterTheFirstLookIsPutBack() async throws {
         let o = try await open(at: 0.20968)
         o.page.beforeRead = { [page = o.page] read in if read == 2 { page.slip(toProgression: 0) } }
