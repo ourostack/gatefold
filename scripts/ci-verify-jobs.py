@@ -31,6 +31,8 @@ A name it reads:
 Anything else, a shard it doesn't know, or a list that names no job to run (only judges) runs the full suite, so a
 name this script doesn't know can't turn a verify run green: it fails closed.
 """
+import contextlib
+import io
 import json
 import os
 import re
@@ -113,7 +115,63 @@ def selftest():
     check("iPad place shard (ipad-gone) / Tests", None, [], "a shard it doesn't know: the full suite")
     check("Real unfold", None, [], "a job it can't map: the full suite")
     check("iPad place shard (ipad-rotate-midturn) / Tests\nSomething new", None, [], "one unknown among known: the full suite")
+
+    def expect(good, note):
+        nonlocal ok
+        print(f"{'ok' if good else 'FAIL'}: {note}")
+        ok &= bool(good)
+
+    # A person's dispatch (a probe, by hand) that names a job this can't map fails at once, naming the closest job it
+    # can, rather than running the full suite: #847's probes (runs 46653747024 and 46653752728) passed "Duo shard
+    # (duo-contents)", without " / Tests", and about 12 iPad and Duo jobs held Macs some 10 min until they were cancelled.
+    # red-main's own verify runs (ref auto-revert/verify-<sha>) keep the full suite: its list can name jobs this doesn't
+    # map, Real unfold's places among them, and the full suite is how it fails closed.
+    shards = {**shards, "duo-contents": 1}
+    try:
+        expect(closest("Duo shard (duo-contents)", shards) == "Duo shard (duo-contents) / Tests",
+               f"#847's name: the closest is it with ' / Tests': {closest('Duo shard (duo-contents)', shards)!r}")
+        expect(closest("iPad place shard (ipad-place-countng) / Tests", shards) == "iPad place shard (ipad-place-counting) / Tests",
+               "a shard's name misspelt: the closest shard, in the job's own words")
+        expect(closest("Release build", shards) == "Release build for devices", "a job's name cut short: the whole name")
+        expect(closest("zzz", shards) is None, "nothing close: no name offered")
+        bad = problem("Duo shard (duo-contents)", shards)
+        expect(bad and "Duo shard (duo-contents) / Tests" in bad and "Duo shard (duo-contents)" in bad,
+               f"a person's dispatch with #847's name fails, naming the job and the closest: {bad!r}")
+        expect(problem("iPad (place)", shards), "a person's dispatch naming only a gate fails: it would run the full suite")
+        expect(problem("Duo shard (duo-contents) / Tests\nUnit tests (iPhone Duo)", shards) is None,
+               "a person's dispatch the script can map passes")
+        out = io.StringIO()
+        for ref, want in (("probe/reload-anchor-red", 1), ("auto-revert/verify-30d4fa792870", 0)):
+            env = {"VERIFY_JOBS": "Duo shard (duo-contents)", "TIMEOUTS": json.dumps(shards), "GITHUB_REF_NAME": ref,
+                   "GITHUB_OUTPUT": ""}
+            with contextlib.redirect_stdout(out), _env(env):
+                code = main(["ci-verify-jobs.py"])
+            expect(code == want, f"{ref}: exits {code}, wants {want}")
+        said = out.getvalue()
+        expect("::error title=verify_jobs::" in said and "Duo shard (duo-contents) / Tests" in said,
+               f"the person's dispatch says why, as an error: {said!r}")
+        expect("subset=false" in said, "red-main's dispatch still runs the full suite")
+        # The workflow stops the run there: a failed `changes` alone starts every macOS job anyway (their `if:` has
+        # `!cancelled()`), so the step after it cancels the run before they are created.
+        text = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".github", "workflows", "app.yml")).read()
+        expect(wiring_problems(text) == [], f"app.yml cancels such a dispatch in `changes`: {wiring_problems(text)}")
+    except NameError as err:
+        expect(False, f"a person's unmappable verify_jobs fails: {err}")
     return ok
+
+
+@contextlib.contextmanager
+def _env(values):
+    saved = {k: os.environ.get(k) for k in values}
+    os.environ.update(values)
+    try:
+        yield
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 
 def main(argv):
