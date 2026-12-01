@@ -75,4 +75,100 @@ final class ChapterJumpProcessUITests: XCTestCase {
             _ = ReaderReads.settle(app, "jump \(jump)'s page") { print("CHAPTERJUMP \($0)") }
         }
     }
+
+    /// A search jump within the chapter he reads puts up no veil, and the keys turn on after it, as after a search into
+    /// another chapter, which keeps its veil. Ten search jumps inside the chapter on screen never laid the chapter out
+    /// again (probe run 46685892098), yet each held the screen behind a veil for 1.0 to 1.5 s, most of it picturing the
+    /// old page and the new. Opened at 0.27, inside h-4 (Chapters XVII-XVIII), searching "Wickham": 41 of its first 55
+    /// results are in h-4. Keys are checked first after each jump, so a jump that leaves no one holding them shows as such.
+    func testASearchWithinItsChapterShowsNoVeilAndTheKeysTurnOn() {
+        app.launchArguments = [
+            "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES",
+            "-GatefoldSignedIn", "YES", "-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
+            "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.27", "-GatefoldForcePosture", "single",
+        ]
+        app.launch()
+        let ready = readsUntil(reads: 600) { el("reader.pageReady").exists && (el("reader.pageReady").value as? String) == "1" }
+        XCTAssertTrue(ready.ok, "the page came up\(ready.hung ? " (hang guard)" : "")")
+        _ = ReaderReads.settle(app, "the opened page") { print("CHAPTERJUMP \($0)") }
+        let chapter = shownFile()
+        XCTAssertTrue(chapter.contains("h-4"), "opened in h-4, not \(chapter)")
+        searchJump(inChapter: chapter, within: true, "a search within the chapter")
+        keyTurns(.rightArrow, "an arrow after a search within the chapter")
+        keyTurns(.leftArrow, "an arrow back")
+        XCTAssertEqual(el("reader.jumpVeiled").value as? String, "unveiled", "a search within the chapter on screen put up a veil")
+        searchJump(inChapter: shownFile(), within: false, "a search into another chapter")
+        keyTurns(.rightArrow, "an arrow after a search into another chapter")
+        XCTAssertEqual(el("reader.jumpVeiled").value as? String, "veiled", "a search into another chapter put up no veil")
+    }
+
+    /// The file on screen, from the app's report (`reader.shownPlace`: "file@progression").
+    private func shownFile() -> String {
+        String(((el("reader.shownPlace").value as? String) ?? "").split(separator: "@").first ?? "")
+    }
+
+    /// The turns that have landed, from the app's report (`reader.turnPlacement`: "landed N …").
+    private func landed() -> Int {
+        let words = el("reader.turnPlacement").label.split(separator: " ")
+        return words.first == "landed" && words.count > 1 ? Int(words[1]) ?? 0 : 0
+    }
+
+    /// Sends one key and waits for its turn to land and the page to settle: exactly one turn. A key that starts no turn
+    /// fails within 300 reads; a turn under way gets as long as its own wait for the page beneath.
+    private func keyTurns(_ key: XCUIKeyboardKey, _ what: String) {
+        let before = landed()
+        let turning = { (self.el("reader.turning").value as? String) == "1" }
+        app.typeKey(key, modifierFlags: [])
+        XCTAssertTrue(readsUntil(reads: 300) { landed() > before || turning() }.ok, "\(what): no turn began, landed \(landed()), had \(before)")
+        XCTAssertTrue(readsUntil(reads: ReaderReads.turnLandReads) { landed() > before && !turning() }.ok, "\(what): landed \(landed()), had \(before)")
+        _ = ReaderReads.settle(app, what) { print("CHAPTERJUMP \($0)") }
+        XCTAssertEqual(landed(), before + 1, "\(what): one key, one turn")
+    }
+
+    /// Searches "Wickham" and jumps to a result in `chapter` (`within`), ten past its first there so the jump leaves
+    /// the page, or to the first result in another file; waits for it to land on its match and the page to settle.
+    private func searchJump(inChapter chapter: String, within: Bool, _ what: String) {
+        let search = el("reader.search")
+        for _ in 0..<4 where !search.exists {
+            el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            _ = readsUntil(reads: 10) { search.exists }
+        }
+        XCTAssertTrue(search.exists, "\(what): the controls offer Search")
+        search.tap()
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 30), "\(what): the search field is up")
+        let results = app.buttons.matching(identifier: "search.result")
+        if !readsUntil(reads: 20, { results.firstMatch.exists }).ok {
+            field.tap()
+            field.typeText("Wickham")
+        }
+        XCTAssertTrue(readsUntil(reads: 300) { results.firstMatch.exists }.ok, "\(what): search found Wickham")
+        let inChapter = NSPredicate(format: "value CONTAINS %@", chapter)
+        let target: XCUIElement
+        if within {
+            var first: Int?
+            for _ in 0..<12 where first == nil {
+                first = results.matching(inChapter).allElementsBoundByIndex
+                    .compactMap { ($0.value as? String)?.split(separator: "#").last.flatMap { Int($0) } }.min()
+                if first == nil { app.swipeUp() }
+            }
+            guard let first else { return XCTFail("\(what): a result in \(chapter)") }
+            target = results.matching(NSPredicate(format: "value ENDSWITH %@", "\(chapter)#\(first + 10)")).firstMatch
+        } else {
+            target = results.matching(NSCompoundPredicate(notPredicateWithSubpredicate: inChapter)).firstMatch
+        }
+        let window = app.windows.firstMatch.frame
+        var swipes = 0
+        while !(target.exists && target.isHittable && window.contains(target.frame)), swipes < 14 {
+            if target.exists, target.frame.minY < window.midY { app.swipeDown() } else { app.swipeUp() }
+            swipes += 1
+        }
+        XCTAssertTrue(target.exists && target.isHittable, "\(what): the result is in view")
+        target.tap()
+        let landing = el("reader.jumpLanding")
+        XCTAssertTrue(readsUntil(reads: 600) { (landing.value as? String ?? "").hasPrefix("search: ") }.ok,
+                      "\(what): the jump landed and marked its match")
+        XCTAssertEqual(landing.value as? String, "search: lifted on its page", "\(what): it landed on its match's page")
+        _ = ReaderReads.settle(app, what) { print("CHAPTERJUMP \($0)") }
+    }
 }

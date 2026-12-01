@@ -297,7 +297,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             heldUntilWordsBeneath = true
         }
         if LaunchOptions.holdOpeningLoadUntilCatchUp { heldUntilCatchUp = true; holdLoadForTest(looks: 0) }
-        if LaunchOptions.isUITest { addLoadingProbe(); addPictureProbe(); addAskedAgainProbe(); addStallProbe() }
+        if LaunchOptions.isUITest { addLoadingProbe(); addPictureProbe(); addAskedAgainProbe(); addStallProbe(); addJumpVeiledProbe() }
         #if DEBUG
         if LaunchOptions.isUITest { markResignedActiveForTest() }
         #endif
@@ -5439,6 +5439,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard veil == nil, !jumpStarting, !isTurning, view.window != nil else { return await body() }
         jumpStarting = true
         veilJump = jump
+        if LaunchOptions.isUITest { jumpVeiledProbe = "veiled" }
         let jumpTapped = ContinuousClock.now
         // UI tests: the old page reads as still loading (spinner up, page bare) while it is pictured.
         let heldBefore = heldLoadLooks
@@ -5737,6 +5738,18 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         view.addSubview(marker)
     }
+    /// UI tests: `reader.jumpVeiled`, whether the newest jump put up its veil ("veiled") or ran without one
+    /// ("unveiled"), empty before the first.
+    private func addJumpVeiledProbe() {
+        let marker = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        marker.isAccessibilityElement = true
+        marker.isUserInteractionEnabled = false
+        marker.accessibilityIdentifier = "reader.jumpVeiled"
+        marker.read = { [weak self] in self?.jumpVeiledProbe ?? "" }
+        view.addSubview(marker)
+    }
+    /// UI tests: whether the newest jump put up its veil (`reader.jumpVeiled`).
+    private var jumpVeiledProbe = ""
 
     private func addPictureProbe() {
         let marker = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
