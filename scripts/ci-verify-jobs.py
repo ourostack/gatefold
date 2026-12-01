@@ -113,6 +113,26 @@ def selftest():
     check("iPad place shard (ipad-gone) / Tests", None, [], "a shard it doesn't know: the full suite")
     check("Real unfold", None, [], "a job it can't map: the full suite")
     check("iPad place shard (ipad-rotate-midturn) / Tests\nSomething new", None, [], "one unknown among known: the full suite")
+
+    # A verify run is dispatched on main with the red commit in the input `sha` (ourostack/.github#540: a branch at an
+    # older commit whose workflow files differ from main's is refused with 403), so every job App runs checks that
+    # commit out: App's own, its shards' and Real unfold's places.
+    def note(good, what):
+        nonlocal ok
+        print(f"{'ok' if good else 'FAIL'}: {what}")
+        ok &= bool(good)
+
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".github", "workflows")
+    for name in ("app.yml", "ui-tests.yml", "real-unfold-place.yml"):
+        with open(os.path.join(root, name)) as fh:
+            text = fh.read()
+        left = unpinned(text) if "unpinned" in globals() else ["(no check)"]
+        note(not left, f"{name}: every checkout takes the verify run's commit ({len(left)} don't: {left[:3]})")
+        note("\n      sha:" in text if name == "app.yml" else True, f"{name}: a manual run takes the commit to test as `sha`")
+    if "unpinned" in globals():
+        note(unpinned("    steps:\n      - uses: actions/checkout@v4\n      - run: x\n") == [3], "a bare checkout is caught")
+        note(unpinned("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n") == [1], "one with other inputs too")
+        note(unpinned(f"      - uses: actions/checkout@v4\n        with:\n          ref: {VERIFY_REF}\n") == [], "a pinned one passes")
     return ok
 
 
