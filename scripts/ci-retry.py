@@ -712,6 +712,41 @@ def selftest():
     check(r[0] == {"unfold": "bad"}, "a retry that was cancelled too is bad")
     r = classify([u("0.12", "success"), u("0.31", "success")], groups)
     check(r == ({"unfold": "ok"}, []), "every place passed")
+    # A place whose log stream died twice, or wouldn't restart (scripts/unfold-stream.sh): its unfolds can't be judged,
+    # so it is a runner fault, retried once on a fresh runner. Main's run 46657121020 at 141f5565 failed "Unfold at 0.83"
+    # (job 142687060666) "no unfold reached a spread (5 of 5 begun)" with the app at a spread: simctl's log stream had
+    # aborted ("Invalid parameter not satisfying: devicePair") and nothing retried it. The words are
+    # scripts/unfold-verdicts.sh's own, from the fault scripts/unfold-stream.sh writes.
+    lost_log = globals().get("log_lost", lambda annotations: False)
+    with tempfile.TemporaryDirectory() as d:
+        with open(os.path.join(d, "marks.log"), "w") as f:
+            f.write("UNFOLD place 0.83 round 1\nUNFOLD place 0.83 round 2\n")
+        with open(os.path.join(d, "stream.fault"), "w") as f:
+            f.write("the app's log stream died a second time (simctl abort: Invalid parameter not satisfying: devicePair)\n")
+        said = subprocess.run(["bash", verdicts, "verdicts", d, "6", "0", "0", "0"], capture_output=True, text=True).stdout
+        died = [err(line[len("::error::"):]) for line in said.splitlines() if line.startswith("::error::")]
+    check(len(died) == 1 and "simctl abort" in died[0]["message"] and "devicePair" in died[0]["message"],
+          f"scripts/unfold-verdicts.sh names the stream's fault with its signature: {died}")
+    check(lost_log([exit1] + died), f"0.83 at 141f5565, its log stream dead twice: a runner fault: {died}")
+    nostart = err("the app's log stream died at its start (simctl abort: Invalid parameter not satisfying: devicePair), "
+                  "so the unfolds after it were never judged (0 of 6 begun)")
+    norestart = err("the app's log stream died (simctl abort: Invalid parameter not satisfying: devicePair) and didn't "
+                    "restart (simctl exit 1: no message), so the unfolds after it were never judged (1 of 6 begun)")
+    check(lost_log([exit1, nostart]) and lost_log([exit1, norestart]), "one that never started, or didn't restart: a runner fault")
+    check(not lost_log([exit1] + died + [assertion]), "an assertion beside it: not retried")
+    check(not lost_log([exit1] + died + [err("press Open stalled twice")]), "another error beside it: not retried")
+    check(not lost_log([exit1, err("a posture change lost the reader's words")]), "the app's own failure: not retried")
+    check(not lost_log([exit1, err("no unfold reached a spread (5 of 5 begun)")]), "no spread, the stream alive: not retried")
+    check(not lost_log(down), "a shut-down simulator's words: not this")
+    ll = lambda p, v: {**u(p, "failure"), "log_lost": v}
+    r = classify([ll("0.83", True), u("0.31", "success")], groups)
+    check(r == ({"unfold": "bad"}, ["0.83"]), f"a place whose log stream died is planned for retry, bad until it passes: {r}")
+    r = classify([ll("0.83", True), j("Retry (0.83) / Place", "success")], groups)
+    check(r == ({"unfold": "ok"}, ["0.83"]), f"one that passed its retry is ok: {r}")
+    r = classify([ll("0.83", True), {**j("Retry (0.83) / Place", "failure"), "log_lost": True}], groups)
+    check(r[0] == {"unfold": "bad"}, "a retry whose stream died too is bad: one retry only")
+    r = classify([{**t("Duo", "a", "failure"), "log_lost": True}], prefixes, "duo")
+    check(r[1] == [], "the rule is a place's: a shard's failure isn't read for it")
     # A job whose runner dropped: main's Real unfold run 46419964540 at 5b2df8b6, "Unfold at 0.12" (job 141865828626),
     # whose one annotation this is, as GitHub gave it. It counts as failed, not cancelled, so it wasn't retried, and
     # rerun-runner skips a run a newer push replaced. A runner starved of memory can drop this way.
