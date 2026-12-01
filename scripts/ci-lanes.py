@@ -555,7 +555,7 @@ LIMITS = {"duo-a": 30, **{f"duo-{i}": 30 for i in range(1, SHARD_LANES + 1)}}
 
 
 def selftest():
-    global PR_POOL
+    global PR_POOL, MAIN_SHARD_POOL
     app = top("app-")
     good = {"app.yml": app + GOOD_JOB + GOOD_CALLER, "ui-tests.yml": GOOD_UI}
     places = lambda legs: good["app.yml"] + legs.replace("jobs:\n", "", 1)  # Real unfold's places, in App's run
@@ -679,6 +679,15 @@ def selftest():
     over = check({**good, "app.yml": app + GOOD_JOB + many(MAIN_POOL - MAIN_SHARD_POOL, True) + GOOD_CALLER}, LIMITS)
     ok = not [e for e in under if "main's lanes" in e] and any("over its pool" in e for e in over)
     print(("ok   " if ok else "FAIL ") + f"main's pool holds {MAIN_POOL}, not one more: {over}")
+    failed += not ok
+    # Main's shards fall back to the matrix lanes when nothing lays them out, so main's shard pool must hold them all.
+    saved, MAIN_SHARD_POOL = MAIN_SHARD_POOL, SHARD_LANES - 1
+    try:
+        errs = check(good, LIMITS)
+    finally:
+        MAIN_SHARD_POOL = saved
+    ok = any("don't hold the matrix lanes" in e for e in errs)
+    print(("ok   " if ok else "FAIL ") + f"main's shard pool holds every matrix lane: {errs}")
     failed += not ok
     # The split itself: main, pull requests and the spare must fit the 50 slots, or main waits behind pull requests.
     saved, PR_POOL = PR_POOL, SLOTS - MAIN_POOL - HEADROOM + 1
