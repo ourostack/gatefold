@@ -3939,7 +3939,9 @@ final class ReaderModel {
                 landed = await JumpLanding.land(
                     target: place,
                     // This jump's own chapter at its measured place: a correction, not a newer jump of his.
-                    go: { [weak self] in await self?.page?.go(correcting: locator) == true },
+                    // Asked again here, on the main actor as it sends: a newer jump of his that came in since
+                    // `land`'s own check never gets this one's correction sent to its navigator.
+                    go: { [weak self] in wanted() ? await self?.page?.go(correcting: locator) == true : false },
                     visible: { [weak self] in await self?.page?.pageRange() },
                     reported: { [weak self] in
                         self?.page?.currentLocation.map { ReadingAnchor(href: $0.href.string, progression: $0.locations.progression ?? 0, text: nil) }
