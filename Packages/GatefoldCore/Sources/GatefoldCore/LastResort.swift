@@ -32,6 +32,20 @@ public enum LastResort {
         return false
     }
 
+    /// What he sees, read in one look (UI tests' `reader.seen`): "sign" with the loading sign up, else "veil" with a
+    /// veil over the page, else what the page shows ("words", "spinner" or "bare"). One look, so a test can't pair a
+    /// bare page from before a reload's swap with no sign from after it (main run 46632243878 called that 3 s blank;
+    /// its recording shows the sign, then words).
+    public static func seen(sign: Bool, veil: Bool, page: PageShows) -> String {
+        sign ? "sign" : veil ? "veil" : page.rawValue
+    }
+
+    /// Whether what he sees (`seen`) is blank: a veil, or a bare page, with no loading sign. Words, Readium's spinner
+    /// or the sign are not.
+    public static func isBlank(seen: String) -> Bool {
+        !["sign", PageShows.words.rawValue, PageShows.spinner.rawValue].contains(seen)
+    }
+
     /// Where the element with `id` starts in the text he reads of `html`, and that text's length, in characters: tags,
     /// comments, scripts, styles and the head count for nothing, an entity counts as one, and a run of white space
     /// as one (none before the first word or after the last). Nil when no tag carries the id.

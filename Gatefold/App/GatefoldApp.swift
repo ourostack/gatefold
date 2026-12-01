@@ -22,7 +22,8 @@ struct GatefoldApp: App {
         #endif
         // Readium's own log lines (its end hold's stops among them) go to the reader log.
         ReadiumLog.enable()
-        // Counts-only download telemetry (TestFlight and release builds only).
+        // Counts-only download telemetry (TestFlight and release builds only), each report saying phone, pad or foldable.
+        GatefoldTelemetry.shared.learnDeviceClass()
         GatefoldTelemetry.shared.start()
         let model = AppModel()
         _app = State(initialValue: model)
@@ -37,6 +38,7 @@ struct GatefoldApp: App {
                 .ouroToaster()
                 .environment(app)
                 // A book opened in Gatefold from Files, Mail, Safari or any share sheet ("Open in", "Copy to").
+                .noticingFold { GatefoldTelemetry.shared.noteFold() }
                 .onOpenURL { url in
                     guard url.isFileURL else { return }
                     app.handOver(url)
