@@ -69,4 +69,38 @@ import WebKit
         let behind = try #require(try await Self.webHeight(of: standby.navigator), "the standby made a web view")
         #expect(abs(behind - page) < 1, "the standby page is \(behind) pt tall, the page \(page) pt: laid out for another page")
     }
+
+    /// A standby page dropped before it loaded (a reload's 30 s limit, a catch-up's 1.5 s) never says it loaded: its
+    /// cancelled load fell through to the "loaded" line, which made main run 46568767335's reload read as loaded 6 ms
+    /// after it was dropped at 30 s (ChapterNeverPlacedUITests:105).
+    @Test(.timeLimit(.minutes(2))) func aStandbyDroppedBeforeItLoadedNeverSaysItLoaded() async throws {
+        let publication = try await HighlightTests.publication()
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 1180, height: 820)
+        let root = UIViewController()
+        window.rootViewController = root
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let app = AppModel(sync: FakeSyncService(), libraryRoot: URL.temporaryDirectory.appending(path: "standby-\(UUID().uuidString)"))
+        let cloud = CloudBook(fastHash: "standby-dropped", name: "pride-and-prejudice.epub", title: "Pride and Prejudice")
+        await app.library.merge([cloud])
+        let entry = try #require(app.library.book("standby-dropped"))
+        let model = ReaderModel(book: entry, publication: publication, app: app)
+        defer { model.close() }
+        let host = try #require(model.hostController)
+        root.addChild(host)
+        host.view.frame = root.view.bounds
+        root.view.addSubview(host.view)
+        host.didMove(toParent: root)
+
+        nonisolated(unsafe) let book = publication
+        let located = await book.locate(progression: 0.5)
+        let place = try #require(located)
+        host.prepareStandby(at: place)
+        let ready = try #require(host.standbyPage?.ready)
+        host.dropStandby()
+        await ready.value
+        #expect(host.standbyLoadsTold == 0, "a dropped standby page said it loaded")
+    }
 }

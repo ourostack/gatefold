@@ -326,6 +326,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     try? await Task.sleep(for: .milliseconds(150))
                 }
             }
+            self?.standbyLoadsTold += 1
             readerLog.notice("standby: the Cloud place's page loaded \(ReaderModel.ms(since: started), privacy: .public) ms after the slip")
             // Tests only: the page under the page goes and comes back, appearing again.
             if LaunchOptions.isUITest, LaunchOptions.standbyReappears, let self, let page = self.standby?.navigator, page === next {
@@ -392,6 +393,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         readerLog.notice("close: the page wasn't drawn yet; pictured after a screen update")
         return page.snapshotView(afterScreenUpdates: true)
     }
+
+    /// For tests: the standby pages that said they loaded.
+    private(set) var standbyLoadsTold = 0
 
     func dropStandby() {
         guard let old = standby else { return }
