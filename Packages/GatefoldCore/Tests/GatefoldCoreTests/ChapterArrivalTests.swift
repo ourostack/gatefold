@@ -211,6 +211,31 @@ struct ChapterArrivalTests {
         #expect(ChapterArrival.Recovered.reload.rawValue == "reload")
     }
 
+    /// A turn whose chapter stood still after its document was answered is loaded again (gatefold#858): its arrival says
+    /// so, and how long the reload took to load, so devices can tune the reload's waits (gatefold#861).
+    @Test func aChapterLoadedAgainSaysSoAndHowLongItsReloadTook() {
+        var a = asked(.turn)
+        _ = a.moved(look(40, next, nil, documents: 0, words: false))
+        a.recovering(look(4_000, next, nextDocument, documents: 1, words: false))
+        a.recovered(.loadReload)
+        #expect(a.look(look(6_000, next, nextDocument, documents: 1, words: false)) == nil,
+                "reported as slow while its reload was still on its way")
+        a.reloadLoaded(ms: 1_200)
+        #expect(a.look(look(6_500, next, nextDocument, documents: 1, words: true))
+                == .init(via: .turn, bucket: ">=5s", webView: .new, recovered: .loadReload, reloadToLoaded: "<2s"))
+        #expect(ChapterArrival.Recovered.loadReload.rawValue == "load_reload")
+    }
+
+    /// A reload's time is only a reload's: a chapter brought another way never says one.
+    @Test func aReloadsTimeIsKeptOnlyForAChapterLoadedAgain() {
+        var a = asked(.jump)
+        _ = a.moved(look(40, next, nil, documents: 0, words: false))
+        a.recovering(look(3_000, next, nil, documents: 0, words: false))
+        a.recovered(.lastResort)
+        a.reloadLoaded(ms: 1_200)
+        #expect(a.end(ms: 20_000)?.reloadToLoaded == nil)
+    }
+
     /// He asked again before the recovered chapter's words were seen: the slow report still says how it was recovered.
     @Test func aRecoveredChapterEndedEarlySaysSoToo() {
         var a = asked(.jump)
