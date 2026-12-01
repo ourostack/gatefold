@@ -594,6 +594,38 @@ def selftest():
     check(r[0]["duo"] == "bad", "one whose retry failed too is bad, and its retry is never retried")
     r = classify([n("Duo", "a", False), j("Retry (a) / Tests", "success")], prefixes, "duo")
     check(r[0]["duo"] == "bad" and r[1] == [], "a failed shard that ran the app is never retried or excused")
+    # A launch that made no app process, which ci-within.py now stops at 90 s: probe run 46591457255's Duo (dwt) job
+    # 142470485551 kept these but for its 33-min stop, which the launch line and exit 125 replace.
+    never = [
+        {"annotation_level": "warning", "title": "", "message": "Node.js 20 is deprecated. The following actions ..."},
+        {"annotation_level": "failure", "title": "WarmPageArmsUITests/testFirstChapterAfterATap()", "message": "Testing was canceled"},
+        {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 125."},
+        {"annotation_level": "failure", "title": "The app never launched", "message": "XCUITest's \"Launch "
+         "bot.ouro.gatefold\" made no app process in 90 s, so xcodebuild would have waited for it until the step's "
+         "limit. Stopped; the shard runs once more (scripts/ci-within.py)"},
+    ]
+    check(launch_hung(never), "a launch that never made an app process, stopped by ci-within: retried")
+    check(launch_hung(never[1:]), "its warning is not an error")
+    check(not launch_hung(never[:3]), "the shard's own cancel without ci-within's line: not this")
+    stopped = {"annotation_level": "failure", "title": "", "message": "Still running 33 min 13 s in: stopping it so "
+               "its results can be written and uploaded (gatefold#126)"}
+    check(not launch_hung(never[:3] + [stopped]), "the same job as it ran, stopped at its limit: not this, a test may hang")
+    check(not launch_hung(never + [assertion]), "an assertion before the launch: a test failed, so not retried")
+    check(not launch_hung(never + [failed_case]), "a test case that failed before it: not retried")
+    check(not launch_hung(never + [crash]), "an app crash (ci-crashes.sh): it launched and crashed, so not retried")
+    check(not launch_hung(never + [late]), "a job out of time beside it: not retried")
+    other = {**never[1], "message": "Failed to launch app with identifier: bot.ouro.gatefold"}
+    check(not launch_hung(never + [other]), "a failure of its own from the result bundle: not retried")
+    h = lambda p, name, v: {**t(p, name, "failure"), "launch_hung": v}
+    r = classify([h("Duo", "duo-justify", True), t("Duo", "b", "success")], prefixes, "duo")
+    check(r == ({**{k: "ok" for k in prefixes}, "duo": "bad"}, ["duo-justify"]),
+          f"a shard whose launch hung is planned for retry, and is bad until it passes: {r}")
+    r = classify([h("Duo", "duo-justify", True), j("Retry (duo-justify) / Tests", "success")], prefixes)
+    check(r == ({k: "ok" for k in prefixes}, ["duo-justify"]), f"one that passed its retry is ok: {r}")
+    r = classify([h("Duo", "duo-justify", True), j("Retry (duo-justify) / Tests", "failure")], prefixes)
+    check(r[0]["duo"] == "bad", "one whose launch hung again on its retry is bad: a hang that repeats is the app's")
+    r = classify([h("Duo", "duo-justify", False), j("Retry (duo-justify) / Tests", "success")], prefixes, "duo")
+    check(r[0]["duo"] == "bad" and r[1] == [], "a failed shard whose launch didn't hang is never retried for it")
     # A shard cancelled after a test had failed (main's run 46354781409 at 30d4fa79, ipad-rotate-midturn, job
     # 141637903358): RotationMidTransitionUITests.swift:462 failed at 05:16, then GitHub cancelled the job from outside
     # at 05:23:54, 18 min into its 97-min step. Its annotations kept only "The operation was canceled.", and it was
