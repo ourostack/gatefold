@@ -4,8 +4,12 @@ The jobs' live logs keep only some lines, so a failure could be visible only in 
 A message can quote the book (an assertion's values, an element's label), so everything from "XCTAssert... failed",
 or from the first quote, arrow or element attribute, is withheld. A test's own XCTFail text must never hold page words.
 
-    python3 -I scripts/ci-failures.py <bundle.xcresult>...   (bundles that do not exist are skipped)
+    python3 -I scripts/ci-failures.py [--report <file>] <bundle.xcresult>...   (bundles that do not exist are skipped)
     python3 -I scripts/ci-failures.py --selftest
+
+Each failure is an error annotation at the file and line where the bundle records it. The same failures, one a line
+with their file:line in the bundle's order, go to the job summary and, with --report, to <file> as Markdown, so a probe
+that keeps only the end of its test output can upload the list and a "red fails at its claim" check reads one line.
 
 When every failure in the bundles is a starved runner's (scripts/ci-runner-faults.py's STARVED: #363's "Failed to
 terminate", an XCUITest query that timed out) and none is an assertion, it adds one warning titled STARVED_TITLE.
@@ -52,21 +56,50 @@ def escape(text, title=False):
     return text.replace(":", "%3A").replace(",", "%2C") if title else text
 
 
-def failures(node, path=()):
-    """Yields (test, message) for every failure message under a failed test case, and for every one outside any
-    test case (a runner that crashed or lost its connection records its failure on the bundle or the plan)."""
+ROOT = os.environ.get("GITHUB_WORKSPACE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def where(node, root):
+    """The file:line a failure message records, relative to the checkout (the file's name if it is outside), or ""."""
+    loc = node.get("sourceLocation") or {}
+    path, line = loc.get("filePath"), loc.get("lineNumber")
+    if not path:
+        return ""
+    prefix = root.rstrip("/") + "/"
+    path = path[len(prefix):] if path.startswith(prefix) else os.path.basename(path)
+    return f"{path}:{line}" if line else path
+
+
+def failures(node, path=(), root=ROOT):
+    """Yields (test, message, file:line or "") for every failure message under a failed test case, in the bundle's
+    order, and for every one outside any test case (a runner that crashed or lost its connection records its failure
+    on the bundle or the plan)."""
     here = path + (node.get("name", ""),)
     if node.get("nodeType") == "Test Case":
         if node.get("result") == "Failed":
-            messages = [c.get("name", "") for c in walk(node) if c.get("nodeType") == "Failure Message"]
-            for message in messages or ["(no failure message recorded)"]:
-                yield "/".join(here[-2:]), message
+            found = [c for c in walk(node) if c.get("nodeType") == "Failure Message"]
+            for c in found:
+                yield "/".join(here[-2:]), c.get("name", ""), where(c, root)
+            if not found:
+                yield "/".join(here[-2:]), "(no failure message recorded)", ""
         return
     if node.get("nodeType") == "Failure Message":
-        yield path[-1] if path else "(test run)", node.get("name", "")
+        yield path[-1] if path else "(test run)", node.get("name", ""), where(node, root)
         return
     for child in node.get("children", []):
-        yield from failures(child, here)
+        yield from failures(child, here, root)
+
+
+def report(bundles):
+    """Markdown lines for the job summary and --report: each bundle's failures, one a line, in order, text withheld.
+    `bundles`: (bundle name, its failures as failures() yields them)."""
+    lines = []
+    for name, found in bundles:
+        lines += [f"### {name}: {len(found)} failure(s)", ""]
+        for n, (test, message, at) in enumerate(found, 1):
+            lines.append(f"{n}. {f'`{at}`' if at else '(no line)'} {test}: {withhold(message)}")
+        lines.append("")
+    return lines
 
 
 def walk(node):
@@ -78,7 +111,7 @@ def walk(node):
 def starved_line(found, unread):
     """The warning that marks a shard for ci-retry.py, or None. `found`: every (test, message) in the bundles;
     `unread`: whether a bundle could not be read (its failures are unknown, so nothing is excused)."""
-    names = None if unread else FAULTS.starved([message for _, message in found])
+    names = None if unread else FAULTS.starved([f[1] for f in found])
     if not names:
         return None
     return (f"::warning title={escape(FAULTS.STARVED_TITLE, title=True)}::Every one of the {len(found)} failure(s) is a starved runner's "
@@ -86,8 +119,12 @@ def starved_line(found, unread):
             f"(gatefold#363).")
 
 
-def main(paths):
-    everything, unread = [], False
+def main(args):
+    out_file = None
+    if args[:1] == ["--report"]:
+        out_file, args = args[1], args[2:]
+    paths = args
+    everything, unread, bundles = [], False, []
     for path in paths:
         if not os.path.exists(path):
             continue
@@ -95,22 +132,37 @@ def main(paths):
                              capture_output=True, text=True)
         if out.returncode != 0:
             print(f"{os.path.basename(path)}: could not read the bundle ({out.stderr.strip()[:200]})")
+            bundles.append((f"{os.path.basename(path)} (could not be read)", []))
             unread = True
             continue
         try:
             nodes = json.loads(out.stdout).get("testNodes", [])
         except ValueError:
             print(f"{os.path.basename(path)}: the bundle's results are not readable (cut short?)")
+            bundles.append((f"{os.path.basename(path)} (not readable, cut short?)", []))
             unread = True
             continue
         found = [f for n in nodes for f in failures(n)]
         everything += found
+        bundles.append((os.path.basename(path), found))
         print(f"{os.path.basename(path)}: {len(found)} failure(s)")
-        for test, message in found:
-            print(f"::error title={escape(test, title=True)}::{escape(withhold(message))}")
+        for test, message, at in found:
+            place = ""
+            if at:
+                file, _, line = at.rpartition(":")
+                place = f"file={escape(file, title=True)},line={line}," if file and line.isdigit() else ""
+            print(f"::error {place}title={escape(test, title=True)}::{escape(withhold(message))}")
     line = starved_line(everything, unread)
     if line:
         print(line)
+    listed = report(bundles)
+    if out_file:
+        with open(out_file, "w") as fh:
+            fh.write("\n".join(listed) + "\n")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary and listed and any(found for _, found in bundles):
+        with open(summary, "a") as fh:
+            fh.write("\n".join(["## Why each failed test failed (text withheld)", ""] + listed) + "\n")
     return 0
 
 
@@ -143,7 +195,7 @@ def selftest():
     check(starved_line([("(test run)", "(no failure message recorded)")], False) is None, "an unknown failure: no mark")
     test = next(failures({"nodeType": "Test Case", "name": "testA()", "result": "Failed", "children": [
         {"nodeType": "Failure Message", "name": loading[1][1]}]}, ("NavigationPlaceUITests",)))
-    check(test == ("NavigationPlaceUITests/testA()", loading[1][1]), f"a failed case's message is read: {test}")
+    check(test == ("NavigationPlaceUITests/testA()", loading[1][1], ""), f"a failed case's message is read: {test}")
     # Main's run 46568767335, job 142389136770: the bundle records where the failing expectation stands. A probe keeps
     # only the end of the test output, so without it a lane rebuilt the order and the line from the bundle by hand.
     root = "/Users/runner/work/gatefold/gatefold"
@@ -156,7 +208,7 @@ def selftest():
           f"each failure names its file:line, relative to the checkout, in the bundle's order: {got}")
     away = list(failures({**tap, "children": tap["children"][:1]}, ("SwallowedTapUITests",), "/elsewhere"))
     check([f[2:] for f in away] == [("SwallowedTapUITests.swift:139",)], f"outside the checkout, the file's name: {away}")
-    listed = globals().get("report", lambda *_: [])([("taps.xcresult", got)])
+    listed = report([("taps.xcresult", got)])
     check(listed == ["### taps.xcresult: 2 failure(s)", "",
                      "1. `GatefoldUITests/SwallowedTapUITests.swift:139` SwallowedTapUITests/testTapsAfterSwipesAndAJumpAreAnswered(): "
                      "XCTAssertEqual failed (text withheld)",
