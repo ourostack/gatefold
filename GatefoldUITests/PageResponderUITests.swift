@@ -186,6 +186,46 @@ final class PageResponderUITests: XCTestCase {
         XCTAssertEqual(first[2], "0", "and was never answered")
     }
 
+    /// A chapter whose load stands still after its document was answered is loaded again, once, 3 s after the answer
+    /// (`StalledLoad.reloadAfter`), and his turn lands on its words. On main's iPad the first turn past the cover went
+    /// into a chapter whose load was answered 2 s in and then stood still for the rest of the run, 15 minutes, its page
+    /// a spinner with no end (run 46657121020, gatefold#858). Here that chapter's first load needs a picture the server
+    /// holds for good (`-GatefoldFreezeNextChapterLoads 1`); its reload gets the picture at once.
+    func testAChapterStillAfterItsAnswerIsLoadedAgainAndShows() {
+        // Past the cover: the first turn is into the frozen chapter, and it must land on its words.
+        openBook(["-GatefoldFreezeNextChapterLoads", "1", "-GatefoldCounters", "0"])
+        let said = el("reader.stalledLoad").exists ? (el("reader.stalledLoad").value as? String ?? "") : "nothing"
+        print("RESPONDER stalled load: \(said)")
+        XCTAssertTrue(said.hasPrefix("reloaded 1, loaded"), "the chapter was loaded again once, and loaded: \(said)")
+        XCTAssertFalse(el("reader.loadMessage").exists, "no message: the reload loaded")
+    }
+
+    /// A chapter whose reload stands still too says so, 10 s on (`StalledLoads.messageAfter`), where his page would
+    /// otherwise be a spinner with no end (gatefold#858), and offers Try again, which loads the chapter afresh in a new
+    /// page. Here the chapter's load and its reload's both need a picture the server holds for good
+    /// (`-GatefoldFreezeNextChapterLoads 2`); Try again's load gets it at once, and lands on its words.
+    func testAChapterWhoseReloadStandsStillSaysSoAndTryAgainBringsIt() {
+        openBook(["-GatefoldFreezeNextChapterLoads", "2", "-GatefoldCounters", "0"], pastTheCover: false)
+        // Not `keyTurns`: the turn's chapter doesn't load by itself.
+        app.typeKey(.rightArrow, modifierFlags: [])
+        let message = el("reader.loadMessage"), button = el("reader.loadTryAgain")
+        XCTAssertTrue(readsUntil(reads: 900) { message.exists }, "a message showed")
+        let said = el("reader.stalledLoad").exists ? (el("reader.stalledLoad").value as? String ?? "") : "nothing"
+        print("RESPONDER stalled load: \(said); message \(message.label)")
+        XCTAssertTrue(said.hasPrefix("reloaded 1, still"), "the chapter was loaded again once, and its reload stood still: \(said)")
+        XCTAssertEqual(message.label, "This page didn't load.")
+        XCTAssertTrue(button.exists, "the message offers Try again")
+        // The turn under it lands first: Try again never runs under the curl.
+        XCTAssertTrue(readsUntil(reads: 300) { !isTurning() }, "the turn landed")
+        button.tap()
+        let words = readsUntil(reads: 600) { !app.readerVisibleText.isEmpty }
+        let after = el("reader.stalledLoad").value as? String ?? ""
+        print("RESPONDER after Try again: \(after); words \(words)")
+        XCTAssertTrue(words, "Try again landed on the chapter's words: \(after)")
+        XCTAssertTrue(after.hasPrefix("tried again, loaded"), "Try again's page loaded: \(after)")
+        XCTAssertFalse(message.exists, "the message is gone")
+    }
+
     func testThePageAnswersKeysSelectionAndVoiceOverThroughTurns() throws {
         openBook()
 
