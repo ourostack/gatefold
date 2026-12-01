@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CI only: run a test command so that a hang ends it gently before its step's limit (gatefold#126).
 
-    python3 -I scripts/ci-within.py --until <epoch seconds> -- xcodebuild test-without-building ...
+    python3 -I scripts/ci-within.py --until <epoch seconds> [--launch-watch <ui.log> <udid>] -- xcodebuild test-without-building ...
     python3 -I scripts/ci-within.py left <job start> <limit> <boot> <setup> <reserve> <cap>   # the time-left action
     python3 -I scripts/ci-within.py --selftest
 
@@ -12,6 +12,14 @@ so xcodebuild ends the test run and closes the bundle, then kills its process gr
 later. It exits 124 when the time ran out, else with the command's own status. The step's own limit stays as the
 backstop.
 
+With `--launch-watch`, it also stops a launch that never starts the app. XCUITest's "Launch bot.ouro.gatefold" now and
+then makes no app process at all: xcodebuild then waits for "-runningDidFinish" until the step's stop, 25 to 47 min
+later (probe run 46591457255's job 142470485551; in App's shards, jobs 140612214762, 141332681399 and 142073107496 in
+the 7 days to 2026-12-01). It reads the ui.log xcodebuild's output is teed to, and when the latest XCUITest step has
+been that launch for LAUNCH_LIMIT seconds and no app process has appeared on the device since, it prints LAUNCH_TITLE's
+line and stops the command as above, exiting LAUNCH_HUNG. scripts/ci-retry.py runs the shard once more on that line
+alone. A process that came up and went is not this: XCUITest reports that itself.
+
 `left` is the time-left action's sum (gatefold#198): the step's `until` is the end of the tests' whole budget plus
 GRACE, so the stop comes when the budget ends, not GRACE before it. It came out of the budget before, and a minute
 was rounded off, so a 6 min budget stopped its tests at 3 min 59 s (gatefold#353). That was hidden while setup ended
@@ -20,6 +28,7 @@ before `setup` minutes, which leaves spare minutes, and showed when a slow boot 
 """
 import io
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -29,20 +38,66 @@ from contextlib import redirect_stdout
 
 GRACE = 120  # seconds before the step's end: the 90 s for the command to end, and a margin
 SETTLE = 90
+POLL = 5  # seconds between reads of the ui.log under --launch-watch
+# The first launch of job 142470485551 had its automation session 17 s after "Launch"; a launch with no process 90 s
+# on has not come up in any hung job read (the 7 days to 2026-12-01).
+LAUNCH_LIMIT = 90
+LAUNCH_HUNG = 125
+LAUNCH_TITLE = "The app never launched"
+ACTIVITY = re.compile(r"^\s+t = +(?:[\d.]+|nan)s ")
+LAUNCH = re.compile(r"^\s+t = +[\d.]+s +Launch bot\.ouro\.gatefold$")
+TERMINATE = re.compile(r"^\s+t = +[\d.]+s +Terminate bot\.ouro\.gatefold:(\d+)$")
 
 
-def run(seconds, argv, settle=SETTLE):
-    seconds = max(1, int(seconds))
-    # Its own process group, so the kill below also ends whatever it started that still holds the pipe open.
-    child = subprocess.Popen(argv, start_new_session=True)
-    forward = lambda sig, _: child.send_signal(sig)  # the runner's own cancel reaches the command
-    signal.signal(signal.SIGINT, forward)
-    signal.signal(signal.SIGTERM, forward)
-    try:
-        return child.wait(timeout=seconds)
-    except subprocess.TimeoutExpired:
-        pass
-    print(f"::error::Still running {seconds // 60} min {seconds % 60} s in: stopping it so its results can be written and uploaded (gatefold#126)", flush=True)
+def app_pattern(udid):
+    """pgrep -f's pattern for the app's own process on this device: its binary, with or without arguments."""
+    return re.escape(udid) + r"/.*/Gatefold\.app/Gatefold( |$)"
+
+
+def pgrep(udid):
+    found = subprocess.run(["pgrep", "-f", app_pattern(udid)], capture_output=True, text=True, timeout=10).stdout
+    return [int(p) for p in found.split()]
+
+
+class LaunchWatch:
+    """Reads the ui.log at `path` as it grows. poll(now) returns the error line once the latest XCUITest step has been
+    "Launch bot.ouro.gatefold" for `limit` seconds and `pids()` has shown no app process since, else None. A pid that
+    XCUITest terminated before the launch is the old app's, not the launch's."""
+
+    def __init__(self, path, udid, pids=None, limit=LAUNCH_LIMIT):
+        self.path, self.limit = path, limit
+        self.pids = pids or (lambda: pgrep(udid))
+        self.offset, self.partial = 0, ""
+        self.since, self.came_up, self.gone = None, False, set()
+
+    def poll(self, now):
+        try:
+            with open(self.path, errors="replace") as log:
+                log.seek(self.offset)
+                text = log.read()
+                self.offset = log.tell()
+        except FileNotFoundError:
+            return None
+        *lines, self.partial = (self.partial + text).split("\n")
+        for line in lines:
+            if TERMINATE.match(line):
+                self.gone.add(int(TERMINATE.match(line)[1]))
+            if ACTIVITY.match(line):
+                self.since, self.came_up = (now, False) if LAUNCH.match(line) else (None, False)
+        if self.since is None or self.came_up:
+            return None
+        try:
+            self.came_up = bool(set(self.pids()) - self.gone)
+        except (OSError, subprocess.SubprocessError):
+            return None  # can't tell: leave it to the step's limit
+        if self.came_up or now - self.since < self.limit:
+            return None
+        return (f"XCUITest's \"Launch bot.ouro.gatefold\" made no app process in {self.limit} s, so xcodebuild would "
+                "have waited for it until the step's limit. Stopped; the shard runs once more (scripts/ci-within.py)")
+
+
+def stop(child, settle):
+    """SIGINT, so xcodebuild closes its result bundle; its process group killed if it hasn't ended `settle` s later."""
     child.send_signal(signal.SIGINT)
     try:
         child.wait(timeout=settle)
@@ -53,6 +108,30 @@ def run(seconds, argv, settle=SETTLE):
         except ProcessLookupError:
             pass
         child.wait()
+
+
+def run(seconds, argv, settle=SETTLE, watch=None, poll=POLL):
+    seconds = max(1, int(seconds))
+    # Its own process group, so the kill below also ends whatever it started that still holds the pipe open.
+    child = subprocess.Popen(argv, start_new_session=True)
+    forward = lambda sig, _: child.send_signal(sig)  # the runner's own cancel reaches the command
+    signal.signal(signal.SIGINT, forward)
+    signal.signal(signal.SIGTERM, forward)
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            return child.wait(timeout=max(0, min(poll if watch else seconds, deadline - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            pass
+        line = watch.poll(time.monotonic()) if watch else None
+        if line:
+            print(f"::error title={LAUNCH_TITLE}::{line}", flush=True)
+            stop(child, settle)
+            return LAUNCH_HUNG
+        if time.monotonic() >= deadline:
+            break
+    print(f"::error::Still running {seconds // 60} min {seconds % 60} s in: stopping it so its results can be written and uploaded (gatefold#126)", flush=True)
+    stop(child, settle)
     return 124
 
 
@@ -117,14 +196,14 @@ Test Case '-[GatefoldUITests.WarmPageArmsUITests testFirstChapterAfterATap]' sta
 
 
 def replay(text, pids_at, until, step=1.0, limit=None):
-    """Feeds `text` to a LaunchWatch a line per `step` seconds of a fake clock, then waits to `until`; `pids_at(now)` is
+    """Feeds `text` (or a list of its chunks) to a LaunchWatch a line per `step` seconds of a fake clock, then waits to `until`; `pids_at(now)` is
     what pgrep finds then. Returns (the time it fired or None, its line)."""
     with tempfile.TemporaryDirectory() as scratch:
         path = os.path.join(scratch, "ui.log")
         now = [0.0]
         watch = LaunchWatch(path, "UDID", pids=lambda: pids_at(now[0]), **({"limit": limit} if limit else {}))
         assert watch.poll(0.0) is None, "a log not yet written is no launch"
-        lines = text.splitlines(keepends=True)
+        lines = text.splitlines(keepends=True) if isinstance(text, str) else list(text)  # or its chunks
         with open(path, "w") as log:
             while now[0] <= until:
                 if lines:
@@ -156,16 +235,18 @@ def launch_selftest():
     assert at is None, "a launch whose process came up and went is not this hang"
     # XCUITest went on past the launch (pgrep found nothing, say): no stop.
     went_on = RECORDED + "    t =    58.02s         Setting up automation session\n"
-    at, _ = replay(went_on, lambda now: [], 600)
-    assert at is None or at < n + LAUNCH_LIMIT + 1, "an activity after the launch ends the watch"
-    at, _ = replay(went_on.replace("    t =     1.72s     Launch bot.ouro.gatefold\n", ""), lambda now: [], 600)
-    assert at is None, "an activity after the only launch: never stopped"
+    at, _ = replay(went_on, lambda now: [21873] if 8 <= now < 14 else [], 600)
+    assert at is None, "an activity after the launch ends the watch"
     # No launch at all (a test that hangs elsewhere): ci-within's time limit is the only stop.
     at, _ = replay(RECORDED.replace("Launch bot.ouro.gatefold", "Find the Target Application"), lambda now: [], 600)
     assert at is None, "no launch, no stop"
     # A launch line not yet written out in full is not read.
-    at, _ = replay(RECORDED[:-80], lambda now: [21873] if 8 <= now < 14 else [], 300)
+    at, _ = replay(RECORDED[:RECORDED.rindex("Launch bot") + 6], lambda now: [21873] if 8 <= now < 14 else [], 300)
     assert at is None, "half a line is not a launch"
+    cut = RECORDED.rindex("Launch bot") + 10  # the launch line written in two parts, read between them
+    chunks = RECORDED[:cut].splitlines(keepends=True) + [RECORDED[cut:]]
+    at, _ = replay(chunks, lambda now: [21873] if 8 <= now < 14 else [], 300)
+    assert at is not None, "a line read in two parts is one line"
     # The pgrep: this device's app, the binary itself with or without arguments.
     pat = re.compile(app_pattern("AED89D91-4DBD-4298-9008-9236525E87AC"))
     app = ("/Users/runner/Library/Developer/CoreSimulator/Devices/AED89D91-4DBD-4298-9008-9236525E87AC/data/Containers/"
@@ -260,10 +341,14 @@ def main(argv):
             with open(out, "a") as f:
                 f.write(f"minutes={minutes}\nuntil={until}\n")
         return 0
+    watch = None
+    if argv[2:3] == ["--launch-watch"] and len(argv) >= 5:
+        watch = LaunchWatch(argv[3], argv[4])
+        argv = argv[:2] + argv[5:]
     if len(argv) < 4 or argv[0] != "--until" or argv[2] != "--" or not argv[1].isdigit():
         print(__doc__, file=sys.stderr)
         return 2
-    return run(int(argv[1]) - time.time() - GRACE, argv[3:])
+    return run(int(argv[1]) - time.time() - GRACE, argv[3:], watch=watch)
 
 
 if __name__ == "__main__":
