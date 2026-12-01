@@ -2,12 +2,14 @@ import ObjectiveC
 import XCTest
 
 /// The UI-test bundle's principal class (`NSPrincipalClass`, project.yml): made once when the bundle loads,
-/// before any test, so every launch of the app, in every test class, goes out with os_log's stderr mirror off.
+/// before any test, so every launch of the app, in every test class, goes out with os_log's stderr mirror off, and
+/// every test fails if its app held XCTest's idle wait (`IdleGuard`).
 @objc(GatefoldUITestsPrincipal)
 final class GatefoldUITestsPrincipal: NSObject {
     override init() {
         super.init()
         LogMirrorOff.install()
+        XCTestObservationCenter.shared.addTestObserver(IdleGuard.shared)
     }
 }
 
@@ -38,6 +40,8 @@ extension XCUIApplication {
     /// `dynamic` keeps the call below going through the swap, so it reaches XCTest's launch at any optimization.
     @objc fileprivate dynamic func gatefoldLaunchWithoutLogMirror() {
         launchEnvironment[LogMirrorOff.variable] = "NO"
+        // And names the file the app writes its idle holds to (`IdleGuard`).
+        IdleGuard.shared.prepare(self)
         gatefoldLaunchWithoutLogMirror()
     }
 }

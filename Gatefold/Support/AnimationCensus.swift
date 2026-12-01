@@ -35,6 +35,7 @@ enum ViewAnimationLedger {
     static func startIfUITest() {
         guard LaunchOptions.isUITest else { return }
         install()
+        if LaunchOptions.holdAnAnimation { holdOne() }
         Task { @MainActor in
             var last = ""
             var lastAt = CACurrentMediaTime()
@@ -49,6 +50,16 @@ enum ViewAnimationLedger {
                 readerLog.notice("xctest hold: \(held, privacy: .public)")
             }
         }
+    }
+
+    /// UI tests only (`-GatefoldHoldAnAnimation`): one animation started twice and stopped once, as UIKit did with the
+    /// shelf's hidden navigation bar, so a test can see the guard catch it. Only the ledger counts it, not XCTest.
+    private static func holdOne() {
+        let animation = CABasicAnimation(keyPath: "position")
+        animation.duration = 0.3
+        started(animation)
+        started(animation)
+        stopped(animation)
     }
 
     static func install() {
