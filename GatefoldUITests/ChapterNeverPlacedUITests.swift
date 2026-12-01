@@ -106,25 +106,23 @@ final class ChapterNeverPlacedUITests: XCTestCase {
         // with words or Readium's spinner (`reader.screen`, as the app reads its page). A frozen veil or a bare page is
         // allowed no stretch longer than 1 s (main run 46568767335: bare with the controls up for 31 s).
         let sign = el("reader.loadingSign"), veil = el("reader.veil"), screen = el("reader.screen"), recovery = el("reader.neverPlaced")
-        var reads = 0, bad = 0, worst = 0.0, badSince: Date?
+        // A blank stretch runs from the last read that wasn't (or from 1 s after the tap) to the read that finds it.
+        let allowed = tapped.addingTimeInterval(1)
+        var reads = 0, bad = 0, worst = 0.0, lastFine = tapped
         while Date().timeIntervalSince(tapped) < 150 {
             if recovery.exists, (recovery.value as? String ?? "").hasPrefix("reloaded") { break }
+            reads += 1
+            let shows = screen.exists ? (screen.value as? String ?? "") : "unread"
+            let fine = sign.exists || (!veil.exists && (shows == "words" || shows == "spinner"))
             let now = Date()
-            if now.timeIntervalSince(tapped) >= 1.2 {
-                reads += 1
-                let shows = screen.exists ? (screen.value as? String ?? "") : "unread"
-                let fine = sign.exists || (!veil.exists && (shows == "words" || shows == "spinner"))
-                if fine {
-                    badSince = nil
-                } else {
-                    bad += 1
-                    let since = badSince ?? now
-                    badSince = since
-                    worst = max(worst, now.timeIntervalSince(since))
-                    print("NEVERPLACED read \(reads) at \(String(format: "%.1f", now.timeIntervalSince(tapped))) s: no sign, veil \(veil.exists), page \(shows)")
-                }
+            if fine {
+                lastFine = now
+            } else if now > allowed {
+                bad += 1
+                worst = max(worst, now.timeIntervalSince(max(lastFine, allowed)))
+                print("NEVERPLACED read \(reads) at \(String(format: "%.1f", now.timeIntervalSince(tapped))) s: no sign, veil \(veil.exists), page \(shows)")
             }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         }
         let recovered = recovery.exists ? recovery.value as? String : nil
         let miss = el("reader.anchorMiss").exists ? el("reader.anchorMiss").value as? String : nil

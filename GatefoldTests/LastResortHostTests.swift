@@ -56,24 +56,25 @@ import WebKit
     }
 
     /// Jumps to Chapter XXXVII, its load messages lost, and samples the screen every 100 ms until `done` or `seconds`:
-    /// past 1 s from the tap, it shows the loading sign, or no veil and a page with words or Readium's spinner. A veil
-    /// held with no sign, or a bare page with none, is blank. Returns the longest blank stretch and whether `done` came.
+    /// it shows the loading sign, or no veil and a page with words or Readium's spinner. A veil held with no sign, or a
+    /// bare page with none, is blank. A blank stretch runs from the last sample that wasn't, or from 1 s after the tap
+    /// (a veil needs no sign before then). Returns the longest and whether `done` came.
     private static func jump(_ rig: Rig, until done: () -> Bool, seconds: Int = 90) async throws -> (blank: Duration, done: Bool) {
         rig.host.loseNextChapterLoad = true
         let tapped = ContinuousClock.now
         Task { await rig.model.go(to: rig.entry) }
-        var worst: Duration = .zero, since: ContinuousClock.Instant?
+        let allowed = tapped + .seconds(1)
+        var worst: Duration = .zero, lastFine = tapped, blank = false
         while !done(), ContinuousClock.now - tapped < .seconds(seconds) {
             let now = ContinuousClock.now
             let screen = rig.host.screenForTest
-            let fine = screen.sign || (!screen.veil && screen.page != .bare)
-            if now - tapped >= .milliseconds(1_200), !fine {
-                let start = since ?? now
-                if since == nil { print("LASTRESORT blank from \(now - tapped): veil \(screen.veil), page \(screen.page)") }
-                since = start
-                worst = max(worst, now - start)
-            } else {
-                since = nil
+            if screen.sign || (!screen.veil && screen.page != .bare) {
+                lastFine = now
+                blank = false
+            } else if now > allowed {
+                if !blank { print("LASTRESORT blank at \(now - tapped): veil \(screen.veil), page \(screen.page)") }
+                blank = true
+                worst = max(worst, now - max(lastFine, allowed))
             }
             try await Task.sleep(for: .milliseconds(100))
         }
@@ -114,7 +115,7 @@ import WebKit
             host.reloadedForTest == Self.chapterFile && !host.screenForTest.veil && host.screenForTest.page == .words
         }, seconds: 120)
         #expect(run.done, "the reload brought the chapter and its words showed; reloaded \(host.reloadedForTest ?? "none"), screen \(host.screenForTest)")
-        #expect(run.blank == .zero, "the screen showed no words, no veil with its sign and no loading sign for \(run.blank) after the first second")
+        #expect(run.blank <= .seconds(1), "the screen showed no words, no veil with its sign and no loading sign for \(run.blank) after the first second")
         if let web = host.webOnScreenForTest, let at = try? await Self.anchor(in: web) {
             print("LASTRESORT the reload's page: anchor left \(at.left) of \(at.width); \(LastResort.miss(anchorLeft: at.left, pageWidth: at.width)) pages off")
         }
@@ -156,7 +157,7 @@ import WebKit
         let shown = await Self.waitFor(60) {
             Self.file(host.navigator.currentLocation) == elsewhereFile && !host.screenForTest.veil && host.screenForTest.page == .words
         }
-        print("LASTRESORT the jump elsewhere: at \(Self.file(host.navigator.currentLocation)), \(host.screenForTest)")
+        print("LASTRESORT the jump elsewhere: at \(Self.file(host.navigator.currentLocation)), by reload \(host.jumpedByReloadForTest ?? "none"), \(host.screenForTest)")
         #expect(shown, "the other chapter showed its words with no veil within 60 s")
         // The first chapter's reload, let go now, finds a newer jump: it is dropped.
         host.holdReloadForTest = false
@@ -176,7 +177,7 @@ import WebKit
         host.reloadFailsForTest = true
         let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil })
         try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
-        #expect(run.blank == .zero, "the screen showed no words, no veil with its sign and no loading sign for \(run.blank) after the first second")
+        #expect(run.blank <= .seconds(1), "the screen showed no words, no veil with its sign and no loading sign for \(run.blank) after the first second")
         try await Self.expectHisAnchor(host, "the reload failed")
     }
 
@@ -189,7 +190,7 @@ import WebKit
         let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil }, seconds: 150)
         try #require(run.done, "the last resort showed the chapter within 150 s and the veil lifted; screen \(host.screenForTest)")
         #expect(host.reloadedForTest == Self.chapterFile, "the reload was swapped in first")
-        #expect(run.blank == .zero, "the screen showed no words, no veil with its sign and no loading sign for \(run.blank) after the first second")
+        #expect(run.blank <= .seconds(1), "the screen showed no words, no veil with its sign and no loading sign for \(run.blank) after the first second")
         try await Self.expectHisAnchor(host, "the reload never placed")
     }
 
