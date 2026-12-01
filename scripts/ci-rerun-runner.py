@@ -138,6 +138,11 @@ def selftest():
         ([(jumps, "failure", launch), ("iPad (place)", "failure", "")], True),
         ([(jumps, "failure", boot), (portrait, "failure", lost), ("iPad (place)", "failure", "")], True),
         ([(jumps, "cancelled", ""), ("iPad (place)", "failure", "")], True),
+        # Cancelled by hand (dispatch run 46726004688, 2026-12-01): GitHub notes who cancelled on a job that was running
+        # then. Rerun at 19:25 as "stopped from outside", it took a Mac its owner had just given back.
+        ([("What this change touches", "cancelled", "The run was canceled by @arimendelow."),
+          ("Build for testing", "cancelled", ""), ("Unit tests (iPhone Duo)", "cancelled", ""),
+          ("Build and unit-test the app", "failure", "")], False),
         # SIGBUS reading a mapped file back (#429, #435): the runner's disk, rerun; any other crash is the app's.
         ([("iPad reviewer shard (ipad-reviewer-controls) / Tests", "failure", disk + "\n" + test)], True),
         ([(jumps, "failure", app)], False),
