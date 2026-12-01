@@ -12,7 +12,21 @@ enum ReaderJS {
     !!document.getElementById('readium-virtual-page')])
     """
 
-    static let install = #"""
+    /// Our helpers, installed on each page once; in a UI test asked for it, `lateSelection` before them.
+    static var install: String { LaunchOptions.lateSelection ? lateSelection + helpers : helpers }
+
+    /// UI tests only: Readium's script never hears the page's selection change, so a long press's lift reaches it
+    /// as a finger's lift, not a cancel, as when the selection came after the lift on a loaded runner (its press
+    /// selected "Saintsbury" and was taken for a tap too: gatefold run 46503733158, job 142148737682).
+    static let lateSelection = #"""
+    (function () {
+      if (window.gatefoldLateSelection) { return; }
+      window.gatefoldLateSelection = true;
+      window.addEventListener("selectionchange", function (e) { e.stopImmediatePropagation(); }, true);
+    })();
+    """#
+
+    static let helpers = #"""
     (function () {
       if (window.gatefold) { return true; }
       const norm = (s) => (s || "").replace(/\s+/g, " ").trim();

@@ -349,6 +349,27 @@ final class PageResponderUITests: XCTestCase {
         keyTurns(.rightArrow, "a second arrow after the selection")
     }
 
+    /// A long press is never a tap: it selects words and offers its menu, and the controls stay down, even when the
+    /// page hears of the selection only after the finger has lifted (`-GatefoldLateSelection`), as on a loaded runner
+    /// where a press selected a word and brought the controls up too, with no menu (gatefold run 46503733158, job
+    /// 142148737682). A quick tap on the page's middle still brings the controls, at its first try.
+    func testALongPressIsNeverATap() {
+        openBook(["-GatefoldLateSelection", "YES"])
+        keyTurns(.rightArrow, "on into the prose")
+        keyTurns(.rightArrow, "on again")
+        XCTAssertFalse(el("reader.close").exists, "the controls are down before the tap")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        XCTAssertTrue(readsUntil(reads: 50) { el("reader.close").exists }, "a quick tap on the middle brings the controls")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        XCTAssertTrue(readsUntil(reads: 50) { !el("reader.close").exists }, "a second takes them down")
+        _ = ReaderReads.settle(app, "after the controls", say: { print("RESPONDER \($0)") })
+        el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5)).press(forDuration: 1.2)
+        let offered = readsUntil(reads: 100) { highlightOffered() }
+        print("RESPONDER long press: Highlight offered \(offered), controls \(el("reader.close").exists)")
+        XCTAssertFalse(el("reader.close").exists, "a long press brings no controls")
+        XCTAssertTrue(offered, "a long press offers Highlight")
+    }
+
     /// His typing keeps its arrows and space: in the book's search field they edit the words and turn no page.
     func testTypingKeepsItsKeys() {
         openBook()
