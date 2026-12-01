@@ -209,7 +209,7 @@ import WebKit
     /// chapter's reload, late, never replaces it. Its own reload takes the one standby slot, so the old one finds
     /// another page there and is never swapped in (`promoteStandby`); the `stillWanted` guard is reached by a newer
     /// jump in the same file instead (`aNewerJumpInTheSameFileLandsThereNotOnTheOldReload`).
-    // Counts pages, unlike the rest of the suite: at f25d8746 this test caught its bug (the old reload swapped in
+    // Counts pages, unlike most of the suite: at f25d8746 this test caught its bug (the old reload swapped in
     // over the jump elsewhere) only when the jump showed inside the old reload's 30 s; with no count, probe run
     // 46720832123's jump took 44 s, the reload had given up, and the test passed on the bug.
     @Test(.timeLimit(.minutes(5))) func aJumpElsewhereEndsTheWaitByItsOwnReloadInTheOldOnesPlace() async throws {
@@ -267,7 +267,9 @@ import WebKit
     /// A newer jump to another chapter in the same file (Chapter XXXIX, in h-9 too) while the first one's reload is on
     /// its way: he lands on the newer one. The first one's reload, loaded once he has jumped again, is dropped by its
     /// `stillWanted` guard rather than swapped in over his newer jump.
-    @Test(.timeLimit(.minutes(4)), .noPageCount) func aNewerJumpInTheSameFileLandsThereNotOnTheOldReload() async throws {
+    // Counts pages, as `aJumpElsewhereEndsTheWaitByItsOwnReloadInTheOldOnesPlace` does: it too holds the old reload and
+    // lets it go late, so it catches its bug only when the newer jump lands inside that reload's 30 s.
+    @Test(.timeLimit(.minutes(4))) func aNewerJumpInTheSameFileLandsThereNotOnTheOldReload() async throws {
         let rig = try await Self.rig("newer-same-file")
         defer { rig.host.holdReloadForTest = false; rig.model.close(); rig.window.isHidden = true }
         let host = rig.host
