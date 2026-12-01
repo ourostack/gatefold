@@ -3612,6 +3612,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 if verdict == .placed { return }
                 guard verdict == .neverPlaced else { continue }
                 self.neverPlacedAt = .now
+                self.arrival.recovering()
                 if reloads {
                     await self.reloadNeverPlaced(at: target, look: look, generation: generation)
                 } else {
@@ -3659,6 +3660,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return
         }
         markForTest("reader.neverPlaced", "reloaded \(file)")
+        arrival.recovered(.reload)
         reloadedForTest = file
         reloadedAnchorForTest = Self.anchorID(of: target)
         // Watched again only while no newer watch began meanwhile.
@@ -3708,6 +3710,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if let spread = web.superview { stopSpinner(spread) }
         lastResortPage = (watched, file, target)
         lastResortShown = (.now, how)
+        arrival.recovered(.lastResort)
         lastAnchorMissChecked = false
         updateSign()
         readerLog.notice("place: a chapter that never placed is shown at his place in it, landed by \(how, privacy: .public)")
@@ -4040,7 +4043,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private func sendArrival(_ report: ChapterArrival.Report?, ms: Int) {
         guard let report else { return }
         let first = arrivalIsFirst
-        readerLog.notice("chapter arrival: \(report.via.rawValue, privacy: .public) from \(report.from?.rawValue ?? "-", privacy: .public) showed its words \(report.bucket, privacy: .public) (\(ms, privacy: .public) ms), web view \(report.webView.rawValue, privacy: .public), first since launch \(first, privacy: .public)")
+        readerLog.notice("chapter arrival: \(report.via.rawValue, privacy: .public) from \(report.from?.rawValue ?? "-", privacy: .public) showed its words \(report.bucket, privacy: .public) (\(ms, privacy: .public) ms), web view \(report.webView.rawValue, privacy: .public), first since launch \(first, privacy: .public), recovered by \(report.recovered?.rawValue ?? "-", privacy: .public)")
         GatefoldTelemetry.shared.capture("gatefold_chapter_arrival",
                                          properties: GatefoldTelemetry.chapterArrivalProperties(report, firstSinceLaunch: first))
     }

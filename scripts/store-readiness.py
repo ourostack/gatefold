@@ -95,8 +95,8 @@ TELEMETRY_EVENTS = {
     "gatefold_open": {"NSPrivacyCollectedDataTypePerformanceData"},
     "gatefold_jump": {"NSPrivacyCollectedDataTypePerformanceData"},
     # A turn or jump into another chapter: turn or jump, how long its words took to show (in buckets), whether its web
-    # view was new or reused (#788), for a jump whether it came from Contents or a link, and whether it was the first
-    # since launch (#813).
+    # view was new or reused (#788), for a jump whether it came from Contents or a link, whether it was the first
+    # since launch (#813), and for a chapter that never placed whether its reload or the last resort brought it (#821).
     "gatefold_chapter_arrival": {"NSPrivacyCollectedDataTypePerformanceData"},
     # The launch's longest gap between frames in the 5 s after the first (in buckets), and whether it was cold or warm
     # (#813).

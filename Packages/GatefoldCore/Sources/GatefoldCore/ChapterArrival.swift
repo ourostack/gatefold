@@ -65,6 +65,9 @@ public struct ChapterArrival: Sendable {
         var moved = false
         /// The documents the new chapter's web view had at the last look.
         var documents = 1
+        /// Its chapter never placed and is being recovered: it waits for the words its recovery shows.
+        var recovering = false
+        var recovered: Recovered?
     }
     private var asked: Asked?
 
@@ -124,20 +127,27 @@ public struct ChapterArrival: Sendable {
         if look.words, look.view != nil, look.document != nil, look.document != now.document {
             asked = nil
             return Report(via: now.via, bucket: Self.bucket(ms: look.ms), webView: Self.webView(documents: look.documents, words: true),
-                          from: now.from)
+                          from: now.from, recovered: now.recovered)
         }
-        guard look.ms >= Self.slowMs else { return nil }
+        guard look.ms >= Self.slowMs, !now.recovering || look.ms >= Self.limitMs else { return nil }
         let kind = Self.webView(documents: look.documents, words: false)
         guard kind != .unknown || look.ms >= Self.limitMs else { return nil }
         asked = nil
-        return Report(via: now.via, bucket: Self.bucket(ms: look.ms), webView: kind, from: now.from)
+        return Report(via: now.via, bucket: Self.bucket(ms: look.ms), webView: kind, from: now.from, recovered: now.recovered)
     }
 
-    /// The chapter on its way never placed, and is being recovered.
-    public mutating func recovering() {}
+    /// The chapter on its way never placed, and is being recovered: it is no longer reported as slow at 5 s, but when
+    /// the words its recovery shows are seen (or at the watch's limit), so the report can say how it was recovered.
+    public mutating func recovering() {
+        guard asked?.moved == true else { return }
+        asked?.recovering = true
+    }
 
-    /// The chapter on its way was brought by `how`.
-    public mutating func recovered(_ how: Recovered) {}
+    /// The chapter on its way was brought by `how`. Kept only while a chapter is on its way.
+    public mutating func recovered(_ how: Recovered) {
+        guard asked?.moved == true else { return }
+        asked?.recovered = how
+    }
 
     /// The move was taken back (a curl's leaf laid back down): there is no arrival to count.
     public mutating func drop() { asked = nil }
@@ -149,6 +159,6 @@ public struct ChapterArrival: Sendable {
         asked = nil
         guard now.moved, ms >= Self.slowMs else { return nil }
         return Report(via: now.via, bucket: Self.bucket(ms: ms), webView: Self.webView(documents: now.documents, words: false),
-                      from: now.from)
+                      from: now.from, recovered: now.recovered)
     }
 }

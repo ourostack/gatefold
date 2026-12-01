@@ -230,12 +230,15 @@ final class GatefoldTelemetry: @unchecked Sendable {
     /// A jump also says where he tapped for it (a Contents entry, a link in the book, or neither), and each arrival
     /// whether it was the first since launch: CI's 5 to 12 s jump waits look made by the test rig, so devices' numbers,
     /// first or not, are the answer.
+    /// A chapter that never placed and was brought after all says how (`recovered`: its reload, or the last resort,
+    /// gatefold#821); one that placed by itself sends no such key.
     static func chapterArrivalProperties(_ report: ChapterArrival.Report, firstSinceLaunch: Bool) -> [String: Value] {
         var p: [String: Value] = ["via": .string(report.via.rawValue),
                                   "time_to_words": .string(report.bucket),
                                   "web_view": .string(report.webView.rawValue),
                                   "first_since_launch": .bool(firstSinceLaunch)]
         if let from = report.from { p["jump_from"] = .string(from.rawValue) }
+        if let recovered = report.recovered { p["recovered"] = .string(recovered.rawValue) }
         return p
     }
 
