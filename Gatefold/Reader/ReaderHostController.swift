@@ -3608,7 +3608,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         lastResortReloaded = file
         markForTest("reader.neverPlaced", "reloaded \(file)")
         // Watched at the place the reload was placed: his turned page or newer place, else the jump's.
-        watchPlacement(toward: target, reloads: false)
+        watchPlacement(toward: promotedPlace ?? target, reloads: false)
     }
 
     /// Shows a chapter that never placed at `target` (`showAtAnchor`), held (`LastResortHold`) from before it lands so
@@ -3623,13 +3623,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return
         }
         let jump = jumpGeneration
-        // Red (SF4 as it was): the watch after the swap holds only once its page is shown.
-        if reloading { lastResort = LastResortHold(file: file, navigator: watched, jump: target, reloading: reloading) }
+        lastResort = LastResortHold(file: file, navigator: watched, jump: target, reloading: reloading)
         await showAtAnchor(target, file: file, on: watched)
-        if !reloading, jumpGeneration == jump, let web = navigator.viewIfLoaded.flatMap({ Self.webViewOnScreen(in: $0) }), web.scrollView.alpha > 0.99 {
-            lastResort = LastResortHold(file: file, navigator: watched, jump: target, reloading: false)
-            lastResort?.shown(web)
-        }
         if jumpGeneration == jump, lastResort?.web == nil { lastResort = nil }
     }
 
