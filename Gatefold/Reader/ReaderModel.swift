@@ -1752,7 +1752,7 @@ final class ReaderModel {
     /// always has.
     private func veilMayLetGo(_ limit: JumpLanding.VeilLimit) -> Bool {
         guard let host else { return true }
-        return JumpLanding.letsGo(onto: host.pageShowsNow) || limit.held >= JumpLanding.veilHoldsAtMost
+        return JumpLanding.letsGo(onto: host.pageShowsNow, heldFor: limit.held)
     }
 
     private func watchVeil(jump: Int, toward: AnyURL?, _ watch: VeilWatch) {

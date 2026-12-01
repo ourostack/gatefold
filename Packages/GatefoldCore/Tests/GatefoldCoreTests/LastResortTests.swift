@@ -16,6 +16,16 @@ import Testing
         #expect(!JumpLanding.letsGo(onto: .bare), "the veil let go onto a page with nothing on it")
     }
 
+    /// Over a bare page the veil holds for its own limit and Readium's spinner's past it (`veilHoldsAtMost`, 65 s), and
+    /// then lets go onto the loading sign: a veil held for ever would leave his taps answered only by the controls.
+    @MainActor @Test func aVeilHoldsABarePageAtMostASpinnersLimitPastItsOwn() {
+        #expect(JumpLanding.veilHoldsAtMost == JumpLanding.veilLimit + NeverPlaced.spinnerLimit)
+        #expect(!JumpLanding.letsGo(onto: .bare, heldFor: .seconds(64)), "let go of a bare page before its longest hold")
+        #expect(JumpLanding.letsGo(onto: .bare, heldFor: .seconds(65)), "held a bare page past its longest hold")
+        #expect(JumpLanding.letsGo(onto: .words, heldFor: .seconds(5)))
+        #expect(JumpLanding.letsGo(onto: .spinner, heldFor: .seconds(5)))
+    }
+
     /// The loading sign: over a veil held past 1 s, so the tap is seen to have taken, and at once over a page left bare
     /// under a jump still on its way.
     @Test func theLoadingSignShowsOverAVeilHeldPastASecond() {

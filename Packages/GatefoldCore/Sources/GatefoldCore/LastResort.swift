@@ -133,4 +133,10 @@ extension JumpLanding {
 
     /// The longest a veil holds over a bare page: past it, it lets go and the bare page shows the loading sign.
     public static let veilHoldsAtMost: Duration = veilLimit + NeverPlaced.spinnerLimit
+
+    /// Whether a veil at its limit, held for `held`, lets go onto a page showing `page`: onto words or the spinner at
+    /// once, onto a bare page only once it has held it for `veilHoldsAtMost`.
+    public static func letsGo(onto page: PageShows, heldFor held: Duration) -> Bool {
+        letsGo(onto: page) || held >= veilHoldsAtMost
+    }
 }
