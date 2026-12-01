@@ -5,6 +5,13 @@ import Foundation
 /// element, whose start is often on the previous page (the drift in Readium #645). These helpers find
 /// the first *character* on screen instead, and the text that's visible, so the anchor is exact.
 enum ReaderJS {
+    /// UI tests only (`readAnchor`'s "anchor numbers"): the page's width, offset and screen width, and whether
+    /// Readium's virtual column is in it. Numbers only, never the page's words.
+    static let whereThePageStands = """
+    JSON.stringify([document.scrollingElement.scrollWidth, window.scrollX, window.innerWidth, \
+    !!document.getElementById('readium-virtual-page')])
+    """
+
     static let install = #"""
     (function () {
       if (window.gatefold) { return true; }

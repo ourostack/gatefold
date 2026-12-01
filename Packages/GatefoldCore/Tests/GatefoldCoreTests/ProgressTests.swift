@@ -63,6 +63,25 @@ struct ChapterMapTests {
         #expect(map.chapter(at: 0.3)?.title == "The Spouter-Inn")
     }
 
+    /// A book whose first chapter starts after its cover and front matter (Moby-Dick's cover, wrap0000, has no contents
+    /// entry): a place before that chapter is in no chapter, so its head names the book, not the chapter after it
+    /// (FirstTurnUITests' cover read "Chapter 1. Loomings", probe run 46609675351).
+    @Test func aPlaceBeforeTheFirstChapterIsInNoChapter() {
+        let late = ChapterMap(chapters: [
+            .init(title: "Etymology", start: 0.05),
+            .init(title: "Loomings", start: 0.10),
+        ], positionCount: 1000)
+        #expect(late.chapterIndex(at: 0.0) == nil, "the cover named a chapter that comes after it")
+        #expect(late.chapter(at: 0.049) == nil)
+        #expect(late.chapterIndex(at: 0.05) == 0)
+        #expect(late.chapter(at: 0.2)?.title == "Loomings")
+        // The scrubber's tick when he drags from the cover into the first chapter.
+        #expect(late.crossesChapter(from: 0.01, to: 0.06))
+        #expect(!late.crossesChapter(from: 0.0, to: 0.04))
+        // The pages left before the first chapter starts, not to the book's end.
+        #expect(late.pagesLeftInChapter(at: 0.0) == 50)
+    }
+
     @Test func countsPagesLeftInTheChapter() {
         #expect(map.pagesLeftInChapter(at: 0.25) == 350)
         #expect(map.pagesLeftInChapter(at: 0.59) == 10)
