@@ -168,6 +168,11 @@ enum LaunchOptions {
     /// kept its own place, a page before or after his (merge-queue runs 44355208879, 44371614305 and 44378147938,
     /// gatefold#482).
     static var lateColumns: Bool { isUITest && defaults.bool(forKey: "GatefoldLateColumns") }
+    /// Tests only, with `lateColumns`: the held columns reach Readium 3 s after their release, not at once, and the
+    /// reader takes his place from the page as they are on their way, as a reopen's first capture did in round 2 of
+    /// main's App run 46525758732 (ReopenAfterControlsUITests:223): it read the first words of the page still laid out
+    /// in one column, 963 characters before his, and kept them as his place.
+    static var captureWhileColumnsLate: Bool { isUITest && defaults.bool(forKey: "GatefoldCaptureWhileColumnsLate") }
     /// Tests only: once a launch, just after a restore has placed the page, the page goes to its file's start, as a
     /// reopen's did in gatefold#780's reds (main's App run 46428376091: put back on his spread, then on the file's first).
     static var slipToFileStart: Bool { isUITest && defaults.bool(forKey: "GatefoldSlipToFileStart") }

@@ -1154,9 +1154,22 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private func releaseLateColumns() {
         guard let held = lateColumns else { return }
         lateColumns = nil
-        readerLog.notice("reflow: the new columns reach Readium after the restore has finished (GatefoldLateColumns)")
-        navigator.submitPreferences(held)
-        watchLoads()
+        guard LaunchOptions.captureWhileColumnsLate else {
+            readerLog.notice("reflow: the new columns reach Readium after the restore has finished (GatefoldLateColumns)")
+            navigator.submitPreferences(held)
+            watchLoads()
+            return
+        }
+        // `GatefoldCaptureWhileColumnsLate`: his place is taken from the page while the columns are on their way.
+        let navigator = navigator
+        Task { [weak self] in
+            readerLog.notice("reflow: his place taken while the new columns are on their way (GatefoldCaptureWhileColumnsLate)")
+            await self?.weakModel?.captureAnchor()
+            try? await Task.sleep(for: .seconds(3))
+            readerLog.notice("reflow: the new columns reach Readium 3 s after the restore let them go (GatefoldCaptureWhileColumnsLate)")
+            navigator.submitPreferences(held)
+            self?.watchLoads()
+        }
     }
 
     // MARK: Reflow and the reading anchor
