@@ -1,0 +1,515 @@
+import GatefoldCloud
+import GatefoldCore
+import ReadiumNavigator
+import ReadiumShared
+import Testing
+import UIKit
+import WebKit
+@testable import Gatefold
+
+/// A Contents jump whose chapter never places its page (its spread's load messages lost, as on CI's Duo in main run
+/// 46568767335). From the tap the screen is never blank: the veil holds, the loading sign over it from 1 s, until the
+/// chapter's words show; a tap on the veil brings up the controls; a jump elsewhere ends the wait. When the reload
+/// doesn't bring the chapter either, the last resort shows it at his anchor.
+@MainActor @Suite(.serialized) struct LastResortHostTests {
+    /// A reader on Pride and Prejudice in a window, its first page loaded and its contents read.
+    private struct Rig {
+        let model: ReaderModel
+        let host: ReaderHostController
+        let window: UIWindow
+        /// Chapter XXXVII: about a fifth of the way into its file, h-9, never on its first page.
+        let entry: TOCEntry
+        let publication: Publication
+    }
+
+    private static let chapterFile = "909196632077550380_1342-h-9.htm.html"
+
+    private static func rig(_ name: String) async throws -> Rig {
+        let publication = try await HighlightTests.publication()
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 466, height: 678)
+        let root = UIViewController()
+        window.rootViewController = root
+        window.isHidden = false
+        let app = AppModel(sync: FakeSyncService(), libraryRoot: URL.temporaryDirectory.appending(path: "\(name)-\(UUID().uuidString)"))
+        let cloud = CloudBook(fastHash: name, name: "pride-and-prejudice.epub", title: "Pride and Prejudice")
+        await app.library.merge([cloud])
+        let book = try #require(app.library.book(name))
+        let model = ReaderModel(book: book, publication: publication, app: app)
+        let host = try #require(model.hostController)
+        root.addChild(host)
+        host.view.frame = root.view.bounds
+        root.view.addSubview(host.view)
+        host.didMove(toParent: root)
+        // Opened as the reader's view opens it (it reads the contents), its page shown (a jump is veiled only from a
+        // shown page) and loaded (Readium answers scripts only then). 2 min on the clock is a hang guard.
+        Task { await model.load() }
+        let deadline = ContinuousClock.now + .seconds(120)
+        var ready = false
+        while !ready, ContinuousClock.now < deadline {
+            if model.pageReady, !model.toc.isEmpty, case .success = await host.navigator.evaluateJavaScript("1") { ready = true; break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try #require(ready, "the book opened within 2 min: page shown \(model.pageReady), \(model.toc.count) contents entries")
+        let entry = try #require(model.toc.first { $0.link.href.contains("pgepubid00295") }, "Chapter XXXVII is in the contents")
+        // The open's own start-up can hold main for seconds on CI: the page count makes its counters just after the
+        // first page shows, and in probe run 46604330946 neither a 100 ms look nor the sign's ran for 3.4 s after a jump
+        // made then. The jump waits for the count to begin and for main to answer on time for 1 s, so the tests measure
+        // the jump, not the open (that hold is gatefold#832).
+        let counting = ContinuousClock.now + .seconds(15)
+        while !host.countingForTest, ContinuousClock.now < counting { try await Task.sleep(for: .milliseconds(100)) }
+        var onTime = 0
+        let quiet = ContinuousClock.now + .seconds(30)
+        while onTime < 10, ContinuousClock.now < quiet {
+            let asked = ContinuousClock.now
+            try await Task.sleep(for: .milliseconds(100))
+            onTime = ContinuousClock.now - asked < .milliseconds(150) ? onTime + 1 : 0
+        }
+        print("LASTRESORT \(name): counting \(host.countingForTest), main on time for \(onTime) looks before the jump")
+        return Rig(model: model, host: host, window: window, entry: entry, publication: publication)
+    }
+
+    /// Jumps to Chapter XXXVII, its load messages lost, and samples the screen every 100 ms until `done` or `seconds`:
+    /// it shows the loading sign, or no veil and a page with words or Readium's spinner. A veil held with no sign, or a
+    /// bare page with none, is blank. A blank stretch runs from the last sample that wasn't, or from 1 s after the tap
+    /// (a veil needs no sign before then). Returns the longest and whether `done` came.
+    private static func jump(_ rig: Rig, until done: () -> Bool, seconds: Int = 90) async throws -> (blank: Duration, done: Bool) {
+        rig.host.loseNextChapterLoad = true
+        let tapped = ContinuousClock.now
+        Task { await rig.model.go(to: rig.entry) }
+        return try await watch(rig, from: tapped, until: done, seconds: seconds)
+    }
+
+    /// Samples the screen every 100 ms from a tap at `tapped` until `done` or `seconds`, as `jump` does.
+    private static func watch(_ rig: Rig, from tapped: ContinuousClock.Instant, until done: () -> Bool,
+                              seconds: Int) async throws -> (blank: Duration, done: Bool) {
+        let allowed = tapped + .seconds(1)
+        var worst: Duration = .zero, lastFine = tapped, blank = false
+        while !done(), ContinuousClock.now - tapped < .seconds(seconds) {
+            let now = ContinuousClock.now
+            let screen = rig.host.screenForTest
+            if screen.sign || (!screen.veil && screen.page != .bare) {
+                lastFine = now
+                blank = false
+            } else if now > allowed {
+                if !blank { print("LASTRESORT blank at \(now - tapped): veil \(screen.veil), page \(screen.page)") }
+                blank = true
+                worst = max(worst, now - max(lastFine, allowed))
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        return (worst, done())
+    }
+
+    private static func waitFor(_ seconds: Int, _ done: () -> Bool) async -> Bool {
+        for _ in 0..<(seconds * 10) {
+            if done() { return true }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return done()
+    }
+
+    /// `waitFor`, with `refresh` run before each look.
+    private static func waitFor(_ seconds: Int, _ done: () -> Bool, refresh: () async -> Void) async -> Bool {
+        for _ in 0..<(seconds * 5) {
+            await refresh()
+            if done() { return true }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        await refresh()
+        return done()
+    }
+
+    private static func file(_ locator: Locator?) -> String {
+        locator.map { $0.href.string.split(separator: "/").last.map(String.init) ?? "" } ?? "none"
+    }
+
+    /// Where a heading (Chapter XXXVII's unless `id` says another) is on the page in view, read from the page itself:
+    /// its left edge and the page's width.
+    private static func anchor(_ id: String = "pgepubid00295", in web: WKWebView) async throws -> (left: Double, width: Double) {
+        let rect = try await web.evaluateJavaScript(
+            "(function(){var e=document.getElementById('\(id)');if(!e)return null;var r=e.getBoundingClientRect();return [r.left, window.innerWidth];})()"
+        ) as? [Double]
+        let pair = try #require(rect, "the page has the heading \(id)")
+        return (pair[0], pair[1])
+    }
+
+    /// A heading's place on the page in view, or nil while the page has none to read.
+    private static func anchorNow(_ id: String, in host: ReaderHostController) async -> (left: Double, width: Double)? {
+        guard let web = host.webOnScreenForTest else { return nil }
+        return try? await anchor(id, in: web)
+    }
+
+    // MARK: Bar 1: never blank
+
+    /// The reload brings the chapter: from the tap until its words show, the veil holds with the loading sign over it
+    /// from 1 s, never a bare page with nothing on it.
+    @Test(.timeLimit(.minutes(4))) func fromTheTapUntilTheReloadShowsHisChapterTheScreenIsNeverBlank() async throws {
+        let rig = try await Self.rig("never-blank-reload")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        let run = try await Self.jump(rig, until: {
+            host.reloadedForTest == Self.chapterFile && !host.screenForTest.veil && host.screenForTest.page == .words
+        }, seconds: 120)
+        #expect(run.done, "the reload brought the chapter and its words showed; reloaded \(host.reloadedForTest ?? "none"), screen \(host.screenForTest)")
+        #expect(run.blank <= .seconds(1), "the screen showed no words, no veil with its sign and no loading sign for \(run.blank) after the first second")
+        if let web = host.webOnScreenForTest, let at = try? await Self.anchor(in: web) {
+            print("LASTRESORT the reload's page: anchor left \(at.left) of \(at.width); \(LastResort.miss(anchorLeft: at.left, pageWidth: at.width)) pages off")
+        }
+    }
+
+    /// The jump whose chapter never placed is sent once, as reloaded. Its move (Readium's go) is the one that lost its
+    /// load messages, so it may never return: the never-placed verdict starts its arrival, and the reload is marked in
+    /// the same step as the swap, before the reload's page can report itself or show its words (gatefold#632).
+    @Test(.timeLimit(.minutes(4))) func aReloadedJumpIsSentOnceAndSaysItWasReloaded() async throws {
+        let rig = try await Self.rig("never-blank-arrival")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        let before = host.arrivalReportsForTest.count
+        let run = try await Self.jump(rig, until: {
+            host.reloadedForTest == Self.chapterFile && !host.screenForTest.veil && host.screenForTest.page == .words
+        }, seconds: 120)
+        try #require(run.done, "the reload brought the chapter and its words showed; reloaded \(host.reloadedForTest ?? "none")")
+        // The watch looks every 50 ms: its report comes within a few looks of the words.
+        _ = await Self.waitFor(5) { host.arrivalReportsForTest.count > before }
+        let sent = Array(host.arrivalReportsForTest.dropFirst(before))
+        #expect(sent.count == 1, "the jump was sent \(sent.count) times: \(sent)")
+        #expect(sent.first?.via == .jump)
+        #expect(sent.first?.recovered == .reload, "the reloaded jump's arrival didn't say it was reloaded: \(sent)")
+        #expect(sent.first?.outcome == .arrived, "\(sent)")
+    }
+
+    /// Under the veil over a bare page his tap is answered: the controls come up, so he can go elsewhere, and the veil
+    /// holds (with its sign) rather than letting go onto nothing.
+    @Test(.timeLimit(.minutes(4))) func aTapOnTheVeilOverABarePageBringsUpTheControls() async throws {
+        let rig = try await Self.rig("never-blank-tap")
+        defer { rig.host.holdReloadForTest = false; rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        host.holdReloadForTest = true
+        let tapped = ContinuousClock.now
+        let run = try await Self.jump(rig, until: {
+            ContinuousClock.now - tapped >= .milliseconds(1_500) && host.screenForTest.veil && host.screenForTest.page == .bare
+        }, seconds: 30)
+        try #require(run.done, "the veil was up over a bare page 1.5 s after the tap; screen \(host.screenForTest)")
+        #expect(!rig.model.chromeVisible)
+        host.tapForTest(at: CGPoint(x: rig.window.bounds.midX, y: rig.window.bounds.midY))
+        try await Task.sleep(for: .seconds(1))
+        let screen = host.screenForTest
+        print("LASTRESORT a second after his tap on the veil: controls \(rig.model.chromeVisible), \(screen)")
+        #expect(rig.model.chromeVisible, "his tap on the veil brought up the controls")
+        #expect(screen.sign || (!screen.veil && screen.page != .bare), "a second after his tap the screen was blank: \(screen)")
+    }
+
+    /// A jump elsewhere while the veil waits on the chapter: the other chapter shows by its own reload, and the first
+    /// chapter's reload, late, never replaces it. Its own reload takes the one standby slot, so the old one finds
+    /// another page there and is never swapped in (`promoteStandby`); the `stillWanted` guard is reached by a newer
+    /// jump in the same file instead (`aNewerJumpInTheSameFileLandsThereNotOnTheOldReload`).
+    @Test(.timeLimit(.minutes(5))) func aJumpElsewhereEndsTheWaitByItsOwnReloadInTheOldOnesPlace() async throws {
+        let rig = try await Self.rig("never-blank-elsewhere")
+        defer { rig.host.holdReloadForTest = false; rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        let elsewhere = try #require(rig.model.toc.first { $0.link.href.contains("pgepubid00096") }, "a chapter in h-3")
+        let elsewhereFile = "909196632077550380_1342-h-3.htm.html"
+        host.holdReloadForTest = true
+        let first = try await Self.jump(rig, until: { host.neverPlacedAt != nil }, seconds: 90)
+        try #require(first.done, "the judge called Chapter XXXVII within 90 s")
+        Task { await rig.model.go(to: elsewhere) }
+        let shown = await Self.waitFor(60) {
+            Self.file(host.navigator.currentLocation) == elsewhereFile && !host.screenForTest.veil && host.screenForTest.page == .words
+        }
+        print("LASTRESORT the jump elsewhere: at \(Self.file(host.navigator.currentLocation)), by reload \(host.jumpedByReloadForTest ?? "none"), \(host.screenForTest)")
+        #expect(shown, "the other chapter showed its words with no veil within 60 s")
+        // The first chapter's reload, let go now, finds a newer jump: it is dropped.
+        host.holdReloadForTest = false
+        try await Task.sleep(for: .seconds(8))
+        #expect(host.reloadedForTest != Self.chapterFile, "the old chapter's reload was swapped in over the jump elsewhere")
+        #expect(Self.file(host.navigator.currentLocation) == elsewhereFile, "the page is at \(Self.file(host.navigator.currentLocation))")
+        #expect(host.screenForTest.page == .words)
+    }
+
+    /// A jump elsewhere from the hidden page, whose own reload never loads either (its load lost too): that chapter is
+    /// shown at its anchor by the last resort, as a chapter that never placed is, and the screen is never blank
+    /// meanwhile. Before, the reload's failure left the hidden page in front with no sign once the veil let go.
+    @Test(.timeLimit(.minutes(5))) func aJumpElsewhereWhoseReloadNeverLoadsIsShownAtItsAnchor() async throws {
+        let rig = try await Self.rig("elsewhere-never-loads")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        let elsewhere = try #require(rig.model.toc.first { $0.link.href.contains("pgepubid00096") }, "a chapter in h-3")
+        let elsewhereFile = "909196632077550380_1342-h-3.htm.html"
+        host.chapterLoadsToLose = 2
+        let tapped = ContinuousClock.now
+        let first = try await Self.jump(rig, until: {
+            ContinuousClock.now - tapped >= .milliseconds(1_500) && host.screenForTest.page == .bare
+        }, seconds: 30)
+        try #require(first.done && host.neverPlacedAt == nil, "Chapter XXXVII's page was hidden, not yet judged, 1.5 s after the tap; screen \(host.screenForTest)")
+        let jumped = ContinuousClock.now
+        Task { await rig.model.go(to: elsewhere) }
+        let run = try await Self.watch(rig, from: jumped, until: {
+            host.lastResortShown != nil && host.webOnScreenForTest?.url?.lastPathComponent == elsewhereFile
+                && !host.screenForTest.veil && host.screenForTest.page == .words
+        }, seconds: 100)
+        print("LASTRESORT a jump elsewhere whose reload never loads: shown \(run.done), at \(host.webOnScreenForTest?.url?.lastPathComponent ?? "none"), \(host.screenForTest)")
+        #expect(run.done, "the other chapter was shown by the last resort within 100 s of the jump; screen \(host.screenForTest)")
+        #expect(run.blank <= .seconds(1), "the screen showed no words, no veil with its sign and no loading sign for \(run.blank) after the first second")
+        let at = try #require(await Self.anchorNow("pgepubid00096", in: host), "the page in view has the other chapter's heading")
+        print("LASTRESORT a jump elsewhere whose reload never loads: anchor left \(at.left) of \(at.width)")
+        #expect(at.left >= 0 && at.left < at.width, "its heading is \(at.left) pt from the page in view, \(at.width) wide")
+    }
+
+    /// A newer jump to another chapter in the same file (Chapter XXXIX, in h-9 too) while the first one's reload is on
+    /// its way: he lands on the newer one. The first one's reload, loaded once he has jumped again, is dropped by its
+    /// `stillWanted` guard rather than swapped in over his newer jump.
+    @Test(.timeLimit(.minutes(4))) func aNewerJumpInTheSameFileLandsThereNotOnTheOldReload() async throws {
+        let rig = try await Self.rig("newer-same-file")
+        defer { rig.host.holdReloadForTest = false; rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        let next = try #require(rig.model.toc.first { $0.link.href.contains("pgepubid00307") }, "Chapter XXXIX is in the contents")
+        host.holdReloadForTest = true
+        let first = try await Self.jump(rig, until: { host.neverPlacedAt != nil }, seconds: 90)
+        try #require(first.done, "the judge called Chapter XXXVII within 90 s, its reload held")
+        let before = host.jumpsStartedForTest
+        Task { await rig.model.go(to: next) }
+        try #require(await Self.waitFor(10) { host.jumpsStartedForTest > before }, "the jump to Chapter XXXIX began")
+        host.holdReloadForTest = false
+        var at: (left: Double, width: Double)?
+        let shown = await Self.waitFor(60) {
+            guard !host.screenForTest.veil, host.screenForTest.page == .words, let at else { return false }
+            return at.left >= 0 && at.left < at.width
+        } refresh: {
+            at = await Self.anchorNow("pgepubid00307", in: host)
+        }
+        print("LASTRESORT a newer jump in the same file: Chapter XXXIX's heading at \(at.map { "\($0.left) of \($0.width)" } ?? "none"), reloaded \(host.reloadedAnchorForTest ?? "none"), \(host.screenForTest)")
+        #expect(host.reloadedAnchorForTest != "pgepubid00295", "Chapter XXXVII's reload was swapped in after he had jumped to Chapter XXXIX")
+        #expect(shown, "Chapter XXXIX's heading came into view within 60 s of his jump to it")
+    }
+
+    /// A newer jump to a place in the same file with no anchor (a bookmark's, a scrub's: 0.8 into h-9) while the
+    /// anchored jump to Chapter XXXVII waits on its reload: he lands at that place, not on Chapter XXXVII. A jump with
+    /// no anchor is not the anchored jump's own correction; only the model's correction says it is (`go(correcting:)`).
+    @Test(.timeLimit(.minutes(4))) func aNewerJumpToAPlaceInTheSameFileLandsThereNotOnTheAnchoredReload() async throws {
+        let rig = try await Self.rig("newer-place-same-file")
+        defer { rig.host.holdReloadForTest = false; rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        nonisolated(unsafe) let book = rig.publication
+        let link = rig.entry.link
+        let located = await book.locate(link)
+        let chapter = try #require(located, "Chapter XXXVII's place")
+        let place = chapter.copy(locations: { $0.fragments = []; $0.progression = 0.8; $0.totalProgression = nil; $0.position = nil },
+                                 text: { $0 = Locator.Text() })
+        host.holdReloadForTest = true
+        let first = try await Self.jump(rig, until: { host.neverPlacedAt != nil }, seconds: 90)
+        try #require(first.done, "the judge called Chapter XXXVII within 90 s, its reload held")
+        let before = host.jumpsStartedForTest
+        Task { await rig.model.go(to: place, rememberBack: true) }
+        try #require(await Self.waitFor(10) { host.jumpsStartedForTest > before }, "the jump to 0.8 into h-9 began")
+        host.holdReloadForTest = false
+        let landed = await Self.waitFor(60) {
+            guard !host.screenForTest.veil, host.screenForTest.page == .words, let at = host.navigator.currentLocation,
+                  Self.file(at) == Self.chapterFile, let p = at.locations.progression else { return false }
+            return abs(p - 0.8) < 0.1
+        }
+        let at = host.navigator.currentLocation
+        print("LASTRESORT a newer jump to a place in the same file: at \(Self.file(at)) \(at?.locations.progression ?? -1), reloaded \(host.reloadedAnchorForTest ?? "none"), \(host.screenForTest)")
+        #expect(host.reloadedAnchorForTest != "pgepubid00295", "Chapter XXXVII's reload was swapped in after he had jumped to 0.8 into its file")
+        #expect(landed, "he landed 0.8 into h-9 within 60 s of his jump there")
+    }
+
+    /// A resend of the jump being watched (the model sends a refused jump again every 2 s) leaves its watch be: the judge
+    /// still calls the chapter that never placed a few seconds after its page hid, not 3 s after the last send.
+    @Test(.timeLimit(.minutes(3))) func aResendOfTheSameJumpLeavesItsWatchBe() async throws {
+        let rig = try await Self.rig("never-placed-resend")
+        let resending = Resending()
+        defer { resending.on = false; rig.host.holdReloadForTest = false; rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        host.holdReloadForTest = true
+        let link = rig.entry.link
+        let tapped = ContinuousClock.now
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1))
+            while resending.on, ContinuousClock.now - tapped < .seconds(40) {
+                Task { await host.go(to: link) }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+        let run = try await Self.jump(rig, until: { host.neverPlacedAt != nil }, seconds: 30)
+        let after = host.neverPlacedAt.map { $0 - tapped }
+        print("LASTRESORT resent every second: judged \(after.map { "\($0)" } ?? "never") after the tap")
+        #expect(run.done, "the judge called the chapter within 30 s while its jump was resent every second")
+        #expect((after ?? .seconds(99)) < .seconds(15), "the judge called it \(String(describing: after)) after the tap")
+    }
+
+    @MainActor private final class Resending { var on = true }
+
+    // MARK: Bar 2: the last resort shows his anchor
+
+    /// The reload fails: the last resort shows the chapter at his anchor, read from the page itself.
+    @Test(.timeLimit(.minutes(4))) func whenTheReloadFailsTheLastResortShowsHisAnchor() async throws {
+        let rig = try await Self.rig("last-resort-fails")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        host.reloadFailsForTest = true
+        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil })
+        try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
+        #expect(run.blank <= .seconds(1), "the screen showed no words, no veil with its sign and no loading sign for \(run.blank) after the first second")
+        try await Self.expectHisAnchor(host, "the reload failed")
+    }
+
+    /// The reload's own page loses its load messages too, so it never loads: after its 30 s the last resort shows the
+    /// chapter at his anchor. (A reload that loads is swapped in; a lost load is the one way this rig makes it fail.)
+    @Test(.timeLimit(.minutes(5))) func whenTheReloadNeverLoadsEitherTheLastResortShowsHisAnchor() async throws {
+        let rig = try await Self.rig("last-resort-twice")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        host.chapterLoadsToLose = 2
+        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil }, seconds: 150)
+        try #require(run.done, "the last resort showed the chapter within 150 s and the veil lifted; screen \(host.screenForTest)")
+        #expect(host.reloadedForTest == nil, "the reload never loaded, so it was never swapped in; swapped in \(host.reloadedForTest ?? "none")")
+        #expect(run.blank <= .seconds(1), "the screen showed no words, no veil with its sign and no loading sign for \(run.blank) after the first second")
+        try await Self.expectHisAnchor(host, "the reload never loaded")
+    }
+
+    /// On the last resort's page Readium's navigator may refuse every jump (its go into the chapter never returned), so a
+    /// Contents jump to another chapter goes by a reload: that chapter's words show, and he is never stuck in the one.
+    @Test(.timeLimit(.minutes(4))) func fromTheLastResortsPageAJumpToAnotherChapterShowsIt() async throws {
+        let rig = try await Self.rig("last-resort-leaves")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        let elsewhere = try #require(rig.model.toc.first { $0.link.href.contains("pgepubid00096") }, "a chapter in h-3")
+        let elsewhereFile = "909196632077550380_1342-h-3.htm.html"
+        host.reloadFailsForTest = true
+        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil })
+        try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
+        host.reloadFailsForTest = false
+        Task { await rig.model.go(to: elsewhere) }
+        let shown = await Self.waitFor(60) {
+            Self.file(host.navigator.currentLocation) == elsewhereFile && host.webOnScreenForTest?.url?.lastPathComponent == elsewhereFile
+                && !host.screenForTest.veil && host.screenForTest.page == .words
+        }
+        print("LASTRESORT a jump from its page: at \(Self.file(host.navigator.currentLocation)), by reload \(host.jumpedByReloadForTest ?? "none"), \(host.screenForTest)")
+        #expect(shown, "the other chapter's words showed within 60 s of the jump from the last resort's page")
+    }
+
+    /// From the last resort's page, a jump to another chapter in its own file (Chapter XXXIX, in h-9 too) goes by a
+    /// reload as well: its heading comes into view.
+    @Test(.timeLimit(.minutes(4))) func fromTheLastResortsPageAJumpWithinItsFileShowsThatChapter() async throws {
+        let rig = try await Self.rig("last-resort-within")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        let next = try #require(rig.model.toc.first { $0.link.href.contains("pgepubid00307") }, "Chapter XXXIX is in the contents")
+        host.reloadFailsForTest = true
+        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil })
+        try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
+        host.reloadFailsForTest = false
+        Task { await rig.model.go(to: next) }
+        var left = -1.0, width = 0.0
+        let shown = await Self.waitFor(60) {
+            guard !host.screenForTest.veil, host.screenForTest.page == .words else { return false }
+            return left >= 0 && left < width
+        } refresh: {
+            guard let web = host.webOnScreenForTest, let rect = try? await web.evaluateJavaScript(
+                "(function(){var e=document.getElementById('pgepubid00307');if(!e)return null;var r=e.getBoundingClientRect();return [r.left, window.innerWidth];})()"
+            ) as? [Double], rect.count == 2 else { return }
+            left = rect[0]
+            width = rect[1]
+        }
+        print("LASTRESORT a jump within its file: Chapter XXXIX's heading at \(left) of \(width), by reload \(host.jumpedByReloadForTest ?? "none"), \(host.screenForTest)")
+        #expect(shown, "Chapter XXXIX's heading came into view within 60 s of the jump from the last resort's page")
+    }
+
+    private static func expectHisAnchor(_ host: ReaderHostController, _ why: String) async throws {
+        let shown = try #require(host.lastResortShown)
+        let web = try #require(host.webOnScreenForTest)
+        #expect(Self.file(host.navigator.currentLocation) == chapterFile || web.url?.lastPathComponent == chapterFile)
+        // The check may move the page (a miss is scrolled away once), so the anchor is read after it.
+        _ = await waitFor(5) { host.lastAnchorMissChecked }
+        let at = try await anchor(in: web)
+        print("LASTRESORT \(why): landed by \(shown.how); anchor left \(at.left) of \(at.width); own check \(host.lastAnchorMiss.map(String.init) ?? "unchecked") pages")
+        #expect(at.left >= 0 && at.left < at.width, "his anchor is \(at.left) pt from the page in view, \(at.width) wide")
+        #expect(host.lastAnchorMiss == 0, "the landing's own check")
+        #expect(host.screenForTest.page == .words)
+    }
+
+    /// With the page's scripts dead too, the native estimate lands within a page of his anchor.
+    @Test(.timeLimit(.minutes(4))) func withItsScriptsDeadTheEstimateLandsWithinAPageOfHisAnchor() async throws {
+        let rig = try await Self.rig("last-resort-estimate")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        host.reloadFailsForTest = true
+        host.scriptsDeadForTest = true
+        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil })
+        try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
+        let shown = try #require(host.lastResortShown)
+        #expect(shown.how == "an estimate")
+        #expect(await Self.waitFor(3) { host.lastAnchorMissChecked }, "the landing's check ran")
+        let web = try #require(host.webOnScreenForTest)
+        let at = try await Self.anchor(in: web)
+        let miss = LastResort.miss(anchorLeft: at.left, pageWidth: at.width)
+        print("LASTRESORT estimate: anchor left \(at.left) of \(at.width); miss \(miss) pages")
+        #expect(abs(miss) <= 1, "the estimate missed his anchor by \(miss) pages")
+    }
+
+    /// The page's scripts answer too late to land it (after `LastResort.scriptWait`), so the estimate lands it, up to a
+    /// page off; the check that follows does answer, and its miss is scrolled away: his anchor is on screen.
+    @Test(.timeLimit(.minutes(4))) func whenItsScriptsAnswerTooLateToLandItTheCheckPutsHisAnchorOnScreen() async throws {
+        let rig = try await Self.rig("last-resort-slow")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        host.reloadFailsForTest = true
+        host.scriptsSlowForTest = true
+        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil })
+        try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
+        #expect(host.lastResortShown?.how == "an estimate")
+        try await Self.expectHisAnchor(host, "its scripts answered too late to land it")
+    }
+
+    // MARK: A page that is only a picture
+
+    /// A page that is only a picture (the book's cover, wrap0000: an image and no text) is a page, not a blank: it shows
+    /// no loading sign and no veil, its chapter is never judged unplaced, and it is never reloaded or shown by the last
+    /// resort. It is the first page a book opens on (FirstTurnUITests' Moby-Dick opened on its drawn cover, probe run
+    /// 46609675351), and the page a jump to the book's start lands on.
+    @Test(.timeLimit(.minutes(4))) func aPageThatIsOnlyAPictureIsAPageNotABlank() async throws {
+        let rig = try await Self.rig("picture-page")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        try #require(Self.file(host.navigator.currentLocation) == "wrap0000.html", "the book opened on its cover")
+        try await Self.expectAPage(host, "opened on its cover")
+        // To Chapter XXXVII, its load kept, and back to the cover: a jump that lands on the picture.
+        Task { await rig.model.go(to: rig.entry) }
+        try #require(await Self.waitFor(60) {
+            Self.file(host.navigator.currentLocation) == Self.chapterFile && !host.screenForTest.veil && host.screenForTest.page == .words
+        }, "Chapter XXXVII shown within 60 s")
+        nonisolated(unsafe) let book = rig.publication
+        let coverLink = try #require(book.readingOrder.first)
+        let located = await book.locate(coverLink)
+        let cover = try #require(located, "the cover's place")
+        Task { await rig.model.go(to: cover, rememberBack: true) }
+        try #require(await Self.waitFor(60) {
+            // Its sign gone too: the jump's sign is taken down at the sign watch's next look, up to 100 ms after the
+            // words show, and a first look in that gap read words under the sign (run 46641415028). A sign that stays
+            // or comes back is still caught over the 5 s that follow.
+            Self.file(host.navigator.currentLocation) == "wrap0000.html" && !host.screenForTest.veil && !host.screenForTest.sign
+                && host.screenForTest.page == .words
+        }, "the cover shown within 60 s of the jump back; screen \(host.screenForTest)")
+        try await Self.expectAPage(host, "jumped back to its cover")
+    }
+
+    /// For 5 s, longer than the never-placed judge's 3 s and the bare page's 1 s to its sign: the page shows, with no
+    /// sign and no veil, and nothing judged, reloaded or shown by the last resort.
+    private static func expectAPage(_ host: ReaderHostController, _ what: String) async throws {
+        let until = ContinuousClock.now + .seconds(5)
+        var looks = 0, wrong: [String] = []
+        while ContinuousClock.now < until {
+            let screen = host.screenForTest
+            if screen.page != .words || screen.sign || screen.veil { wrong.append("\(screen)") }
+            looks += 1
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        print("LASTRESORT a picture page, \(what): \(looks) looks, \(wrong.count) not a plain page; judged \(host.neverPlacedAt != nil), reloaded \(host.reloadedForTest ?? "none"), last resort \(host.lastResortShown?.how ?? "none")")
+        #expect(wrong.isEmpty, "\(what): \(wrong.count) of \(looks) looks showed a sign, a veil or no page: \(wrong.prefix(3))")
+        #expect(host.neverPlacedAt == nil, "\(what): the picture page was judged never placed")
+        #expect(host.reloadedForTest == nil, "\(what): the picture page was reloaded")
+        #expect(host.lastResortShown == nil, "\(what): the last resort showed the picture page")
+    }
+}

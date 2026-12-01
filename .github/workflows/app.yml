@@ -203,29 +203,57 @@ jobs:
           # The one macOS job there: `build` compiles the app and both test targets, so code that doesn't compile can't
           # merge (#577 did, and main's Build for testing went red). It runs unless every changed file is one the build
           # never reads: Markdown at the top, docs, changelog fragments, distribution, screenshots, tools, the listing
-          # shots' own target, scripts, and workflows other than this one. Anything else, an empty diff or one git can't
-          # read compiles: it fails closed. A merge-queue entry diffs its group's commit against the queue's base.
+          # shots' own target, scripts, and workflows (this one too, unless the edit changes what its macOS jobs run).
+          # Anything else, an empty diff or one git can't read compiles: it fails closed. A merge-queue entry diffs its
+          # group's commit against the queue's base.
+          canary=false
+          lists_moved=false
           if [ "$EVENT" = pull_request ] || [ "$EVENT" = merge_group ]; then
             if [ "$EVENT" = merge_group ]; then range="$GROUP_BASE $GROUP_HEAD"; else range="$BASE...$HEAD"; fi
             # shellcheck disable=SC2086 # the range is one or two revisions
             git diff --name-only $range > compile.txt || : > compile.txt
-            # A pull request that edits what orchestrates the macOS jobs (this workflow, the shards' workflow, the CI
-            # scripts and actions) runs them: they would otherwise first run on main (scripts/ci-orchestration.py).
-            # A change to the UI shard lists alone (a test class added to a shard, its files in scripts/ci-shards/)
-            # is a test change: `CI scripts, offline` checks the lists here and the class runs in its shard on
-            # main (gatefold#639: such pull requests ran every shard, 9,928 macOS min in one day).
+            # A pull request that changes what App's macOS jobs run (a script or action they run or load, a workflow
+            # they call, this workflow's macOS jobs, the jobs those need or that need them, or its own keys) runs them:
+            # they would otherwise first run on main. scripts/ci-orchestration.py reads that from the workflows on
+            # both sides; `CI scripts, offline` fails when a macOS step runs something it can't place. A Linux-only
+            # script, another workflow, a comment, this workflow's run-level concurrency or a job no macOS job is tied
+            # to runs no macOS job (2026-12-01; until then every scripts/ci-* and app.yml edit ran them all). A change
+            # to the UI shard lists alone (a test class added to a shard, its files in scripts/ci-shards/) is a test
+            # change: `CI scripts, offline` checks the lists here and the class runs in its shard on main
+            # (gatefold#639: such pull requests ran every shard, 9,928 macOS min in one day). Anything but "no" (a
+            # crash prints nothing) counts as a change: it fails closed.
+            # "canary": the change reaches App's macOS jobs only through their helpers (scripts and actions they run or
+            # load), and nothing else it touches reaches the app's build. Then one canary shard per device runs, each
+            # device's smoke shard with its pull-request list (`fired` smoke, `full` false, below), with Build for
+            # testing, the unit tests and the Release build: the helper runs on Macs before main, without every shard.
+            # The proof job skips on a run that isn't full, so main still runs the full suite on that tree. A helper can
+            # change what a shard the canary never runs would run (scripts/ci-shards.py expands every list), so every
+            # shard's list is expanded with this change's scripts and with the base's (`ci-orchestration.py lists`):
+            # a test gained or lost, or a failed expansion, runs the full suite.
+            # Anything else App's macOS side runs (its macOS jobs here, a workflow they call) runs the full suite.
+            nobuild='^([^/]+\.md|(docs|changelog\.d|distribution|screenshots|tools|GatefoldListingShots|scripts|\.github/scripts)/.+|\.github/workflows/[^/]+|\.github/[^/]+)$'
+            if [ "$EVENT" = merge_group ]; then side=("$GROUP_BASE" "$GROUP_HEAD"); else side=("$BASE" "$HEAD"); fi
+            orchestration="$(python3 -I scripts/ci-orchestration.py compile.txt --base "${side[0]}" --head "${side[1]}" || true)"
             if [ "$EVENT" = pull_request ]; then
-              # Anything but "no" (a crash prints nothing) runs them: it fails closed.
-              if [ "$(python3 -I scripts/ci-orchestration.py compile.txt --base "$BASE" --head "$HEAD" || true)" != no ]; then
-                echo "::notice::This change edits what orchestrates the macOS jobs: they run on this pull request."
+              if [ "$orchestration" = canary ] && [ -s compile.txt ] && ! grep -qvE "$nobuild" compile.txt; then
+                moved="$(python3 -I scripts/ci-orchestration.py lists compile.txt --base "$BASE" || true)"
+                if [ "$moved" = same ]; then
+                  echo "::notice::Only helpers of App's macOS jobs changed, and every shard's list is as it was: one canary shard per device runs on this pull request, not every shard."
+                  canary=true
+                else
+                  echo "::notice::Only helpers of App's macOS jobs changed, but they move what the shards run: the full suite runs. $(echo "$moved" | tail -n +2 | head -5 | tr '\n' ' ')"
+                  lists_moved=true
+                fi
+                echo "native=true" >> "$GITHUB_OUTPUT"
+              elif [ "$orchestration" != no ]; then
+                echo "::notice::This change edits what App's macOS jobs run: they run on this pull request."
                 echo "native=true" >> "$GITHUB_OUTPUT"
               elif [ "$(python3 -I scripts/ci-orchestration.py compile.txt)" = yes ]; then
-                echo "::notice::Only the UI shard lists changed: CI scripts, offline checks them, and their tests run in their shards on main."
+                echo "::notice::Nothing here changes what App's macOS jobs run (shard lists, Linux-only scripts, comments or app.yml outside them): they run on main."
               fi
             fi
-            nobuild='^([^/]+\.md|(docs|changelog\.d|distribution|screenshots|tools|GatefoldListingShots|scripts|\.github/scripts)/.+|\.github/workflows/[^/]+|\.github/[^/]+)$'
-            if [ -s compile.txt ] && ! grep -qvE "$nobuild" compile.txt && ! grep -qxF .github/workflows/app.yml compile.txt; then
-              echo "::notice::Nothing here reaches the app's build: Build for testing doesn't run."
+            if [ -s compile.txt ] && ! grep -qvE "$nobuild" compile.txt && { [ "$orchestration" = no ] || ! grep -qxF .github/workflows/app.yml compile.txt; }; then
+              [ "$canary" = true ] || echo "::notice::Nothing here reaches the app's build: Build for testing doesn't run."
               echo "compile=false" >> "$GITHUB_OUTPUT"
             else
               echo "compile=true" >> "$GITHUB_OUTPUT"
@@ -255,6 +283,9 @@ jobs:
           if grep -qE "$place|$everything|^Gatefold/App/" changed.txt; then fired="$fired place-undo"; fi
           if grep -qE "$place|$everything" changed.txt; then fired="$fired place-jumps"; fi
           if grep -qE "$taps|$everything" changed.txt; then fired="$fired taps"; fi
+          # The canary (above): each device's smoke shard, with its pull-request list.
+          if [ "$canary" = true ]; then full=false; fired="smoke"; fi
+          if [ "$lists_moved" = true ]; then full=true; fi
           echo "::notice::Guards for this change: ${fired:-none}"
           echo "fired=$fired" >> "$GITHUB_OUTPUT"
           # A UI test class this change edits runs in the smoke shard of each device main runs it on (the iPad when main
@@ -509,6 +540,7 @@ jobs:
           python3 -I scripts/ci-retry.py --selftest
           python3 -I scripts/ci-failures.py --selftest
           python3 -I scripts/ci-orchestration.py --selftest
+          python3 -I scripts/ci-orchestration.py check
           python3 -I scripts/ci-runner-faults.py --selftest
           python3 -I scripts/ci-requeue.py --selftest
           python3 -I scripts/ci-verify-jobs.py --selftest
@@ -537,6 +569,10 @@ jobs:
         run: |
           python3 -I scripts/ci-downloads.py --selftest
           python3 -I scripts/ci-downloads.py check
+      - name: The privacy manifest, privacy page and App Privacy answers match what the code touches and sends
+        run: |
+          python3 -I scripts/store-readiness.py --selftest
+          python3 -I scripts/store-readiness.py check
 
   # UI tests run in shards, each on its own runner (.github/workflows/ui-tests.yml). A shard starts with the run, or
   # when its matrix has a free slot: it boots its new simulator (alongside `build`, when it starts with the run), then

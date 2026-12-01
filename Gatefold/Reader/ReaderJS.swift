@@ -5,6 +5,13 @@ import Foundation
 /// element, whose start is often on the previous page (the drift in Readium #645). These helpers find
 /// the first *character* on screen instead, and the text that's visible, so the anchor is exact.
 enum ReaderJS {
+    /// UI tests only (`readAnchor`'s "anchor numbers"): the page's width, offset and screen width, and whether
+    /// Readium's virtual column is in it. Numbers only, never the page's words.
+    static let whereThePageStands = """
+    JSON.stringify([document.scrollingElement.scrollWidth, window.scrollX, window.innerWidth, \
+    !!document.getElementById('readium-virtual-page')])
+    """
+
     static let install = #"""
     (function () {
       if (window.gatefold) { return true; }
@@ -413,6 +420,26 @@ enum ReaderJS {
           const text = norm(range.toString());
           return text ? text : null;
         },
+        // UI tests: a picture is drawn on screen (a book's cover has one and no words). Asked of WebKit's hit test at
+        // the points of a grid over the window: a picture taller than its column is painted on into the next page, and
+        // its box's rects still name the column it began in, so on the page after a cover its bottom slice read as off
+        // screen (Moby-Dick on the Duo, probe run 46618500140). An <img> counts once it has decoded (complete, with a
+        // width); an SVG once the document has loaded, which waits for its <image>s. The window spans both pages of a
+        // spread, so a picture on either page counts.
+        visiblePicture: function () {
+          const w = window.innerWidth, h = window.innerHeight, n = 9;
+          const loaded = document.readyState === "complete";
+          for (let i = 0; i < n; i++) {
+            for (let j = 0; j < n; j++) {
+              const at = document.elementFromPoint((j + 0.5) * w / n, (i + 0.5) * h / n);
+              const pic = at && at.closest ? at.closest("img, svg") : null;
+              if (!pic || getComputedStyle(pic).visibility === "hidden") { continue; }
+              if (pic.tagName.toLowerCase() === "img" ? pic.complete && pic.naturalWidth > 0
+                  : loaded && pic.querySelector("image, path, rect, circle, ellipse, polygon, polyline, line, use")) { return true; }
+            }
+          }
+          return false;
+        },
       };
       // WebKit's first layout of a chapter in columns can leave a table row a line too tall (the title page's
       // "London / George Allen." row, 95 points for 62, on 19 of 20 searches on CI's folded Duo, probe run
@@ -495,6 +522,7 @@ enum ReaderJS {
 
     static let visibleText = "window.gatefold ? window.gatefold.visibleText() : null"
     static let columns = "window.gatefold ? window.gatefold.columns() : null"
+    static let visiblePicture = "window.gatefold ? window.gatefold.visiblePicture() : null"
 
     static func progressionOf(_ quote: String) -> String {
         let q = (try? JSONEncoder().encode(quote)).map { String(decoding: $0, as: UTF8.self) } ?? "\"\""

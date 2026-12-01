@@ -1,4 +1,5 @@
 #if DEBUG
+import GatefoldCore
 import ObjectiveC
 import SwiftUI
 import UIKit
@@ -35,19 +36,56 @@ enum ViewAnimationLedger {
     static func startIfUITest() {
         guard LaunchOptions.isUITest else { return }
         install()
+        let holds = HoldsFile.open(at: ProcessInfo.processInfo.environment["GATEFOLD_IDLE_HOLDS"])
         Task { @MainActor in
             var last = ""
             var lastAt = CACurrentMediaTime()
             while true {
                 try? await Task.sleep(for: .seconds(5))
-                guard let held = AnimationCensus.heldLong(over: 10) else { last = ""; continue }
-                // Again when what is held changes, else once a minute.
-                let key = held.replacing(/\d+\.\d s/, with: "")
-                guard key != last || CACurrentMediaTime() - lastAt >= 60 else { continue }
-                last = key
-                lastAt = CACurrentMediaTime()
-                readerLog.notice("xctest hold: \(held, privacy: .public)")
+                reportHolds(over: 10, to: holds, last: &last, lastAt: &lastAt)
             }
+        }
+    }
+
+    /// What the census loop does each time it looks: logs any animation open `seconds` or more ("xctest hold:") and
+    /// writes it to the holds file, again when what is held changes, else once a minute. `last` and `lastAt` carry
+    /// what it last logged, and when.
+    @MainActor
+    static func reportHolds(over seconds: CFTimeInterval, to holds: HoldsFile?, last: inout String,
+                            lastAt: inout CFTimeInterval) {
+        guard let held = AnimationCensus.heldLong(over: seconds) else { last = ""; return }
+        let key = held.replacing(/\d+\.\d s/, with: "")
+        guard key != last || CACurrentMediaTime() - lastAt >= 60 else { return }
+        last = key
+        lastAt = CACurrentMediaTime()
+        readerLog.notice("xctest hold: \(held, privacy: .public)")
+        holds?.write(IdleHolds.prefix + held)
+    }
+
+    /// Where the app writes the holds it logs (`IdleHolds`), named by the UI test in `GATEFOLD_IDLE_HOLDS`: the test
+    /// reads it as it ends, and fails on any.
+    final class HoldsFile: @unchecked Sendable {
+        private let handle: FileHandle
+
+        private init(handle: FileHandle) { self.handle = handle }
+
+        static func open(at path: String?) -> HoldsFile? {
+            guard let path, !path.isEmpty else { return nil }
+            if !FileManager.default.fileExists(atPath: path) {
+                FileManager.default.createFile(atPath: path, contents: nil)
+            }
+            guard let handle = FileHandle(forWritingAtPath: path) else {
+                readerLog.notice("xctest hold: can't write the idle holds file at \(path, privacy: .public)")
+                return nil
+            }
+            let file = HoldsFile(handle: handle)
+            file.write(IdleHolds.started)
+            return file
+        }
+
+        func write(_ line: String) {
+            handle.seekToEndOfFile()
+            handle.write(Data((line + "\n").utf8))
         }
     }
 

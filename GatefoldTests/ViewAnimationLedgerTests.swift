@@ -1,3 +1,4 @@
+import GatefoldCore
 import UIKit
 import XCTest
 @testable import Gatefold
@@ -101,5 +102,44 @@ final class ViewAnimationLedgerTests: XCTestCase {
         view.layer.add(spin, forKey: "spin")
         self.spin(until: { false }, seconds: 0.5)
         XCTAssertEqual(open("transform.rotation", 0.5), 0, "a Core Animation one of its own opens nothing")
+    }
+
+    /// Every UI test fails on a hold the app writes to its holds file (`IdleGuard`, `IdleHolds`). One that starts
+    /// twice and stops once, as the shelf's hidden navigation bar did (main run 46285674021), is written there by
+    /// what the census loop calls each time it looks, so the UI test's guard names it and fails.
+    func testOneHeldOpenIsWrittenWhereTheUITestsGuardFailsOnIt() throws {
+        let path = NSTemporaryDirectory() + "idle-holds-\(UUID().uuidString).txt"
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let holds = try XCTUnwrap(ViewAnimationLedger.HoldsFile.open(at: path))
+        let animation = CABasicAnimation(keyPath: "position")
+        animation.duration = 0.35
+        defer { ViewAnimationLedger.forget(animation) }
+        ViewAnimationLedger.started(animation)
+        ViewAnimationLedger.started(animation)
+        ViewAnimationLedger.stopped(animation)
+
+        var last = ""
+        var lastAt = CACurrentMediaTime()
+        ViewAnimationLedger.reportHolds(over: 0, to: holds, last: &last, lastAt: &lastAt)
+
+        let verdict = IdleHolds.verdict(file: try? String(contentsOfFile: path, encoding: .utf8))
+        XCTAssertTrue(verdict.report.contains("held XCTest's idle wait")
+                      && verdict.report.contains("position 0.35 s from nil to nil started 2 times, stopped 1"),
+                      "the guard never named the animation held open: \(verdict.report)")
+        XCTAssertFalse(verdict.passes, "the guard passed an app that held an animation open: \(verdict.report)")
+    }
+
+    /// An app that held nothing still wrote its file, so the guard passes it.
+    func testAnAppThatHeldNothingPassesTheGuard() throws {
+        let path = NSTemporaryDirectory() + "idle-holds-\(UUID().uuidString).txt"
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let holds = try XCTUnwrap(ViewAnimationLedger.HoldsFile.open(at: path))
+
+        var last = ""
+        var lastAt = CACurrentMediaTime()
+        ViewAnimationLedger.reportHolds(over: 3600, to: holds, last: &last, lastAt: &lastAt)
+
+        let verdict = IdleHolds.verdict(file: try? String(contentsOfFile: path, encoding: .utf8))
+        XCTAssertTrue(verdict.passes, "nothing was held: \(verdict.report)")
     }
 }
