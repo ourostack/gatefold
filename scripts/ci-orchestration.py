@@ -33,6 +33,7 @@ orchestration: a step, a job, a shard added, removed or renamed, a lane, `cold`,
 timeout that isn't plain names, a known group or digits. app.yml is read at the merge base of base and head (the diff's own
 range) and at head; a side git can't read fails closed.
 """
+import os
 import re
 import subprocess
 import sys
@@ -415,6 +416,49 @@ def macos_map(read, files):
     return mapped, sorted(set(problems))
 
 
+# A helper can change what every shard runs (scripts/ci-shards.py expands the lists), and a canary runs two shards. So
+# before a canary, every shard's list is expanded twice over the change's own tree: once with its scripts, and once with
+# the base's versions of the scripts it changed (the lists' data, app.yml and scripts/ci-shards/, stay the change's).
+# Any test a shard gains or loses that way, or an expansion that fails, runs the full suite instead.
+EXPAND = ["python3", "-I", "scripts/ci-shards.py", "check", "--list"]
+
+
+def expand(root):
+    """Every "tier|device|test<TAB>shard" line ci-shards.py lists in this tree, or None when it fails."""
+    try:
+        out = subprocess.run(EXPAND, cwd=root, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return sorted(out.stdout.splitlines()) if out.returncode == 0 else None
+
+
+def lists_moved(root, changed, base_text, run=expand):
+    """[how the shards' lists differ] between this tree and a copy with the changed scripts at the base's version
+    (`base_text(path)`: their text there, None where the base has no such file). [] when they match."""
+    import shutil
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        twin = os.path.join(tmp, "base")
+        shutil.copytree(root, twin, ignore=shutil.ignore_patterns(".git"), symlinks=True)
+        for path in changed:
+            if not path.startswith(SCRIPT_DIRS):
+                continue
+            target = os.path.join(twin, path)
+            text = base_text(path)
+            if text is None:
+                if os.path.lexists(target):
+                    os.remove(target)
+                continue
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        head, base = run(root), run(twin)
+    if head is None or base is None:
+        return [f"the lists didn't expand ({'this change' if head is None else 'the base'}'s scripts)"]
+    gained, lost = sorted(set(head) - set(base)), sorted(set(base) - set(head))
+    return [f"+ {line}" for line in gained] + [f"- {line}" for line in lost]
+
+
 def in_map(path, mapped):
     return any(path == m or path.startswith(m + "/") for m in mapped)
 
@@ -764,6 +808,29 @@ jobs:
           "a helper beside an app.yml edit the macOS jobs run with: the full suite")
     check(answer_of(["scripts/ci-sim.py"], *tree(hidden, hidden)) == "yes", "a helper with a problem in the map: the full suite")
     check(answer_of(["scripts/ci-sim.py"], lambda path, side: None, lambda side: None) == "yes", "an unreadable tree: the full suite")
+
+    # A helper that changes what a shard runs: the lists expanded with the change's scripts and with the base's differ,
+    # so the full suite runs. Real expansions of a small tree, with a stand-in for ci-shards.py.
+    import tempfile
+    lister = "import sys\nTESTS = {tests}\nprint('\\n'.join(f'main|iPad|{{t}}\\ts1' for t in TESTS))\nsys.exit({code})\n"
+    with tempfile.TemporaryDirectory() as root:
+        os.makedirs(os.path.join(root, "scripts"))
+        os.makedirs(os.path.join(root, ".git"))
+        with open(os.path.join(root, "scripts", "ci-shards.py"), "w") as fh:
+            fh.write(lister.format(tests=["A/t", "B/t"], code=0))
+        with open(os.path.join(root, "scripts", "ci-sim.py"), "w") as fh:
+            fh.write("# new\n")
+        same_base = {"scripts/ci-shards.py": lister.format(tests=["B/t", "A/t"], code=0), "scripts/ci-sim.py": "# old\n"}
+        check(lists_moved(root, ["scripts/ci-sim.py", "scripts/ci-shards.py"], same_base.get) == [],
+              "a helper that leaves every shard's list as it was: the canary")
+        lost = {**same_base, "scripts/ci-shards.py": lister.format(tests=["A/t", "B/t", "C/t"], code=0)}
+        check(lists_moved(root, ["scripts/ci-shards.py"], lost.get) == ["- main|iPad|C/t\ts1"],
+              "a helper that drops a test from a shard: the full suite, naming the test")
+        broken = {"scripts/ci-shards.py": lister.format(tests=["A/t"], code=1)}
+        check(lists_moved(root, ["scripts/ci-shards.py"], broken.get) != [], "a base whose lists don't expand: the full suite")
+        check(lists_moved(root, ["scripts/ci-shards.py"], lambda path: None) != [],
+              "a lister the base doesn't have: the full suite")
+        check(lists_moved(root, ["README.md"], lambda path: "x") == [], "only scripts are swapped for the base's")
     print("checks passed" if not bad else f"{bad} failed")
     return 1 if bad else 0
 
@@ -773,6 +840,21 @@ if __name__ == "__main__":
         sys.exit(selftest())
     if sys.argv[1:] == ["check"]:
         sys.exit(check_tree())
+    if sys.argv[1:2] == ["lists"]:
+        # lists <changed paths file> --base <rev>: "same", or how the shards' lists move (see lists_moved).
+        try:
+            changed = open(sys.argv[2]).read().split()
+            base_rev = sys.argv[sys.argv.index("--base") + 1]
+            merge = subprocess.run(["git", "merge-base", base_rev, "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+
+            def base_text(path):
+                got = subprocess.run(["git", "show", f"{merge}:{path}"], capture_output=True, text=True)
+                return got.stdout if got.returncode == 0 else None
+            moved = lists_moved(".", changed, base_text)
+        except Exception as e:  # noqa: BLE001 - anything unexpected runs the full suite
+            moved = [f"couldn't compare the lists: {e}"]
+        print("same" if not moved else "\n".join(["moved"] + moved[:20]))
+        sys.exit(0)
     args = sys.argv[1:]
     read = listing = None
     if "--base" in args and "--head" in args:
