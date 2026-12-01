@@ -441,4 +441,50 @@ import WebKit
         #expect(host.lastResortShown?.how == "an estimate")
         try await Self.expectHisAnchor(host, "its scripts answered too late to land it")
     }
+
+    // MARK: A page that is only a picture
+
+    /// A page that is only a picture (the book's cover, wrap0000: an image and no text) is a page, not a blank: it shows
+    /// no loading sign and no veil, its chapter is never judged unplaced, and it is never reloaded or shown by the last
+    /// resort. It is the first page a book opens on (FirstTurnUITests' Moby-Dick opened on its drawn cover, probe run
+    /// 46609675351), and the page a jump to the book's start lands on.
+    @Test(.timeLimit(.minutes(4))) func aPageThatIsOnlyAPictureIsAPageNotABlank() async throws {
+        let rig = try await Self.rig("picture-page")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        try #require(Self.file(host.navigator.currentLocation) == "wrap0000.html", "the book opened on its cover")
+        try await Self.expectAPage(host, "opened on its cover")
+        // To Chapter XXXVII, its load kept, and back to the cover: a jump that lands on the picture.
+        Task { await rig.model.go(to: rig.entry) }
+        try #require(await Self.waitFor(60) {
+            Self.file(host.navigator.currentLocation) == Self.chapterFile && !host.screenForTest.veil && host.screenForTest.page == .words
+        }, "Chapter XXXVII shown within 60 s")
+        nonisolated(unsafe) let book = rig.publication
+        let coverLink = try #require(book.readingOrder.first)
+        let located = await book.locate(coverLink)
+        let cover = try #require(located, "the cover's place")
+        Task { await rig.model.go(to: cover, rememberBack: true) }
+        try #require(await Self.waitFor(60) {
+            Self.file(host.navigator.currentLocation) == "wrap0000.html" && !host.screenForTest.veil && host.screenForTest.page == .words
+        }, "the cover shown within 60 s of the jump back; screen \(host.screenForTest)")
+        try await Self.expectAPage(host, "jumped back to its cover")
+    }
+
+    /// For 5 s, longer than the never-placed judge's 3 s and the bare page's 1 s to its sign: the page shows, with no
+    /// sign and no veil, and nothing judged, reloaded or shown by the last resort.
+    private static func expectAPage(_ host: ReaderHostController, _ what: String) async throws {
+        let until = ContinuousClock.now + .seconds(5)
+        var looks = 0, wrong: [String] = []
+        while ContinuousClock.now < until {
+            let screen = host.screenForTest
+            if screen.page != .words || screen.sign || screen.veil { wrong.append("\(screen)") }
+            looks += 1
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        print("LASTRESORT a picture page, \(what): \(looks) looks, \(wrong.count) not a plain page; judged \(host.neverPlacedAt != nil), reloaded \(host.reloadedForTest ?? "none"), last resort \(host.lastResortShown?.how ?? "none")")
+        #expect(wrong.isEmpty, "\(what): \(wrong.count) of \(looks) looks showed a sign, a veil or no page: \(wrong.prefix(3))")
+        #expect(host.neverPlacedAt == nil, "\(what): the picture page was judged never placed")
+        #expect(host.reloadedForTest == nil, "\(what): the picture page was reloaded")
+        #expect(host.lastResortShown == nil, "\(what): the last resort showed the picture page")
+    }
 }
