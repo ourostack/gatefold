@@ -446,8 +446,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// `stillWanted`: asked once it has loaded; false drops it unswapped (a newer jump of his took over meanwhile).
     /// `keepsUnloaded`: one that doesn't load in time is kept, for the caller to show as it stands
     /// (`swapInUnloadedStandby`).
+    /// `beforeSwap` runs in the same step as the swap, just before it: nothing the swap sets off (the new page's report,
+    /// its words) can come before it.
     func promoteStandby(for locator: Locator, within limit: Duration = .milliseconds(1500),
-                        stillWanted: () -> Bool = { true }, keepsUnloaded: Bool = false) async -> Bool {
+                        stillWanted: () -> Bool = { true }, keepsUnloaded: Bool = false, beforeSwap: () -> Void = {}) async -> Bool {
         guard let next = standby, next.locator == locator else { return false }
         let loaded = await Self.finished(next.ready, within: limit)
         guard loaded else {
@@ -461,6 +463,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         guard standby?.navigator === next.navigator else { return false }
         guard stillWanted() else { dropStandby(); return false }
+        beforeSwap()
         swapIn(next)
         return true
     }
@@ -3621,6 +3624,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 if verdict == .placed { return }
                 guard verdict == .neverPlaced else { continue }
                 self.neverPlacedAt = .now
+                self.arrivalRecovering()
                 if reloads {
                     await self.reloadNeverPlaced(at: target, look: look, generation: generation)
                 } else {
@@ -3657,7 +3661,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let wanted = { [weak self] in self.map { !$0.closed && Self.sameJump($0.newestJump, target) && $0.navigator === watched } ?? false }
         if !reloadFailsForTest { prepareStandby(at: target) }
         if holdReloadForTest, reloadHeld == nil { await withCheckedContinuation { reloadHeld = $0 } }
-        guard await promoteStandby(for: target, within: .seconds(30), stillWanted: wanted) else {
+        // Its arrival says it was reloaded before the swap can show the reload's words: set after, a report sent as the
+        // new page reported itself (the swap's own location report) would go without it.
+        guard await promoteStandby(for: target, within: .seconds(30), stillWanted: wanted,
+                                   beforeSwap: { [weak self] in self?.arrival.recovered(.reload) }) else {
             guard wanted() else {
                 readerLog.notice("place: the reload of a chapter that never placed was dropped: a newer jump of his took over")
                 if standby?.locator == target { dropStandby() }
@@ -3717,6 +3724,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if let spread = web.superview { stopSpinner(spread) }
         lastResortPage = (watched, file, target)
         lastResortShown = (.now, how)
+        arrival.recovered(.lastResort)
         lastAnchorMissChecked = false
         updateSign()
         readerLog.notice("place: a chapter that never placed is shown at his place in it, landed by \(how, privacy: .public)")
@@ -4040,6 +4048,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                      documents: list.backList.count + (list.currentItem == nil ? 0 : 1), words: pageShows() == .words)
     }
 
+    /// Tests: every arrival sent, in order.
+    private(set) var arrivalReportsForTest: [ChapterArrival.Report] = []
+
     /// No turn or jump in this process has moved into another chapter yet: the next is the first since launch, so
     /// devices' numbers for it can be told from the rest.
     private static var noArrivalYet = true
@@ -4048,8 +4059,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     private func sendArrival(_ report: ChapterArrival.Report?, ms: Int) {
         guard let report else { return }
+        arrivalReportsForTest.append(report)
         let first = arrivalIsFirst
-        readerLog.notice("chapter arrival: \(report.via.rawValue, privacy: .public) from \(report.from?.rawValue ?? "-", privacy: .public) showed its words \(report.bucket, privacy: .public) (\(ms, privacy: .public) ms), web view \(report.webView.rawValue, privacy: .public), first since launch \(first, privacy: .public)")
+        readerLog.notice("chapter arrival: \(report.via.rawValue, privacy: .public) from \(report.from?.rawValue ?? "-", privacy: .public) showed its words \(report.bucket, privacy: .public) (\(ms, privacy: .public) ms), web view \(report.webView.rawValue, privacy: .public), first since launch \(first, privacy: .public), recovered by \(report.recovered?.rawValue ?? "-", privacy: .public), \(report.outcome.rawValue, privacy: .public)")
         GatefoldTelemetry.shared.capture("gatefold_chapter_arrival",
                                          properties: GatefoldTelemetry.chapterArrivalProperties(report, firstSinceLaunch: first))
     }
@@ -4064,15 +4076,34 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         arrivalAsked = .now
     }
 
-    /// The navigator has moved. Into another chapter, the page is looked at until its words show.
+    /// The navigator has moved. Into another chapter, the page is looked at until its words show. Once per ask: a jump
+    /// judged never placed has already moved (`arrivalRecovering`).
     private func arrivalMoved() {
+        guard arrival.awaitsMove else { return }
         let report = arrival.moved(arrivalLook())
         if report != nil || arrival.isWatching {
             arrivalIsFirst = Self.noArrivalYet
             Self.noArrivalYet = false
         }
         sendArrival(report, ms: ReaderModel.ms(since: arrivalAsked))
-        guard arrival.isWatching else { return }
+        watchArrival()
+    }
+
+    /// A jump's chapter was judged never to place, and its recovery begins. The verdict is the jump's move: one whose go
+    /// never returns was never said to have moved, and reported nothing at all.
+    private func arrivalRecovering() {
+        let starts = arrival.awaitsMove
+        arrival.recovering(arrivalLook())
+        guard starts, arrival.isWatching else { return }
+        arrivalIsFirst = Self.noArrivalYet
+        Self.noArrivalYet = false
+        watchArrival()
+    }
+
+    /// Looks at the page while a chapter is on its way, until its report.
+    private func watchArrival() {
+        arrivalWatch?.cancel()
+        guard arrival.isWatching else { arrivalWatch = nil; return }
         arrivalWatch = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.arrivalLookEvery)
@@ -4107,7 +4138,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         arrival.drop()
     }
 
-    /// The book closed: a chapter still on its way past 5 s is sent as slow.
+    /// The book closed, or he left the app: a chapter still on its way past 5 s, or still recovering, is sent as left.
     private func endArrival() {
         arrivalWatch?.cancel()
         arrivalWatch = nil
@@ -4175,6 +4206,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         foregroundObservers = [
             center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main, using: leave),
             center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main, using: leave),
+            // He left the app: a chapter still on its way is sent as left, not lost if iOS ends the app meanwhile.
+            center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.endArrival() }
+            },
             center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }

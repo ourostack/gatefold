@@ -79,7 +79,7 @@ struct ChapterArrivalTests {
         _ = a.moved(look(30, next, nil, documents: 0, words: false))
         #expect(a.look(look(4990, next, nil, documents: 0, words: false)) == nil)
         // Nothing loaded in it yet: a new web view, whatever comes.
-        #expect(a.look(look(5010, next, nil, documents: 0, words: false)) == .init(via: .turn, bucket: ">=5s", webView: .new))
+        #expect(a.look(look(5010, next, nil, documents: 0, words: false)) == .init(via: .turn, bucket: ">=5s", webView: .new, outcome: .waiting))
         #expect(!a.isWatching)
     }
 
@@ -95,7 +95,7 @@ struct ChapterArrivalTests {
         var a = asked()
         _ = a.moved(look(30, next, oldDocument, documents: 1, words: false))
         _ = a.look(look(6000, next, oldDocument, documents: 1, words: false))
-        #expect(a.end(ms: 9000) == .init(via: .turn, bucket: ">=5s", webView: .unknown))
+        #expect(a.end(ms: 9000) == .init(via: .turn, bucket: ">=5s", webView: .unknown, outcome: .left))
         #expect(!a.isWatching)
     }
 
@@ -110,7 +110,7 @@ struct ChapterArrivalTests {
         var a = asked()
         _ = a.moved(look(30, next, nil, documents: 0, words: false))
         let ended = a.ask(.jump, look: look(7000, next, nil, documents: 0, words: false))
-        #expect(ended == .init(via: .turn, bucket: ">=5s", webView: .new))
+        #expect(ended == .init(via: .turn, bucket: ">=5s", webView: .new, outcome: .left))
     }
 
     @Test func aTurnLaidBackIsNotCounted() {
@@ -127,7 +127,7 @@ struct ChapterArrivalTests {
         var a = asked()
         _ = a.moved(look(30, next, oldDocument, documents: 1, words: false))
         #expect(a.look(look(ChapterArrival.limitMs, next, oldDocument, documents: 1, words: false))
-            == .init(via: .turn, bucket: ">=5s", webView: .unknown))
+            == .init(via: .turn, bucket: ">=5s", webView: .unknown, outcome: .waiting))
         #expect(!a.isWatching)
     }
 
@@ -147,5 +147,141 @@ struct ChapterArrivalTests {
         var a = asked()
         _ = a.moved(look(60, next, nil, documents: 0, words: false))
         #expect(a.look(look(700, next, nextDocument, documents: 1, words: true))?.from == nil)
+    }
+
+    // MARK: A chapter that never placed (gatefold#821)
+
+    /// A jump whose chapter never placed is recovered by a reload or, failing that, the last resort. While it recovers it
+    /// isn't reported as slow at 5 s: it waits for the words its recovery shows, and says which recovery showed them.
+    @Test func aChapterBroughtByItsReloadSaysSo() {
+        var a = asked(.jump)
+        _ = a.moved(look(40, next, oldDocument, documents: 2, words: false))
+        a.recovering(look(3_000, next, nil, documents: 0, words: false))
+        #expect(a.look(look(6_000, next, nextDocument, documents: 2, words: false)) == nil,
+                "reported as slow while its reload was still on its way")
+        a.recovered(.reload)
+        let reloaded = View(), reloadedDocument = Document()
+        let report = a.look(look(9_000, reloaded, reloadedDocument, documents: 1, words: true))
+        #expect(report == .init(via: .jump, bucket: ">=5s", webView: .new, recovered: .reload))
+    }
+
+    /// A jump whose chapter never placed can have a move (Readium's go) that never returns: the host says it moved only
+    /// once the move returns, so before #632's fold its recovery found nothing on its way and the jump reported nothing.
+    /// The never-placed verdict is itself the move: the jump is watched from there and says how it was recovered.
+    @Test func aNeverPlacedJumpWhoseMoveNeverReturnsStillReports() {
+        var a = asked(.jump)
+        #expect(a.awaitsMove)
+        a.recovering(look(3_000, old, nextDocument, documents: 2, words: false))
+        #expect(a.isWatching, "the verdict didn't start the watch")
+        #expect(!a.awaitsMove, "the move was still awaited after the verdict")
+        #expect(a.look(look(6_000, old, nextDocument, documents: 2, words: false)) == nil,
+                "reported as slow while its reload was still on its way")
+        a.recovered(.reload)
+        let reloaded = View(), reloadedDocument = Document()
+        #expect(a.look(look(9_000, reloaded, reloadedDocument, documents: 1, words: true))
+                == .init(via: .jump, bucket: ">=5s", webView: .new, recovered: .reload))
+        #expect(a.moved(look(40_000, reloaded, reloadedDocument, documents: 1, words: true)) == nil,
+                "the move's late return counted it again")
+    }
+
+    /// Left before its reload's words showed, the same jump is sent as left, with its recovery.
+    @Test func aNeverPlacedJumpWhoseMoveNeverReturnsIsSentAsLeft() {
+        var a = asked(.jump)
+        a.recovering(look(3_000, old, nextDocument, documents: 2, words: false))
+        a.recovered(.reload)
+        #expect(a.end(ms: 20_000) == .init(via: .jump, bucket: ">=5s", webView: .reused, recovered: .reload, outcome: .left))
+    }
+
+    /// Nothing asked: a verdict starts nothing.
+    @Test func aVerdictWithNothingAskedStartsNothing() {
+        var a = ChapterArrival()
+        #expect(!a.awaitsMove)
+        a.recovering(look(3_000, next, nextDocument, documents: 1, words: false))
+        #expect(!a.isWatching)
+    }
+
+    @Test func aChapterTheLastResortShowedSaysSo() {
+        var a = asked(.jump)
+        _ = a.moved(look(40, next, nil, documents: 0, words: false))
+        a.recovering(look(3_000, next, nil, documents: 0, words: false))
+        a.recovered(.lastResort)
+        let report = a.look(look(34_000, next, nextDocument, documents: 1, words: true))
+        #expect(report?.recovered == .lastResort)
+        #expect(ChapterArrival.Recovered.lastResort.rawValue == "last_resort")
+        #expect(ChapterArrival.Recovered.reload.rawValue == "reload")
+    }
+
+    /// He asked again before the recovered chapter's words were seen: the slow report still says how it was recovered.
+    @Test func aRecoveredChapterEndedEarlySaysSoToo() {
+        var a = asked(.jump)
+        _ = a.moved(look(40, next, nil, documents: 0, words: false))
+        a.recovering(look(3_000, next, nil, documents: 0, words: false))
+        a.recovered(.reload)
+        #expect(a.end(ms: 8_000)?.recovered == .reload)
+    }
+
+    /// An arrival with no recovery says nothing of one, and a recovery marked with no chapter on its way is not kept for
+    /// the next.
+    @Test func anArrivalWithNoRecoverySaysNothingOfOne() {
+        var a = asked(.jump)
+        a.recovered(.reload)
+        #expect(a.moved(look(40, next, nextDocument, documents: 1, words: true))?.recovered == nil,
+                "a recovery marked before the chapter was on its way was kept")
+        var b = asked(.jump)
+        _ = b.moved(look(40, next, nil, documents: 0, words: false))
+        #expect(b.look(look(900, next, nextDocument, documents: 1, words: true))?.recovered == nil)
+    }
+
+    // MARK: He left before it arrived
+
+    /// The worst arrivals are the likeliest to be cut short: he closes the book, leaves the reader or the app while a
+    /// chapter that never placed is still recovering. That is sent, with the time so far and that he left, never dropped,
+    /// even before 5 s.
+    @Test func aChapterStillRecoveringWhenHeLeavesIsSentAsLeft() {
+        var a = asked(.jump)
+        _ = a.moved(look(40, next, nil, documents: 0, words: false))
+        a.recovering(look(3_000, next, nil, documents: 0, words: false))
+        #expect(a.end(ms: 4_000) == .init(via: .jump, bucket: "<5s", webView: .new, outcome: .left))
+        #expect(!a.isWatching)
+    }
+
+    @Test func aChapterHeLeftWhileItsReloadWasOnItsWaySaysHowLongHeWaited() {
+        var a = asked(.jump)
+        _ = a.moved(look(40, next, oldDocument, documents: 2, words: false))
+        a.recovering(look(3_000, next, nil, documents: 0, words: false))
+        _ = a.look(look(20_000, next, oldDocument, documents: 2, words: false))
+        #expect(a.end(ms: 21_000) == .init(via: .jump, bucket: ">=5s", webView: .reused, outcome: .left))
+    }
+
+    @Test func theOutcomesAreNamedForTheirReports() {
+        #expect(ChapterArrival.Outcome.arrived.rawValue == "arrived")
+        #expect(ChapterArrival.Outcome.waiting.rawValue == "waiting")
+        #expect(ChapterArrival.Outcome.left.rawValue == "left")
+    }
+
+    /// One arrival is sent once. One sent as `waiting` at 5 s is done: its words showing later, his leaving, or his next
+    /// ask send nothing more for it, so counts of arrivals and of slow ones never double up. (Its bucket was already the
+    /// last, >=5s; only whether it came at last goes unsaid.)
+    @Test func anArrivalSentAsWaitingIsNeverSentAgain() {
+        var a = asked(.jump)
+        _ = a.moved(look(30, next, nil, documents: 0, words: false))
+        #expect(a.look(look(5_010, next, nil, documents: 0, words: false))?.outcome == .waiting)
+        #expect(a.look(look(9_000, next, nextDocument, documents: 1, words: true)) == nil, "its words were sent again as arrived")
+        #expect(a.end(ms: 12_000) == nil, "it was sent again as left")
+        #expect(a.ask(.turn, look: look(13_000, next, nextDocument, documents: 1, words: true)) == nil, "its next ask sent it again")
+    }
+
+    /// Nor is one sent as arrived or left sent again.
+    @Test func anArrivalSentAsArrivedOrLeftIsNeverSentAgain() {
+        var a = asked(.jump)
+        _ = a.moved(look(30, next, nil, documents: 0, words: false))
+        #expect(a.look(look(800, next, nextDocument, documents: 1, words: true))?.outcome == .arrived)
+        #expect(a.end(ms: 9_000) == nil)
+        var b = asked(.jump)
+        _ = b.moved(look(30, next, nil, documents: 0, words: false))
+        b.recovering(look(3_000, next, nil, documents: 0, words: false))
+        #expect(b.end(ms: 4_000)?.outcome == .left)
+        #expect(b.look(look(4_500, next, nextDocument, documents: 1, words: true)) == nil)
+        #expect(b.end(ms: 9_000) == nil)
     }
 }
