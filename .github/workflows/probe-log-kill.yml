@@ -1,0 +1,140 @@
+name: Probe the warm step's log stream
+
+# Probe only, never merged. The rig probe (run 46574129799) found main still held in `_os_activity_stream_reflect` with
+# the shard's own `log stream` off (6 of 8 samples). The jumps lane's suspect, which is inference: the `log stream` that
+# scripts/ci-warm-metal.sh starts with `simctl spawn` outlives its kill at :33-37, which stops only the Mac's xcrun.
+# One arm: boot the iPad as a shard does, run the warm step, then list every `log` process (the simulator's run as the
+# Mac's own) right after it, 15 s later, every 10 s through one UI test with no shard log stream, and at the end.
+# The verdict goes to the step summary and an artifact; the run ends green (AGENTS.md "Scratch runs end green").
+on:
+  push:
+    branches: ['probe/log-kill-*']
+
+concurrency:
+  group: probe-log-kill-${{ github.ref_name }}-${{ github.sha }}
+
+jobs:
+  # Yields to main: waits while any App push run on main has a job queued, so this probe never takes a Mac main is
+  # waiting for (checked each minute, up to 5 h). As the rig probe's.
+  yield:
+    name: Wait for main's queued App jobs
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 300
+    permissions:
+      actions: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -u
+          while :; do
+            queued=0
+            for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/app.yml/runs?branch=main&event=push&per_page=20" \
+                --jq '.workflow_runs[] | select(.status != "completed") | .id' 2>/dev/null); do
+              n=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=latest&per_page=100" --paginate \
+                --jq '[.jobs[] | select(.status == "queued" or .status == "waiting" or .status == "pending")] | length' 2>/dev/null | paste -sd+ - | bc)
+              queued=$((queued + ${n:-0}))
+            done
+            [ "$queued" = 0 ] && { echo "$(date -u +%T) main has no App job queued: going"; break; }
+            echo "$(date -u +%T) main has $queued App jobs queued: waiting"
+            sleep 60
+          done
+
+  probe:
+    name: Warm step, then the log processes
+    needs: yield
+    runs-on: xcode-27
+    continue-on-error: true
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      actions: read
+    env:
+      SIM: gatefold-ipad
+      DEVICE: iPad Pro 13-inch
+    steps:
+      - run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/select-xcode
+        with:
+          xcode: "27.2"
+      - name: Keep the runner's agent ahead of the simulator's boot (gatefold#404)
+        run: nohup python3 -I scripts/ci-runner-priority.py 1500 > /dev/null 2>&1 &
+      - name: Start the iPad booting
+        run: python3 -I scripts/ci-simulator.py start "$SIM" "$DEVICE"
+      # main 7ee879a1's build (App run 46568767335), so this probe builds nothing.
+      - uses: actions/download-artifact@v4
+        timeout-minutes: 8
+        with:
+          name: gatefold-tests-7ee879a19d8970d8844f8164c9be3b366b686125-xcode-27.2-27B52
+          run-id: "46568767335"
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}
+      - name: Unpack the app and its tests
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/dd/Build"
+          tar -xzf "$RUNNER_TEMP/products.tgz" -C "$RUNNER_TEMP/dd/Build"
+          echo "XCTESTRUN=$(ls "$RUNNER_TEMP"/dd/Build/Products/*.xctestrun | head -1)" >> "$GITHUB_ENV"
+      - name: The iPad finished booting
+        timeout-minutes: 30
+        env:
+          CI_SIMULATOR_BUDGET: "1740"
+        run: python3 -I scripts/ci-simulator.py wait "$SIM" "$DEVICE" 1200
+      - name: Log processes before the warm step
+        run: sh scripts/probe-log-procs.sh "$UDID" "before the warm step" | tee "$RUNNER_TEMP/procs.log"
+      - name: The warm step, as a shard runs it
+        timeout-minutes: 4
+        continue-on-error: true
+        run: |
+          left=$((JOB_START + 30 * 60 - 60 - $(date +%s)))
+          sh scripts/ci-warm-metal.sh "$UDID" "$(ls -d "$RUNNER_TEMP"/dd/Build/Products/*-iphonesimulator/Gatefold.app | head -1)" \
+            "$RUNNER_TEMP/warm.log" "$((left < 180 ? left : 180))"
+      - name: Log processes right after the warm step, and 15 s later
+        run: |
+          sh scripts/probe-log-procs.sh "$UDID" "right after the warm step" | tee -a "$RUNNER_TEMP/procs.log"
+          sleep 15
+          sh scripts/probe-log-procs.sh "$UDID" "15 s after the warm step" | tee -a "$RUNNER_TEMP/procs.log"
+      - name: One UI test with no shard log stream, listing the log processes every 10 s
+        timeout-minutes: 15
+        continue-on-error: true
+        run: |
+          nohup sh scripts/probe-log-procs.sh "$UDID" --every 10 "$RUNNER_TEMP/during.log" > /dev/null 2>&1 &
+          echo $! > "$RUNNER_TEMP/sampler.pid"
+          xcodebuild test-without-building -xctestrun "$XCTESTRUN" -destination "$DESTINATION" \
+            -only-testing:GatefoldUITests/RotationRepro/testRotateThenLeaveWithoutTurning \
+            -resultBundlePath "$RUNNER_TEMP/ui.xcresult" > "$RUNNER_TEMP/ui.log" 2>&1
+          echo "xcodebuild exit $?"
+          grep -E "Test Case .*(passed|failed|skipped)" "$RUNNER_TEMP/ui.log" || true
+      - name: Log processes at the end, and the verdict
+        if: always()
+        run: |
+          kill "$(cat "$RUNNER_TEMP/sampler.pid" 2>/dev/null)" 2>/dev/null || true
+          sh scripts/probe-log-procs.sh "$UDID" "at the end" | tee -a "$RUNNER_TEMP/procs.log"
+          # The warm step's stream is the only one with its predicate (category "reader" alone; the shard's stream is off).
+          warm='category == "reader"'
+          count() { awk -v l="$1" '/^=== /{on = index($0, l) > 0; next} on' "$RUNNER_TEMP/procs.log" | grep -c "log stream.*$warm" || true; }
+          during=$(grep -c "log stream.*$warm" "$RUNNER_TEMP/during.log" 2>/dev/null || true)
+          others=$(grep "log stream" "$RUNNER_TEMP/during.log" 2>/dev/null | grep -vc "$warm" || true)
+          {
+            echo "## The warm step's log stream"
+            echo "- Right after the warm step: $(count 'right after the warm step') warm-stream \`log\` processes"
+            echo "- 15 s after: $(count '15 s after the warm step')"
+            echo "- Warm-stream \`log\` process lines across the 10 s samples during the UI test: ${during:-0}"
+            echo "- Other \`log stream\` process lines across those samples: ${others:-0}"
+            echo "- At the end: $(count 'at the end')"
+            echo
+            echo "Listings: the probe-log-kill artifact (procs.log, during.log)."
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: probe-log-kill
+          path: |
+            ${{ runner.temp }}/procs.log
+            ${{ runner.temp }}/during.log
+            ${{ runner.temp }}/warm.log
+            ${{ runner.temp }}/ui.log
+          if-no-files-found: ignore
