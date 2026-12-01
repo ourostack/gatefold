@@ -3938,7 +3938,8 @@ final class ReaderModel {
                 let locator = at.copy(locations: { $0.fragments = []; $0.progression = target }, text: { $0 = Locator.Text() })
                 landed = await JumpLanding.land(
                     target: place,
-                    go: { [weak self] in await self?.page?.go(to: locator) == true },
+                    // This jump's own chapter at its measured place: a correction, not a newer jump of his.
+                    go: { [weak self] in await self?.page?.go(correcting: locator) == true },
                     visible: { [weak self] in await self?.page?.pageRange() },
                     reported: { [weak self] in
                         self?.page?.currentLocation.map { ReadingAnchor(href: $0.href.string, progression: $0.locations.progression ?? 0, text: nil) }

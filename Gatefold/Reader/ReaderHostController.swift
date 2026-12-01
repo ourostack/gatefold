@@ -3379,9 +3379,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     // MARK: Jumps
 
     @discardableResult
-    func go(to locator: Locator) async -> Bool {
+    func go(to locator: Locator) async -> Bool { await go(to: locator, correcting: false) }
+
+    @discardableResult
+    func go(correcting locator: Locator) async -> Bool { await go(to: locator, correcting: true) }
+
+    private func go(to locator: Locator, correcting: Bool) async -> Bool {
         // A jump Readium's navigator may refuse goes by a reload (`jumpByReload`), and returns once it is swapped in.
-        if jumpStarts(toward: locator) { return await reloadJump?.value ?? false }
+        if jumpStarts(toward: locator, correcting: correcting) { return await reloadJump?.value ?? false }
         if LaunchOptions.holdJumpSends, weakModel?.isJumpingToPlace == true {
             holdLoadForTest(looks: 0)
             readerLog.notice("test: a jump to a place is held, never sent")
@@ -3443,9 +3448,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// jump elsewhere is watched whatever that place says.
     /// True when the jump is taken by a reload instead of the navigator (`jumpByReload`, `goesByReload`).
     @discardableResult
-    private func jumpStarts(toward target: Locator, losesLoadForTest: Bool = false) -> Bool {
+    private func jumpStarts(toward target: Locator, losesLoadForTest: Bool = false, correcting: Bool = false) -> Bool {
         let file = Self.fileName(target.href.string)
         jumpsStartedForTest += 1
+        // The model's correction of the jump on its way (`go(correcting:)`) is that jump: its target stays the one
+        // watched, reloaded or shown by the last resort, and its sends wait on its reload as its own do.
+        if correcting {
+            if reloadJumping { return true }
+            if placementWatching { return false }
+            if let shown = lastResortPage, shown.navigator === navigator { return false }
+        }
         newestJump = target
         // Its own sends again while its reload loads (the Contents trip's) are the same jump.
         if reloadJumping, Self.sameJump(watchedTarget, target) { return true }
@@ -3538,15 +3550,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var watchedFile: String?
     private var watchedTarget: Locator?
 
-    /// Whether two jumps are the same: in the same file, to the same anchor, or with no anchor to the same place. A
-    /// resend is the same jump; another chapter in the same file is not. One with an anchor and one without are taken
-    /// as the same: the model corrects a Contents jump by sending his chapter's measured place, with no anchor.
+    /// Whether two jumps are the same: in the same file, to the same anchor, or both with no anchor to the same place.
+    /// A resend is the same jump; another chapter in the same file, or a place in it, is not. The model's correction
+    /// of a jump to its measured place says so itself (`go(correcting:)`).
     private static func sameJump(_ a: Locator?, _ b: Locator) -> Bool {
         guard let a, fileName(a.href.string) == fileName(b.href.string) else { return false }
         switch (anchorID(of: a), anchorID(of: b)) {
         case let (x?, y?): return x == y
         case (nil, nil): return a.locations.progression == b.locations.progression && a.locations.position == b.locations.position
-        default: return true
+        default: return false
         }
     }
     /// A jump to another chapter is watched until its page shows (`watchPlacement`).

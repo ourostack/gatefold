@@ -10,6 +10,9 @@ protocol ReaderPage: AnyObject {
     /// A page turn is animating: he chose it, though it hasn't landed yet.
     var isTurning: Bool { get }
     @discardableResult func go(to locator: Locator) async -> Bool
+    /// The jump on its way, sent again to a corrected place (a Contents jump's chapter, at the place it was measured
+    /// at): the same jump, not a newer one of his.
+    @discardableResult func go(correcting locator: Locator) async -> Bool
     /// The chapter on its way is still loading (Readium's spinner up, or a web view still loading): a jump
     /// there is waited for, not given up on.
     var isLoadingChapter: Bool { get }
@@ -68,6 +71,7 @@ protocol ReaderPage: AnyObject {
 }
 
 extension ReaderPage {
+    @discardableResult func go(correcting locator: Locator) async -> Bool { await go(to: locator) }
     func keepKeys() {}
     func keepWordsOnPage(_ anchor: ReadingAnchor, placing: Bool, stillWanted: @escaping @MainActor () -> Bool) async -> VisibleRange? { nil }
     func settleLanding(_ anchor: ReadingAnchor, stillWanted: @escaping @MainActor () -> Bool) async -> Bool { false }
