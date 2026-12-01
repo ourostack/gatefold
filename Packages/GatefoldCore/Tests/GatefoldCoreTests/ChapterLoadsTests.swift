@@ -1,0 +1,178 @@
+import Testing
+@testable import GatefoldCore
+
+/// gatefold#94: a chapter whose load never ends leaves its page blank for minutes, and nothing said where it was stuck.
+/// The reader now logs, for each load it watches, when its document's request reached the navigator's server and when
+/// the server answered it, and a load that stands still says, at 15 s, 60 s and 180 s still, where it stands. Only
+/// what is logged changes: no load is started again.
+struct ChapterLoadsTests {
+    typealias Loads = ChapterLoads<Int>
+    let atServer = Loads.State(loading: true, progress: 0.1, document: nil, documents: 0, requested: true, answered: false)
+
+    func look(_ id: Int, loaded: Bool = false, _ state: Loads.State? = nil) -> Loads.Look {
+        .init(id: id, loaded: loaded, state: state ?? atServer)
+    }
+
+    /// The host's watch: a look each second from `from` through `through` at `looks`. Every event, in order.
+    @discardableResult
+    func watch(_ loads: inout Loads, _ looks: [Loads.Look], from: Int, through: Int) -> [Loads.Event] {
+        stride(from: from, through: through, by: 1_000).flatMap { loads.look(looks, ms: $0) }
+    }
+
+    func stood(_ events: [Loads.Event]) -> [Int] {
+        events.compactMap { if case .stoodStill = $0.what { $0.ms } else { nil } }
+    }
+
+    @Test func aLoadStillFor15sSaysWhereItStands() {
+        var loads = Loads()
+        #expect(stood(watch(&loads, [look(1)], from: 0, through: 14_000)).isEmpty)
+        let events = watch(&loads, [look(1)], from: 15_000, through: 15_000)
+        #expect(events == [.init(id: 1, what: .stoodStill(stillMs: 15_000), ms: 15_000, requested: true, answered: false)])
+    }
+
+    /// At 15 s, 60 s and 180 s still, then never again: the 188 s kind is told three times, not every second.
+    @Test func aLoadStillForGoodSaysSoAt15And60And180sAndNoMore() {
+        var loads = Loads()
+        let events = watch(&loads, [look(1)], from: 0, through: 600_000)
+        #expect(stood(events) == [15_000, 60_000, 180_000])
+        #expect(loads.isWatching, "a load still under way is watched, for how it ends")
+    }
+
+    /// Nothing about a load is started again: there is no reload to ask for.
+    @Test func noLoadIsEverStartedAgain() {
+        var loads = Loads()
+        let events = watch(&loads, [look(1)], from: 0, through: 600_000)
+        #expect(events.allSatisfy { if case .stoodStill = $0.what { true } else { false } })
+    }
+
+    @Test func aLoadThatChangesIsNotStill() {
+        var loads = Loads()
+        var state = atServer
+        for ms in stride(from: 0, through: 120_000, by: 1_000) {
+            if ms % 10_000 == 0 { state.progress += 0.05 }
+            #expect(stood(loads.look([look(1, state)], ms: ms)).isEmpty, "said still at \(ms) ms while it changed")
+        }
+        #expect(stood(watch(&loads, [look(1, state)], from: 121_000, through: 135_000)) == [135_000])
+    }
+
+    @Test func eachPartOfTheLoadCountsAsAChange() {
+        for changed in [
+            Loads.State(loading: false, progress: 0.1, document: nil, documents: 0, requested: true, answered: false),
+            Loads.State(loading: true, progress: 0.5, document: nil, documents: 0, requested: true, answered: false),
+            Loads.State(loading: true, progress: 0.1, document: 7, documents: 0, requested: true, answered: false),
+            Loads.State(loading: true, progress: 0.1, document: nil, documents: 1, requested: true, answered: false),
+            Loads.State(loading: true, progress: 0.1, document: nil, documents: 0, requested: true, answered: true),
+        ] {
+            var loads = Loads()
+            watch(&loads, [look(1)], from: 0, through: 9_000)
+            let events = watch(&loads, [look(1, changed)], from: 10_000, through: 30_000)
+            #expect(stood(events) == [25_000], "\(changed) restarts the still time")
+        }
+    }
+
+    /// A load whose request never reached the server is still all the same, and says so: that is WebKit's stall, which
+    /// is what the log is for.
+    @Test func aLoadStillBeforeItsRequestReachedTheServerSaysSo() {
+        var loads = Loads()
+        var waiting = atServer
+        waiting.requested = false
+        let events = watch(&loads, [look(1, waiting)], from: 0, through: 15_000)
+        #expect(events == [.init(id: 1, what: .stoodStill(stillMs: 15_000), ms: 15_000, requested: false, answered: false)])
+    }
+
+    /// A spread the navigator doesn't follow the request of (fixed layout) says so: unknown, not "not reached".
+    @Test func aLoadWhoseRequestIsNotFollowedSaysUnknown() {
+        var loads = Loads()
+        var unfollowed = atServer
+        unfollowed.requested = nil
+        unfollowed.answered = nil
+        let events = watch(&loads, [look(1, unfollowed)], from: 0, through: 15_000)
+        #expect(events.map(\.requested) == [nil])
+    }
+
+    /// A look a minute late (the app suspended, or its main thread held) counts as 2 s of still time, not a minute.
+    @Test func aLateLookCountsAtMostTwoSecondsStill() {
+        var loads = Loads()
+        watch(&loads, [look(1)], from: 0, through: 10_000)
+        #expect(stood(loads.look([look(1)], ms: 70_000)).isEmpty)
+        #expect(stood(watch(&loads, [look(1)], from: 71_000, through: 90_000)) == [73_000])
+    }
+
+    /// A main thread so starved that every look comes 5.5 s after the one before still sees a stall, later.
+    @Test func looksAlwaysLateStillSeeAStall() {
+        var loads = Loads()
+        let events = stride(from: 0, through: 120_000, by: 5_500).flatMap { loads.look([look(1)], ms: $0) }
+        #expect(stood(events).first == 44_000, "15 s still at 2 s a look")
+    }
+
+    /// The app left the foreground: its loads are throttled, not stalled, so their still time starts again.
+    @Test func leavingTheForegroundStartsTheStillTimeAgain() {
+        var loads = Loads()
+        watch(&loads, [look(1)], from: 0, through: 10_000)
+        loads.restartStillTime(ms: 10_500)
+        #expect(stood(watch(&loads, [look(1)], from: 11_000, through: 30_000)) == [26_000])
+    }
+
+    /// The request reaching the server and its answer are each told once, with the time since the load was first seen.
+    @Test func theRequestReachingTheServerAndItsAnswerAreToldOnce() {
+        var loads = Loads()
+        var state = atServer
+        state.requested = false
+        watch(&loads, [look(1, state)], from: 0, through: 4_000)
+        state.requested = true
+        var events = watch(&loads, [look(1, state)], from: 5_000, through: 6_000)
+        #expect(events == [.init(id: 1, what: .requestReached, ms: 5_000, requested: true, answered: false)])
+        state.answered = true
+        events = watch(&loads, [look(1, state)], from: 7_000, through: 8_000)
+        #expect(events == [.init(id: 1, what: .responseFinished, ms: 7_000, requested: true, answered: true)])
+    }
+
+    /// A load first seen with its request already answered has nothing to tell until it stands still.
+    @Test func aRequestAlreadyAnsweredWhenFirstSeenIsNotTold() {
+        var loads = Loads()
+        var state = atServer
+        state.answered = true
+        #expect(watch(&loads, [look(1, state)], from: 0, through: 5_000).isEmpty)
+    }
+
+    /// A load that stood still says how it ended once: loaded, taken down still loading, or shown where it stands.
+    @Test func aLoadThatStoodStillSaysHowItEnded() {
+        var loads = Loads()
+        watch(&loads, [look(1), look(2), look(3)], from: 0, through: 16_000)
+        let ended = loads.look([look(1, loaded: true), look(3)], ms: 17_000)
+        #expect(ended.contains(.init(id: 1, what: .ended(.loaded), ms: 17_000, requested: true, answered: false)))
+        #expect(ended.contains(.init(id: 2, what: .ended(.gone), ms: 17_000, requested: true, answered: false)))
+        let shown = loads.shownAsItStands(3, ms: 18_000)
+        #expect(shown == .init(id: 3, what: .ended(.shown), ms: 18_000, requested: true, answered: false))
+        #expect(stood(watch(&loads, [look(3)], from: 19_000, through: 200_000)).isEmpty, "a page shown is not watched")
+    }
+
+    /// A load that never stood still ends without a word: only stalls are worth a line.
+    @Test func aLoadThatNeverStoodStillEndsQuietly() {
+        var loads = Loads()
+        watch(&loads, [look(1)], from: 0, through: 5_000)
+        #expect(loads.look([look(1, loaded: true)], ms: 6_000).isEmpty)
+        #expect(!loads.isWatching, "nothing left to watch")
+    }
+
+    /// The book closed: every load still under way that stood still is told taken down.
+    @Test func closingTellsEachStillLoadTakenDown() {
+        var loads = Loads()
+        watch(&loads, [look(1), look(2)], from: 0, through: 15_000)
+        watch(&loads, [look(1), look(2, loaded: true)], from: 16_000, through: 16_000)
+        watch(&loads, [look(1), look(3)], from: 17_000, through: 17_000)
+        #expect(loads.end(ms: 20_000) == [.init(id: 1, what: .ended(.gone), ms: 20_000, requested: true, answered: false)])
+        #expect(!loads.isWatching)
+    }
+
+    /// A spread made a moment ago keeps the watch going for two looks, though the next may not have it yet.
+    @Test func aSpreadMadeKeepsTheWatchGoingForTwoLooks() {
+        var loads = Loads()
+        loads.spreadMade()
+        #expect(loads.isWatching)
+        _ = loads.look([], ms: 0)
+        #expect(loads.isWatching)
+        _ = loads.look([], ms: 1_000)
+        #expect(!loads.isWatching)
+    }
+}
