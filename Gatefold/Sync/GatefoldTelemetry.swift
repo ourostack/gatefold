@@ -8,12 +8,17 @@ import UIKit
 /// that never reaches the e-reader tells us where and why (P0, 2026-11-13: "can you see the error? if not,
 /// you gotta add telemetry"; 2026-11-20: the InkPad didn't pick up where Gatefold left off).
 ///
-/// It sends stages, status codes, error domains and codes, and yes/no facts. Never a title, author,
-/// file name, hash, link, email or error message. The install is a random ID, and PostHog is told not to place the event by IP.
+/// It sends stages, status codes, error domains and codes, and yes/no facts, and whether a phone, an iPad or a
+/// foldable sent it. Never a title, author, file name, hash, link, email, error message or device model. Every copy of Gatefold sends the same client ID, so no report can be
+/// told apart by phone (App Privacy then has no Device ID, as for Drift Remote), and PostHog is told not to place the
+/// event by IP or build a profile.
 /// Off in DEBUG builds, UI tests and the fake Cloud; on in TestFlight and release builds.
 final class GatefoldTelemetry: @unchecked Sendable {
     static let shared = GatefoldTelemetry()
-    static let distinctIDKey = "GatefoldTelemetryInstallID"
+    /// The one ID every copy sends as PostHog's `distinct_id`. It names the app, never a phone or a person.
+    static let sharedClientID = "gatefold-app"
+    /// Where TestFlight builds before 1.0 kept a random install ID. Removed at launch so none lingers.
+    static let retiredInstallIDKey = "GatefoldTelemetryInstallID"
     /// Events from a moment the app can't send in (iOS ending its background time), sent at the next launch or return.
     static let deferredKey = "GatefoldTelemetryDeferred"
     static let deferredLimit = 20
@@ -36,16 +41,35 @@ final class GatefoldTelemetry: @unchecked Sendable {
         set { lock.withLock { _appPhase = newValue } }
     }
 
+    /// Set once this device's screen has shown a hinge or a fold (`noteFold`).
+    static let hasFoldKey = "GatefoldDeviceHasFold"
+    private var _deviceClass = DeviceClass.phone
+
+    /// What kind of device sends the reports (phone, pad or foldable, never a model): learned on main at launch
+    /// (`learnDeviceClass`) and sent with every report.
+    var deviceClass: DeviceClass {
+        get { lock.withLock { _deviceClass } }
+        set { lock.withLock { _deviceClass = newValue } }
+    }
+
+    /// The class at launch: the interface idiom, and whether this device's screen has ever shown a fold.
+    @MainActor func learnDeviceClass() {
+        deviceClass = .of(pad: UIDevice.current.userInterfaceIdiom == .pad, hasFold: defaults.bool(forKey: Self.hasFoldKey))
+    }
+
+    /// The screen showed a hinge or a fold: this device is a foldable, at this launch and the next.
+    @MainActor func noteFold() {
+        if !defaults.bool(forKey: Self.hasFoldKey) { defaults.set(true, forKey: Self.hasFoldKey) }
+        learnDeviceClass()
+    }
+
     init(configuration: Configuration? = GatefoldTelemetry.loadConfiguration(),
          defaults: UserDefaults = .standard,
          send: @escaping @Sendable (URLRequest) -> Void = GatefoldTelemetry.sendWithBackgroundTime) {
         self.configuration = configuration
         self.defaults = defaults
         self.send = send
-        // Made once, before any download can race to make a second one.
-        if configuration != nil, defaults.string(forKey: Self.distinctIDKey) == nil {
-            defaults.set(UUID().uuidString, forKey: Self.distinctIDKey)
-        }
+        defaults.removeObject(forKey: Self.retiredInstallIDKey)
     }
 
     static func loadConfiguration(bundle: Bundle = .main) -> Configuration? {
@@ -228,12 +252,18 @@ final class GatefoldTelemetry: @unchecked Sendable {
     /// A jump also says where he tapped for it (a Contents entry, a link in the book, or neither), and each arrival
     /// whether it was the first since launch: CI's 5 to 12 s jump waits look made by the test rig, so devices' numbers,
     /// first or not, are the answer.
+    /// A chapter that never placed and was brought after all says how (`recovered`: its reload, or the last resort,
+    /// gatefold#821); one that placed by itself sends no such key.
+    /// Each says how its watch ended (`outcome`): its words showed, it was still waiting when sent as slow, or he left
+    /// before they showed (asked again, closed the book, left the app).
     static func chapterArrivalProperties(_ report: ChapterArrival.Report, firstSinceLaunch: Bool) -> [String: Value] {
         var p: [String: Value] = ["via": .string(report.via.rawValue),
                                   "time_to_words": .string(report.bucket),
                                   "web_view": .string(report.webView.rawValue),
                                   "first_since_launch": .bool(firstSinceLaunch)]
         if let from = report.from { p["jump_from"] = .string(from.rawValue) }
+        if let recovered = report.recovered { p["recovered"] = .string(recovered.rawValue) }
+        p["outcome"] = .string(report.outcome.rawValue)
         return p
     }
 
@@ -288,16 +318,16 @@ final class GatefoldTelemetry: @unchecked Sendable {
 
     func capture(_ event: String, properties: [String: Value]) {
         guard let configuration else { return }
-        let distinctID = defaults.string(forKey: Self.distinctIDKey) ?? "unknown"
         var props = properties
         let info = Bundle.main.infoDictionary
         props["app"] = .string("gatefold")
         props["app_version"] = .string(info?["CFBundleShortVersionString"] as? String ?? "?")
         props["app_build"] = .string(info?["CFBundleVersion"] as? String ?? "?")
         props["os_version"] = .string(ProcessInfo.processInfo.operatingSystemVersionString)
+        props["device_class"] = .string(deviceClass.rawValue)
         props["$process_person_profile"] = .bool(false)
         props["$geoip_disable"] = .bool(true)
-        let payload = Payload(api_key: configuration.apiKey, event: event, distinct_id: distinctID,
+        let payload = Payload(api_key: configuration.apiKey, event: event, distinct_id: Self.sharedClientID,
                               properties: props, timestamp: ISO8601DateFormatter().string(from: Date()))
         guard let body = try? JSONEncoder().encode(payload) else { return }
         var request = URLRequest(url: configuration.captureURL)
