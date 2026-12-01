@@ -3584,6 +3584,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// Off the foreground, loads are throttled: their still time starts again on the way out and on the way back.
     private func watchForeground() {
+        // As it is now: a host made off the foreground may have missed the way back.
+        loadsPaused = UIApplication.shared.applicationState == .background
         let center = NotificationCenter.default
         let leave: @Sendable (Notification) -> Void = { [weak self] _ in
             MainActor.assumeIsolated {
@@ -3635,6 +3637,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 let request = said(event.requested, "at the server", "not at the server")
                 let answer = said(event.answered, "answered", "not answered")
                 readerLog.notice("chapter load: load \(id, privacy: .public) stood still \(still, privacy: .public) ms, \(ms, privacy: .public) ms after it was first seen; its request \(request, privacy: .public), \(answer, privacy: .public) (gatefold#94)")
+                guard LaunchOptions.isUITest else { continue }
                 func mark(_ known: Bool?) -> String { known.map { $0 ? "1" : "0" } ?? "?" }
                 stillMarks.append("\(still):\(mark(event.requested)):\(mark(event.answered))")
                 markForTest("reader.chapterLoadStills", stillMarks.joined(separator: ","))

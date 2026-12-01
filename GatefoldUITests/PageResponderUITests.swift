@@ -150,12 +150,15 @@ final class PageResponderUITests: XCTestCase {
         XCTAssertGreaterThan(ReaderReads.lastLoadingReads, 0, "the turn landed on its chapter still loading, and settle waited for it")
     }
 
-    /// A chapter whose load never ends says where it stands: here the read of the first chapter past the cover, laid
-    /// out beside it, is held at the server for good (`-GatefoldHoldNextChapterSeconds` with no turn to start its
-    /// clock), as a load stalled for minutes on CI's starved simulators, its page blank and nothing saying where it was
-    /// stuck (gatefold#94). At 15 s still its load says its request reached the server and has no answer.
+    /// A chapter whose load never ends says where it stands: here the read of the first chapter past the cover is
+    /// held at the server for good (`-GatefoldHoldNextChapterSeconds`, held 600 s from the turn, longer than the hold's
+    /// own 600 s limit from the read), as a load stalled for minutes on CI's starved simulators, its page blank and
+    /// nothing saying where it was stuck (gatefold#94). One key turns to it; nothing beside the page is laid out before
+    /// a turn. At 15 s still its load says its request reached the server and has no answer.
     func testAStalledChapterSaysWhereItStands() {
-        openBook(["-GatefoldHoldNextChapterSeconds", "600"], pastTheCover: false)
+        openBook(["-GatefoldHoldNextChapterSeconds", "600", "-GatefoldCounters", "0"], pastTheCover: false)
+        // Not `keyTurns`: its turn would wait out the held chapter.
+        app.typeKey(.rightArrow, modifierFlags: [])
         let probe = el("reader.chapterLoadStills")
         var marks: [[String]] = []
         let told = readsUntil(reads: 600) {
@@ -165,7 +168,9 @@ final class PageResponderUITests: XCTestCase {
         }
         print("RESPONDER stalled chapter: still marks [still ms, request, answer] \(marks)")
         XCTAssertTrue(told, "a load said it stood still")
-        guard let first = marks.first, first.count == 3, let still = Int(first[0]) else {
+        // The held chapter's mark: on a starved simulator another page might stand still 15 s first, answered.
+        guard let first = marks.first(where: { $0.count == 3 && $0[2] == "0" }) ?? marks.first, first.count == 3,
+              let still = Int(first[0]) else {
             return XCTFail("a still mark reads still:request:answer: \(marks)")
         }
         // Still time adds at most 2 s a look, so the 15 s mark reads 15 to 17 s.

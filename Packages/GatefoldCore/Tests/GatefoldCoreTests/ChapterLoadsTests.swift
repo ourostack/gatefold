@@ -38,11 +38,14 @@ struct ChapterLoadsTests {
         #expect(loads.isWatching, "a load still under way is watched, for how it ends")
     }
 
-    /// Nothing about a load is started again: there is no reload to ask for.
-    @Test func noLoadIsEverStartedAgain() {
+    /// A load told at 15 s that moves and then stands still again is told next at 60 s still: each mark is told once.
+    @Test func aLoadThatMovesAfterAMarkIsToldAtTheNextMark() {
         var loads = Loads()
-        let events = watch(&loads, [look(1)], from: 0, through: 600_000)
-        #expect(events.allSatisfy { if case .stoodStill = $0.what { true } else { false } })
+        #expect(stood(watch(&loads, [look(1)], from: 0, through: 20_000)) == [15_000])
+        var moved = atServer
+        moved.progress = 0.5
+        let events = watch(&loads, [look(1, moved)], from: 21_000, through: 100_000)
+        #expect(stood(events) == [81_000], "60 s still from 21 s, not 15 s again")
     }
 
     @Test func aLoadThatChangesIsNotStill() {
