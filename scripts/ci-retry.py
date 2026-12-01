@@ -26,7 +26,11 @@ nothing ran it again, so TestFlight waited hours. So is a failed shard whose sim
 runner never launched (`no_app_code`): its errors say "No app code ran" and are otherwise only exit codes or a step
 out of time. Main's run 46413958149 failed duo-reviewer-numbers that way (its cache-key step timed out, then
 boot-sim.sh exited 97), nothing retried it, and main went red with no test run. Any other failure, an assertion above
-all, is not retried and keeps its gate red. A shard or place whose runner was lost ("The hosted runner lost
+all, is not retried and keeps its gate red. A failed shard is retried once too when a "Launch bot.ouro.gatefold" made no app process (`launch_hung`): ci-within.py stops
+it 90 s on with "The app never launched", where xcodebuild would have waited for it until the step's limit, 25 to 47
+min (App jobs 140612214762, 141332681399 and 142073107496 in the 7 days to 2026-12-01). Its other errors must be exit
+codes or the result bundle's "Testing was canceled". A launch that hangs again on its retry is bad: one that repeats is
+the test's or the app's (probe run 46591457255's Duo dwt hung in each of its attempts). A shard or place whose runner was lost ("The hosted runner lost
 communication with the server", with no other error but exit codes) is retried like a cancelled one, once: main's
 Real unfold run 46419964540 failed 0.12 that way and nothing retried it. A runner starved of memory can drop, so `plan`
 prints how many jobs in the run lost their runner, retries and builds included. A cancelled or lost shard is not
@@ -93,6 +97,24 @@ def no_app_code(annotations):
     return (any(NO_APP_CODE.search(m) for m in errors)
             and all(NO_APP_CODE.search(m) or FAULTS.EXIT_CODE.search(m) or STEP_TIMED_OUT.search(m) for m in errors)
             and not any(FAULTS.TEST_FAILED.search(m) for m in errors))
+
+
+# ci-within.py's line for a launch that made no app process (its LAUNCH_TITLE), and the result bundle's word for the
+# test run it then stopped (scripts/ci-failures.py prints it under the test's name).
+LAUNCH_HUNG_TITLE = "The app never launched"
+NO_PROCESS = re.compile(r"made no app process in \d+ s")
+CANCELED = re.compile(r"^Testing was canceled$")
+
+
+def launch_hung(annotations):
+    """`annotations` of one failed job. True when ci-within.py stopped a "Launch bot.ouro.gatefold" that made no app
+    process, and every other error is a step's exit code or the result bundle's "Testing was canceled": an assertion, a
+    failed test case, a crash or a job out of time beside it keeps it failed."""
+    errors = [a for a in annotations if a.get("annotation_level") == "failure"]
+    hung = lambda a: a.get("title") == LAUNCH_HUNG_TITLE and NO_PROCESS.search(a.get("message", ""))
+    return (any(hung(a) for a in errors)
+            and all(hung(a) or FAULTS.EXIT_CODE.search(a.get("message", "")) or CANCELED.search(a.get("message", ""))
+                    for a in errors))
 
 
 # GitHub's words for a runner that dropped mid-job: a runner starved of memory can drop this way, so the plan counts them.
@@ -163,11 +185,11 @@ def real_places(text):
 
 
 def classify(jobs, prefixes, group=None):
-    """`jobs`: [{name, conclusion, starved?, no_app_code?, lost_runner?, failed_test?}] of one run (`starved`,
-    `no_app_code`, `lost_runner`: a failed job's annotations pass that test; `failed_test`: a cancelled job's or a lost
+    """`jobs`: [{name, conclusion, starved?, no_app_code?, launch_hung?, lost_runner?, failed_test?}] of one run
+    (`starved`, `no_app_code`, `launch_hung`, `lost_runner`: a failed job's annotations pass that test; `failed_test`: a cancelled job's or a lost
     one's log passes `failed_test`, and such a shard counts as failed). Returns ({job id: "ok" | "bad"}, [shards to
-    retry]): a cancelled shard or place, one whose runner was lost, or a failed shard that is starved or ran no app
-    code; with
+    retry]): a cancelled shard or place, one whose runner was lost, or a failed shard that is starved, ran no app
+    code or whose launch hung; with
     `group` (a job id of `prefixes`), only that group's shards are listed to retry."""
     first, retried = {}, {}
     for j in jobs:
@@ -178,7 +200,8 @@ def classify(jobs, prefixes, group=None):
             if (cancelled or lost) and j.get("failed_test") is True:
                 first[m["shard"]] = (m["prefix"], "failure")
                 continue
-            again = cancelled or lost or (j["conclusion"] == "failure" and (j.get("starved") is True or j.get("no_app_code") is True))
+            again = cancelled or lost or (j["conclusion"] == "failure" and (j.get("starved") is True or j.get("no_app_code") is True
+                                                                          or j.get("launch_hung") is True))
             first[m["shard"]] = (m["prefix"], "retry" if again else j["conclusion"])
             continue
         m = RETRY.match(j["name"])
@@ -400,7 +423,7 @@ def gh_lines(path, jq):
 
 def gh_jobs(run_id):
     """The run's latest jobs; every failed job gets `lost_runner`, and a shard's first try that failed also gets
-    `starved` and `no_app_code`, from its annotations (needs checks: read). A lost shard or place gets `failed_test`
+    `starved`, `no_app_code` and `launch_hung`, from its annotations (needs checks: read). A lost shard or place gets `failed_test`
     from its log."""
     jobs = gh_lines(f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/jobs?filter=latest", ".jobs[]|{id, name, conclusion}|tojson")
     for j in jobs:
@@ -413,6 +436,7 @@ def gh_jobs(run_id):
             if m and m["inner"] == "Tests":
                 j["starved"] = starved(annotations)
                 j["no_app_code"] = no_app_code(annotations)
+                j["launch_hung"] = launch_hung(annotations)
             if j["lost_runner"] and ((m and m["inner"] == "Tests") or place):
                 j["failed_test"] = failed_test(gh_log(j["id"]))
         if j["conclusion"] == "cancelled" and m and m["inner"] == "Tests":
@@ -460,6 +484,7 @@ def main(mode):
             if m and m["shard"] in again:
                 why[m["shard"]] = ("cancelled" if j["conclusion"] == "cancelled" else "its runner was lost"
                                    if j.get("lost_runner") else "no app code ran" if j.get("no_app_code")
+                                   else "its launch made no app process" if j.get("launch_hung")
                                    else "a starved runner failed it")
         print(f"Shards to retry{f' in {group}' if group else ''}: "
               f"{', '.join(f'{s} ({why.get(s)})' for s in again) or 'none'}")
@@ -616,6 +641,20 @@ def selftest():
     check(not launch_hung(never + [late]), "a job out of time beside it: not retried")
     other = {**never[1], "message": "Failed to launch app with identifier: bot.ouro.gatefold"}
     check(not launch_hung(never + [other]), "a failure of its own from the result bundle: not retried")
+    check(not launch_hung(never[:3] + [{**never[3], "title": ""}]), "its words without ci-within's title: not this")
+    # Main's App run 46254509934, duo-justify (job 141332681399): SpringBoard crashed as the app launched, as the
+    # result bundle says. Not retried: a crash beside the launch is judged as a crash, not as a launch that hung.
+    board = {**never[1], "title": "JustifyPlaceUITests/testJustifyKeepsHisPageAtAnEighth()", "message": "com.apple.springboard crashed"}
+    check(not launch_hung(never + [board]), "SpringBoard crashed as it launched: not retried")
+    # gh_jobs marks a failed shard from its annotations.
+    real, answers = gh_lines, {"jobs": [{"id": 7, "name": "Duo shard (duo-justify) / Tests", "conclusion": "failure"}],
+                               "annotations": never}
+    globals()["gh_lines"] = lambda path, jq: answers["jobs" if "/jobs?" in path else "annotations"]
+    try:
+        got = gh_jobs(1)
+    finally:
+        globals()["gh_lines"] = real
+    check(got[0].get("launch_hung") is True, f"gh_jobs reads a hung launch from a failed shard's annotations: {got}")
     h = lambda p, name, v: {**t(p, name, "failure"), "launch_hung": v}
     r = classify([h("Duo", "duo-justify", True), t("Duo", "b", "success")], prefixes, "duo")
     check(r == ({**{k: "ok" for k in prefixes}, "duo": "bad"}, ["duo-justify"]),
