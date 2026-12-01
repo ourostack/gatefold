@@ -527,6 +527,9 @@ final class NavigationPlaceUITests: XCTestCase {
         leaveAndRelaunch()
         XCTAssertTrue(readsUntil(240) { self.app.descendants(matching: .any)["reader.page"].exists }, "the book reopened")
         XCTAssertTrue(pageReady(), "the reopened page showed")
+        // The cover never waits on Readium's report: the page was asked again only once the cover had lifted.
+        let asked = (app.descendants(matching: .any)["reader.askedAgain"].value as? String) ?? ""
+        XCTAssertEqual(asked, "asked after the lift", "the cover lifted as it would have, and the page was asked again after it")
         let kept = keptWhatIsShown(reads: 4)
         let shown = tag(app.descendants(matching: .any)["reader.shownPlace"])
         print("MOVELOST \(lose) chapter \(chapter.map { "\($0.0)@\($0.1)" } ?? "none") shown \(shown.map { "\($0.0)@\($0.1)" } ?? "none")")

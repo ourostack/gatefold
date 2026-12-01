@@ -538,6 +538,10 @@ enum ReaderJS {
     static let pageRange = "window.gatefold ? window.gatefold.pageRange() : null"
     static let geometry = "window.gatefold ? window.gatefold.geometry() : null"
 
+    /// Readium's script reports where the page is on each scroll (`progressionChanged`); a scroll event with no scroll
+    /// makes it report the page as it stands.
+    static let reportScroll = "window.dispatchEvent(new Event('scroll')); true"
+
     /// UI tests only (`LaunchOptions.loseMoveReport`): Readium's script tells Readium where the page is after each scroll
     /// (`progressionChanged`, a first and a last progression). The first such report of a place past the page's start,
     /// once per page, is dropped, or with `stale` reports that progression instead.
