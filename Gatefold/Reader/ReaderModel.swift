@@ -430,6 +430,8 @@ final class ReaderModel {
         if let held = heldRunningHead { return held }
         return chapterTitle
     }
+    /// The words of the running head: its chapter, or the book's title on a page in none (the cover).
+    var runningHeadWords: String { runningHead ?? title }
     /// The chapter, as the book's contents name it; the page's heading only when there are no contents.
     var chapterTitle: String? {
         if let href = location?.href.string, let title = contents.title(href: href, precedingFragment: contentsFragment) {
