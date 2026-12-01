@@ -1,0 +1,53 @@
+import Testing
+@testable import GatefoldCore
+
+/// A UI test fails when its app held XCTest's idle wait: a UIKit animation open 10 s or more makes every tap after it
+/// wait 60 s (main run 46285674021, job 141417793047: 27 taps, each waiting out its 60 s on the shelf's hidden
+/// navigation bar). The app writes each hold it logs to a file; the test reads the file as it ends.
+@Suite struct IdleHoldsTests {
+    private let bar = "1 open 10 s or more: position 0.30 s from NSPoint: {0, 32} to NSPoint: {0, 0} additive started 2 "
+        + "times, stopped 1 open 75.2 s on UIKitNavigationBar (UIKit's), key position, no longer on it, off any "
+        + "superlayer, hidden, frame 0,-86 1032x54"
+    private let two = "2 open 10 s or more: opacity 0.20 s from 1 to 0 open 12.0 s on UITransitionView<UIWindow (UIKit's) "
+        + "at 0,0 1x1; uiFractionalProgress 0.20 s from 0 to 100 open 12.0 s on no layer"
+
+    private func file(_ holds: String...) -> String {
+        ([IdleHolds.started] + holds.map { IdleHolds.prefix + $0 }).joined(separator: "\n") + "\n"
+    }
+
+    @Test func aHeldAnimationFailsTheTestAndSaysWhichLayer() {
+        let verdict = IdleHolds.verdict(file: file(bar), allowed: [:])
+        #expect(!verdict.passes, "a hold of 75 s passed: \(verdict.report)")
+        #expect(verdict.report.contains("UIKitNavigationBar"), "the report doesn't name the layer: \(verdict.report)")
+    }
+
+    @Test func anAppThatHeldNothingPasses() {
+        let verdict = IdleHolds.verdict(file: file(), allowed: [:])
+        #expect(verdict.passes, "\(verdict.report)")
+    }
+
+    /// A guard that never heard from the app proves nothing, so it says so and fails.
+    @Test func anAppThatNeverWroteFails() {
+        #expect(!IdleHolds.verdict(file: nil, allowed: [:]).passes)
+        #expect(!IdleHolds.verdict(file: "", allowed: [:]).passes)
+    }
+
+    @Test func eachAnimationInALineIsJudgedOnItsOwn() {
+        #expect(IdleHolds.holds(in: file(two)).map(\.owner) == ["UITransitionView", "no layer"])
+        let one = IdleHolds.verdict(file: file(two), allowed: ["UITransitionView": "a test's reason"])
+        #expect(!one.passes, "the hold on no layer passed: \(one.report)")
+    }
+
+    /// An allowed one passes, and is still printed with its reason.
+    @Test func anAllowedHoldPassesAndIsPrinted() {
+        let verdict = IdleHolds.verdict(file: file(bar), allowed: ["UIKitNavigationBar": "a test's reason"])
+        #expect(verdict.passes, "\(verdict.report)")
+        #expect(verdict.report.contains("UIKitNavigationBar") && verdict.report.contains("a test's reason"), "\(verdict.report)")
+    }
+
+    /// Nothing is allowed today: a UIKit animation open 10 s holds every tap 60 s, whatever it is for. A spinner is
+    /// Core Animation's own and never reaches the ledger.
+    @Test func nothingIsAllowedToday() {
+        #expect(IdleHolds.allowed.isEmpty)
+    }
+}
