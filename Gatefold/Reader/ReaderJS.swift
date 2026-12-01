@@ -539,24 +539,29 @@ enum ReaderJS {
     static let geometry = "window.gatefold ? window.gatefold.geometry() : null"
 
     /// UI tests only (`LaunchOptions.loseMoveReport`): Readium's script tells Readium where the page is after each scroll
-    /// (`progressionChanged`, a first and a last progression); the first such report of a place past the page's start
-    /// is dropped, once per page.
-    static let loseMoveReport = #"""
-    (function () {
-      var handlers = window.webkit && window.webkit.messageHandlers;
-      var handler = handlers && handlers.progressionChanged;
-      if (!handler || window.gatefoldLosesMoveReport) { return; }
-      window.gatefoldLosesMoveReport = true;
-      var proto = Object.getPrototypeOf(handler), post = proto.postMessage, lost = false;
-      proto.postMessage = function (body) {
-        if (!lost && body && typeof body.first === "number" && typeof body.last === "number" && body.first > 0.01) {
-          lost = true;
-          return;
-        }
-        return post.apply(this, arguments);
-      };
-    })();
-    """#
+    /// (`progressionChanged`, a first and a last progression). The first such report of a place past the page's start,
+    /// once per page, is dropped, or with `stale` reports that progression instead.
+    static func loseMoveReport(stale: Double?) -> String {
+        let instead = stale.map { "{ first: \($0), last: \($0) + (body.last - body.first) }" } ?? "null"
+        return """
+        (function () {
+          var handlers = window.webkit && window.webkit.messageHandlers;
+          var handler = handlers && handlers.progressionChanged;
+          if (!handler || window.gatefoldLosesMoveReport) { return; }
+          window.gatefoldLosesMoveReport = true;
+          var proto = Object.getPrototypeOf(handler), post = proto.postMessage, lost = false;
+          proto.postMessage = function (body) {
+            if (!lost && body && typeof body.first === "number" && typeof body.last === "number" && body.first > 0.01) {
+              lost = true;
+              var instead = \(instead);
+              if (instead) { return post.call(this, instead); }
+              return;
+            }
+            return post.apply(this, arguments);
+          };
+        })();
+        """
+    }
 
     static func sideOf(_ quote: String) -> String {
         let q = (try? JSONEncoder().encode(quote)).map { String(decoding: $0, as: UTF8.self) } ?? "\"\""

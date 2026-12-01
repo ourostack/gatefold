@@ -502,6 +502,18 @@ final class NavigationPlaceUITests: XCTestCase {
     /// reported the page until his next move, so the running head, the page number and the Cloud's "here" all named
     /// the start. As the cover lifts, the place shown is the place he kept.
     func testAReopenWhoseMoveReadiumNeverHearsOfShowsThePlaceKept() {
+        reopenWithItsMoveReportLost("YES")
+    }
+
+    /// The same, with Readium told a stale place partway through the file (0.5) in place of the move's: any place
+    /// Readium names off the page shown leaves the head, the page number and the Cloud's "here" on it.
+    func testAReopenWhoseMoveReadiumHearsAsAStalePlaceShowsThePlaceKept() {
+        reopenWithItsMoveReportLost("0.5")
+    }
+
+    /// Jumps to chapter XL (0.78 into its file), leaves, and reopens with the page's first report of a place past its
+    /// start lost (`lose`: "YES") or reported as another place (a progression): the reopen names the place it shows.
+    private func reopenWithItsMoveReportLost(_ lose: String) {
         _ = openFresh()
         showChrome()
         contentsTap("Chapter XL")
@@ -510,17 +522,17 @@ final class NavigationPlaceUITests: XCTestCase {
         XCTAssertTrue(readsUntil(240) { !veil.exists }, "the jump landed")
         XCTAssertTrue(keptWhatIsShown(), "the jump kept the page shown")
         let chapter = tag(app.descendants(matching: .any)["reader.savedPlace"])
-        XCTAssertGreaterThan(chapter?.1 ?? 0, 0.1, "the chapter starts partway through its file, so its file's start is another place")
-        relaunchExtra = ["-GatefoldLoseMoveReport", "YES"]
+        XCTAssertGreaterThan(chapter?.1 ?? 0, 0.6, "the chapter starts well into its file, past the stale place")
+        relaunchExtra = ["-GatefoldLoseMoveReport", lose]
         leaveAndRelaunch()
         XCTAssertTrue(readsUntil(240) { self.app.descendants(matching: .any)["reader.page"].exists }, "the book reopened")
         XCTAssertTrue(pageReady(), "the reopened page showed")
         let kept = keptWhatIsShown(reads: 4)
         let shown = tag(app.descendants(matching: .any)["reader.shownPlace"])
-        print("MOVELOST chapter \(chapter.map { "\($0.0)@\($0.1)" } ?? "none") shown \(shown.map { "\($0.0)@\($0.1)" } ?? "none")")
-        XCTAssertTrue(kept, "the reopen shows the place it kept, not its file's start")
+        print("MOVELOST \(lose) chapter \(chapter.map { "\($0.0)@\($0.1)" } ?? "none") shown \(shown.map { "\($0.0)@\($0.1)" } ?? "none")")
+        XCTAssertTrue(kept, "the reopen shows the place it kept, not the place Readium last heard of")
         XCTAssertEqual(shown?.0, chapter?.0, "the place shown is in the chapter's file")
-        XCTAssertLessThan(abs((shown?.1 ?? -9) - (chapter?.1 ?? 9)), 0.1, "the place shown is the chapter he chose, not its file's start")
+        XCTAssertLessThan(abs((shown?.1 ?? -9) - (chapter?.1 ?? 9)), 0.1, "the place shown is the chapter he chose")
     }
 
     /// A Contents jump left while its chapter still loads keeps the chapter he chose: never the place
