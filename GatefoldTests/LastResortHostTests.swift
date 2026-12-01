@@ -159,6 +159,27 @@ import WebKit
         }
     }
 
+    /// The jump whose chapter never placed is sent once, as reloaded. Its move (Readium's go) is the one that lost its
+    /// load messages, so it may never return: the never-placed verdict starts its arrival, and the reload is marked in
+    /// the same step as the swap, before the reload's page can report itself or show its words (gatefold#632).
+    @Test(.timeLimit(.minutes(4))) func aReloadedJumpIsSentOnceAndSaysItWasReloaded() async throws {
+        let rig = try await Self.rig("never-blank-arrival")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        let before = host.arrivalReportsForTest.count
+        let run = try await Self.jump(rig, until: {
+            host.reloadedForTest == Self.chapterFile && !host.screenForTest.veil && host.screenForTest.page == .words
+        }, seconds: 120)
+        try #require(run.done, "the reload brought the chapter and its words showed; reloaded \(host.reloadedForTest ?? "none")")
+        // The watch looks every 50 ms: its report comes within a few looks of the words.
+        _ = await Self.waitFor(5) { host.arrivalReportsForTest.count > before }
+        let sent = Array(host.arrivalReportsForTest.dropFirst(before))
+        #expect(sent.count == 1, "the jump was sent \(sent.count) times: \(sent)")
+        #expect(sent.first?.via == .jump)
+        #expect(sent.first?.recovered == .reload, "the reloaded jump's arrival didn't say it was reloaded: \(sent)")
+        #expect(sent.first?.outcome == .arrived, "\(sent)")
+    }
+
     /// Under the veil over a bare page his tap is answered: the controls come up, so he can go elsewhere, and the veil
     /// holds (with its sign) rather than letting go onto nothing.
     @Test(.timeLimit(.minutes(4))) func aTapOnTheVeilOverABarePageBringsUpTheControls() async throws {

@@ -4034,6 +4034,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                      documents: list.backList.count + (list.currentItem == nil ? 0 : 1), words: pageShows() == .words)
     }
 
+    /// Tests: every arrival sent, in order.
+    private(set) var arrivalReportsForTest: [ChapterArrival.Report] = []
+
     /// No turn or jump in this process has moved into another chapter yet: the next is the first since launch, so
     /// devices' numbers for it can be told from the rest.
     private static var noArrivalYet = true
@@ -4042,6 +4045,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     private func sendArrival(_ report: ChapterArrival.Report?, ms: Int) {
         guard let report else { return }
+        arrivalReportsForTest.append(report)
         let first = arrivalIsFirst
         readerLog.notice("chapter arrival: \(report.via.rawValue, privacy: .public) from \(report.from?.rawValue ?? "-", privacy: .public) showed its words \(report.bucket, privacy: .public) (\(ms, privacy: .public) ms), web view \(report.webView.rawValue, privacy: .public), first since launch \(first, privacy: .public), recovered by \(report.recovered?.rawValue ?? "-", privacy: .public), \(report.outcome.rawValue, privacy: .public)")
         GatefoldTelemetry.shared.capture("gatefold_chapter_arrival",
