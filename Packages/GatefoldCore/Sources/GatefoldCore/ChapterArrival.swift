@@ -13,7 +13,9 @@ public struct ChapterArrival: Sendable {
     /// Where he tapped for a jump.
     public enum From: String, Sendable { case contents, link, other }
     /// How a jump's chapter that never placed was brought after all: by its reload, or by the last resort (gatefold#821).
-    public enum Recovered: String, Sendable { case reload, lastResort = "last_resort" }
+    /// `lastResortReplaced`: by the last resort after another page took its reload's standby slot, so not a reload that
+    /// was slow (`LastResort.ReloadMiss`).
+    public enum Recovered: String, Sendable { case reload, lastResort = "last_resort", lastResortReplaced = "last_resort_replaced" }
     /// How the watch ended: its words showed, it was still waiting when reported as slow, or he left before they showed.
     public enum Outcome: String, Sendable { case arrived, waiting, left }
 
