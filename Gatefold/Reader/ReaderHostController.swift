@@ -2892,6 +2892,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard navigator === self.navigator else { return }
         chapterLoads.spreadMade()
         watchLoads()
+        if LaunchOptions.loseMoveReport {
+            userContentController.addUserScript(WKUserScript(source: ReaderJS.loseMoveReport, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            readerLog.notice("UI test: this spread's first report of a place past its start is lost (GatefoldLoseMoveReport)")
+        }
     }
 
     func navigator(_ navigator: Navigator, presentError error: NavigatorError) {

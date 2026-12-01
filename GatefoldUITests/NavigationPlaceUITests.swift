@@ -497,6 +497,32 @@ final class NavigationPlaceUITests: XCTestCase {
         XCTAssertNotEqual(opening(back), opening(first), "after a scrubber jump left while its chapter loaded, the reopen is on the jump's page, not the opening one")
     }
 
+    /// A reopen whose move after its load Readium never hears of (`-GatefoldLoseMoveReport`): main's iPad reopened on
+    /// chapter XL, 0.78 into its file, while Readium still named the file's start (App run 46643836298), and nothing
+    /// reported the page until his next move, so the running head, the page number and the Cloud's "here" all named
+    /// the start. As the cover lifts, the place shown is the place he kept.
+    func testAReopenWhoseMoveReadiumNeverHearsOfShowsThePlaceKept() {
+        _ = openFresh()
+        showChrome()
+        contentsTap("Chapter XL")
+        let veil = app.descendants(matching: .any)["reader.veil"]
+        _ = readsUntil(4) { veil.exists }
+        XCTAssertTrue(readsUntil(240) { !veil.exists }, "the jump landed")
+        XCTAssertTrue(keptWhatIsShown(), "the jump kept the page shown")
+        let chapter = tag(app.descendants(matching: .any)["reader.savedPlace"])
+        XCTAssertGreaterThan(chapter?.1 ?? 0, 0.1, "the chapter starts partway through its file, so its file's start is another place")
+        relaunchExtra = ["-GatefoldLoseMoveReport", "YES"]
+        leaveAndRelaunch()
+        XCTAssertTrue(readsUntil(240) { self.app.descendants(matching: .any)["reader.page"].exists }, "the book reopened")
+        XCTAssertTrue(pageReady(), "the reopened page showed")
+        let kept = keptWhatIsShown(reads: 4)
+        let shown = tag(app.descendants(matching: .any)["reader.shownPlace"])
+        print("MOVELOST chapter \(chapter.map { "\($0.0)@\($0.1)" } ?? "none") shown \(shown.map { "\($0.0)@\($0.1)" } ?? "none")")
+        XCTAssertTrue(kept, "the reopen shows the place it kept, not its file's start")
+        XCTAssertEqual(shown?.0, chapter?.0, "the place shown is in the chapter's file")
+        XCTAssertLessThan(abs((shown?.1 ?? -9) - (chapter?.1 ?? 9)), 0.1, "the place shown is the chapter he chose, not its file's start")
+    }
+
     /// A Contents jump left while its chapter still loads keeps the chapter he chose: never the place
     /// from before the jump, never its file's first page (gatefold#259). The reopen's saved place and page
     /// are judged against the same jump made again, unheld, to its end: same file, near the same place.
