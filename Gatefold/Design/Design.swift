@@ -251,6 +251,14 @@ enum LaunchOptions {
     /// Readium's reports for the second after it lays back are lost: the report of the page put back never comes, as on
     /// main's starved iPad (run 46302878010: the place stayed on the page beneath while the page he sees was put back).
     static var loseLayBackReport: Bool { isUITest && defaults.bool(forKey: "GatefoldLoseLayBackReport") }
+    /// UI tests only: for this many seconds after a brush's leaf begins to lay back, the page's words read as the page
+    /// beneath's, and the web view's scroll view as still on that page. Main's iPad did that for 650 ms (run 46643836298):
+    /// Readium reported his page put back, its words were read off the page beneath, and the scroll view came back with
+    /// no report after it (gatefold#855).
+    static var holdLayBackScroll: Double? {
+        guard isUITest, defaults.object(forKey: "GatefoldHoldLayBackScroll") != nil else { return nil }
+        return defaults.double(forKey: "GatefoldHoldLayBackScroll")
+    }
     /// UI tests only: a tap's turn holds this many seconds once Readium is on the page beneath, before its leaf
     /// falls and it lands, so a turn of the iPad straight after the tap always begins under the turn (gatefold#534).
     static var holdTapTurnLanding: Double? {

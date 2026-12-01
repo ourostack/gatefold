@@ -2541,8 +2541,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             guard let location = navigator.currentLocation else { return nil }
             let text = try await navigator.answer(ReaderJS.visibleText) as? String
             let start = location.locations.progression ?? 0
+            let held = self.heldBeneathWords()
             let end = try await navigator.answer(ReaderJS.pageEnd) as? Double
-            return VisibleRange(href: location.href.string, start: start, end: max(start, min(1, end ?? start + 0.0001)), text: text)
+            return VisibleRange(href: location.href.string, start: start, end: max(start, min(1, end ?? start + 0.0001)), text: held ?? text)
         }
     }
 
@@ -3025,6 +3026,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard !isTurning, weakModel != nil else { return false }
         isTurning = true
         turnsBegun += 1
+        heldBeneath = nil
         liftedFrom = weakModel?.lastReport ?? navigator.currentLocation
         let t0 = ContinuousClock.now
         let size = navigator.view.bounds.size
@@ -3084,6 +3086,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         // A tap's turn is his from here: Readium is on the page beneath, laid out as he turned it.
         if committed { weakModel?.turnMovedBeneath(reaching: reached) }
+        if LaunchOptions.holdLayBackScroll != nil {
+            let words = try? await navigator.answer(ReaderJS.visibleText) as? String
+            heldBeneath = HeldBeneath(words: words, x: Self.webViewOnScreen(in: navigator.view)?.scrollView.contentOffset.x ?? 0)
+        }
         // UI tests: the leaf waits before it falls, so a turn of the iPad sent straight after the tap begins while
         // the turn is under way, every time (gatefold#534).
         if committed, let hold = LaunchOptions.holdTapTurnLanding { try? await Task.sleep(for: .seconds(hold)) }
@@ -3150,6 +3156,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             // on another (`EPUBNavigatorViewController.State`); left there, the overlay lifts on the page beneath and
             // the brush has turned it. It is asked again until it goes back.
             dropArrival()
+            if let hold = LaunchOptions.holdLayBackScroll, heldBeneath != nil {
+                heldBeneath?.until = .now + .seconds(hold)
+                readerLog.notice("UI test: the laid-back page reads as the page beneath for \(hold, privacy: .public) s (GatefoldHoldLayBackScroll)")
+            }
             var laidBack = false
             for attempt in 1...Self.layBackTries {
                 laidBack = curl.mirrored
@@ -3188,6 +3198,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var liftedFrom: Locator?
     /// UI tests only (`LaunchOptions.loseLayBackReport`): Readium's reports until then are lost.
     private var losingReportsUntil: ContinuousClock.Instant?
+    /// UI tests only (`LaunchOptions.holdLayBackScroll`): the page beneath's words and scroll offset, read as the turn
+    /// moved beneath, and until when a laid-back page still reads as that page.
+    private var heldBeneath: HeldBeneath?
+    private struct HeldBeneath { var words: String?; var x: CGFloat; var until: ContinuousClock.Instant? }
+    /// UI tests only: the page beneath's words while a laid-back page is held reading as that page.
+    private func heldBeneathWords() -> String?? {
+        guard let held = heldBeneath, let until = held.until, ContinuousClock.now < until else { return nil }
+        readerLog.notice("UI test: the page's words read as the page beneath's (GatefoldHoldLayBackScroll)")
+        return .some(held.words)
+    }
 
     /// Once a brush's leaf has laid back and Readium has had time to report the page, the place is judged against the
     /// page the web view shows. Readium's report of the page put back can be lost on a starved main thread: main's iPad
