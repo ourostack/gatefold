@@ -83,22 +83,43 @@ import UIKit
         view.removeFromSuperview()
     }
 
-    /// Never behind the live shelf: once the app's first frame is up, the shelf can be touched, and the curl's first
-    /// build would hold it. The launch's primer draws only under that first frame; a reader opened later draws it.
-    @Test func itNeverDrawsBehindTheLiveShelf() {
+    /// Not under the app's first frame: drawn there it held the first frame's commit, 1,073 ms against 266 ms on CI's
+    /// cold iPad (probe run 46537888504). A book warm behind the shelf draws it once its turn has come (the shelf quiet
+    /// again after the web warm-up's turn), and only when its turns are curls.
+    @Test func aWarmPageDrawsItOnlyOnItsTurnWithCurls() {
+        #expect(!CurlPrimer.mayDrawBehindTheShelf(style: .curl, turnCome: false), "never before its turn")
+        #expect(CurlPrimer.mayDrawBehindTheShelf(style: .curl, turnCome: true))
+        for style in [PageTurnStyle.slide, .scroll, .fade] {
+            #expect(!CurlPrimer.mayDrawBehindTheShelf(style: style, turnCome: true), "\(style) turns build no curl")
+        }
+    }
+
+    /// Before its turn, a layer draws nothing and doesn't give up (its 5 s run from its turn); once its turn comes it
+    /// draws.
+    @Test func aLayerWaitsForItsTurnThenDraws() async throws {
         let was = CurlPrimer.drawn
         defer { CurlPrimer.drawn = was }
         CurlPrimer.drawn = false
-        let shown = LaunchClock.firstFrameShown
-        defer { LaunchClock.firstFrameShown = shown }
-        LaunchClock.firstFrameShown = false
-        #expect(CurlPrimer.mayDrawUnderTheShelf, "under the first frame")
-        LaunchClock.firstFrameShown = true
-        #expect(!CurlPrimer.mayDrawUnderTheShelf, "the shelf is live once the first frame is up")
-        let holder = UIView()
-        CurlPrimer.place(in: holder, size: CGSize(width: 393, height: 852), may: { false }) {}
-        #expect(holder.subviews.isEmpty, "nothing drawn where it may not")
-        #expect(!CurlPrimer.drawn, "so a reader opened later still draws it")
+        let size = CGSize(width: 393, height: 852)
+        let turn = Gate()
+        turn.open = false
+        let host = UIHostingController(rootView: TurnPrimed(turn: turn))
+        let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        for _ in 0..<20 { host.view.layoutIfNeeded(); try await Task.sleep(for: .milliseconds(20)) }
+        #expect(primers(in: host.view) == 0, "nothing drawn before its turn")
+        #expect(!CurlPrimer.drawn)
+        turn.open = true
+        var seen = 0
+        for _ in 0..<100 where seen == 0 {
+            host.view.layoutIfNeeded()
+            seen = primers(in: host.view)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(seen == 1, "drawn once its turn has come")
+        CurlPrimer.turnBegan(style: .curl)  // so its display link is done with before the test ends
     }
 
     /// A book opened when the launch didn't draw it draws it under its cover: the reader's own paper lies over it. Where
@@ -136,8 +157,8 @@ import UIKit
         }
     }
 
-    /// The shelf's gate is read as it draws, not when the root view was last built: a size that comes after the first
-    /// frame is up, with nothing building the root view again, draws nothing behind the live shelf.
+    /// The gate is read as it draws, not when its owner's view was last built: a size that comes after the gate has
+    /// closed, with nothing building the owner again, draws nothing.
     @Test func aSizeAfterTheGateClosesDrawsNothing() async throws {
         let was = CurlPrimer.drawn
         defer { CurlPrimer.drawn = was }
@@ -213,11 +234,21 @@ import UIKit
 }
 
 /// A gate the hosted view never observes, as the first frame's isn't.
-@MainActor private final class Gate {
+@MainActor @Observable private final class Gate {
     var open = true
 }
 
 /// A reader's paper over its primer, as `ReaderScreen` lays them.
+private struct TurnPrimed: View {
+    let turn: Gate
+    var body: some View {
+        ZStack {
+            CurlPrimerLayer(turnCome: turn.open, may: { turn.open })
+            Color.white
+        }
+    }
+}
+
 private struct ReaderPrimed: View {
     let paper: Bool
     var body: some View {

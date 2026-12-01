@@ -46,6 +46,51 @@ final class FirstTurnUITests: XCTestCase {
         XCTAssertTrue(bar.passes, "the first turn after launch is no slower than the turns after it: \(bar.summary)")
     }
 
+    /// A book warm behind the shelf has lifted its cover before it is tapped, so its reader can't draw the curl under
+    /// it: it draws it behind the shelf, on its turn once the shelf is quiet. Tapped after that, its first turn is no
+    /// slower than the turns after it either.
+    func testTheFirstTurnOfABookWarmBehindTheShelfIsNoSlowerThanTheTurnsAfterIt() {
+        app = XCUIApplication()
+        app.launchArguments = ["-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES",
+                               "-GatefoldSignedIn", "YES", "-GatefoldNoLatency", "YES", "-GatefoldReset", "YES",
+                               "-GatefoldDownloadAll", "YES", "-GatefoldTheme", "vellum"]
+        app.launchEnvironment.merge(clock.environment()) { $1 }
+        app.launch()
+        XCTAssertTrue(app.descendants(matching: .any)["library.grid"].firstMatch.waitForExistence(timeout: 60), "the shelf")
+        // Every book behind the shelf has its page up, then the primer's turn: the shelf quiet after the warm-up's.
+        let warm = app.descendants(matching: .any)["library.warmReady"].firstMatch
+        let primed = app.descendants(matching: .any)["library.curlPrimed"].firstMatch
+        var looks = 0
+        while true {
+            let parts = ((warm.value as? String) ?? "").components(separatedBy: " of ").compactMap { Int($0) }
+            if parts.count == 2, parts[1] > 0, parts[0] == parts[1], primed.exists, (primed.value as? String) == "yes" { break }
+            looks += 1
+            guard looks < 300 else {
+                return XCTFail("the pages behind the shelf up and the curl drawn: \(warm.value as? String ?? "none"), primed \(primed.value as? String ?? "none")")
+            }
+            usleep(200_000)
+        }
+        // The book most likely to be tapped: the first behind the shelf.
+        let books = (app.descendants(matching: .any)["library.warmBooks"].firstMatch.value as? String) ?? ""
+        guard let book = books.split(separator: ",").first else { return XCTFail("a book behind the shelf") }
+        say("warm \(warm.value as? String ?? "") (\(books)) and the curl drawn after \(looks) looks; tapping \(book)")
+        let cover = app.descendants(matching: .any)["book.\(book)"].firstMatch
+        XCTAssertTrue(cover.waitForExistence(timeout: 30), "the book's cover")
+        cover.tap()
+        guard ReaderReads.opened(app, "the book", say: say) != nil else { return XCTFail("the book opened") }
+        _ = ReaderReads.counted(app, "the book", say: say)
+        settle("opened")
+        guard let first = turn("the first turn") else { return }
+        var later: [FrameHitches] = []
+        for n in 1...Self.laterTurns {
+            guard let h = turn("later turn \(n)") else { return }
+            later.append(h)
+        }
+        let bar = FirstTurnBar(first: first, later: later)
+        print("FIRSTTURN warm \(device) | \(bar.summary)")
+        XCTAssertTrue(bar.passes, "the first turn of a book warm behind the shelf is no slower than the turns after it: \(bar.summary)")
+    }
+
     /// A tap at the right edge, its frames logged through the turn and 2.5 s past it, then the page settled.
     private func turn(_ what: String) -> FrameHitches? {
         let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5))
