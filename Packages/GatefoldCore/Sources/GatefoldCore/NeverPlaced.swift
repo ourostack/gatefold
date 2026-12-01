@@ -33,10 +33,10 @@ public struct NeverPlaced {
 
         public init(file: String?, hidden: Bool, spinner: Bool, loading: Bool, progress: Double,
                     width: Double, height: Double, x: Double, y: Double, webView: Int, place: String?,
-                    reflowing: Bool = false) {
+                    reflowing: Bool = false, reloads: Int = 0) {
             self.file = file; self.hidden = hidden; self.spinner = spinner; self.loading = loading
             self.progress = progress; self.width = width; self.height = height; self.x = x; self.y = y
-            self.webView = webView; self.place = place; self.reflowing = reflowing
+            self.webView = webView; self.place = place; self.reflowing = reflowing; self.reloads = reloads
         }
     }
 
@@ -60,6 +60,10 @@ public struct NeverPlaced {
     public let file: String
     /// The look last seen, and when it was first seen as it is.
     private var still: (look: Look, since: ContinuousClock.Instant)?
+    /// Until then, changes are a reload's (`StalledLoads`) settling, not the page coming: the clock runs on.
+    private var reloadSettles: ContinuousClock.Instant?
+    /// How long a reload's own changes (its loading starting again, its progress moving) are not progress.
+    public static let reloadSettle: Duration = .seconds(3)
 
     public init(file: String) {
         self.file = file
@@ -73,9 +77,18 @@ public struct NeverPlaced {
             still = (look, now)
             return .waiting
         }
-        guard let still, still.look == look else {
+        guard let still else {
             self.still = (look, now)
             return .waiting
+        }
+        if still.look != look {
+            if look.reloads != still.look.reloads { reloadSettles = now + Self.reloadSettle }
+            guard let settles = reloadSettles, now < settles else {
+                self.still = (look, now)
+                return .waiting
+            }
+            // A stalled spread loaded again is no progress: the clock runs from when the page first stood still.
+            self.still = (look, still.since)
         }
         let limit = look.spinner ? Self.spinnerLimit : Self.blankLimit
         return now - still.since >= limit ? .neverPlaced : .waiting

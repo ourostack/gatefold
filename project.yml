@@ -36,7 +36,7 @@ packages:
     # (ourostack/swift-toolkit#20), and loading again a reflowable spread whose load stalled (gatefold#94). Keep
     # Packages/GatefoldCloud/Package.swift on the same revision: both are the package `swift-toolkit`.
     url: https://github.com/ourostack/swift-toolkit
-    revision: e1047fa4cefe3069bf4a736456a03ea2ae31a3a5
+    revision: 7775525ae89303eebf698dc3e8bab4c6eb6b0e1e
   # Ouro UI for Apple: the shelf's empty states, the sync banner, Fine-Tune's rows and their buttons are its OuroHX;
   # the UI tests' Ouro Feel checks are its OuroFeel (Feel's reader checks shipped in 0.11.0,
   # ourostack/ouro-ui-apple#200).

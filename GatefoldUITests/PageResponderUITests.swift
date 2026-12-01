@@ -153,6 +153,11 @@ final class PageResponderUITests: XCTestCase {
     /// blank for over 3 minutes (gatefold#94). Nothing recovered it: the turn past the cover showed no words.
     func testAStalledChapterIsLoadedAgain() {
         openBook(["-GatefoldStallChapter", "YES"])
+        // Once, after 15 s still from when its request reached the server, at most 2 s more for the look's timing.
+        let stills = (el("reader.stalledReloads").value as? String ?? "").split(separator: ",").compactMap { Int($0) }
+        print("RESPONDER stalled chapter: reloads after \(stills) ms still")
+        XCTAssertEqual(stills.count, 1, "the stalled chapter was loaded again once: \(stills)")
+        XCTAssertTrue(stills.allSatisfy { (15_000 ..< 17_000).contains($0) }, "each reload came 15 s still: \(stills)")
     }
 
     func testThePageAnswersKeysSelectionAndVoiceOverThroughTurns() throws {
