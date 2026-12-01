@@ -103,19 +103,21 @@ def no_app_code(annotations):
 # ci-within.py's line for a launch that made no app process (its LAUNCH_TITLE), and the result bundle's word for the
 # test run it then stopped (scripts/ci-failures.py prints it under the test's name).
 LAUNCH_HUNG_TITLE = "The app never launched"
-NO_PROCESS = re.compile(r"made no app process in \d+ s")
+NO_PROCESS = re.compile(r"made no app process in \d+ s|started no test runner or app process in \d+ s")
 CANCELED = re.compile(r"^Testing was canceled$")
 
 
 def launch_hung(annotations):
     """`annotations` of one failed job. True when ci-within.py stopped a "Launch bot.ouro.gatefold" that made no app
-    process, and every other error is a step's exit code or the result bundle's "Testing was canceled": an assertion, a
-    failed test case, a crash or a job out of time beside it keeps it failed."""
+    process, or a test step that started no test runner, and every other error is a step's exit code, the result
+    bundle's "Testing was canceled" or a line saying no app code ran: an assertion, a failed test case, a crash or a job
+    out of time beside it keeps it failed. Its retry is a new job (app.yml's `retry-*`), so a fresh runner and a new
+    simulator: never the one whose launch hung."""
     errors = [a for a in annotations if a.get("annotation_level") == "failure"]
     hung = lambda a: a.get("title") == LAUNCH_HUNG_TITLE and NO_PROCESS.search(a.get("message", ""))
-    return (any(hung(a) for a in errors)
-            and all(hung(a) or FAULTS.EXIT_CODE.search(a.get("message", "")) or CANCELED.search(a.get("message", ""))
-                    for a in errors))
+    # Beside a step that never started its runner, ui-tests.yml's own "No test started ... No app code ran" may stand.
+    beside = lambda m: FAULTS.EXIT_CODE.search(m) or CANCELED.search(m) or NO_APP_CODE.search(m)
+    return any(hung(a) for a in errors) and all(hung(a) or beside(a.get("message", "")) for a in errors)
 
 
 # GitHub's words for a runner that dropped mid-job: a runner starved of memory can drop this way, so the plan counts them.

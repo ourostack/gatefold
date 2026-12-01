@@ -18,7 +18,10 @@ later (probe run 46591457255's job 142470485551; in App's shards, jobs 141332681
 2026-12-01, whose RunningBoard logs show no app process after the launch). It reads the ui.log xcodebuild's output is teed to, and when the latest XCUITest step has
 been that launch for LAUNCH_LIMIT seconds and no app process has appeared on the device since, it prints LAUNCH_TITLE's
 line and stops the command as above, exiting LAUNCH_HUNG. scripts/ci-retry.py runs the shard once more on that line
-alone. A process that came up and went is not this: XCUITest reports that itself.
+alone. A process that came up and went is not this: XCUITest reports that itself. It does the same, under the same
+title, when the test step has run START_LIMIT seconds and the test runner has written no line and neither it nor the app
+has a process on the device: the step stalled before any test could launch anything, so no "Launch" line ever comes.
+The retry is a new job on a fresh runner and simulator; a simulator whose launch hung can't launch anything after it.
 
 `left` is the time-left action's sum (gatefold#198): the step's `until` is the end of the tests' whole budget plus
 GRACE, so the stop comes when the budget ends, not GRACE before it. It came out of the budget before, and a minute
@@ -45,7 +48,15 @@ POLL = 5  # seconds between reads of the ui.log under --launch-watch
 LAUNCH_LIMIT = 90
 LAUNCH_HUNG = 125
 LAUNCH_TITLE = "The app never launched"
+# The test step can stall before the test runner starts, so no "Launch" line is ever written (the reader lane's run
+# 46635577401, job 142625879189: a rerun on a simulator whose relaunch had hung sat 24 min with xcodebuild and
+# testmanagerd up, no runner and no app). In 449 passing and failing UI test jobs of 8 main App runs (11-30 to 12-01),
+# the step's "running:" line to its first test case took a median 48 s, 70 s at the 99th percentile, and 266 s at most
+# (ipad-undo-chapter, job 142534597958, whose runner wrote its first line 249 s in). 360 s clears that by 111 s.
+START_LIMIT = 360
 ACTIVITY = re.compile(r"^\s+t = +(?:[\d.]+|nan)s ")
+# A line only the test runner writes: its suites and cases, or an XCUITest step.
+RUNNER_LINE = re.compile(r"^Test (?:Suite|Case) '|^\s+t = +(?:[\d.]+|nan)s |^\S+ \S+ \S+-Runner\[\d+:")
 LAUNCH = re.compile(r"^\s+t = +[\d.]+s +Launch bot\.ouro\.gatefold$")
 TERMINATE = re.compile(r"^\s+t = +[\d.]+s +Terminate bot\.ouro\.gatefold:(\d+)$")
 
@@ -55,36 +66,52 @@ def app_pattern(udid):
     return re.escape(udid) + r"/.*/Gatefold\.app/Gatefold( |$)"
 
 
-def pgrep(udid):
-    found = subprocess.run(["pgrep", "-f", app_pattern(udid)], capture_output=True, text=True, timeout=10).stdout
+def runner_pattern(udid):
+    """pgrep -f's pattern for the UI test runner's process on this device: the binary in its `-Runner.app`, named for
+    the test target or XCTRunner."""
+    return re.escape(udid) + r"/.*-Runner\.app/[^/ ]+( |$)"
+
+
+def pgrep(udid, pattern=app_pattern):
+    found = subprocess.run(["pgrep", "-f", pattern(udid)], capture_output=True, text=True, timeout=10).stdout
     return [int(p) for p in found.split()]
 
 
 class LaunchWatch:
     """Reads the ui.log at `path` as it grows. poll(now) returns the error line once the latest XCUITest step has been
     "Launch bot.ouro.gatefold" for `limit` seconds and `pids()` has shown no app process since, else None. A pid that
-    XCUITest terminated before the launch is the old app's, not the launch's."""
+    XCUITest terminated before the launch is the old app's, not the launch's. It also returns one when `start` seconds
+    have passed since its first poll (the test step's start) and the test runner has neither written a line nor had a
+    process (`runners()`), nor the app a process: the step stalled before any test could run."""
 
-    def __init__(self, path, udid, pids=None, limit=LAUNCH_LIMIT):
-        self.path, self.limit = path, limit
+    def __init__(self, path, udid, pids=None, limit=LAUNCH_LIMIT, runners=None, start=START_LIMIT):
+        self.path, self.limit, self.start = path, limit, start
         self.pids = pids or (lambda: pgrep(udid))
+        self.runners = runners or (lambda: pgrep(udid, runner_pattern))
         self.offset, self.partial = 0, ""
         self.since, self.came_up, self.gone = None, False, set()
+        self.began, self.runner_up = None, False
 
     def poll(self, now):
+        if self.began is None:
+            self.began = now
         try:
             with open(self.path, errors="replace") as log:
                 log.seek(self.offset)
                 text = log.read()
                 self.offset = log.tell()
         except FileNotFoundError:
-            return None
+            text = ""
         *lines, self.partial = (self.partial + text).split("\n")
         for line in lines:
+            if RUNNER_LINE.match(line):
+                self.runner_up = True
             if TERMINATE.match(line):
                 self.gone.add(int(TERMINATE.match(line)[1]))
             if ACTIVITY.match(line):
                 self.since, self.came_up = (now, False) if LAUNCH.match(line) else (None, False)
+        if not self.runner_up:
+            return self.unstarted(now)
         if self.since is None or self.came_up:
             return None
         try:
@@ -95,6 +122,20 @@ class LaunchWatch:
             return None
         return (f"XCUITest's \"Launch bot.ouro.gatefold\" made no app process in {self.limit} s, so xcodebuild would "
                 "have waited for it until the step's limit. Stopped; the shard runs once more (scripts/ci-within.py)")
+
+    def unstarted(self, now):
+        """The start watch: the line once `start` s have passed with no runner line and no runner or app process."""
+        if now - self.began < self.start:
+            return None
+        try:
+            self.runner_up = bool(self.runners()) or bool(self.pids())
+        except (OSError, subprocess.SubprocessError):
+            return None  # can't tell: leave it to the step's limit
+        if self.runner_up:
+            return None
+        return (f"The test step started no test runner or app process in {self.start} s, so xcodebuild would have "
+                "waited until the step's limit. No app code ran. Stopped; the shard runs once more, on a fresh "
+                "runner (scripts/ci-within.py)")
 
 
 def stop(child, settle):
