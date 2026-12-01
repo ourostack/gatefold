@@ -42,7 +42,7 @@ struct GatefoldApp: App {
                     app.handOver(url)
                 }
                 .task { await app.start() }
-                .task { LaunchClock.firstFrame(); await WebWarmup.startUnlessABookOpens() }
+                .task { LaunchClock.firstFrame(); OwnLaunchWork.firstFrame(); await WebWarmup.startUnlessABookOpens() }
                 #if DEBUG
                 .task { LaunchMarkRenderer.renderIfAsked() }
                 .task { await SystemInsetInjector.runIfAsked() }
@@ -148,10 +148,28 @@ enum WebWarmup {
     /// sooner; the warm-up would only hold the main thread and start a second page process beside it.
     static var bookIsOpening = false
 
-    /// Starts WebKit a moment after the first frame, unless a book has already begun to or `GatefoldNoWarm` is set.
+    /// When the warm-up starts after the first frame.
+    enum Start: String {
+        /// 600 ms after the first frame.
+        case launch
+        /// Once the shelf has gone quiet (`ShelfQuiet`): half a second with main under 100 ms, or 2 s on.
+        case quiet
+        /// Never: the first open starts WebKit.
+        case none
+    }
+
+    static var when: Start { LaunchOptions.webWarmup ?? .launch }
+
+    /// Starts WebKit after the first frame (`when`), unless a book has already begun to or `GatefoldNoWarm` is set.
     static func startUnlessABookOpens() async {
         if LaunchOptions.noWarm { return }
-        try? await Task.sleep(for: .milliseconds(600))
+        let when = when
+        switch when {
+        case .none: return
+        case .launch: try? await Task.sleep(for: .milliseconds(600))
+        case .quiet: await MainQuiet.wait()
+        }
+        readerLog.notice("launch: web warm-up's turn (\(when.rawValue, privacy: .public)) at \(LaunchClock.sinceLaunch, privacy: .public) s after launch")
         if bookIsOpening {
             readerLog.notice("launch: web warm-up skipped; a book is already opening")
             return
@@ -163,6 +181,10 @@ enum WebWarmup {
         guard view == nil else { return }
         let began = Date()
         defer { readerLog.notice("launch: web warm-up took \(Date().timeIntervalSince(began), privacy: .public) s on the main thread") }
+        OwnLaunchWork.measure("web warm-up") { startNow() }
+    }
+
+    private static func startNow() {
         let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 10, height: 10))
         web.loadHTMLString("<html><body style='font-family:serif'>Gatefold</body></html>", baseURL: nil)
         view = web
@@ -253,6 +275,17 @@ struct RootView: View {
                     .opacity(0.01)
                     .accessibilityIdentifier("library.warmReady")
                     .accessibilityValue("\(warm.filter(\.pageReady).count) of \(warm.count)")
+                    .allowsHitTesting(false)
+            }
+        }
+        // UI tests only: our own work in the 5 s after the first frame, once they are over (`OwnLaunchWork`).
+        .overlay(alignment: .topLeading) {
+            if LaunchOptions.isUITest, let told = OwnLaunchWork.shared.told {
+                Text("own work")
+                    .font(.system(size: 1))
+                    .opacity(0.01)
+                    .accessibilityIdentifier("launch.ownWork")
+                    .accessibilityValue(told)
                     .allowsHitTesting(false)
             }
         }
@@ -384,7 +417,7 @@ struct RootView: View {
         // A book asked for by name (a link, a test's launch) opens first: warming others on the way
         // took the CPU from it (on CI's Duo three warm pages held the asked-for book off for minutes,
         // and the app stopped answering).
-        guard app.hasOnboarded, reader == nil, !opening, app.openBookID == nil, !LaunchOptions.noWarm else { return [] }
+        guard app.hasOnboarded, reader == nil, !opening, app.openBookID == nil, !LaunchOptions.noWarm, !LaunchOptions.noWarmReaders else { return [] }
         // The book only: a warm reader keeps its own place (a landing moves it), and closing the
         // reader clears the keys, so the next warm ones open where reading stopped.
         return Array(app.library.readingNow.filter(\.isOnDevice).prefix(Self.warmCount).map(\.id))
@@ -412,11 +445,14 @@ struct RootView: View {
             }
             guard !Task.isCancelled, warmKeys == keys, let book = app.library.book(id), let url = app.library.fileURL(of: book),
                   let publication = try? await BookOpener.shared.open(url), !Task.isCancelled, warmKeys == keys else { return }
-            let model = ReaderModel(book: book, publication: publication, app: app)
-            model.warmKey = id
             WebWarmup.bookIsOpening = true
             readerLog.notice("warm: opening \(id, privacy: .public) at \(LaunchClock.processStarted.map { Date().timeIntervalSince($0) } ?? -1, privacy: .public) s after launch")
-            model.warm()
+            let model = OwnLaunchWork.measure("warm reader") {
+                let model = ReaderModel(book: book, publication: publication, app: app)
+                model.warmKey = id
+                model.warm()
+                return model
+            }
             warm.append(model)
             previous = model
         }
@@ -441,6 +477,7 @@ struct RootView: View {
             open(book)
         }
         let asked = Date()
+        BookOpener.tapped()
         if !Self.tappedSinceLaunch {
             Self.tappedSinceLaunch = true
             let ready = warm.first(where: { $0.bookID == book.id && !$0.isClosed })

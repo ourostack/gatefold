@@ -252,8 +252,8 @@ final class LibraryStore {
                 }
             }
             for await (id, data) in group {
-                if let data, let image = UIImage(data: data) {
-                    storeCover(image, id: id)
+                if let data, let image = OwnLaunchWork.measure("cover: decode", { UIImage(data: data) }) {
+                    OwnLaunchWork.measure("cover: store") { storeCover(image, id: id) }
                 } else if covers[id] == nil {
                     coverless.insert(id)
                 }
@@ -852,9 +852,11 @@ final class LibraryStore {
             }
             return b
         }
-        for book in books {
-            if let image = UIImage(contentsOfFile: coversDir.appending(path: "\(book.id).jpg").path) {
-                covers[book.id] = image
+        OwnLaunchWork.measure("covers: read") {
+            for book in books {
+                if let image = UIImage(contentsOfFile: coversDir.appending(path: "\(book.id).jpg").path) {
+                    covers[book.id] = image
+                }
             }
         }
     }
