@@ -634,6 +634,44 @@ def selftest():
     check(r == ({"unfold": "bad"}, ["0.12"]), "a cancelled place with no retry is bad")
     r = classify([u("0.12", "failure"), j("Retry (0.12) / Place", "success")], groups)
     check(r == ({"unfold": "bad"}, []), "a failed place is never retried or excused")
+    # A place whose first launch found the simulator shut down, before any unfold began (live list 5a: main's run
+    # 46371783539 at a06546c7, "Unfold at 0.12", job 141701960614: 0 of 6 begun, no Gatefold crash report). No app code
+    # ran, so it is retried once, as a shard that ran none is. Its annotations as GitHub gave them, with the words
+    # scripts/unfold-verdicts.sh has printed since #809 (then the step ended before saying why).
+    exit1 = {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 1."}
+    err = lambda m: {"annotation_level": "failure", "title": "", "message": m}
+    down = [exit1, err("the app's launch at 0.12 failed: device: Shutdown; no Gatefold in launchctl; the simulator had shut down"),
+            err("a launch failed, so the unfolds after it never ran (0 of 6 begun)")]
+    check(shut_down(down), "0.12 at a06546c7: the simulator had shut down at the first launch, 0 of 6 begun")
+    # SpringBoard crashed at the early unfold's relaunch, after 5 of 6 unfolds (live list 5b: main's run 46285673975 at
+    # 6954efb7, "Unfold at 0.31", job 141426625889). App code ran, so it stays red.
+    springboard = [exit1, err("the app's launch at 0.31 failed: device: Booted; Gatefold not running, last exit 0; the "
+                              "simulator's system shell (SpringBoard) crashed"),
+                   err("a launch failed, so the unfolds after it never ran (5 of 6 begun)")]
+    check(not shut_down(springboard), "0.31 at 6954efb7: SpringBoard crashed after 5 of 6 unfolds, so it stays red")
+    check(not shut_down([exit1, down[1], err("a launch failed, so the unfolds after it never ran (2 of 6 begun)")]),
+          "shut down after 2 of 6 unfolds began: app code ran, so it stays red")
+    check(not shut_down([exit1, err(down[1]["message"] + "; the simulator's system shell (SpringBoard) crashed"), down[2]]),
+          "shut down with SpringBoard crashed too: not retried")
+    check(not shut_down([exit1, err("the app's launch at 0.12 failed")]), "the words from before #809, with no cause: not retried")
+    check(not shut_down(down[:2]), "no count of unfolds begun: not retried")
+    check(not shut_down(down + [assertion]), "an assertion beside it: not retried")
+    check(not shut_down(down + [err("press Open stalled twice")]), "another error beside it: not retried")
+    check(not shut_down(unbooted), "a shard's no-app-code words: not this")
+    verdicts = open(os.path.join(HERE, "unfold-verdicts.sh")).read()
+    check("the simulator had shut down" in verdicts and "a launch failed, so the unfolds after it never ran ($begun of $planned begun)" in verdicts
+          and "device: ${device:-not listed}; $app$causes" in verdicts, "scripts/unfold-verdicts.sh still prints the words shut_down reads")
+    d = lambda p, v: {**u(p, "failure"), "shut_down": v}
+    r = classify([d("0.12", True), u("0.31", "success")], groups)
+    check(r == ({"unfold": "bad"}, ["0.12"]), f"a place whose simulator had shut down is planned for retry, and is bad until it passes: {r}")
+    r = classify([d("0.12", True), j("Retry (0.12) / Place", "success")], groups)
+    check(r == ({"unfold": "ok"}, ["0.12"]), f"one that passed its retry is ok: {r}")
+    r = classify([d("0.12", True), j("Retry (0.12) / Place", "failure")], groups)
+    check(r[0] == {"unfold": "bad"}, "one whose retry failed too is bad, and its retry is never retried")
+    r = classify([d("0.31", False), j("Retry (0.31) / Place", "success")], groups)
+    check(r == ({"unfold": "bad"}, []), "a failed place whose app ran is never retried or excused")
+    r = classify([{**t("Duo", "a", "failure"), "shut_down": True}], prefixes, "duo")
+    check(r[1] == [], "the rule is a place's: a shard's failure isn't read for it")
     r = classify([u("0.12", "cancelled"), j("Retry (0.12) / Place", "cancelled")], groups)
     check(r[0] == {"unfold": "bad"}, "a retry that was cancelled too is bad")
     r = classify([u("0.12", "success"), u("0.31", "success")], groups)
