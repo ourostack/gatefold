@@ -134,6 +134,14 @@ final class MarginTapUITests: XCTestCase {
                              withVelocity: Self.brushSpeed, thenHoldForDuration: 0)
         let lifted = readsUntil(reads: Self.brushReads, "the brush lifts the leaf") { (r.el("reader.turning").value as? String) == "1" }
         _ = readsUntil(reads: Self.reads, "the leaf lays back") { (r.el("reader.turning").value as? String) == "0" }
+        // The fix reads the page again once its scroll view is back. Read while the hold still had the page as the
+        // page beneath, it would read that page's words and nothing would read again (main run 46736408045): the hold
+        // is then what failed, and this says so by name rather than as a words mismatch.
+        let reread = r.el("reader.layBackReread")
+        _ = readsUntil(reads: Self.brushReads, "the laid-back page is read again") { reread.exists }
+        let when = (reread.value as? String) ?? "never"
+        print("BRUSHMARK the laid-back page was read again \(when)")
+        XCTAssertEqual(when, "after the hold", "the fix's watch read the laid-back page again \(when), not once the hold let its scroll view come back")
         // Given the reads a brush gets, the words come back to his page and the bookmark goes, with no move of his.
         let words = readsUntil(reads: Self.brushReads, "his page's words after the brush") {
             Self.opening(r.app.readerVisibleText) == Self.opening(shown)
