@@ -171,7 +171,12 @@ public struct ScreenPageGeometry: Equatable, Sendable {
     /// place, its left edge over the chapter's width. Nil too when the screen isn't laid out, so Readium's place stands.
     public static func placeAsShown(named progression: Double?, inShownFile: Bool, scrollWidth: Double, scrollLeft: Double,
                                     viewportWidth: Double) -> Double? {
-        nil
+        guard scrollWidth > 0, viewportWidth > 0 else { return nil }
+        if inShownFile, let progression,
+           shows(progression: progression, scrollWidth: scrollWidth, scrollLeft: scrollLeft, viewportWidth: viewportWidth) {
+            return nil
+        }
+        return min(max(abs(scrollLeft) / scrollWidth, 0), 1)
     }
 
     /// Laid out as any reader would see the chapter, so its columns are the chapter's count.
