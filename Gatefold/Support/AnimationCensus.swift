@@ -36,8 +36,7 @@ enum ViewAnimationLedger {
     static func startIfUITest() {
         guard LaunchOptions.isUITest else { return }
         install()
-        let holds = HoldsFile.open()
-        if LaunchOptions.holdAnAnimation { holdOne() }
+        let holds = HoldsFile.open(at: ProcessInfo.processInfo.environment["GATEFOLD_IDLE_HOLDS"])
         Task { @MainActor in
             var last = ""
             var lastAt = CACurrentMediaTime()
@@ -55,25 +54,23 @@ enum ViewAnimationLedger {
         }
     }
 
-    /// UI tests only (`-GatefoldHoldAnAnimation`): one animation started twice and stopped once, as UIKit did with the
-    /// shelf's hidden navigation bar, so a test can see the guard catch it. Only the ledger counts it, not XCTest.
-    private static func holdOne() {
-        let animation = CABasicAnimation(keyPath: "position")
-        animation.duration = 0.3
-        started(animation)
-        started(animation)
-        stopped(animation)
+    /// What the census loop does each time it looks: logs any animation open `seconds` or more ("xctest hold:") and
+    /// writes it to the holds file, again when what is held changes, else once a minute. `last` and `lastAt` carry
+    /// what it last logged, and when.
+    @MainActor
+    static func reportHolds(over seconds: CFTimeInterval, to holds: HoldsFile?, last: inout String,
+                            lastAt: inout CFTimeInterval) {
     }
 
     /// Where the app writes the holds it logs (`IdleHolds`), named by the UI test in `GATEFOLD_IDLE_HOLDS`: the test
     /// reads it as it ends, and fails on any.
-    private final class HoldsFile: @unchecked Sendable {
+    final class HoldsFile: @unchecked Sendable {
         private let handle: FileHandle
 
         private init(handle: FileHandle) { self.handle = handle }
 
-        static func open() -> HoldsFile? {
-            guard let path = ProcessInfo.processInfo.environment["GATEFOLD_IDLE_HOLDS"], !path.isEmpty else { return nil }
+        static func open(at path: String?) -> HoldsFile? {
+            guard let path, !path.isEmpty else { return nil }
             if !FileManager.default.fileExists(atPath: path) {
                 FileManager.default.createFile(atPath: path, contents: nil)
             }

@@ -118,8 +118,6 @@ enum LaunchOptions {
     /// Tests only: an element listing every animation running in the app's windows (`app.animations`), on the shelf
     /// and in the reader, read as the test reads it.
     static var animationCensus: Bool { isUITest && defaults.bool(forKey: "GatefoldAnimationCensus") }
-    /// UI tests only: the animation ledger starts with one animation held open, so a test sees its idle guard catch it.
-    static var holdAnAnimation: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldAnAnimation") }
     /// UI tests only: the Cloud's covers never arrive, so every cloud book on the shelf shows its pending cover.
     static var holdCovers: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldCovers") }
     /// UI tests only: the shelf's sync line says it is checking the Cloud for as long as the app runs.

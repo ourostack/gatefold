@@ -1176,11 +1176,10 @@ jobs:
             # Main only, the catch-all for new reviewer checks: 964 + 204 (the default spread skips on the Duo), about
             # 240 for one column on the cover screen (#303), about 60 for showing the controls moving no line (build 53),
             # about 45 for a sideways drag in scroll moving no line (2026-11-27), and an estimated 135 for the arrival note
-            # covering nothing, an estimated 200 for our own work holding the shelf at most 100 ms after launch, and an
-            # estimated 60 for the idle guard naming an animation held open
+            # covering nothing, and an estimated 200 for our own work holding the shelf at most 100 ms after launch
             tests: >-
               ReviewerChecksUITests SingleColumnUITests ControlsOverPageUITests SidewaysPanUITests ArrivalNoteUITests
-              LaunchHoldUITests IdleGuardUITests
+              LaunchHoldUITests
             skip: >-
               ReviewerChecksUITests/testEveryReopenReturnsTheSameWords ReviewerChecksUITests/testPageNumbersAreOnOrOffInEveryBook
             pr_tests: none

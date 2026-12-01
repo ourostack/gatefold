@@ -13,13 +13,10 @@ final class IdleGuard: NSObject, XCTestObservation, @unchecked Sendable {
     /// The test running now, and its holds file once it has launched the app.
     private var test: XCTestCase?
     private var path: String?
-    /// Set by a test that holds an animation on purpose and judges the file itself (`IdleGuardUITests`).
-    nonisolated(unsafe) static var judgedByTheTest = false
 
     func testCaseWillStart(_ testCase: XCTestCase) {
         test = testCase
         path = nil
-        Self.judgedByTheTest = false
     }
 
     func testCaseDidFinish(_ testCase: XCTestCase) {
@@ -34,7 +31,6 @@ final class IdleGuard: NSObject, XCTestObservation, @unchecked Sendable {
             let file = Self.directory.appendingPathComponent("gatefold-idle-holds-\(UUID().uuidString).txt").path
             path = file
             test.addTeardownBlock {
-                guard !IdleGuard.judgedByTheTest else { return }
                 let verdict = IdleGuard.verdict(of: file)
                 print("IDLE GUARD: \(verdict.report)")
                 XCTAssertTrue(verdict.passes, "the app held XCTest's idle wait: \(verdict.report)")
@@ -42,9 +38,6 @@ final class IdleGuard: NSObject, XCTestObservation, @unchecked Sendable {
         }
         app.launchEnvironment["GATEFOLD_IDLE_HOLDS"] = path
     }
-
-    /// The test's holds file, judged now.
-    func verdictNow() -> IdleHolds.Verdict { Self.verdict(of: path) }
 
     private static func verdict(of path: String?) -> IdleHolds.Verdict {
         IdleHolds.verdict(file: path.flatMap { try? String(contentsOfFile: $0, encoding: .utf8) })
