@@ -260,8 +260,12 @@ def unit_retry_problems(text):
     if not re.search(r"^        id: launch$", body, re.M) or not re.search(
             r'if why=\$\(python3 -I scripts/ci-bootstrap\.py why "\$RUNNER_TEMP/unit\.log"\); then\n\s+echo "launch=true"', body):
         problems.append("unit's step `launch` must write launch=true only when ci-bootstrap.py finds no test started")
-    if body.count("launch=true") != 1:
-        problems.append("unit's step `launch` writes launch=true in one place only")
+    if not re.search(r'\n\s+elif stopped=\$\(python3 -I scripts/ci-bootstrap\.py stopped "\$RUNNER_TEMP/unit\.log"\); then\n'
+                     r'\s+echo "launch=true"', body):
+        problems.append("unit's step `launch` must write launch=true when ci-bootstrap.py finds our own stop with no test "
+                        "failed")
+    if body.count("launch=true") != 2:
+        problems.append("unit's step `launch` writes launch=true in those two places only")
     cond = re.search(r"^    if: (.*)$", retry, re.M)
     if not cond or cond.group(1) != UNIT_RETRY_IF:
         problems.append(f"unit-retry's `if` must be {UNIT_RETRY_IF}: {cond.group(1) if cond else 'none'}")
@@ -771,6 +775,8 @@ def selftest():
         "a gate that ignores the retry": text.replace(UNIT_GATE, "UNIT: ${{ needs.unit.result }}"),
         "launch on any failure": text.replace('if why=$(python3 -I scripts/ci-bootstrap.py why "$RUNNER_TEMP/unit.log"); then\n            echo "launch=true" >> "$GITHUB_OUTPUT"',
                                               'echo "launch=true" >> "$GITHUB_OUTPUT"\n          if why=$(python3 -I scripts/ci-bootstrap.py why "$RUNNER_TEMP/unit.log"); then'),
+        "a stop with a failed test retried": text.replace('elif stopped=$(python3 -I scripts/ci-bootstrap.py stopped "$RUNNER_TEMP/unit.log"); then',
+                                                           'elif grep -q "Still running" "$RUNNER_TEMP/unit.log"; then'),
         "a retry with steps of its own": text.replace("    steps: *unit-steps", "    steps:\n      - run: true"),
         "no retry at all": re.sub(r"^  unit-retry:\n(?:(?:    .*|\s*)\n)+?(?=^  \S)", "", text, flags=re.M),
     }

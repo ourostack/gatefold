@@ -184,6 +184,36 @@ def selftest():
         if got != want:
             bad += 1
             print(f"FAIL: {log[:70]!r}: got {got!r}, want {want!r}")
+    # Main's App run 46689373993 at f37bcb36, Unit tests (job 142809689532): ci-within.py's stop fired 19 min 22 s in,
+    # mid-suite, with every test so far passed. Its unit.log, trimmed to the lines that are read.
+    stop = "::error::Still running 19 min 22 s in: stopping it so its results can be written and uploaded (gatefold#126)\n"
+    passed = ("\u25c7 Test aReflowWhileTheSlipIsUpLoadsTheWaitingPageAgain() started.\n\u2714 Test "
+              "aReflowWhileTheSlipIsUpLoadsTheWaitingPageAgain() passed after 0.351 seconds.\n")
+    inflight = "\u25c7 Test theSwapIsTheLandingAndTheOpeningSettleNeverPullsBack() started.\n"
+    interrupted = ("Testing started\n2026-12-01 17:11:20.800 xcodebuild[5026:22708] [MT] IDETestOperationsObserverDebug: "
+                   "1221.360 elapsed -- Testing started completed.\n\n** TEST EXECUTE INTERRUPTED **\n")
+    xctest_failed = "Test Case '-[GatefoldTests.ChromeSymbolTests testA]' failed (0.2 seconds).\n"
+    crashed = "Restarting after unexpected exit, crash, or test timeout in GatefoldTests; summary will include totals from previous launches.\n"
+    halted = stop_reason if "stop_reason" in globals() else (lambda log: None)
+    stops = [
+        (swift + passed + stop + inflight + interrupted, "our own stop ended the tests 19 min 22 s in, with no test failed"),
+        (stop + interrupted, "our own stop ended the tests 19 min 22 s in, with no test failed"),
+        # A test that failed or crashed before the stop: the failure is the test's.
+        (swift + swift_failed + passed + stop + inflight + interrupted, None),
+        (started + failed + stop + interrupted, None),
+        (xctest_failed + stop + interrupted, None),
+        (swift + crashed + stop + interrupted, None),
+        # No stop of ours: the step's other failures are not this.
+        (swift + passed + inflight + interrupted, None),
+        (swift + swift_failed, None),
+        (unit, None),
+        ("", None),
+    ]
+    for log, want in stops:
+        got = halted(log)
+        if got != want:
+            bad += 1
+            print(f"FAIL: stop_reason {log[-90:]!r}: got {got!r}, want {want!r}")
     def ips(exception, arrow):
         body = {"exception": exception, "vmRegionInfo": "0x105430000 is in 0x105430000-0x105440000;\n"
                 "      REGION TYPE   START - END\n      __LINKEDIT   105420000-105430000 [ 64K] r--/rwx\n" + arrow}
@@ -282,7 +312,7 @@ def selftest():
         if bool(accessibility_fault(report)) != want:
             bad += 1
             print(f"FAIL: accessibility {report[-120:]!r}: want {want}")
-    total = len(cases) + len(crashes) + len(losses) + len(monitors)
+    total = len(cases) + len(stops) + len(crashes) + len(losses) + len(monitors)
     print(f"{total - bad} of {total} passed")
     return 1 if bad else 0
 
