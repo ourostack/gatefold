@@ -202,16 +202,23 @@ final class MainThreadWatch: @unchecked Sendable {
     /// System functions whose callers a profile lists (`StackProfile.paths`): a first-responder change (the keyboard's
     /// input views reload), the render server's synchronous snapshots, and SwiftUI rendering a layer on main.
     private static let profilePaths = ["-[UIResponder becomeFirstResponder]", "takeSnapshotWithConfiguration",
-                                       "CARenderServerSnapshot (", "-[RBLayer display]"]
+                                       "CARenderServerSnapshot (", "-[RBLayer display]", "render_pipeline_state",
+                                       "newRenderPipelineState", "RB::Device::Device", "newLibrary", "newFunction",
+                                       "CurlOverlay", "ShaderLibrary", "MTLCompiler", "dlopen", "renderedSnapshot",
+                                       "drawHierarchy", "CA11Transaction6commit"]
     /// What these ran, for a hold that is mostly the system's: whose layout, which keyboard restore, which observers.
     private static let profileBeneath = ["-[UIView(CALayerDelegate) layoutSublayersOfLayer:]",
                                          "-[UIKeyboardSceneDelegate _restoreInputViewsWithId:animated:]",
-                                         "-[NSNotificationCenter postNotificationName:object:userInfo:]"]
+                                         "-[NSNotificationCenter postNotificationName:object:userInfo:]",
+                                         "CA11Transaction6commit", "-[RBLayer display]", "render_pipeline_state"]
     /// The parts a hold's time is split into (`StackProfile.parts`), the first that a sample's frames match: XCTest's
     /// own look, then the system's work a move sets off, then ours, then rendering by whose view. In this order a
     /// sample in our snapshot under a layout pass counts for the snapshot.
     private static let profilePhases: [StackProfile.Phase] = [
         .init("XCTest's snapshot", ["(XCTAutomationSupport)", "_accessibilityUserTestingSnapshot"]),
+        .init("Metal pipeline build", ["render_pipeline_state", "newRenderPipelineState", "MTLCompiler", "RenderPipelineState"]),
+        .init("Metal library/function", ["newLibrary", "newFunction", "MTLLibrary", "ShaderLibrary"]),
+        .init("RB device setup", ["RB::Device::Device", "MTLCreateSystemDefaultDevice", "newCommandQueue"]),
         .init("keyboard restore", ["_restoreInputViewsWithId", "_reloadInputViewsForResponder", "-[UIResponder becomeFirstResponder]"]),
         .init("sheet close", ["SheetBridge", "UISheetPresentationController", "-[UIPresentationController",
                               "dismissViewControllerWithTransition"]),
@@ -296,7 +303,7 @@ final class MainThreadWatch: @unchecked Sendable {
         profileTimes = []
         let started = profileStarted.formatted(.iso8601.time(includingFractionalSeconds: true).timeZone(separator: .omitted))
         return "started \(started) UTC\n" + StackProfile(samples: stacks, every: Self.profileEvery, times: times)
-            .text(top: 80, ours: "(Gatefold", holds: 3, paths: Self.profilePaths, beneath: Self.profileBeneath,
+            .text(top: 150, ours: "(Gatefold", holds: 4, paths: Self.profilePaths, beneath: Self.profileBeneath,
                   phases: Self.profilePhases)
     }
 
