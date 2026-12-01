@@ -197,7 +197,11 @@ final class ViewAnimationLedgerTests: XCTestCase {
         XCTAssertEqual(ViewAnimationLedger.count, before, "and the ledger's count is back where it was")
         XCTAssertEqual(open("effect.keyAmount", 0.38), 0, "it is closed")
         XCTAssertEqual(ViewAnimationLedger.balanced, balanced + 1, "the census can say one was put back")
-        XCTAssertTrue(verdict.passes, "a count put back is no hold: \(verdict.report)")
+        // The look reports every animation open in the ledger, and another test's own UIKit animation may still be open
+        // as it looks (a scroll view's `opacity` in run 46727631480), so only this one's lines are read. That a put-back
+        // line alone passes the guard is IdleHoldsTests' `aCountPutBackPassesAndIsNamed`.
+        let held = verdict.report.split(separator: "\n").filter { $0.hasPrefix("held XCTest's idle wait: effect.keyAmount") }
+        XCTAssertTrue(held.isEmpty, "a count put back is no hold: \(verdict.report)")
         XCTAssertTrue(verdict.report.contains("put it back: effect.keyAmount 0.38 s from nil to nil started 2 times, stopped 1"), verdict.report)
     }
 
@@ -211,6 +215,7 @@ final class ViewAnimationLedgerTests: XCTestCase {
         XCTAssertEqual(told, 0, "XCTest is told nothing")
         XCTAssertEqual(open("position", 0.31), 1, "it stays open")
         XCTAssertFalse(verdict.passes, "it holds the test: \(verdict.report)")
+        XCTAssertTrue(verdict.report.contains("held XCTest's idle wait: position 0.31 s"), "it is the hold named: \(verdict.report)")
         withExtendedLifetime(layer) {}
     }
 
@@ -223,6 +228,7 @@ final class ViewAnimationLedgerTests: XCTestCase {
         let (told, verdict) = try look(over: 0)
         XCTAssertEqual(told, 0, "XCTest is told nothing")
         XCTAssertFalse(verdict.passes, "it holds the test: \(verdict.report)")
+        XCTAssertTrue(verdict.report.contains("held XCTest's idle wait: opacity 0.33 s"), "it is the hold named: \(verdict.report)")
     }
 
     /// One stranded for less than the look's wait isn't put back yet: its own stop may still be on its way.
