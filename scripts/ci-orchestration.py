@@ -4,9 +4,18 @@
     python3 -I scripts/ci-orchestration.py <file with changed paths, one per line>   # prints "yes" or "no"
     python3 -I scripts/ci-orchestration.py --selftest
 
-A pull request runs no macOS shard (app.yml's `native`), so a change to the workflow or the scripts that plan, retry,
-shard and judge those jobs would first run on main, where a mistake turns main red. Such a change runs them on its
-own pull request (fast-honest-ci 2.5: shared files run everything). An empty or unreadable list fails closed: "yes".
+A pull request runs no macOS shard (app.yml's `native`), so a change to what those jobs run would first run on main,
+where a mistake turns main red. Such a change runs them on its own pull request (fast-honest-ci 2.5: shared files run
+everything). An empty or unreadable list fails closed: "yes".
+
+With --base and --head, "what they run" is read from the workflows on both sides (macos_map), not kept by hand: App's
+macOS jobs, the jobs they need and that need them, the workflows they call and the actions they use, the scripts named
+in those and what each loads. A Linux-only script, another workflow, a comment, app.yml's run-level concurrency or a
+job no macOS job is tied to is not orchestration (2026-12-01: #822 changed App's concurrency group and two Linux-only
+scripts, and would have run every macOS shard). A macOS step that runs a file the map can't place is a problem: the
+answer falls back to the fixed list below, and `check` (in `CI scripts, offline`) fails.
+
+    python3 -I scripts/ci-orchestration.py check   # this checkout's map; fails on a run it can't place
 
     python3 -I scripts/ci-orchestration.py <changed paths file> --base <rev> --head <rev>
 
@@ -147,12 +156,258 @@ def lists_only(base, head):
         return False
 
 
-def touches(paths, read=None):
-    """Does this change edit what orchestrates the macOS jobs? `read(path, side)` gives a file's text at "base" or
-    "head" (None when it can't); without it, app.yml and the data files count, as before."""
+def touches(paths, read=None, listing=None):
+    """Does this change edit what App's macOS jobs run? `read(path, side)` gives a file's text at "base" or "head"
+    (None when it can't), `listing(side)` every file there. With both, the answer comes from the workflows on each side
+    (macos_map); without them, or when the map has a problem, every CI script, action and app.yml edit counts, as
+    before."""
     paths = [p.strip() for p in paths if p.strip()]
     if not paths:
         return True
+    if read is None or listing is None:
+        return legacy(paths, read)
+    files = {side: listing(side) for side in ("base", "head")}
+    maps = {side: macos_map(lambda path, side=side: read(path, side), files[side]) for side in ("base", "head")}
+    if any(problems for _, problems in maps.values()):
+        return legacy(paths, read)
+    mapped = maps["base"][0] | maps["head"][0]
+    for p in paths:
+        if p in DATA or p.startswith(DATA_DIR):
+            continue
+        before, after = read(p, "base"), read(p, "head")
+        if p == APP:
+            if lists_only(before, after):
+                continue
+            try:
+                if before is not None and after is not None and side_text(before, lambda f: read(f, "base")) == \
+                        side_text(after, lambda f: read(f, "head")):
+                    continue
+            except NotLists:
+                pass
+            return True
+        if not in_map(p, mapped):
+            continue
+        if p.startswith((WORKFLOWS, ACTIONS)) and before is not None and after is not None and code(before) == code(after):
+            continue  # only comments changed
+        return True
+    return False
+
+
+# What App's macOS jobs run (gatefold#630, narrowed 2026-12-01). Read from the workflows on each side of the change, not
+# kept by hand: App's macOS jobs (a job on a runner that isn't ubuntu-*, or one calling a workflow that has one), the
+# jobs they need and the jobs that need them (the plan before them, the gates and retries after), every workflow they
+# call and every action they use, whole; the scripts named in those, and what each script loads.
+WORKFLOWS = ".github/workflows/"
+ACTIONS = ".github/actions/"
+SCRIPT_DIRS = ("scripts/", ".github/scripts/")
+REF = re.compile(r"(?:\.github/)?scripts/[A-Za-z0-9_./-]*[A-Za-z0-9_-]")
+# A command that runs a file: the file it names. And any name with a script's extension, wherever it stands.
+RUNS = re.compile(r"""(?<![\w/-])(?:python3?|bash|sh|zsh|node|ruby|swift|source)\s+(?:-[A-Za-z]+\s+)*["']?([^\s"';|&)<>]+)""")
+SCRIPT_NAME = re.compile(r"[A-Za-z0-9_$./{}-]*[A-Za-z0-9_-]\.(?:py|sh|mjs|js|rb)\b")
+OUTSIDE = ("$RUNNER_TEMP", "${RUNNER_TEMP}", "$HOME", "${HOME}", "~", "/tmp", "/usr", "/opt", "/bin", "/Applications",
+           "$(", "$TMPDIR", "${TMPDIR}")
+LITERAL = re.compile(r"""["']([A-Za-z0-9_./-]*?[A-Za-z0-9_-]+\.[A-Za-z]+)["']""")
+WORD = re.compile(r"[A-Za-z0-9_./-]*[A-Za-z0-9_-]\.[A-Za-z]+")
+
+
+def code(text):
+    """Text without its comment lines (YAML's and the shell's in run blocks): they run nothing."""
+    return "\n".join(line for line in (text or "").splitlines() if not line.strip().startswith("#"))
+
+
+def workflow_parts(text):
+    """(the lines outside `jobs:`, {job id: its lines}), by indentation."""
+    top, jobs, current, inside = [], {}, None, False
+    for line in text.splitlines():
+        if re.match(r"jobs:\s*$", line):
+            inside = True
+            continue
+        if inside and re.match(r"[^\s#]", line):
+            inside, current = False, None
+        if not inside:
+            top.append(line)
+            continue
+        m = re.match(r"  ([A-Za-z0-9_-]+):\s*$", line)
+        if m:
+            current = m.group(1)
+            jobs[current] = []
+        elif current:
+            jobs[current].append(line)
+    return top, {name: "\n".join(lines) for name, lines in jobs.items()}
+
+
+def job_field(body, key):
+    m = re.search(rf"^    {key}:[ \t]*(.*)$", body, re.M)
+    return m.group(1).strip() if m else None
+
+
+def job_needs(body):
+    value = job_field(body, "needs")
+    if value is None:
+        return []
+    if value == "":
+        return re.findall(r"^      - ([A-Za-z0-9_-]+)", body.split("    needs:", 1)[1], re.M)
+    return [n.strip() for n in value.strip("[]").split(",") if n.strip()]
+
+
+def called(body):
+    uses = job_field(body, "uses") or ""
+    return uses[2:].split("@")[0] if uses.startswith("./" + WORKFLOWS) else None
+
+
+def has_macos(read, path, seen=()):
+    """Does this workflow run a macOS job, itself or through one it calls? Unreadable: yes."""
+    text = read(path)
+    if text is None:
+        return True
+    for body in workflow_parts(text)[1].values():
+        sub = called(body)
+        if sub:
+            if sub not in seen and has_macos(read, sub, seen + (path,)):
+                return True
+        elif not (job_field(body, "runs-on") or "").startswith("ubuntu"):
+            return True
+    return False
+
+
+def macos_side(text, read):
+    """The ids of the jobs in App that are macOS jobs, that they need, or that need them."""
+    jobs = workflow_parts(text)[1]
+    mac = set()
+    for name, body in jobs.items():
+        sub = called(body)
+        if (has_macos(read, sub, (APP,)) if sub else not (job_field(body, "runs-on") or "").startswith("ubuntu")):
+            mac.add(name)
+    side, stack = set(mac), list(mac)
+    while stack:
+        for need in job_needs(jobs.get(stack.pop(), "")):
+            if need in jobs and need not in side:
+                side.add(need)
+                stack.append(need)
+    grew = True
+    while grew:
+        grew = False
+        for name, body in jobs.items():
+            if name not in side and set(job_needs(body)) & mac:
+                mac.add(name)
+                side.add(name)
+                grew = True
+    return jobs, side
+
+
+def side_text(text, read):
+    """What of app.yml the macOS jobs run with: the workflow's own keys but its run-level `concurrency:` (which group a
+    run waits in, not what it runs), and the macOS side's jobs, without comments or the shard lists."""
+    text = normalized(text)
+    top, _ = workflow_parts(text)
+    kept, skipping = [], False
+    for line in top:
+        if re.match(r"concurrency:", line):
+            skipping = True
+            continue
+        if skipping and (not line.strip() or line[0] in " \t#"):
+            continue
+        skipping = False
+        kept.append(line)
+    jobs, side = macos_side(text, read)
+    return code("\n".join(kept)) + "\n" + "\n".join(f"{name}:\n{code(jobs[name])}" for name in sorted(side))
+
+
+def macos_map(read, files):
+    """(the paths App's macOS side runs or loads, problems). `read(path)` gives a file's text (None when it can't),
+    `files` every file in the tree. A problem is a run the map can't place, so the map can't be trusted."""
+    if files is None:
+        return set(), ["no listing of the tree"]
+    text = read(APP)
+    if text is None:
+        return set(), [f"{APP} is unreadable"]
+    try:
+        jobs, side = macos_side(text, read)
+    except NotLists as e:
+        return set(), [f"{APP}: {e}"]
+    dirs = {"/".join(f.split("/")[:i]) for f in files for i in range(1, f.count("/") + 1)}
+
+    def place(ref):
+        ref = ref.strip("\"'").rstrip("/.")
+        for prefix in ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/", "./"):
+            if ref.startswith(prefix):
+                ref = ref[len(prefix):]
+        if ref in files or ref in dirs:
+            return ref
+        at = ref.find("scripts/")
+        if at >= 0:
+            ref = ref[at - 8:] if ref[max(0, at - 8):at] == ".github/" else ref[at:]
+            if ref in files or ref in dirs:
+                return ref
+        return None
+
+    texts = [code(jobs[name]) for name in side]
+    mapped, problems = set(), []
+    queue = [called(jobs[name]) for name in side if called(jobs[name])]
+    while queue:
+        path = queue.pop()
+        if path in mapped:
+            continue
+        mapped.add(path)
+        body = read(path)
+        if body is None:
+            problems.append(f"{path} is unreadable")
+            continue
+        texts.append(code(body))
+        queue += [called(b) for b in workflow_parts(body)[1].values() if called(b)]
+    i = 0
+    while i < len(texts):  # the actions they use, and the actions those use
+        for action in re.findall(r"uses: \./(\.github/actions/[A-Za-z0-9_.-]+)", texts[i]):
+            if action not in mapped:
+                mapped.add(action)
+                body = read(action + "/action.yml") or read(action + "/action.yaml")
+                if body is None:
+                    problems.append(f"{action} has no readable action.yml")
+                else:
+                    texts.append(code(body))
+        i += 1
+    for t in texts:
+        for ref in REF.findall(t):
+            if place(ref):
+                mapped.add(place(ref))
+        for ran in RUNS.findall(t):
+            if ran.startswith(OUTSIDE) or ("/" not in ran and not SCRIPT_NAME.fullmatch(ran)):
+                continue
+            if place(ran):
+                mapped.add(place(ran))
+            else:
+                problems.append(f"a macOS-side step runs {ran}, which the map can't place")
+    # What the mapped scripts load: a quoted file name in a Python script (outside its selftest), any file name on a
+    # shell script's lines, that exists beside it or in a scripts folder.
+    stack = [p for p in mapped if p.endswith((".py", ".sh"))]
+    while stack:
+        path = stack.pop()
+        body = read(path)
+        if body is None or not path.startswith(SCRIPT_DIRS):
+            continue
+        names = LITERAL.findall(body.split("\ndef selftest", 1)[0]) if path.endswith(".py") else WORD.findall(code(body))
+        for name in names:
+            base = name.rsplit("/", 1)[-1]
+            for cand in (name, f"{path.rsplit('/', 1)[0]}/{base}", f"scripts/{base}", f".github/scripts/{base}"):
+                if cand.startswith(SCRIPT_DIRS) and cand in files and cand != path:
+                    if cand not in mapped:
+                        mapped.add(cand)
+                        stack.append(cand)
+                    break
+    names = {p.rsplit("/", 1)[-1] for p in mapped} | {
+        f.rsplit("/", 1)[-1] for f in files if any(f.startswith(d + "/") for d in mapped)}
+    for t in texts:
+        for name in SCRIPT_NAME.findall(t):
+            if not name.startswith(OUTSIDE) and name.rsplit("/", 1)[-1] not in names:
+                problems.append(f"a macOS-side step names {name}, which the map can't place")
+    return mapped, sorted(set(problems))
+
+
+def in_map(path, mapped):
+    return any(path == m or path.startswith(m + "/") for m in mapped)
+
+
+def legacy(paths, read):
     for p in paths:
         if not ORCHESTRATION.match(p):
             continue
@@ -165,21 +420,55 @@ def touches(paths, read=None):
 
 
 def git_reader(base, head):
-    """read(path, side) from git: base is the merge base of base and head, as the pull request's diff is."""
+    """(read(path, side), listing(side)) from git: base is the merge base of base and head, as the pull request's
+    diff is. Anything git can't give is None, which fails closed."""
     def git(*args):
         return subprocess.run(["git", *args], capture_output=True, text=True, check=True).stdout
 
     try:
         revs = {"base": git("merge-base", base, head).strip(), "head": head}
     except (OSError, subprocess.CalledProcessError):
-        return lambda path, side: None
+        return (lambda path, side: None), (lambda side: None)
 
     def read(path, side):
         try:
             return git("show", f"{revs[side]}:{path}")
         except Exception:  # noqa: BLE001 - anything unreadable (not UTF-8 too) fails closed
             return None
-    return read
+
+    def listing(side):
+        try:
+            return set(git("ls-tree", "-r", "--name-only", revs[side]).splitlines())
+        except Exception:  # noqa: BLE001
+            return None
+    return read, listing
+
+
+def check_tree():
+    """`check`: map this checkout's App and fail on any run the map can't place, so a macOS-run script the map misses
+    fails `CI scripts, offline` instead of skipping macOS on its next pull request."""
+    try:
+        files = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
+    except (OSError, subprocess.CalledProcessError) as e:
+        print(f"git ls-files failed: {e}")
+        return 1
+
+    def read(path):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                return fh.read()
+        except (OSError, UnicodeDecodeError):
+            return None
+    mapped, problems = macos_map(read, files)
+    for problem in problems:
+        print(f"::error title=What App's macOS jobs run::{problem}: name the file as a repository path (scripts/...)")
+    print(f"App's macOS side runs or loads {len(mapped)} paths; a pull request that changes one runs the macOS jobs:")
+    print("\n".join(f"  {p}" for p in sorted(mapped)))
+    for must in ("scripts/ci-simulator.py", "scripts/ci-retry.py", "scripts/ci-runner-faults.py", ".github/workflows/ui-tests.yml"):
+        if must not in mapped:
+            problems.append(must)
+            print(f"::error title=What App's macOS jobs run::{must} runs in App's macOS jobs, but the map misses it")
+    return 1 if problems else 0
 
 
 def selftest():
@@ -401,7 +690,6 @@ jobs:
             (["scripts/ci-plan.py"], True, "a script the job the macOS jobs need runs"),
             (["scripts/ci-judge.py"], True, "a script the gate after them runs"),
             ([".github/scripts/boot.sh"], True, "a .github script a macOS job runs"),
-            ([".github/actions/await-build/action.yml"], True, "an action a macOS job uses"),
             ([".github/actions/linux-only/action.yml"], False, "an action only a Linux job uses"),
     ):
         check(touches(paths, *same) is want, f"{what}: {'runs' if want else 'no'} macOS")
@@ -425,6 +713,7 @@ jobs:
             (APP, "on: [push]", "on: [push, pull_request]", "the workflow's triggers"),
             (APP, "  ci-scripts:\n    needs: changes", "  ci-scripts:\n    needs: [changes, build]", "a Linux job made to need a macOS one"),
             (".github/workflows/ui-tests.yml", "bash scripts/ci-shard.sh", "bash scripts/ci-shard.sh x", "the shards' workflow"),
+            (".github/actions/await-build/action.yml", "ci-await.py", "ci-await.py --x", "an action a macOS job uses"),
     ):
         check(edited(path, old, new), f"{what}: macOS runs")
     # Fail closed: a macOS job that runs something the map can't place, an unreadable side or an unknown listing.
@@ -443,15 +732,17 @@ jobs:
 if __name__ == "__main__":
     if sys.argv[1:] == ["--selftest"]:
         sys.exit(selftest())
+    if sys.argv[1:] == ["check"]:
+        sys.exit(check_tree())
     args = sys.argv[1:]
-    read = None
+    read = listing = None
     if "--base" in args and "--head" in args:
         try:
-            read = git_reader(args[args.index("--base") + 1], args[args.index("--head") + 1])
+            read, listing = git_reader(args[args.index("--base") + 1], args[args.index("--head") + 1])
         except IndexError:
-            read = lambda path, side: None  # noqa: E731
+            read, listing = (lambda path, side: None), (lambda side: None)
     try:
         lines = open(args[0]).read().splitlines()
     except (IndexError, OSError):
         lines = []
-    print("yes" if touches(lines, read) else "no")
+    print("yes" if touches(lines, read, listing) else "no")

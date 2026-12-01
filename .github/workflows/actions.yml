@@ -16,8 +16,9 @@ permissions:
   contents: read
 
 jobs:
-  # Linux only, and outside app.yml: a change to these scripts alone runs no macOS job (scripts/ci-orchestration.py
-  # counts neither scripts/gh-* nor scripts/unfold-*, and nothing here reaches the app's build).
+  # Linux only, and outside app.yml: a change to scripts/gh-* alone runs no macOS job (scripts/ci-orchestration.py
+  # counts only what App's macOS jobs run, and nothing here reaches the app's build). scripts/unfold-verdicts.sh runs
+  # in Real unfold's places, so a change to it runs them.
   agent-tools:
     name: Scripts outside app.yml, offline
     runs-on: ubuntu-latest
