@@ -220,6 +220,8 @@ def shards(text, placed=None, problems=None):
     pick) reads them here. `problems`, when given, gets each placement its shard can't take."""
     if placed is None:
         placed = read_placed()
+    # A placement of a test GatefoldUITests no longer has stays in the lists on purpose: plan names it (existing),
+    # so `check` fails on it, rather than the test dropping out of the lists without a word.
     by_shard = {}
     for (tier, device, test), name in sorted(placed.items()):
         by_shard.setdefault(name, []).append((tier, device, test))
@@ -855,15 +857,16 @@ def write(store=STORE, workflow=WORKFLOW, sources=SOURCES, root=ROOT, fold=False
     tests = read_tests(sources)
     # A placement of a test the sources no longer have is dropped (its file keeps its slowest passes, which check
     # then names); one in a shard app.yml doesn't have stops write, rather than lose the line. Where app.yml's lists
-    # run a test on a device, they say where (a pull request that moved it there, made before the store named shards):
-    # its placements on that device follow them. The store places only what those lists don't run.
+    # run a test on a device and tier, they say where (a pull request that moved it there, made before the store named
+    # shards): its placement on that device and tier follows them. The store places only what those lists don't run,
+    # so a placement on the other tier (the lists run the test on main only, the store on pull requests too) stays.
     placed, moved_to, inline = existing(read_placed(store), tests), {}, plan(text, tests, placed={})[1]
     for (tier, device, t), names in inline.items():
-        moved_to.setdefault((device, t), set()).update(names)
+        moved_to.setdefault((tier, device, t), set()).update(names)
     for (tier, device, t), name in sorted(placed.items()):
-        if (device, t) in moved_to and name not in moved_to[(device, t)]:
-            print(f"{t} on the {device}: app.yml's lists run it in {', '.join(sorted(moved_to[(device, t)]))}, "
-                  f"{STORE_NAME}/{t} said {name}; it follows app.yml")
+        if (tier, device, t) in moved_to and name not in moved_to[(tier, device, t)]:
+            print(f"{t} on the {device} ({tier}): app.yml's lists run it in "
+                  f"{', '.join(sorted(moved_to[(tier, device, t)]))}, {STORE_NAME}/{t} said {name}; it follows app.yml")
             del placed[(tier, device, t)]
     problems, runs = plan(text, tests, placed=placed)
     problems += placement_problems(text, placed)
