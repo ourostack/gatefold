@@ -252,6 +252,43 @@ def unit_retry_problems(text):
     return problems
 
 
+# A UI shard's retry (app.yml's `retry-<job>`) runs what its first try (`<job>`) ran: both tiers' lists from its plan's
+# entry (app_shards), and the inputs that choose between them (`full`, and on a pull request `fired` and `extra`) as its
+# first try passes them. Without `pr_tests`, ui-tests.yml's default `none` makes a retry on a pull request report from
+# its no-op job, so the verdict never sees it pass and the shard stays red.
+RETRY_LISTS = {k: "${{ matrix.%s }}" % k for k in ("tests", "skip", "pr_tests", "pr_when")}
+RETRY_SAME = ("full", "fired", "extra")
+
+
+def retry_caller_problems(text):
+    """What is wrong with app.yml's UI shard retries, as written: [] when each passes RETRY_LISTS, and RETRY_SAME as its
+    first try does."""
+    jobs = _shards().jobs(text)
+
+    def inputs(job):
+        body = "\n".join(jobs.get(job, []))
+        block = body.split("\n    with:\n", 1)[1] if "\n    with:\n" in body else ""
+        return dict(re.findall(r"^      (\w+): (.*)$", re.split(r"^    \S", block, maxsplit=1, flags=re.M)[0], re.M))
+
+    problems = []
+    for job, lines in jobs.items():
+        if not job.startswith("retry-") or "    uses: ./.github/workflows/ui-tests.yml" not in lines:
+            continue
+        first = job[len("retry-"):]
+        mine, theirs = inputs(job), inputs(first)
+        if not theirs:
+            problems.append(f"{job} retries {first}, which app.yml doesn't have")
+            continue
+        for key, want in RETRY_LISTS.items():
+            if mine.get(key) != want:
+                problems.append(f"{job} must pass `{key}: {want}`, not {mine.get(key, 'nothing')}")
+        for key in RETRY_SAME:
+            if mine.get(key) != theirs.get(key):
+                problems.append(f"{job} must pass `{key}` as {first} does ({theirs.get(key, 'nothing')}), "
+                                f"not {mine.get(key, 'nothing')}")
+    return problems
+
+
 # The required check `Build and unit-test the app` (app.yml's job `app`), run as written: its env's expressions are
 # evaluated (a small GitHub expression evaluator, below) against a run's job results and `changes` outputs, and its
 # script runs under bash. gatefold#733's pull request run 46262271049 changed Gatefold/Support/AnimationCensus.swift and
@@ -508,6 +545,34 @@ def selftest():
         check(all(merged[s] == plain[s] for s in plain if s != "duo-turnback"), "every other shard's lists as they were")
     except Exception as err:  # noqa: BLE001 - counted, so the selftest names it
         check(False, f"a retried shard runs the test the store places in it: {type(err).__name__}: {err}")
+    # A retry on a pull request runs the pull-request list its first try ran: the plan's entry carries it, merged with
+    # the store's, and each retry caller passes it and the inputs that choose it.
+    try:
+        jumps = next(e for e in entries if e["shard"] == "ipad-rotate-midturn")
+        check(jumps.get("pr_when") == "place-jumps" and jumps.get("pr_tests", "").split()
+              == ["NavigationPlaceUITests/testAContentsJumpKeepsThePlace", "RotationMidTransitionUITests/testTurningDuringAPageTurn"],
+              f"a retry's entry carries its shard's pull-request list and pr_when: {jumps}")
+        check(all(e.get("pr_tests") == "none" and e.get("pr_when", "") == "" for e in entries
+                  if e["shard"] == "duo-turnback"), "a shard that runs on main only carries `none`")
+        placed = {("pr", "iPad Pro 13-inch", "NewUITests/testNew"): "ipad-rotate-midturn"}
+        moved = next(e for e in app_shards(text, placed)[0] if e["shard"] == "ipad-rotate-midturn")
+        check(moved.get("pr_tests", "").split()[-1:] == ["NewUITests/testNew"],
+              f"a retry's pull-request list has the test the store places in it: {moved.get('pr_tests')}")
+    except Exception as err:  # noqa: BLE001 - counted, so the selftest names it
+        check(False, f"a retry's entry carries its shard's pull-request list: {type(err).__name__}: {err}")
+    check(retry_caller_problems(text) == [], f"each UI shard's retry passes what its first try ran: {retry_caller_problems(text)}")
+    caller = "\n".join(_shards().jobs(text)["retry-ipad-place"])
+    retry_breaks = {
+        "a retry with no pull-request list": ("      pr_tests: ${{ matrix.pr_tests }}\n", ""),
+        "a retry with no pr_when": ("      pr_when: ${{ matrix.pr_when }}\n", ""),
+        "a retry that doesn't know what fired": ("      fired: ${{ needs.changes.outputs.fired }}\n", ""),
+        "a retry with another group's extra": ("      extra: ${{ needs.changes.outputs.edited-ipad }}",
+                                               "      extra: ${{ needs.changes.outputs.edited-duo }}"),
+        "a retry of the main list only": ("      full: ${{ needs.changes.outputs.full }}", "      full: \"true\""),
+    }
+    for what, (old, new) in retry_breaks.items():
+        broken = text.replace(caller, caller.replace(old, new))
+        check(broken != text and retry_caller_problems(broken), f"{what} is caught")
     places, groups = real_places(text)
     check([p["place"] for p in places] == ["0.12", "0.31", "0.47", "0.66", "0.83"] and groups == {"unfold": "Unfold"}, f"places: {places}")
     check(all(p["early"] and p["timeout"] == 77 and 1 <= p["lane"] <= 2 and 1 <= p["main_lane"] <= 3 for p in places), f"each place has its inputs: {places}")
