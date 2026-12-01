@@ -38,6 +38,20 @@ import Testing
         #expect(!one.passes, "the hold on no layer passed: \(one.report)")
     }
 
+    /// Main run 46643836298 (gatefold#856): a UIKit block animation whose layer left the view tree before it stopped
+    /// names no view of the app's. The report says it is UIKit's, on a removed layer, so the next reader looks at what
+    /// the test did as it began rather than for a view of Gatefold's.
+    @Test func aHoldOnARemovedLayerSaysItIsUIKitsOnARemovedLayer() {
+        let gone = "1 open 10 s or more: position 0.38 s from NSPoint: {0, 172.5} to NSPoint: {0, 0} additive started 2 "
+            + "times, stopped 1 open 14.2 s on no layer (its layer, key position, is gone)"
+        let verdict = IdleHolds.verdict(file: file(gone), allowed: [:])
+        #expect(!verdict.passes, "\(verdict.report)")
+        #expect(verdict.report.contains("UIKit's own animation on a layer since removed"), "\(verdict.report)")
+        // One merely on no layer of a window's tree is not called removed.
+        let other = IdleHolds.verdict(file: file(two), allowed: [:])
+        #expect(!other.report.contains("since removed"), "\(other.report)")
+    }
+
     /// An allowed one passes, and is still printed with its reason.
     @Test func anAllowedHoldPassesAndIsPrinted() {
         let verdict = IdleHolds.verdict(file: file(bar), allowed: ["UIKitNavigationBar": "a test's reason"])

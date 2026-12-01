@@ -39,6 +39,14 @@ public enum IdleHolds {
         }
     }
 
+    /// For a hold on a layer the ledger saw go ("is gone"): what it is, since no view is left to name. Main run
+    /// 46643836298's Search sheet held one 14 s, begun about 4 s after the test's first hardware key (gatefold#856).
+    static func removedLayerNote(_ hold: Hold) -> String {
+        guard hold.owner == "no layer", hold.text.contains("is gone)") else { return "" }
+        return " [UIKit's own animation on a layer since removed from the view tree, so no view is left to name. "
+            + "Look at what the test did as it began, such as a hardware key pressed while the software keyboard was changing (gatefold#856).]"
+    }
+
     /// The view after "open <age> s on ": up to its first ancestor ("<"), its role or whose it is.
     static func owner(of text: String) -> String {
         guard let open = text.range(of: #" open [0-9.]+ s on "#, options: .regularExpression) else { return "?" }
@@ -64,7 +72,7 @@ public enum IdleHolds {
                 lines.append("allowed (\(why)): \(hold.text)")
             } else {
                 held = true
-                lines.append("held XCTest's idle wait: \(hold.text)")
+                lines.append("held XCTest's idle wait: \(hold.text)" + removedLayerNote(hold))
             }
         }
         return Verdict(passes: !held, report: lines.isEmpty ? "nothing held XCTest's idle wait" : lines.joined(separator: "\n"))
