@@ -129,6 +129,11 @@ final class ChapterNeverPlacedUITests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         }
         let recovered = recovery.exists ? recovery.value as? String : nil
+        // The reload's page shows his place as it is swapped in, never its file's head first: main run 46632243878
+        // showed the head of the file for 0.5 s, then the jump moved it to the anchor (gatefold#847).
+        let reloadShownMarker = el("reader.reloadShown")
+        _ = readsUntil(reads: 30) { reloadShownMarker.exists }
+        let reloadShown = reloadShownMarker.exists ? reloadShownMarker.value as? String : nil
         let miss = el("reader.anchorMiss").exists ? el("reader.anchorMiss").value as? String : nil
 
         // The old page is gone by now (its spread was taken down for the jump's), so ink with no veil over the page
@@ -141,6 +146,8 @@ final class ChapterNeverPlacedUITests: XCTestCase {
         }
         print("NEVERPLACED reads \(reads), \(bad) with neither words nor the sign, longest \(String(format: "%.1f", worst)) s; anchor miss \(miss ?? "none") pages; ink \(String(format: "%.3f", ink)), read \(shown.reads); recovery: \(recovered ?? "none")")
         XCTAssertLessThanOrEqual(worst, 1.0, "the screen showed no words and no loading sign for \(String(format: "%.1f", worst)) s")
+        print("NEVERPLACED the reload's page as swapped in: \(reloadShown ?? "never marked")")
+        XCTAssertEqual(reloadShown, "anchor", "the reload's page was swapped in away from his place: \(reloadShown ?? "never marked")")
         XCTAssertTrue(shown.ok, "the jump's chapter showed its words; the page stayed blank (ink \(String(format: "%.3f", ink)))\(shown.hung ? " (hang guard)" : "")")
         // Named by file: a reload of another chapter (a cold launch's slow first page) doesn't stand in for this one.
         let lostFile = (el("reader.chapterLoadLost").value as? String) ?? "?"
