@@ -4577,6 +4577,13 @@ final class ReaderModel {
     /// overwrites it.
     private var columnsLook = 0
 
+    /// The page on screen read again with no report of it: its words, and whether a bookmark marks it (a brush's
+    /// laid-back page, `ReaderHostController.remeasureLaidBack`).
+    func remeasureShownPage() async {
+        guard !isClosed else { return }
+        refreshBookmarkState(await page?.visibleRange())
+    }
+
     private func refreshBookmarkState(_ visible: VisibleRange?) {
         if LaunchOptions.isUITest, reopenPicture == nil, let text = visible?.text { pageWordsProbe = String(text.prefix(2400)) }
         if LaunchOptions.columnsProbe, reopenPicture == nil, visible != nil {

@@ -3028,6 +3028,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         turnsBegun += 1
         heldBeneath = nil
         liftedFrom = weakModel?.lastReport ?? navigator.currentLocation
+        liftedScrollX = Self.webViewOnScreen(in: navigator.view)?.scrollView.contentOffset.x
         let t0 = ContinuousClock.now
         let size = navigator.view.bounds.size
         // The page a tap's turn reaches: read as this page sat still (`neighbours`), else now, before the turn moves,
@@ -3184,7 +3185,67 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             Task { await model.captureAnchor() }
             let from = liftedFrom, turn = turnsBegun
             Task { await placeLaidBack(from: from, turn: turn) }
+            let x = liftedScrollX
+            Task { await remeasureLaidBack(scrollX: x, turn: turn) }
         }
+    }
+
+    /// Once the web view's scroll view is back on the page the leaf lifted from, the page's words, and whether a
+    /// bookmark marks it, are read again, with no report of the page to wait for. Readium's report of the page put back
+    /// can be measured before WebKit's scroll view has come back: main's iPad (run 46643836298) reported his page at
+    /// 0.111 with the page beneath's words, and its scroll view came back 650 ms later with no report after it. His
+    /// page then kept the next page's words, and would have kept a bookmark on the next page (gatefold#855).
+    private func remeasureLaidBack(scrollX lifted: CGFloat?, turn: Int) async {
+        let started = ContinuousClock.now
+        let back = await scrollComesBack(to: lifted)
+        await nextFrame()
+        guard let model = weakModel, !isTurning, turnsBegun == turn else { return }
+        if !back {
+            readerLog.notice("turn: the laid-back page's scroll view did not come back within \(Self.layBackScrollWait, privacy: .public); its words and bookmark read again as it stands")
+        } else if ContinuousClock.now - started > .milliseconds(50) {
+            readerLog.notice("turn: the laid-back page's scroll view came back after \(ReaderModel.ms(since: started), privacy: .public) ms; its words and bookmark read again")
+        }
+        await model.remeasureShownPage()
+    }
+
+    /// True once the web view's scroll view is back at `lifted`, false if it is not back within `layBackScrollWait`.
+    /// Watched on the scroll view's `contentOffset` (KVO): each move of it asks again, and nothing polls.
+    private func scrollComesBack(to lifted: CGFloat?) async -> Bool {
+        guard let lifted, let scroll = Self.webViewOnScreen(in: navigator.view)?.scrollView else { return true }
+        let isBack: @MainActor () -> Bool = { [weak self] in
+            guard let self, let x = self.shownScrollX() else { return true }
+            return abs(x - lifted) <= 0.5
+        }
+        if isBack() { return true }
+        let once = AnswerOnce<Bool>()
+        let watch = scroll.observe(\.contentOffset, options: [.new]) { _, _ in
+            MainActor.assumeIsolated { if isBack() { once.resume(true) } }
+        }
+        // UI tests: a held page's scroll view moves back as its hold ends (`LaunchOptions.holdLayBackScroll`).
+        let holdEnds = heldBeneath?.until.map { until in
+            Task { @MainActor in
+                try? await Task.sleep(until: until, clock: .continuous)
+                if isBack() { once.resume(true) }
+            }
+        }
+        let deadline = Task { @MainActor in
+            try? await Task.sleep(for: Self.layBackScrollWait)
+            once.resume(false)
+        }
+        let answer = await withCheckedContinuation { once.wait($0) }
+        watch.invalidate()
+        holdEnds?.cancel()
+        deadline.cancel()
+        return answer ?? false
+    }
+
+    /// How long a laid-back page's scroll view is given to come back before its words are read anyway.
+    private static let layBackScrollWait: Duration = .seconds(2)
+
+    /// Where the web view's scroll view is (UI tests: held on the page beneath, `LaunchOptions.holdLayBackScroll`).
+    private func shownScrollX() -> CGFloat? {
+        if let held = heldBeneath, let until = held.until, ContinuousClock.now < until { return held.x }
+        return Self.webViewOnScreen(in: navigator.view)?.scrollView.contentOffset.x
     }
 
     /// How many times a brush's lay-back asks Readium to go back before it gives up.
@@ -3196,6 +3257,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var turnsBegun = 0
     /// The place reported as the turn began: the page a brush's leaf lays back on.
     private var liftedFrom: Locator?
+    /// Where the web view's scroll view was as the turn began: where a brush's laid-back page comes back to.
+    private var liftedScrollX: CGFloat?
     /// UI tests only (`LaunchOptions.loseLayBackReport`): Readium's reports until then are lost.
     private var losingReportsUntil: ContinuousClock.Instant?
     /// UI tests only (`LaunchOptions.holdLayBackScroll`): the page beneath's words and scroll offset, read as the turn
