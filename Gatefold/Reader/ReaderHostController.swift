@@ -199,7 +199,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             heldUntilWordsBeneath = true
         }
         if LaunchOptions.holdOpeningLoadUntilCatchUp { heldUntilCatchUp = true; holdLoadForTest(looks: 0) }
-        if LaunchOptions.isUITest { addLoadingProbe() }
+        if LaunchOptions.isUITest { addLoadingProbe(); addPictureProbe() }
         view.clipsToBounds = true
         // A book opened ahead of the tap waits behind the shelf, out of accessibility's reach until it is tapped.
         if weakModel?.isWarming == true { Self.sealed(view, true) }
@@ -2528,6 +2528,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
     }
 
+    /// UI tests: the page on screen draws a picture (`ReaderJS.visiblePicture`), nil when it can't be asked.
+    func pictureMeasure() async -> Bool? {
+        return await Self.onSpread {
+            let navigator = self.navigator // the one on screen now, on each try
+            _ = try await navigator.answer(ReaderJS.install)
+            return try await navigator.answer(ReaderJS.visiblePicture) as? Bool
+        }
+    }
+
     /// UI tests: the web view's own count of the text columns on screen (`ReaderJS.columns`).
     func columnMeasure() async -> String? {
         return await Self.onSpread {
@@ -4502,11 +4511,21 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         marker.read = { [weak self] in self?.pageShowsNow.rawValue }
         view.addSubview(marker)
         screenMarker = marker
+        let seen = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        seen.isAccessibilityElement = true
+        seen.isUserInteractionEnabled = false
+        seen.accessibilityIdentifier = "reader.seen"
+        seen.read = { [weak self] in
+            guard let self else { return nil }
+            return LastResort.seen(sign: self.loadingSign.superview != nil, veil: self.veil != nil, page: self.pageShowsNow)
+        }
+        view.addSubview(seen)
     }
 
     /// UI tests: up with `reader.veilLetGo`, its value what the open book's page shows at the moment a test reads
     /// it (`PageShows`: "words", "spinner" or "bare"). Read off the screen at each look, it never lags the page
-    /// the way the words probe does.
+    /// the way the words probe does. Beside it `reader.seen`, what he sees in one look: the sign, a veil or the page
+    /// (`LastResort.seen`).
     private var screenMarker: UIView?
 
     /// UI tests: `reader.pageLoading`, "1" while the page in view is still loading its chapter (`isLoadingChapter`),
@@ -4530,6 +4549,40 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         view.addSubview(marker)
     }
+
+    /// UI tests: `reader.visiblePicture`, "1" while the ready page in view shows a drawn picture and no words, read at
+    /// each look. A book's cover is a picture with no words: without this a test that found the page ready and
+    /// wordless called a correct open blank (probe run 46609675351). The picture counts only on a page Readium shows
+    /// (`PageShows.words`: a web view in view, unhidden and opaque), so one drawn in a hidden web view never does.
+    /// The page's own answer (`ReaderJS.visiblePicture`) comes from a script, so a look gives the last answer and asks
+    /// again; it is asked only of a ready page with no words, so a page of words runs no script for it.
+    private func addPictureProbe() {
+        let marker = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        marker.isAccessibilityElement = true
+        marker.isUserInteractionEnabled = false
+        marker.accessibilityIdentifier = "reader.visiblePicture"
+        marker.read = { [weak self] in
+            guard let self, let model = self.weakModel, model.pageReady, model.visibleTextProbe.isEmpty else {
+                self?.pictureDrawn = false
+                return "0"
+            }
+            if !self.pictureAsking {
+                self.pictureAsking = true
+                Task { [weak self] in
+                    guard let self else { return }
+                    let drawn = await self.pictureMeasure() ?? false
+                    self.pictureAsking = false
+                    self.pictureDrawn = drawn
+                }
+            }
+            return self.pictureDrawn && self.pageShows() == .words ? "1" : "0"
+        }
+        view.addSubview(marker)
+    }
+
+    /// UI tests: the page's last answer to `reader.visiblePicture`'s question, and whether one is on its way.
+    private var pictureDrawn = false
+    private var pictureAsking = false
 
     /// UI tests: a turn that landed while its chapter was still loading, its turn number and when (`reader.pageLoading`).
     private var landedLoading: (turn: Int, at: ContinuousClock.Instant)?

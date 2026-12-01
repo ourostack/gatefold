@@ -1,5 +1,6 @@
 import UIKit
 import XCTest
+import GatefoldCore
 
 /// A jump's chapter that loads but never places its page is reloaded, and the screen is never left blank meanwhile: from
 /// 1 s after the tap the veil holds with the loading sign over it until the chapter's words show. On CI's Duo
@@ -105,22 +106,25 @@ final class ChapterNeverPlacedUITests: XCTestCase {
         // From 1 s after the tap until the reload is swapped in, every read finds the loading sign, or no veil and a page
         // with words or Readium's spinner (`reader.screen`, as the app reads its page). A frozen veil or a bare page is
         // allowed no stretch longer than 1 s (main run 46568767335: bare with the controls up for 31 s).
-        let sign = el("reader.loadingSign"), veil = el("reader.veil"), screen = el("reader.screen"), recovery = el("reader.neverPlaced")
+        // One look per read (`reader.seen`): reading the page, the sign and the veil as three looks paired a bare page
+        // from before the reload's swap with no sign from after it, when the page had its words (main run 46632243878,
+        // "3.0 s"; its recording shows the sign, then words).
+        let seenNow = el("reader.seen"), recovery = el("reader.neverPlaced")
         // A blank stretch runs from the last read that wasn't (or from 1 s after the tap) to the read that finds it.
         let allowed = tapped.addingTimeInterval(1)
         var reads = 0, bad = 0, worst = 0.0, lastFine = tapped
         while Date().timeIntervalSince(tapped) < 150 {
             if recovery.exists, (recovery.value as? String ?? "").hasPrefix("reloaded") { break }
             reads += 1
-            let shows = screen.exists ? (screen.value as? String ?? "") : "unread"
-            let fine = sign.exists || (!veil.exists && (shows == "words" || shows == "spinner"))
+            let seen = seenNow.exists ? (seenNow.value as? String ?? "unread") : "unread"
+            let fine = !LastResort.isBlank(seen: seen)
             let now = Date()
             if fine {
                 lastFine = now
             } else if now > allowed {
                 bad += 1
                 worst = max(worst, now.timeIntervalSince(max(lastFine, allowed)))
-                print("NEVERPLACED read \(reads) at \(String(format: "%.1f", now.timeIntervalSince(tapped))) s: no sign, veil \(veil.exists), page \(shows)")
+                print("NEVERPLACED read \(reads) at \(String(format: "%.1f", now.timeIntervalSince(tapped))) s: he sees \(seen)")
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         }
