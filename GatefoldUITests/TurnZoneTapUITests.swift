@@ -126,7 +126,10 @@ final class TurnZoneTapUITests: XCTestCase {
     /// The iPad's page keeps 9.65% of its width as margin, 87 pt, against an 88 pt zone, so no link reaches one.
     func testALinkInATurnZoneStillOpens() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "the iPad's text ends at its turn zones (PageMargins.share)")
-        openBook("gutenberg-alice-in-wonderland", ["-GatefoldFontScale", "1.4"])
+        // The book downloads for 6 s first, so the reader comes up well after the first look for its page: on main
+        // run 46525758732 a slow launch left the reader still opening at that look, and the test failed reading a
+        // probe that wasn't there yet.
+        openBook("gutenberg-alice-in-wonderland", ["-GatefoldFontScale", "1.4", "-GatefoldDownloadSeconds", "6"])
         var turns = 0
         while (el("reader.turnZoneTaps").value as? String ?? "").isEmpty, turns < 16 {
             turns += 1
