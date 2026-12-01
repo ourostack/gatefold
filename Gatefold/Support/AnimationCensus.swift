@@ -78,12 +78,41 @@ enum ViewAnimationLedger {
         readerLog.notice("xctest hold: started a UIKit animation a second time, to strand XCTest's count (gatefold#856)")
     }
 
+    /// Puts back in XCTest's count each animation UIKit stranded there (`stranded`), open `seconds` or more: XCTest is
+    /// told one stop for each start it is still owed, through its own `+[XCTAnimationsIdleNotifier animationDidStop]`,
+    /// and the ledger closes it. UIKit started one of its block animations twice, stopped it once and freed its layer in
+    /// the Search sheet in main runs 46643836298 and 46676547102, and every tap after waited 60 s (gatefold#856); no
+    /// wait in a test could end that, as nothing was left to stop it. A hold on a live layer, or one that never stopped,
+    /// stays a hold. One line for each put back, saying what it was; none if XCTest couldn't be told.
+    @MainActor
+    static func balanceStranded(over seconds: CFTimeInterval) -> [String] {
+        stranded(over: seconds).compactMap { stranded in
+            let before = XCTestIdleCount.inProgress
+            var told = 0
+            while told < stranded.extra, tellXCTestOneStopped() { told += 1 }
+            let what = "\(AnimationCensus.describe(stranded.animation)) started \(stranded.starts) times, stopped "
+                + "\(stranded.stops), open \(String(format: "%.1f", stranded.age)) s, its layer (key \(stranded.key)) gone"
+            guard told == stranded.extra else {
+                readerLog.notice("xctest hold: couldn't tell XCTest of \(stranded.extra - told, privacy: .public) stop(s) it is owed: \(what, privacy: .public)")
+                return nil
+            }
+            settle(stranded)
+            let counts = { (open: Bool?) in open.map { $0 ? "some open" : "none open" } ?? "unknown" }
+            return "\(what): told XCTest of the \(told) stop(s) it was owed (its count: \(counts(before)) before, "
+                + "\(counts(XCTestIdleCount.inProgress)) after)"
+        }
+    }
+
     /// What the census loop does each time it looks: logs any animation open `seconds` or more ("xctest hold:") and
     /// writes it to the holds file, again when what is held changes, else once a minute. `last` and `lastAt` carry
     /// what it last logged, and when.
     @MainActor
     static func reportHolds(over seconds: CFTimeInterval, to holds: HoldsFile?, last: inout String,
                             lastAt: inout CFTimeInterval) {
+        for line in balanceStranded(over: seconds) {
+            readerLog.notice("xctest hold balanced: \(line, privacy: .public)")
+            holds?.write(IdleHolds.balancedPrefix + line)
+        }
         guard let held = AnimationCensus.heldLong(over: seconds) else { last = ""; return }
         let key = held.replacing(/\d+\.\d s/, with: "")
         guard key != last || CACurrentMediaTime() - lastAt >= 60 else { return }
@@ -228,6 +257,57 @@ enum ViewAnimationLedger {
         return open.values.sorted { $0.since < $1.since }.map { ($0.animation, now - $0.since) }
     }
 
+    /// Records the layer and key an animation was added to, as the add swizzle does; a unit test calls it itself.
+    static func added(_ animation: CAAnimation, to layer: CALayer, key: String) { noteAdded(animation, to: layer, key: key) }
+
+    /// An open animation UIKit stranded in XCTest's count: it started more times than it stopped, it stopped at least
+    /// once (it ran its course), its layer is gone (so nothing can stop it again), and it has been open `seconds` or
+    /// more. `extra` is how far it holds the count above none. One on a live layer, or one that never stopped, is not.
+    struct Stranded {
+        let animation: CAAnimation
+        let starts: Int
+        let stops: Int
+        let key: String
+        let age: CFTimeInterval
+        var extra: Int { starts - stops }
+    }
+
+    static func stranded(over seconds: CFTimeInterval) -> [Stranded] {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = CACurrentMediaTime()
+        return open.compactMap { id, entry in
+            guard entry.starts > entry.stops, entry.stops >= 1, now - entry.since >= seconds,
+                  let added = addedTo[id], added.layer.layer == nil else { return nil }
+            return Stranded(animation: entry.animation, starts: entry.starts, stops: entry.stops, key: added.key,
+                            age: now - entry.since)
+        }.sorted { $0.age > $1.age }
+    }
+
+    /// Closes a stranded animation once XCTest has been told of each stop it missed: the ledger's count drops as
+    /// XCTest's did.
+    static func settle(_ stranded: Stranded) {
+        lock.lock()
+        defer { lock.unlock() }
+        let id = ObjectIdentifier(stranded.animation)
+        guard let entry = open[id] else { return }
+        counted = max(0, counted - (entry.starts - entry.stops))
+        open[id] = nil
+        addedTo[id] = nil
+        balancedCount += 1
+    }
+
+    /// How many stranded animations the ledger has put back in XCTest's count since launch (the census says so).
+    static var balanced: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return balancedCount
+    }
+    nonisolated(unsafe) private static var balancedCount = 0
+
+    /// Tells XCTest one more of its animations stopped; false when it can't. A unit test puts its own here.
+    nonisolated(unsafe) static var tellXCTestOneStopped: () -> Bool = XCTestIdleCount.oneStopped
+
     /// " started N times, stopped M" for an open animation that has started more than once, else nothing.
     static func restarts(of animation: CAAnimation) -> String {
         lock.lock()
@@ -249,6 +329,14 @@ enum XCTestIdleCount {
         let selector = NSSelectorFromString(name)
         guard let method = class_getClassMethod(notifier, selector) else { return nil }
         return (notifier, selector, method_getImplementation(method))
+    }
+
+    /// Tells XCTest one more of its animations stopped; false when there is no XCTest count to tell.
+    static func oneStopped() -> Bool {
+        guard let (notifier, selector, imp) = method("animationDidStop") else { return false }
+        typealias Stop = @convention(c) (AnyClass, Selector) -> Void
+        unsafeBitCast(imp, to: Stop.self)(notifier, selector)
+        return true
     }
 
     /// Whether XCTest counts any animation open now, if it can say.
@@ -309,7 +397,8 @@ enum AnimationCensus {
     /// one's age, and each open one on no layer in any window (removed without a stop, so nothing in the walk shows it).
     static func xctestWaits() -> String {
         let open = ViewAnimationLedger.opened()
-        guard let oldest = open.first else { return "XCTest waits on \(ViewAnimationLedger.count)" }
+        let balanced = ViewAnimationLedger.balanced == 0 ? "" : ", balanced \(ViewAnimationLedger.balanced)"
+        guard let oldest = open.first else { return "XCTest waits on \(ViewAnimationLedger.count)\(balanced)" }
         var seenInWindows = Set<ObjectIdentifier>()
         for scene in UIApplication.shared.connectedScenes {
             for window in (scene as? UIWindowScene)?.windows ?? [] {
@@ -319,7 +408,7 @@ enum AnimationCensus {
         let lost = open.filter { !seenInWindows.contains(ObjectIdentifier($0.animation)) }.map { entry in
             "\(describe(entry.animation)) open \(String(format: "%.1f", entry.age)) s"
         }
-        return "XCTest waits on \(ViewAnimationLedger.count), oldest \(String(format: "%.1f", oldest.age)) s"
+        return "XCTest waits on \(ViewAnimationLedger.count)\(balanced), oldest \(String(format: "%.1f", oldest.age)) s"
             + (lost.isEmpty ? "" : ", \(lost.count) on no layer: " + lost.joined(separator: ", "))
     }
 
@@ -379,7 +468,7 @@ enum AnimationCensus {
         if let mask = layer.mask { collect(mask, into: &ids) }
     }
 
-    private static func describe(_ animation: CAAnimation) -> String {
+    static func describe(_ animation: CAAnimation) -> String {
         let key = (animation as? CAPropertyAnimation)?.keyPath ?? String(describing: type(of: animation))
         var values = ""
         if let basic = animation as? CABasicAnimation {

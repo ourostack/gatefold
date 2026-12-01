@@ -149,6 +149,93 @@ final class ViewAnimationLedgerTests: XCTestCase {
         XCTAssertFalse(verdict.passes, "the guard passed an app that held an animation open: \(verdict.report)")
     }
 
+    /// The census loop's look, over `seconds`, written to a new holds file; XCTest's stops it was told of, and the guard's
+    /// verdict on what was written.
+    private func look(over seconds: CFTimeInterval) throws -> (told: Int, verdict: IdleHolds.Verdict) {
+        let path = NSTemporaryDirectory() + "idle-holds-\(UUID().uuidString).txt"
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let holds = try XCTUnwrap(ViewAnimationLedger.HoldsFile.open(at: path))
+        var told = 0
+        let tell = ViewAnimationLedger.tellXCTestOneStopped
+        ViewAnimationLedger.tellXCTestOneStopped = { told += 1; return true }
+        defer { ViewAnimationLedger.tellXCTestOneStopped = tell }
+        var last = ""
+        var lastAt = CACurrentMediaTime()
+        ViewAnimationLedger.reportHolds(over: seconds, to: holds, last: &last, lastAt: &lastAt)
+        return (told, IdleHolds.verdict(file: try? String(contentsOfFile: path, encoding: .utf8)))
+    }
+
+    /// An animation on `layer` that starts `starts` times and stops `stops` times, through the
+    /// ledger's own seam, as the swizzles call it.
+    private func animation(_ keyPath: String, _ duration: CFTimeInterval, on layer: CALayer, starts: Int, stops: Int) -> CAAnimation {
+        let animation = CABasicAnimation(keyPath: keyPath)
+        animation.duration = duration
+        ViewAnimationLedger.added(animation, to: layer, key: keyPath)
+        for _ in 0..<starts { ViewAnimationLedger.started(animation) }
+        for _ in 0..<stops { ViewAnimationLedger.stopped(animation) }
+        return animation
+    }
+
+    /// UIKit started one of its block animations twice, stopped it once and freed its layer, in the Search sheet in main
+    /// runs 46643836298 and 46676547102 (gatefold#856): XCTest's count stayed one above none, and every tap after waited
+    /// 60 s. The census loop tells XCTest of the stop it was owed, closes it, and writes it as put back, not held.
+    func testOneUIKitStartedTwiceStoppedOnceAndFreedIsPutBackNotHeld() throws {
+        let before = ViewAnimationLedger.count
+        let balanced = ViewAnimationLedger.balanced
+        var stranded: CAAnimation?
+        autoreleasepool {
+            let layer = CALayer()
+            stranded = animation("effect.keyAmount", 0.38, on: layer, starts: 2, stops: 1)
+        }
+        let one = try XCTUnwrap(stranded)
+        defer { ViewAnimationLedger.forget(one) }
+        XCTAssertEqual(ViewAnimationLedger.count, before + 1, "two starts and one stop leave one, as in XCTest's count")
+        XCTAssertNil(ViewAnimationLedger.layer(of: one)?.layer, "its layer is gone")
+
+        let (told, verdict) = try look(over: 0)
+        XCTAssertEqual(told, 1, "XCTest is told of the one stop it was owed")
+        XCTAssertEqual(ViewAnimationLedger.count, before, "and the ledger's count is back where it was")
+        XCTAssertEqual(open("effect.keyAmount", 0.38), 0, "it is closed")
+        XCTAssertEqual(ViewAnimationLedger.balanced, balanced + 1, "the census can say one was put back")
+        XCTAssertTrue(verdict.passes, "a count put back is no hold: \(verdict.report)")
+        XCTAssertTrue(verdict.report.contains("put it back: effect.keyAmount 0.38 s from nil to nil started 2 times, stopped 1"), verdict.report)
+    }
+
+    /// The same on a layer still alive stays a hold: something can still stop it, and one held on a live layer is the
+    /// app's to fix, as the shelf's hidden navigation bar was (main run 46285674021).
+    func testOneStartedTwiceOnALiveLayerStaysAHold() throws {
+        let layer = CALayer()
+        let held = animation("position", 0.31, on: layer, starts: 2, stops: 1)
+        defer { ViewAnimationLedger.forget(held) }
+        let (told, verdict) = try look(over: 0)
+        XCTAssertEqual(told, 0, "XCTest is told nothing")
+        XCTAssertEqual(open("position", 0.31), 1, "it stays open")
+        XCTAssertFalse(verdict.passes, "it holds the test: \(verdict.report)")
+        withExtendedLifetime(layer) {}
+    }
+
+    /// One that never stopped before its layer went stays a hold: it never ran its course.
+    func testOneThatNeverStoppedBeforeItsLayerWentStaysAHold() throws {
+        var never: CAAnimation?
+        autoreleasepool { never = animation("opacity", 0.33, on: CALayer(), starts: 1, stops: 0) }
+        let one = try XCTUnwrap(never)
+        defer { ViewAnimationLedger.forget(one) }
+        let (told, verdict) = try look(over: 0)
+        XCTAssertEqual(told, 0, "XCTest is told nothing")
+        XCTAssertFalse(verdict.passes, "it holds the test: \(verdict.report)")
+    }
+
+    /// One stranded for less than the look's wait isn't put back yet: its own stop may still be on its way.
+    func testOneStrandedForLessThanTheWaitIsLeftForNow() throws {
+        var stranded: CAAnimation?
+        autoreleasepool { stranded = animation("bounds", 0.37, on: CALayer(), starts: 2, stops: 1) }
+        let one = try XCTUnwrap(stranded)
+        defer { ViewAnimationLedger.forget(one) }
+        let (told, _) = try look(over: 3600)
+        XCTAssertEqual(told, 0, "XCTest is told nothing yet")
+        XCTAssertEqual(open("bounds", 0.37), 1, "it is still open")
+    }
+
     /// An app that held nothing still wrote its file, so the guard passes it.
     func testAnAppThatHeldNothingPassesTheGuard() throws {
         let path = NSTemporaryDirectory() + "idle-holds-\(UUID().uuidString).txt"
