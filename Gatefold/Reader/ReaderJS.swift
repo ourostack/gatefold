@@ -420,6 +420,21 @@ enum ReaderJS {
           const text = norm(range.toString());
           return text ? text : null;
         },
+        // UI tests: a picture is drawn on screen (a book's cover has one and no words). An <img> counts once it has
+        // decoded (complete, with a width); an SVG <image> once the document has loaded, which waits for it. The
+        // window spans both pages of a spread, so a picture on either page counts.
+        visiblePicture: function () {
+          const w = window.innerWidth, h = window.innerHeight;
+          const loaded = document.readyState === "complete";
+          for (const el of document.querySelectorAll("img, image")) {
+            const drawn = el.tagName.toLowerCase() === "img" ? el.complete && el.naturalWidth > 0 : loaded;
+            if (!drawn || getComputedStyle(el).visibility === "hidden") { continue; }
+            for (const r of el.getClientRects()) {
+              if (r.width >= 1 && r.height >= 1 && r.right > 0 && r.left < w && r.bottom > 0 && r.top < h) { return true; }
+            }
+          }
+          return false;
+        },
       };
       // WebKit's first layout of a chapter in columns can leave a table row a line too tall (the title page's
       // "London / George Allen." row, 95 points for 62, on 19 of 20 searches on CI's folded Duo, probe run
@@ -502,6 +517,7 @@ enum ReaderJS {
 
     static let visibleText = "window.gatefold ? window.gatefold.visibleText() : null"
     static let columns = "window.gatefold ? window.gatefold.columns() : null"
+    static let visiblePicture = "window.gatefold ? window.gatefold.visiblePicture() : null"
 
     static func progressionOf(_ quote: String) -> String {
         let q = (try? JSONEncoder().encode(quote)).map { String(decoding: $0, as: UTF8.self) } ?? "\"\""
