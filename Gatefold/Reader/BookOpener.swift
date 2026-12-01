@@ -22,6 +22,13 @@ final class BookOpener {
     nonisolated static let nextChapterHoldLimit = Duration.seconds(600)
     private let holdNextChapter = LaunchOptions.holdNextChapterSeconds
     private let lateParagraphs = LaunchOptions.lateParagraphs
+    /// UI tests only (`LaunchOptions.stallChapter`): each parsed book's second chapter in its reading order, and
+    /// whether the reader has loaded a stalled spread again (`stalledSpreadReloaded`). Read on Readium's thread as each
+    /// chapter is served.
+    nonisolated static let chapterStall = OSAllocatedUnfairLock<(hrefs: Set<String>, reloaded: Bool)>(initialState: ([], false))
+    /// A stalled chapter's read is served all the same this long after it began, so nothing waits on it for good.
+    nonisolated static let stalledChapterLimit = Duration.seconds(600)
+    private let stallChapter = LaunchOptions.stallChapter
 
     private let httpClient = DefaultHTTPClient()
     private lazy var assetRetriever = AssetRetriever(httpClient: httpClient)
@@ -31,10 +38,14 @@ final class BookOpener {
             assetRetriever: assetRetriever,
             pdfFactory: DefaultPDFDocumentFactory()
         ),
-        onCreatePublication: { [lateLayout, lateParagraphs, holdNextChapter] manifest, container, _ in
+        onCreatePublication: { [lateLayout, lateParagraphs, holdNextChapter, stallChapter] manifest, container, _ in
             if holdNextChapter != nil, manifest.readingOrder.count > 1 {
                 let next = manifest.readingOrder[1].url().normalized.string
                 BookOpener.nextChapterHold.withLock { _ = $0.hrefs.insert(next) }
+            }
+            if stallChapter, manifest.readingOrder.count > 1 {
+                let next = manifest.readingOrder[1].url().normalized.string
+                BookOpener.chapterStall.withLock { _ = $0.hrefs.insert(next) }
             }
             // Gatefold's own few lines of CSS in every chapter (see `BookStyle`).
             container = container.map { href, resource in
@@ -42,6 +53,7 @@ final class BookOpener {
                 let path = href.normalized.string
                 return resource.mapAsString { html in
                     if let holdNextChapter { await BookOpener.waitOutNextChapterHold(path, seconds: holdNextChapter) }
+                    if stallChapter { await BookOpener.stallIfAsked(path) }
                     let styled = BookStyle.inject(into: html)
                     guard BookOpener.lateLayoutArmed.withLock({ $0 }) else { return styled }
                     if let lateParagraphs { return BookStyle.layingOutParagraphsLate(styled, seconds: lateParagraphs) }
@@ -70,6 +82,24 @@ final class BookOpener {
     /// UI tests only: the reader's first turn has landed; held chapters are served `holdNextChapterSeconds` after it.
     nonisolated static func turnLanded() {
         nextChapterHold.withLock { if $0.landed == nil { $0.landed = .now } }
+    }
+
+    /// UI tests only: `path` is the stalled chapter's, read before the reader loaded a stalled spread again: held
+    /// until the limit. Reads begun after a reload are served at once.
+    nonisolated private static func stallIfAsked(_ path: String) async {
+        guard chapterStall.withLock({ $0.hrefs.contains(path) && !$0.reloaded }) else { return }
+        readerLog.notice("UI test: \(path, privacy: .public) stalls until a reload (gatefold#94)")
+        let began = ContinuousClock.now
+        // A read given up (its resource let go) ends here; a sleep cancelled would otherwise return at once, over and over.
+        while ContinuousClock.now - began < stalledChapterLimit, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        readerLog.notice("UI test: \(path, privacy: .public) served after its stall's limit")
+    }
+
+    /// UI tests only: the reader has loaded a stalled spread again; reads of the stalled chapter from now on are served.
+    nonisolated static func stalledSpreadReloaded() {
+        chapterStall.withLock { $0.reloaded = true }
     }
 
     enum OpenError: LocalizedError {

@@ -229,6 +229,10 @@ enum LaunchOptions {
         guard isUITest, defaults.object(forKey: "GatefoldHoldNextChapterSeconds") != nil else { return nil }
         return defaults.double(forKey: "GatefoldHoldNextChapterSeconds")
     }
+    /// UI tests only: each book's second chapter in its reading order (the first past the cover) never loads: every
+    /// read of it is held (up to `BookOpener.stalledChapterLimit`) until the reader loads a stalled spread again, and
+    /// only reads begun after that are served, as a load that stalls for good on CI's starved simulators (gatefold#94).
+    static var stallChapter: Bool { isUITest && defaults.bool(forKey: "GatefoldStallChapter") }
     /// UI tests only: a brush's leaf waits a second before it lays back, so Readium has reported the page beneath, and
     /// Readium's reports for the second after it lays back are lost: the report of the page put back never comes, as on
     /// main's starved iPad (run 46302878010: the place stayed on the page beneath while the page he sees was put back).

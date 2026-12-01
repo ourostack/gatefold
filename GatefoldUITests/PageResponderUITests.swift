@@ -148,6 +148,13 @@ final class PageResponderUITests: XCTestCase {
         XCTAssertGreaterThan(ReaderReads.lastLoadingReads, 0, "the turn landed on its chapter still loading, and settle waited for it")
     }
 
+    /// A chapter whose load stalls is loaded again, and its words come: here every read of the first chapter past the
+    /// cover begun before a reload is held for good, as a load stalled for good on CI's starved simulators, its page
+    /// blank for over 3 minutes (gatefold#94). Nothing recovered it: the turn past the cover showed no words.
+    func testAStalledChapterIsLoadedAgain() {
+        openBook(["-GatefoldStallChapter", "YES"])
+    }
+
     func testThePageAnswersKeysSelectionAndVoiceOverThroughTurns() throws {
         openBook()
 
