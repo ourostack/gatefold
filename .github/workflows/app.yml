@@ -69,13 +69,19 @@ on:
 # unfold runs were queued (Real unfold was a workflow of its own until 2026-11-29; see `unfold`), and TestFlight, which publishes only the newest green commit, waited from build 67 on
 # 2026-11-23. A replaced commit is covered by the next verdict: a green one carries it to TestFlight, and auto-revert
 # reads a red run as a range of commits (ourostack/.github tools/red-main). scripts/ci-rerun-runner.py never reruns a
-# main run once a newer one exists, which would replace that newer one. On main pushes each shard, Release build and
-# Unit tests still wait in main's lanes (see "macOS lanes" below). A re-run keeps its group. A manual run
+# main run once a newer one exists: the newer run judges this commit too. On main pushes each shard, Release build and
+# Unit tests still wait in main's lanes (see "macOS lanes" below). A rerun of a main run (run_attempt above 1) waits in
+# a group of its own run, `main-rerun-<run id>`: in main's group a newer push replaced it before it started, so while
+# merges kept coming a runner-cause rerun could never run (c402c9b5's, run 46580762257 attempt 2, replaced by 4aceee9d's
+# push 2 min later, 2026-12-01, and build 78 could not publish). It doesn't make a second full run on main: a rerun runs
+# only the failed jobs and the jobs that need them, in main's own lanes beside the newest run, and its shards wait in
+# those lanes like any other. A pull request's rerun keeps its pull request's group. A manual run
 # has a group per commit of its own, and the merge queue one per commit. TestFlight is its own workflow, outside these
 # groups.
 concurrency:
   group: >-
     app-${{ github.event_name == 'pull_request' && github.ref
+    || github.event_name == 'push' && github.run_attempt != '1' && format('main-rerun-{0}', github.run_id)
     || github.event_name == 'push' && 'main' || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
