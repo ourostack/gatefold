@@ -11,7 +11,7 @@ import WebKit
 /// 46568767335). From the tap the screen is never blank: the veil holds, the loading sign over it from 1 s, until the
 /// chapter's words show; a tap on the veil brings up the controls; a jump elsewhere ends the wait. When the reload
 /// doesn't bring the chapter either, the last resort shows it at his anchor.
-@MainActor @Suite(.serialized) struct LastResortHostTests {
+@MainActor @Suite(.serialized, .noPageCount) struct LastResortHostTests {
     /// A reader on Pride and Prejudice in a window, its first page loaded and its contents read.
     private struct Rig {
         let model: ReaderModel
@@ -55,10 +55,14 @@ import WebKit
         let entry = try #require(model.toc.first { $0.link.href.contains("pgepubid00295") }, "Chapter XXXVII is in the contents")
         // The open's own start-up can hold main for seconds on CI: the page count makes its counters just after the
         // first page shows, and in probe run 46604330946 neither a 100 ms look nor the sign's ran for 3.4 s after a jump
-        // made then. The jump waits for the count to begin and for main to answer on time for 1 s, so the tests measure
-        // the jump, not the open (that hold is gatefold#832).
-        let counting = ContinuousClock.now + .seconds(15)
-        while !host.countingForTest, ContinuousClock.now < counting { try await Task.sleep(for: .milliseconds(100)) }
+        // made then. The jump waits for main to answer on time for 1 s, so the tests measure the jump, not the open (that
+        // hold is gatefold#832). This suite counts no pages (`noPageCount`): none of its tests reads a page number, and
+        // the count took 15 to 28 s of each test (main's runs 46676547102, 46657121020 and 46632243878). With it on,
+        // the jump also waits for the count to begin.
+        if LaunchOptions.counters != 0 {
+            let counting = ContinuousClock.now + .seconds(15)
+            while !host.countingForTest, ContinuousClock.now < counting { try await Task.sleep(for: .milliseconds(100)) }
+        }
         var onTime = 0
         let quiet = ContinuousClock.now + .seconds(30)
         while onTime < 10, ContinuousClock.now < quiet {
@@ -512,4 +516,28 @@ import WebKit
         #expect(host.reloadedForTest == nil, "\(what): the picture page was reloaded")
         #expect(host.lastResortShown == nil, "\(what): the last resort showed the picture page")
     }
+}
+
+/// No page count behind the page while a suite runs (`LaunchOptions.counters` 0): a test that reads no page number
+/// doesn't wait out a count it never looks at. The setting is put back as it was when the suite ends, so the suites
+/// after it count as the app does.
+struct NoPageCount: SuiteTrait, TestScoping {
+    static let key = "GatefoldCounters"
+
+    var isRecursive: Bool { false }
+
+    func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void) async throws {
+        let defaults = UserDefaults.standard
+        let before = defaults.object(forKey: Self.key) as? Int
+        defaults.set(0, forKey: Self.key)
+        defer {
+            if let before { defaults.set(before, forKey: Self.key) } else { defaults.removeObject(forKey: Self.key) }
+        }
+        try await function()
+    }
+}
+
+extension Trait where Self == NoPageCount {
+    /// See `NoPageCount`.
+    static var noPageCount: Self { Self() }
 }
