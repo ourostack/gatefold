@@ -209,6 +209,13 @@ enum WebWarmup {
         // with its first chapter.
         await nextFrame()
         if bookIsOpening { return }
+        if LaunchOptions.warmPage {
+            OwnLaunchWork.measure("web warm-up: page") {
+                web.loadHTMLString("<html><body style='font-family:serif'>Gatefold</body></html>", baseURL: nil)
+            }
+            await nextFrame()
+            if bookIsOpening { return }
+        }
         // WebKit's network process, shared by every web view of the default store, the books' too: asked for its
         // records, it starts, off the main thread.
         OwnLaunchWork.measure("web warm-up: network") {

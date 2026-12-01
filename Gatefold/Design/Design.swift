@@ -144,6 +144,8 @@ enum LaunchOptions {
     /// UI tests only: no book opens behind the shelf, as on a shelf with no book of Reading Now on the device; the
     /// web warm-up still runs.
     static var noWarmReaders: Bool { isUITest && defaults.bool(forKey: "GatefoldNoWarmReaders") }
+    /// Probe only: the warm-up loads its page, as main's did.
+    static var warmPage: Bool { isUITest && defaults.bool(forKey: "GatefoldWarmPage") }
     /// UI tests only: a name for this launch in the log's launch lines.
     static var launchLabel: String? { isUITest ? defaults.string(forKey: "GatefoldLaunchLabel") : nil }
     /// ` (launch <label>)`, or nothing.
