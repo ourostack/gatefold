@@ -1,5 +1,5 @@
 /// Gatefold's own main-thread work in the 5 s after the launch's first frame, when he may already be scrolling the
-/// shelf. The bar: no piece of it holds the main thread over 100 ms (`barMs`). On CI the cover decodes, the web
+/// shelf. The bar: no piece of it spends over 100 ms of the main thread's CPU time (`barMs`). On CI the cover decodes, the web
 /// warm-up and the curl primer's preferences read were the holds whose stacks were ours (gatefold probe run
 /// 46546704347: 10 of the 64 samples taken in holds of 1 s or more; Metal's shader compiles and the system's own
 /// work were the rest).

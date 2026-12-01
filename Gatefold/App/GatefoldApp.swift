@@ -140,13 +140,13 @@ enum LaunchClock {
     }
 }
 
-/// Starts WebKit's page process while the shelf is up, so the first book opens on a warm engine
-/// instead of paying for the process launch behind the cover.
+/// Starts WebKit while the shelf is up (its frameworks, network process and window-side services), so the first book
+/// opens on a warm engine instead of paying for its start behind the cover.
 @MainActor
 enum WebWarmup {
     private(set) static var view: WKWebView?
     /// A book opening (behind the shelf, or the reader's own at launch) starts WebKit itself, and
-    /// sooner; the warm-up would only hold the main thread and start a second page process beside it.
+    /// sooner; the warm-up would only hold the main thread beside it.
     static var bookIsOpening = false
 
     /// When the warm-up starts after the first frame.
@@ -163,7 +163,8 @@ enum WebWarmup {
     /// the shelf showed had its first chapter asked of the book a median 0.92 s later when the warm-up waited for the
     /// quiet, 1.19 s when it ran 600 ms after the first frame, and 2.33 s with none. Its cost is WebKit's own start on
     /// main, held to a quiet shelf: making the web view (126 to 294 ms there) and its trip into the window (up to
-    /// 141 ms), each a piece of the launch's work (`OwnLaunchWork`).
+    /// 141 ms), each a piece of the launch's work (`OwnLaunchWork`). Those runs loaded a page in the warm-up; it loads
+    /// none now (`start`).
     static var when: Start { LaunchOptions.webWarmup ?? .quiet }
 
     /// Starts WebKit after the first frame (`when`), unless a book has already begun to or `GatefoldNoWarm` is set.
@@ -204,8 +205,8 @@ enum WebWarmup {
         defer { readerLog.notice("launch: web warm-up took \(Date().timeIntervalSince(began), privacy: .public) s, a frame between its pieces") }
         let web = OwnLaunchWork.measure("web warm-up: web view") { WKWebView(frame: CGRect(x: 0, y: 0, width: 10, height: 10)) }
         view = web
-        // A book that began to open meanwhile starts WebKit itself; a second page process beside it would only hold
-        // main and share the CPU with its first chapter.
+        // A book that began to open meanwhile starts WebKit itself; the rest would only hold main and share the CPU
+        // with its first chapter.
         await nextFrame()
         if bookIsOpening { return }
         // WebKit's network process, shared by every web view of the default store, the books' too: asked for its

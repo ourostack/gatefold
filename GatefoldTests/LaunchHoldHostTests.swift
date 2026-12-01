@@ -56,15 +56,25 @@ final class LaunchHoldHostTests: XCTestCase {
     }
 
     /// The warm-up holds main over the bar only in WebKit's own start, even should a page load take 150 ms of CPU: it
-    /// loads no page (the page process starts with the first book's page).
+    /// loads no page. Its pieces are exactly these; a book opening meanwhile (the host app's warm readers set
+    /// `bookIsOpening`) would end it after its web view, so it is cleared first.
     func testTheWarmUpHoldsNoPieceOfOursOverTheBarWhenAPageLoadIsSlow() async throws {
         OwnLaunchWork.standIn = ["web warm-up: page": { Self.spin(0.15) }]
         WebWarmup.forgetForTest()
+        let opening = WebWarmup.bookIsOpening
+        WebWarmup.bookIsOpening = false
+        defer { WebWarmup.bookIsOpening = opening }
+        var names: [String] = []
         let work = await Self.work {
+            let observe = OwnLaunchWork.observe
+            OwnLaunchWork.observe = { name, wall, cpu in
+                if name.hasPrefix("web warm-up") { names.append(name) }
+                observe?(name, wall, cpu)
+            }
             await WebWarmup.start()
             try? await Task.sleep(for: .milliseconds(800))
         }
-        XCTAssertNotNil(WebWarmup.view, "the warm-up made its web view")
+        XCTAssertEqual(names, ["web warm-up: web view", "web warm-up: network", "web warm-up: window", "web warm-up: out of the window"])
         let over = work.overBar.filter { !Self.webKitsStart.contains($0.name) }
         XCTAssertTrue(over.isEmpty, "the warm-up held main over the bar in \(over.map(\.name)): \(work.text)")
     }
