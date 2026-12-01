@@ -118,6 +118,10 @@ enum LaunchOptions {
     /// Tests only: an element listing every animation running in the app's windows (`app.animations`), on the shelf
     /// and in the reader, read as the test reads it.
     static var animationCensus: Bool { isUITest && defaults.bool(forKey: "GatefoldAnimationCensus") }
+    /// UI tests only: a second after the test's first touch the app strands XCTest's count of open UIKit animations as UIKit did in the Search
+    /// sheet in main runs 46643836298 and 46676547102: one block animation started twice, stopped once, and its layer
+    /// freed (`ViewAnimationLedger.strandOne`, gatefold#856).
+    static var strandAnIdleCount: Bool { isUITest && defaults.bool(forKey: "GatefoldStrandAnIdleCount") }
     /// UI tests only: the Cloud's covers never arrive, so every cloud book on the shelf shows its pending cover.
     static var holdCovers: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldCovers") }
     /// UI tests only: the shelf's sync line says it is checking the Cloud for as long as the app runs.

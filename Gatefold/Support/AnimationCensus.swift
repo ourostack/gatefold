@@ -49,6 +49,35 @@ enum ViewAnimationLedger {
         }
     }
 
+    /// UI tests only (`-GatefoldStrandAnIdleCount`, a second after the test's first touch, `TouchCount`): does what UIKit did in the Search sheet in main runs 46643836298
+    /// and 46676547102 (gatefold#856). One block animation (0.38 s, its position 172.5 pt, as in the first) is started a
+    /// second time, through its UIKit delegate and so through XCTest's count, then stops once as it ends, and its view
+    /// and layer are freed. XCTest's count is left one above none, with nothing left on screen to stop.
+    @MainActor
+    static func strandOne() {
+        let windows = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }
+        guard let window = windows.first else {
+            readerLog.notice("xctest hold: no window to strand a count in")
+            return
+        }
+        // Only the window holds the view, weakly everywhere else, so taking it out frees it and its layer even if the
+        // second start leaves UIKit holding the animation's state.
+        let held = UIView(frame: CGRect(x: 0, y: 0, width: 2, height: 2))
+        window.addSubview(held)
+        weak var view = held
+        UIView.animate(withDuration: 0.38, animations: { view?.center.y += 172.5 }, completion: { _ in
+            view?.removeFromSuperview()
+            let open = XCTestIdleCount.inProgress.map { $0 ? "some open" : "none open" } ?? "unknown"
+            readerLog.notice("xctest hold: the stranded count's animation stopped; its view is out; XCTest's count: \(open, privacy: .public) (gatefold#856)")
+        })
+        guard let animation = held.layer.animation(forKey: "position"), let state = animation.delegate as? NSObject else {
+            readerLog.notice("xctest hold: no UIKit animation to strand a count with")
+            return
+        }
+        state.perform(NSSelectorFromString("animationDidStart:"), with: animation)
+        readerLog.notice("xctest hold: started a UIKit animation a second time, to strand XCTest's count (gatefold#856)")
+    }
+
     /// What the census loop does each time it looks: logs any animation open `seconds` or more ("xctest hold:") and
     /// writes it to the holds file, again when what is held changes, else once a minute. `last` and `lastAt` carry
     /// what it last logged, and when.
@@ -205,6 +234,28 @@ enum ViewAnimationLedger {
         defer { lock.unlock() }
         guard let entry = open[ObjectIdentifier(animation)], entry.starts > 1 else { return "" }
         return " started \(entry.starts) times, stopped \(entry.stops)"
+    }
+}
+
+/// UI tests only: XCTest's own count of the app's open UIKit animations, which a UI test loads into the app
+/// (`XCTAnimationsIdleNotifier` in XCTAutomationSupport): its `+animationDidStart` adds one, its `+animationDidStop`
+/// takes one away, and each tap waits until `+isAnimationInProgress` is false. Private to XCTest, so DEBUG only and
+/// behind the UI-test launch flag; App's Release build checks the shipped app names none of it
+/// (scripts/release-strings.py).
+enum XCTestIdleCount {
+    /// The notifier's class method `name`, if a UI test loaded XCTest's count into the app.
+    private static func method(_ name: String) -> (AnyClass, Selector, IMP)? {
+        guard LaunchOptions.isUITest, let notifier = NSClassFromString("XCTAnimationsIdleNotifier") else { return nil }
+        let selector = NSSelectorFromString(name)
+        guard let method = class_getClassMethod(notifier, selector) else { return nil }
+        return (notifier, selector, method_getImplementation(method))
+    }
+
+    /// Whether XCTest counts any animation open now, if it can say.
+    static var inProgress: Bool? {
+        guard let (notifier, selector, imp) = method("isAnimationInProgress") else { return nil }
+        typealias Ask = @convention(c) (AnyClass, Selector) -> Bool
+        return unsafeBitCast(imp, to: Ask.self)(notifier, selector)
     }
 }
 

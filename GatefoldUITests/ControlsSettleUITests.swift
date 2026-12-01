@@ -90,4 +90,45 @@ final class ControlsSettleUITests: XCTestCase {
             }
         }
     }
+
+    /// UIKit started one of its block animations twice and stopped it once, then freed its layer, in the Search sheet
+    /// in main runs 46643836298 and 46676547102 (gatefold#856). XCTest's count of open animations stayed one above none
+    /// with nothing left to stop it, so every tap after it waited 60 s and the idle guard failed the test. Here the app
+    /// does the same a second after the test's first tap (`-GatefoldStrandAnIdleCount`): by then XCTest counts the
+    /// app's animations. The taps after it wait on nothing, the census says the count was put back ("balanced 1"), and
+    /// the idle guard passes: what the app wrote of it is no hold.
+    func testACountUIKitStrandedOnAFreedLayerHoldsNoTap() {
+        app.launchArguments = common + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES", "-GatefoldStrandAnIdleCount", "YES",
+                                        "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31"]
+        app.launch()
+        XCTAssertTrue(page.waitForExistence(timeout: 60), "the book opened")
+        var reads = 0
+        while reads < 450, !el("reader.anchorCheck").label.hasPrefix("ready") {
+            reads += 1
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        XCTAssertTrue(el("reader.anchorCheck").label.hasPrefix("ready"), "the first page is ready within \(reads) reads")
+        _ = timedTap("the first tap, the controls up (the app strands the count a second after it)", at: CGVector(dx: 0.5, dy: 0.5))
+        // The strand shows in the census as one open on no layer, until the count is put back; 30 s past it at most.
+        var since: Int?
+        reads = 0
+        while reads < 400, !census.contains("balanced 1") {
+            reads += 1
+            if since == nil, census.contains("position 0.38 s") { since = reads }
+            if let since, reads - since >= 120 { break }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        print("CONTROLS stranded count after \(reads) reads (seen at \(since.map(String.init) ?? "none")): \(census)")
+
+        let steps: [(String, CGVector)] = [
+            ("a centre tap, the controls away", CGVector(dx: 0.5, dy: 0.5)),
+            ("a centre tap, the controls up again", CGVector(dx: 0.5, dy: 0.5)),
+            ("a centre tap, the controls away again", CGVector(dx: 0.5, dy: 0.5)),
+        ]
+        for (what, point) in steps {
+            let waited = timedTap(what, at: point)
+            XCTAssertLessThan(waited, 30, "\(what) waited \(Int(waited)) s on XCTest's stranded count (\(census))")
+        }
+        XCTAssertTrue(census.contains("balanced 1"), "the census says the stranded count was put back (\(census))")
+    }
 }
