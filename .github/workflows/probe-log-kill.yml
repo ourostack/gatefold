@@ -6,6 +6,9 @@ name: Probe the warm step's log stream
 # One arm: boot the iPad as a shard does, run the warm step, then list every `log` process (the simulator's run as the
 # Mac's own) right after it, 15 s later, every 10 s through one UI test with no shard log stream, and at the end.
 # The verdict goes to the step summary and an artifact; the run ends green (AGENTS.md "Scratch runs end green").
+# Second run: run 46591728882 found no `log` process after the warm step or during the test. Two arms, with and without
+# the warm step, each sampling every 10 s who holds the log daemons' sockets and how much of the app's main thread is in
+# _os_activity_stream_reflect (scripts/probe-stream-clients.sh).
 on:
   push:
     branches: ['probe/log-kill-*']
@@ -42,8 +45,12 @@ jobs:
           done
 
   probe:
-    name: Warm step, then the log processes
+    name: Log stream clients (${{ matrix.arm }})
     needs: yield
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [warm, no-warm]
     runs-on: xcode-27
     continue-on-error: true
     timeout-minutes: 50
@@ -84,7 +91,10 @@ jobs:
         run: python3 -I scripts/ci-simulator.py wait "$SIM" "$DEVICE" 1200
       - name: Log processes before the warm step
         run: sh scripts/probe-log-procs.sh "$UDID" "before the warm step" | tee "$RUNNER_TEMP/procs.log"
+      - name: Sample the log daemons' socket peers and the app's main thread every 10 s, to the end
+        run: nohup sh scripts/probe-stream-clients.sh --every 10 "$RUNNER_TEMP/clients.log" > /dev/null 2>&1 &
       - name: The warm step, as a shard runs it (listing the log processes every 5 s while it runs, the control)
+        if: matrix.arm == 'warm'
         timeout-minutes: 4
         continue-on-error: true
         run: |
@@ -129,14 +139,20 @@ jobs:
             echo "- Other \`log stream\` process lines across those samples: ${others:-0}"
             echo "- At the end: $(count 'at the end')"
             echo
-            echo "Listings: the probe-log-kill artifact (procs.log, during.log)."
+            echo "## Who holds the log daemons' sockets, and the app's main thread in stream mode (${{ matrix.arm }})"
+            echo '```'
+            grep -E "^===|<-|main thread" "$RUNNER_TEMP/clients.log" | tail -60
+            echo '```'
+            echo "Listings: the probe-log-kill-${{ matrix.arm }} artifact (procs.log, during.log, clients.log, samples/)."
           } >> "$GITHUB_STEP_SUMMARY"
           cat "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: probe-log-kill
+          name: probe-log-kill-${{ matrix.arm }}
           path: |
+            ${{ runner.temp }}/clients.log
+            ${{ runner.temp }}/samples/
             ${{ runner.temp }}/procs.log
             ${{ runner.temp }}/during.log
             ${{ runner.temp }}/warming.log
