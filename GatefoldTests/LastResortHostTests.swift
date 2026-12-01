@@ -52,6 +52,20 @@ import WebKit
         }
         try #require(ready, "the book opened within 2 min: page shown \(model.pageReady), \(model.toc.count) contents entries")
         let entry = try #require(model.toc.first { $0.link.href.contains("pgepubid00295") }, "Chapter XXXVII is in the contents")
+        // The open's own start-up can hold main for seconds on CI: the page count makes its counters just after the
+        // first page shows, and in probe run 46604330946 neither a 100 ms look nor the sign's ran for 3.4 s after a jump
+        // made then. The jump waits for the count to begin and for main to answer on time for 1 s, so the tests measure
+        // the jump, not the open (that hold is gatefold#832).
+        let counting = ContinuousClock.now + .seconds(15)
+        while !host.countingForTest, ContinuousClock.now < counting { try await Task.sleep(for: .milliseconds(100)) }
+        var onTime = 0
+        let quiet = ContinuousClock.now + .seconds(30)
+        while onTime < 10, ContinuousClock.now < quiet {
+            let asked = ContinuousClock.now
+            try await Task.sleep(for: .milliseconds(100))
+            onTime = ContinuousClock.now - asked < .milliseconds(150) ? onTime + 1 : 0
+        }
+        print("LASTRESORT \(name): counting \(host.countingForTest), main on time for \(onTime) looks before the jump")
         return Rig(model: model, host: host, window: window, entry: entry)
     }
 
@@ -192,17 +206,18 @@ import WebKit
         try await Self.expectHisAnchor(host, "the reload failed")
     }
 
-    /// The reload is swapped in but never places either: the last resort shows it at his anchor.
-    @Test(.timeLimit(.minutes(5))) func whenTheReloadNeverPlacesEitherTheLastResortShowsHisAnchor() async throws {
+    /// The reload's own page loses its load messages too, so it never loads: after its 30 s the last resort shows the
+    /// chapter at his anchor. (A reload that loads is swapped in; a lost load is the one way this rig makes it fail.)
+    @Test(.timeLimit(.minutes(5))) func whenTheReloadNeverLoadsEitherTheLastResortShowsHisAnchor() async throws {
         let rig = try await Self.rig("last-resort-twice")
         defer { rig.model.close(); rig.window.isHidden = true }
         let host = rig.host
         host.chapterLoadsToLose = 2
         let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil }, seconds: 150)
         try #require(run.done, "the last resort showed the chapter within 150 s and the veil lifted; screen \(host.screenForTest)")
-        #expect(host.reloadedForTest == Self.chapterFile, "the reload was swapped in first")
+        #expect(host.reloadedForTest == nil, "the reload never loaded, so it was never swapped in; swapped in \(host.reloadedForTest ?? "none")")
         #expect(run.blank <= .seconds(1), "the screen showed no words, no veil with its sign and no loading sign for \(run.blank) after the first second")
-        try await Self.expectHisAnchor(host, "the reload never placed")
+        try await Self.expectHisAnchor(host, "the reload never loaded")
     }
 
     /// On the last resort's page Readium's navigator may refuse every jump (its go into the chapter never returned), so a

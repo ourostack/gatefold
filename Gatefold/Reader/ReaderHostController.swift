@@ -3822,6 +3822,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private(set) var lastAnchorMiss: Int?
     /// Tests: the last landing's check has run (its miss may still be nil: unchecked).
     private(set) var lastAnchorMissChecked = false
+    /// Tests: the page count's counters are made and counting.
+    var countingForTest: Bool { counter != nil }
     /// Tests: the web view in view.
     var webOnScreenForTest: WKWebView? { navigator.viewIfLoaded.flatMap { Self.webViewOnScreen(in: $0) } }
     /// Tests: what the screen shows now: the page, the loading sign, a veil.
