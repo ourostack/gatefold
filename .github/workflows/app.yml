@@ -347,7 +347,7 @@ jobs:
               echo "reader=true" >> "$GITHUB_OUTPUT"; exit 0
             fi
           fi
-          if grep -E '^(\.github/(workflows/(app|real-unfold-place)\.yml|scripts/duo/|scripts/boot-sim\.sh|actions/)|Gatefold/(Reader|Duo|App)/|Packages/GatefoldCore/|Packages/GatefoldCloud/(Package\.(swift|resolved)$|Sources/GatefoldCloudReadium/)|project\.yml$)' reader.txt; then
+          if grep -E '^(\.github/(workflows/(app|real-unfold-place)\.yml|scripts/duo/|scripts/boot-sim\.sh|actions/)|scripts/unfold-(stream|verdicts)\.sh$|Gatefold/(Reader|Duo|App)/|Packages/GatefoldCore/|Packages/GatefoldCloud/(Package\.(swift|resolved)$|Sources/GatefoldCloudReadium/)|project\.yml$)' reader.txt; then
             echo "reader=true" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::Nothing here touches the reader: Real unfold reports success without unfolding."
