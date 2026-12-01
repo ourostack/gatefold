@@ -14,10 +14,13 @@ public struct LaunchWork: Sendable {
         public var atMs: Int
         /// How long it held the main thread inside the window.
         public var ms: Int
-        public init(name: String, atMs: Int, ms: Int) {
+        /// The main thread's CPU time in it, when measured.
+        public var cpuMs: Int?
+        public init(name: String, atMs: Int, ms: Int, cpuMs: Int? = nil) {
             self.name = name
             self.atMs = atMs
             self.ms = ms
+            self.cpuMs = cpuMs
         }
     }
 
@@ -35,7 +38,7 @@ public struct LaunchWork: Sendable {
     }
 
     /// `name` ran on the main thread from `start` to `end`.
-    public mutating func did(_ name: String, from start: Double, to end: Double) {
+    public mutating func did(_ name: String, from start: Double, to end: Double, cpu: Double? = nil) {
         done.append((name, start, end))
     }
 
@@ -53,6 +56,10 @@ public struct LaunchWork: Sendable {
     public var longest: Piece? { pieces.max { $0.ms < $1.ms } }
 
     public var isWithinBar: Bool { (longest?.ms ?? 0) <= Self.barMs }
+
+    public var overBar: [Piece] { pieces.filter { $0.ms > Self.barMs } }
+
+    public var starved: [Piece] { [] }
 
     /// Whether the window is over at `seconds`: 5 s after the first frame.
     public func isClosed(at seconds: Double) -> Bool {

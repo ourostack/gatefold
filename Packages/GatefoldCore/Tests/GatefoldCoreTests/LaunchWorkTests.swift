@@ -79,6 +79,45 @@ struct LaunchWorkTests {
         #expect(work.text == "web view:300@700, covers:100@500")
     }
 
+    /// The bar is on the main thread's CPU time: on a runner at load 44 on 3 CPUs, the warm-up's page load held main
+    /// 137 ms of wall time, against 4 to 18 ms in the shard's other launches (main run 46580762257). Main waiting for
+    /// a CPU is the runner's, not ours: logged as starved, never over the bar.
+    @Test func aPieceStarvedOfTheCPUIsNotOverTheBar() {
+        var work = LaunchWork()
+        work.firstFrame(at: 0)
+        work.did("page", from: 0.5, to: 0.65, cpu: 0.002)
+        #expect(work.isWithinBar, "150 ms of wall time with 2 ms on the CPU is the runner's")
+        #expect(work.starved.map(\.name) == ["page"])
+        #expect(work.overBar.isEmpty)
+        #expect(work.longest?.ms == 150, "the longest hold stays wall time: what he feels")
+    }
+
+    @Test func aPieceThatSpinsTheCPUIsOverTheBar() {
+        var work = LaunchWork()
+        work.firstFrame(at: 0)
+        work.did("covers", from: 0.5, to: 0.65, cpu: 0.15)
+        #expect(!work.isWithinBar)
+        #expect(work.overBar.map(\.name) == ["covers"])
+        #expect(work.starved.isEmpty)
+    }
+
+    /// Clipped to the window, a piece keeps its share of its CPU time.
+    @Test func aClippedPieceKeepsItsShareOfItsCPU() {
+        var work = LaunchWork()
+        work.did("across", from: 9.8, to: 10.2, cpu: 0.4)
+        work.firstFrame(at: 10.0)
+        #expect(work.pieces == [.init(name: "across", atMs: 0, ms: 200, cpuMs: 200)])
+    }
+
+    /// With its CPU time, each piece is `name:wall/cpu@at`.
+    @Test func textGivesEachPiecesCPUTime() {
+        var work = LaunchWork()
+        work.firstFrame(at: 0)
+        work.did("page", from: 0.5, to: 0.65, cpu: 0.012)
+        work.did("covers", from: 0.7, to: 0.75)
+        #expect(work.text == "page:150/12@500, covers:50@700")
+    }
+
     @Test func theFirstFrameIsTakenOnce() {
         var work = LaunchWork()
         work.firstFrame(at: 10)

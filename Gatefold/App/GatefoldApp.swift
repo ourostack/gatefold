@@ -187,6 +187,16 @@ enum WebWarmup {
     /// page, and its trip into the window. Whole, it held main 0.24 to 1.32 s on CI (median 0.51 s, 67 launches).
     static func start() async {
         guard view == nil else { return }
+        await startPieces()
+    }
+
+    /// Tests: the warm-up forgets its web view, so it can run again.
+    static func forgetForTest() {
+        view?.removeFromSuperview()
+        view = nil
+    }
+
+    private static func startPieces() async {
         let began = Date()
         defer { readerLog.notice("launch: web warm-up took \(Date().timeIntervalSince(began), privacy: .public) s, a frame between its pieces") }
         let web = OwnLaunchWork.measure("web warm-up: web view") { WKWebView(frame: CGRect(x: 0, y: 0, width: 10, height: 10)) }

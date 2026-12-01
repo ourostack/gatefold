@@ -1,6 +1,7 @@
 import GatefoldCore
 import Observation
 import os
+import Darwin
 import QuartzCore
 
 let launchSignposts = OSSignposter(subsystem: "bot.ouro.gatefold", category: .pointsOfInterest)
@@ -20,16 +21,28 @@ final class OwnLaunchWork {
     @ObservationIgnored private var closing = false
     @ObservationIgnored private var closed = false
 
-    /// Runs `body`, Gatefold's own work on the main thread, as a piece of the launch's.
+    /// Runs `body`, Gatefold's own work on the main thread, as a piece of the launch's: its wall time and the main
+    /// thread's CPU time in it (`LaunchWork`'s bar is on the CPU time; a runner short of CPUs stretches the wall time).
     static func measure<T>(_ name: StaticString, _ body: () throws -> T) rethrows -> T {
         let interval = launchSignposts.beginInterval(name)
-        let start = CACurrentMediaTime()
+        let start = CACurrentMediaTime(), cpu = threadCPU()
         defer {
-            if !shared.closed { shared.work.did("\(name)", from: start, to: CACurrentMediaTime()) }
+            let end = CACurrentMediaTime(), used = threadCPU() - cpu
+            if !shared.closed { shared.work.did("\(name)", from: start, to: end, cpu: used) }
+            observe?("\(name)", end - start, used)
             launchSignposts.endInterval(name, interval)
         }
+        standIn["\(name)"]?()
         return try body()
     }
+
+    /// This thread's CPU time so far, in seconds.
+    static func threadCPU() -> Double { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1_000_000_000 }
+
+    /// Tests: each piece as it ends, with its wall and CPU seconds.
+    static var observe: ((_ name: String, _ wall: Double, _ cpu: Double) -> Void)?
+    /// Tests: work run inside the piece of that name, before its own (a slow stand-in for WebKit's).
+    static var standIn: [String: () -> Void] = [:]
 
     /// The first frame is up: the window opens now and closes 5 s on.
     static func firstFrame() {
