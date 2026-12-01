@@ -28,10 +28,15 @@ A name it reads:
   - `Release build for devices`; `Unit tests (iPhone Duo)` or its `, once more`: that job.
   - The jobs every run runs anyway (What this change touches, Build for testing, CI scripts, offline, GatefoldCore tests)
     and the jobs that only judge others (the gates, the retry plans and verdicts, the proof): nothing more to run.
-Anything else, a shard it doesn't know, or a list that names no job to run (only judges) runs the full suite, so a
-name this script doesn't know can't turn a verify run green: it fails closed.
+Anything else, a shard it doesn't know, or a list that names no job to run (only judges) runs the full suite in
+red-main's verify runs (on `auto-revert/verify-<sha>`), so a name this script doesn't know can't turn a verify run green:
+it fails closed. Its list can name jobs this doesn't map, Real unfold's places among them. A dispatch by anyone else (a
+probe, by hand) fails instead, in `changes`, with an error naming each such name and the closest job name it maps, and
+app.yml then cancels the run before any macOS job starts: #847's probes (runs 46653747024 and 46653752728) passed
+"Duo shard (duo-contents)" without " / Tests", and about 12 iPad and Duo jobs held Macs some 10 min until cancelled.
 """
 import contextlib
+import difflib
 import io
 import json
 import os
@@ -44,6 +49,7 @@ JOBS = {
     "Unit tests (iPhone Duo)": "unit",
     "Unit tests (iPhone Duo), once more": "unit",
 }
+RED_MAIN_REF = "auto-revert/verify-"  # red-main's verify branches: auto-revert/verify-<sha>
 ALWAYS = {"What this change touches", "Build for testing", "CI scripts, offline", "GatefoldCore tests"}
 JUDGES = re.compile(
     r"^(?:(?:iPad|Duo) \(.+\)|Build and unit-test the app|Full suite passed on tree \S*"
@@ -75,6 +81,42 @@ def select(names, shards):
     return only, skip, f"Verify run: only {' '.join(only) or 'the jobs every run runs'} (red-main's failed jobs); {len(skip)} shards don't run."
 
 
+def closest(name, shards):
+    """The job name this maps that is closest to `name`, or None: a shard job's in its own words (`<...> shard (<shard>)
+    / Tests`) when `name` reads as one, else any job it maps."""
+    name = name.strip()
+    m = re.match(r"^(.+ shard|Retry) \(([^)]*)\)", name)
+    if m:
+        near = difflib.get_close_matches(m[2], list(shards), n=1, cutoff=0.6)
+        if near:
+            return f"{m[1]} ({near[0]}) / Tests"
+    names = list(JOBS) + sorted(ALWAYS) + [f"Retry ({s}) / Tests" for s in sorted(shards)]
+    near = difflib.get_close_matches(name, names, n=1, cutoff=0.5)
+    return near[0] if near else None
+
+
+def unmapped(name, shards):
+    m = SHARD.match(name)
+    return not (m and m[1] in shards) and name not in JOBS and name not in ALWAYS and not JUDGES.match(name)
+
+
+def problem(names, shards):
+    """Why a person's dispatch can't run as a verify run of `names` (None when it can): a name this can't map, with the
+    closest it can, or a list of only judges. Either way the full suite would run instead."""
+    listed = [n.strip() for n in names.splitlines() if n.strip()]
+    if not listed or select(names, shards)[0] is not None:
+        return None
+    bad = [n for n in listed if unmapped(n, shards)]
+    if bad:
+        said = []
+        for n in bad:
+            near = closest(n, shards)
+            said.append(f'"{n}" (did you mean "{near}"?)' if near else f'"{n}" (no job name is close)')
+        return f"verify_jobs names a job this can't map: {'; '.join(said)}."
+    return ("verify_jobs names only jobs that judge others (gates, retry plans and verdicts, the proof): name the jobs "
+            "that ran the tests, such as `<...> shard (<shard>) / Tests`.")
+
+
 def write(only, skip):
     out = os.environ.get("GITHUB_OUTPUT")
     subset = only is not None
@@ -85,6 +127,27 @@ def write(only, skip):
         with open(out, "a") as f:
             f.write("\n".join(lines) + "\n")
     print("\n".join(lines))
+
+
+CANCEL_IF = "if: failure() && steps.verify.outcome == 'failure'"
+CANCEL_RUN = 'run: gh api -X POST "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/cancel"'
+
+
+def wiring_problems(text):
+    """What app.yml's `changes` lacks to stop a run whose verify step failed: [] when it holds. A failed `changes` alone
+    doesn't: every macOS job's `if:` has `!cancelled()`, so they would all start and run the full suite."""
+    m = re.search(r"^  changes:\n((?:    .*\n|\s*\n)+)", text, re.M)
+    job = m.group(1) if m else ""
+    bad = []
+    if not re.search(r"^    permissions:\n(?:      [\w-]+: \w+\n)*      actions: write$", job, re.M):
+        bad.append("`changes` needs `actions: write` to cancel its run")
+    verify = job.find("      - id: verify\n")
+    step = job.find(f"        {CANCEL_IF}\n")
+    if verify < 0 or step < verify:
+        bad.append(f"a step after `verify` with `{CANCEL_IF}`")
+    elif CANCEL_RUN not in job[step:step + 400] or "GH_TOKEN: ${{ github.token }}" not in job[step:step + 400]:
+        bad.append(f"that step must `{CANCEL_RUN}` with GH_TOKEN")
+    return bad
 
 
 def selftest():
@@ -186,6 +249,14 @@ def main(argv):
         print("::notice::The shard list couldn't be read: the full suite runs.")
         write(None, [])
         return 0
+    # A person's dispatch (a probe, by hand) fails here rather than run the full suite on a name it can't map; red-main's
+    # verify runs (on auto-revert/verify-<sha>) keep the full suite, since their lists can name jobs this doesn't map.
+    if not os.environ.get("GITHUB_REF_NAME", "").startswith(RED_MAIN_REF):
+        bad = problem(names, shards)
+        if bad:
+            print(f"::error title=verify_jobs::{bad} Nothing runs: a dispatch by hand fails rather than run the full "
+                  "suite (scripts/ci-verify-jobs.py). Dispatch again with the names as the run's jobs show them.")
+            return 1
     only, skip, notice = select(names, shards)
     if notice:
         print(f"::notice::{notice}")
