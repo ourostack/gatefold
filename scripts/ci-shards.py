@@ -1534,6 +1534,53 @@ def placement_selftest(wf, tests, ok):
                 assert "nowhere" in f.read()
     case("write keeps the store's shard field in step, and a store-only test's file as it is", writes_shard)
 
+    # write follows app.yml only on the tier its lists run a test on: a placement on the other tier is the store's own.
+    def keeps_other_tier(app, path, lines):
+        with tempfile.TemporaryDirectory() as root:
+            sources, store = os.path.join(root, "GatefoldUITests"), os.path.join(root, "scripts", "ci-shards")
+            os.makedirs(sources)
+            with open(os.path.join(sources, "A.swift"), "w") as f:
+                f.write("final class AUITests: XCTestCase {\n    func testOne() {}\n    func testTwo() {}\n}\n"
+                        "final class BUITests: XCTestCase {\n    func testThree() {}\n}\n")
+            with open(os.path.join(root, "app.yml"), "w") as f:
+                f.write(app)
+            os.makedirs(os.path.dirname(os.path.join(store, path)))
+            with open(os.path.join(store, path), "w") as f:
+                f.write(lines)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                assert write(store, os.path.join(root, "app.yml"), sources, root) == 0, out.getvalue()
+            with open(os.path.join(store, path)) as f:
+                kept = f.read()
+            assert all(l in kept.splitlines() for l in lines.splitlines() if "|" in l.split("\t")[0] and l.count("|") == 2), \
+                f"write dropped the store's placement on the other tier: {kept!r}; {out.getvalue()}"
+            assert "follows app.yml" not in out.getvalue(), out.getvalue()
+    # app.yml runs AUITests/testTwo on main only (s2, pr_tests none); the store also runs it on pull requests, in s1.
+    case("write keeps a pull-request placement where app.yml runs the test on main only",
+         lambda: keeps_other_tier(ok, "AUITests/testTwo", f"main|{ipad}\npr|{ipad}|s1\n"))
+    # app.yml runs AUITests/testTwo on pull requests only (s3's pr_tests); the store runs it on main, in s1.
+    pr_only = ok.replace("""              BUITests
+            skip: ""
+            pr_tests: ""
+""", """              BUITests
+            skip: ""
+            pr_tests: >-
+              AUITests/testTwo
+            pr_when: g
+""").replace("""          - shard: s2
+            tests: >-
+              AUITests
+            skip: >-
+              AUITests/testOne
+            pr_tests: >-
+              none
+            timeout: 30
+            cold: false
+""", "")
+    assert "shard: s2" not in pr_only and "pr_when: g" in pr_only
+    case("write keeps a main placement where app.yml runs the test on pull requests only",
+         lambda: keeps_other_tier(pr_only, "AUITests/testTwo", f"pr|{ipad}\nmain|{ipad}|s1\n"))
+
     def callers():
         lists = "".join(f"      {k}: ${{{{ {MERGED.format(key=k)} }}}}\n" for k in ("tests", "skip", "pr_tests"))
         good = wf("", app=lists + "      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}\n").replace(
