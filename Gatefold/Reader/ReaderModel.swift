@@ -1747,6 +1747,14 @@ final class ReaderModel {
         readerLog.notice("veil: jump \(jump, privacy: .public) ended quietly by a move of his; no way back for it")
         return true
     }
+    /// A veil at its limit lets go only onto words or the spinner, never a bare page (`JumpLanding.letsGo`); his tap
+    /// lets it go whatever is under it, and so does a page that has shown nothing for a spinner's limit past it.
+    /// With no page in front (tests' fake pages), it lets go as it always has.
+    private func veilMayLetGo(_ limit: JumpLanding.VeilLimit) -> Bool {
+        guard let host else { return true }
+        return JumpLanding.letsGo(onto: host.pageShowsNow, byTap: limit.byTap) || limit.held >= JumpLanding.veilLimit + NeverPlaced.spinnerLimit
+    }
+
     private func watchVeil(jump: Int, toward: AnyURL?, _ watch: VeilWatch) {
         // On the clock as well as in beats (`JumpLanding.VeilLimit`): a beat stretches under load, and 150
         // of them took 31.9 s on CI's iPad at load 360 (main run 46165507672).
@@ -3880,7 +3888,7 @@ final class ReaderModel {
             read += 1
             // Looked at every read, so its look before (`VeilLimit.letGo`) is the read before.
             let reached = limit.reached(beats: read - 1)
-            if !letGo, budget.waited > 0 || limit.byTap, reached {
+            if !letGo, budget.waited > 0 || limit.byTap, reached, veilMayLetGo(limit) {
                 letGo = true
                 readerLog.notice("contents: the jump to \(fragment, privacy: .public) still on its way after \(read - 1, privacy: .public) reads (\(limit.heldSeconds, privacy: .public) s\(limit.byTap ? ", his tap" : "", privacy: .public)); the veil lets go, the jump goes on")
                 host?.abandonVeil(jump: jump, after: limit.letGo)
@@ -4026,14 +4034,16 @@ final class ReaderModel {
 
     /// His turn past the edge of a chapter the last resort showed (`ReaderHostController.lastResortTurn`): on to
     /// `link`'s chapter, at its start going forward and at its end going back.
+    /// His turn past a chapter's edge while it showed by the last resort: on to the next chapter's first page, or back
+    /// to the last page of the one before. A turn, not a jump: no way back is kept.
     func goToNeighbour(_ link: ReadiumShared.Link, forward: Bool) async {
-        if forward { return await follow(link) }
         let file = link.url().removingFragment()
         guard let i = publication.readingOrder.firstIndex(where: { $0.url().removingFragment().isEquivalentTo(file) }),
               i < resourceStarts.count else { return await follow(link) }
         let end = i + 1 < resourceStarts.count ? resourceStarts[i + 1] : 1
-        // Just short of the next chapter's start: its last page.
-        _ = await go(toProgression: max(resourceStarts[i], end - 0.0001), rememberBack: true)
+        // Just past its start, or just short of the next chapter's start (its last page).
+        let at = forward ? min(resourceStarts[i] + 0.00001, end) : max(resourceStarts[i], end - 0.0001)
+        _ = await go(toProgression: at, rememberBack: false)
     }
 
     func follow(_ link: ReadiumShared.Link) async {
@@ -4230,7 +4240,7 @@ final class ReaderModel {
                 // up says so instead. On the clock as well as in beats (`JumpLanding.VeilLimit`): a beat stretches
                 // under load, so 30 s can come with plain reads still to go.
                 if !letGo, budget.waited > 0 || budget.spent < JumpLanding.reads, self.goingBack == trip,
-                   limit.reached(beats: beats) {
+                   limit.reached(beats: beats), self.veilMayLetGo(limit) {
                     letGo = true
                     readerLog.notice("back: trip \(trip, privacy: .public) still on its way after \(beats, privacy: .public) beats (\(limit.heldSeconds, privacy: .public) s\(limit.byTap ? ", his tap" : "", privacy: .public)); the veil lets go, the trip goes on")
                     self.tripsPastTheVeil += 1

@@ -79,9 +79,21 @@ final class ChapterNeverPlacedUITests: XCTestCase {
         let up = readsUntil(reads: 60) { rows.firstMatch.exists }
         XCTAssertTrue(up.ok, "Contents opened\(up.hung ? " (hang guard)" : "")")
         let window = app.windows.firstMatch.frame
-        // A row well inside the list, a few chapters from his: another file, never his own.
-        let inView = rows.allElementsBoundByIndex.filter { window.insetBy(dx: 0, dy: 120).contains($0.frame) }
-        guard let row = inView.last else { XCTFail("a chapter row in view"); return }
+        // Chapters XXXVII to XL, in h-9 after the tail of XXXVI: each heading well inside its file, so a landing at the
+        // file's head is a miss (main run 46568767335 showed h-9's head for XXXVII). Another file than his, at 0.52.
+        let midFile = (37...40).map { rows.matching(identifier: "contents.entry.\($0)").firstMatch }
+        var inView: [XCUIElement] = []
+        for _ in 0..<4 {
+            inView = midFile.filter { $0.exists && window.insetBy(dx: 0, dy: 120).contains($0.frame) }
+            if !inView.isEmpty { break }
+            let below = midFile.contains { $0.exists && $0.frame.minY > window.midY }
+            // A drag across the list's middle, slow, so it scrolls by about half a screen and no row is tapped.
+            let w = app.windows.firstMatch
+            let from = w.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: below ? 0.7 : 0.35))
+            from.press(forDuration: 0.05, thenDragTo: w.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: below ? 0.35 : 0.7)))
+            _ = readsUntil(reads: 5) { false }
+        }
+        guard let row = inView.last else { XCTFail("Chapters XXXVII to XL in view (contents.entry.37 to 40)"); return }
         print("NEVERPLACED jumping to \(row.identifier)")
         row.tap()
         let tapped = Date()

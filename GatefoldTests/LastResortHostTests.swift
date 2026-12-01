@@ -97,6 +97,7 @@ import WebKit
         #expect(shown.at - verdict < .seconds(1), "the last resort came \(shown.at - verdict) after the verdict, not at once")
 
         // His anchor is on the page in view, read from the page itself.
+        #expect(await Self.waitFor(3) { rig.host.lastAnchorMissChecked }, "the landing's check ran")
         let web = try #require(rig.host.lastResortWebForTest)
         let rect = try await web.evaluateJavaScript(
             "(function(){var e=document.getElementById('pgepubid00295');if(!e)return null;var r=e.getBoundingClientRect();return [r.left, window.innerWidth];})()"
@@ -121,6 +122,28 @@ import WebKit
         #expect(rig.host.lastResortNeighbour == "909196632077550380_1342-h-10.htm.html", "on to the next chapter")
         #expect(await Self.waitFor(60) { Self.file(rig.host.navigator.currentLocation) == "909196632077550380_1342-h-10.htm.html" },
                 "the next chapter came up; the page is at \(Self.file(rig.host.navigator.currentLocation))")
+    }
+
+    /// When the page's scripts are dead too, the last resort lands by the estimate (his anchor's share of the chapter's
+    /// text) and can't check itself: its miss is "unchecked". Read here from the page, it is within a page of his anchor.
+    @Test(.timeLimit(.minutes(4))) func withItsScriptsDeadTheEstimateLandsWithinAPageOfHisAnchor() async throws {
+        let rig = try await Self.rig("last-resort-estimate")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        rig.host.scriptsDeadForTest = true
+        let blank = try await Self.jumpUntilTheLastResort(rig)
+        #expect(blank == .zero, "the screen showed no words and no loading sign for \(blank) after the first second")
+        let shown = try #require(rig.host.lastResortShown)
+        #expect(shown.how == "an estimate")
+        #expect(await Self.waitFor(3) { rig.host.lastAnchorMissChecked }, "the landing's check ran")
+        #expect(rig.host.lastAnchorMiss == nil, "with its scripts dead the landing can't check itself")
+        let web = try #require(rig.host.lastResortWebForTest)
+        let rect = try await web.evaluateJavaScript(
+            "(function(){var e=document.getElementById('pgepubid00295');if(!e)return null;var r=e.getBoundingClientRect();return [r.left, window.innerWidth];})()"
+        ) as? [Double]
+        let pair = try #require(rect, "the page has Chapter XXXVII's heading")
+        let miss = LastResort.miss(anchorLeft: pair[0], pageWidth: pair[1])
+        print("LASTRESORT estimate: anchor left \(pair[0]) of \(pair[1]); miss \(miss) pages")
+        #expect(abs(miss) <= 1, "the estimate missed his anchor by \(miss) pages")
     }
 
     @Test(.timeLimit(.minutes(4))) func aBackTurnOnTheChaptersFirstPageGoesToTheChapterBefore() async throws {
