@@ -155,7 +155,9 @@ final class SlipPage: ReaderPage {
         #expect(o.page.sent.count == 1, "the slipped page was not put back")
         #expect(!o.model.isBookmarked, "his page is back under the file start's ribbon: nothing refreshed after a put-back Readium never reported")
         #expect(o.model.location?.href.string == o.saved.href.string, "the running head and the scrubber name no page of his")
-        #expect(o.model.location.flatMap { $0.locations.progression }.map { abs($0 - 0.20968) < 1.0 / 31 } == true,
+        // His place within its file, a page of the file's 31 either way (0.20968 is the book's progression, not the file's).
+        let his = try #require(o.saved.locations.progression)
+        #expect(o.model.location.flatMap { $0.locations.progression }.map { abs($0 - his) < 1.0 / 31 } == true,
                 "the running head and the scrubber name a page other than his")
     }
 
