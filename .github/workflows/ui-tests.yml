@@ -73,8 +73,8 @@ on:
         default: false
       lane:
         description: >-
-          The lane this shard waits in, 1 to 16 on a pull request and 1 to 19 on a main push: the one `changes` picked
-          (scripts/ci-lane-pick.py), or its matrix lane, 1 to 15; a pull request's retry waits in lane 16, the
+          The lane this shard waits in, 1 to 19 on a pull request and 1 to 16 on a main push: the one `changes` picked
+          (scripts/ci-lane-pick.py), or its matrix lane, 1 to 15; a pull request's retry waits in lane 19, the
           retries' own (gatefold#286; see "macOS lanes" in app.yml)
         type: number
         required: true
@@ -121,8 +121,8 @@ jobs:
     name: Tests
     if: ${{ (inputs.full != 'false' || (inputs.pr_tests != 'none' && contains(format(' {0} ', inputs.fired), format(' {0} ', inputs.pr_when)))) && !contains(format(' {0} ', inputs.passed), format(' {0} ', inputs.shard)) }}
     runs-on: xcode-27
-    # Lane (gatefold#286): on a pull request, one of 16 shard lanes every pull request shares, the one of 15 `changes`
-    # picked from those free when the run began, or the 16th for a retry; on a main push, one of main's own 19, laid out
+    # Lane (gatefold#286): on a pull request, one of 19 shard lanes every pull request shares, the one of 18 `changes`
+    # picked from those free when the run began, or the 19th for a retry; on a main push, one of main's own 16, laid out
     # longest first (scripts/ci-lane-pick.py; the matrix `lane`, 1 to 15, if it couldn't). See "macOS lanes" at the top
     # of app.yml.
     # Never cancel-in-progress.

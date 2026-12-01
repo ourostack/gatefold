@@ -35,14 +35,15 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.join(HERE, "..", ".github", "workflows", "app.yml")
 # Shared lanes for pull requests' shards, and main's own for its pushes' shards (scripts/ci-lanes.py's SHARD_POOL and
-# MAIN_SHARD_POOL, which check that the groups and the budgets agree). Main gets Macs first: 24 lanes in all for main,
-# 22 for pull requests and 4 for everything else, 50 slots (see BUDGET there).
+# MAIN_SHARD_POOL, which check that the groups and the budgets agree). Main gets Macs first: 21 lanes in all for main,
+# 25 for pull requests and 4 for everything else, 50 slots (see BUDGET there). Main's shards had 19 lanes and pull
+# requests' 16 until main gave 3 up (scripts/ci-lanes.py, PICK_LANES, says why).
 # A pull request's shard retry (app.yml's retry-<group>) waits in the one lane after POOL, of its own: in its first try's
 # lane it queued behind every shard other pull requests had put there since its run began (#632's run 46579994536,
 # duo-place-finetune's retry from 07:27, behind runs from 06:55). The picker never gives it out.
-POOL = 15
-RETRY_LANE = 16
-MAIN_POOL = 19
+POOL = 18
+RETRY_LANE = 19
+MAIN_POOL = 16
 TITLE = "Lanes picked"
 CHANGES = "What this change touches"
 SHARD_JOB = re.compile(r"^(?:.+ shard|Retry) \((?P<shard>[^)]+)\) / Tests$")
