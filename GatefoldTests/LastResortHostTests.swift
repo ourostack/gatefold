@@ -4,6 +4,7 @@ import ReadiumNavigator
 import ReadiumShared
 import Testing
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 import WebKit
 @testable import Gatefold
 
@@ -86,6 +87,21 @@ import WebKit
     private static func file(_ locator: Locator?) -> String {
         locator.map { $0.href.string.split(separator: "/").last.map(String.init) ?? "" } ?? "none"
     }
+
+    /// A swipe made by hand: its state, travel and speed set by the test.
+    private final class Swipe: UIPanGestureRecognizer {
+        var travel: CGFloat = 0, speed: CGFloat = 0
+        init(_ state: UIGestureRecognizer.State, travel: CGFloat = 0, speed: CGFloat = 0) {
+            super.init(target: nil, action: nil)
+            self.travel = travel
+            self.speed = speed
+            self.state = state
+        }
+        override func translation(in view: UIView?) -> CGPoint { CGPoint(x: travel, y: 0) }
+        override func velocity(in view: UIView?) -> CGPoint { CGPoint(x: speed, y: 0) }
+        override func location(in view: UIView?) -> CGPoint { CGPoint(x: 300 + travel, y: 300) }
+    }
+
 
     @Test(.timeLimit(.minutes(4))) func theLastResortShowsHisAnchorAtOnceAndTurnsNatively() async throws {
         let rig = try await Self.rig("last-resort-anchor")
@@ -180,5 +196,60 @@ import WebKit
         #expect(Self.file(place) == "909196632077550380_1342-h-9.htm.html")
         let at = place?.locations.progression ?? -1
         #expect(abs(at - his) < width / content, "swapped in at \(at), not the page he turned to (\(his))")
+    }
+
+    /// A swipe on the last resort's page turns it natively, a page on. One that begins while its page is off screen is
+    /// left to the usual turn, not taken and dropped.
+    @Test(.timeLimit(.minutes(4))) func theLastResortTakesASwipeOnlyWhenItCanTurnIt() async throws {
+        let rig = try await Self.rig("last-resort-swipe")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        _ = try await Self.jumpUntilTheLastResort(rig)
+        let web = try #require(rig.host.lastResortWebForTest)
+        web.isHidden = true
+        rig.host.handlePan(Swipe(.began, speed: -900))
+        #expect(!rig.host.panTakenByLastResortForTest, "a swipe was taken for a page off screen, which it can't turn")
+        rig.host.handlePan(Swipe(.cancelled))
+        web.isHidden = false
+        let width = web.scrollView.bounds.width
+        let x0 = web.scrollView.contentOffset.x
+        rig.host.handlePan(Swipe(.began, speed: -900))
+        #expect(rig.host.panTakenByLastResortForTest)
+        rig.host.handlePan(Swipe(.ended, travel: -width / 2, speed: -900))
+        #expect(await Self.waitFor(3) { abs(web.scrollView.contentOffset.x - (x0 + width)) < 1 }, "the swipe turned the page a page on")
+    }
+
+    /// Once the reload is swapped in, the last resort is done: its page is let go, the reload's page is watched, and a
+    /// swipe is the usual turn's again.
+    @Test(.timeLimit(.minutes(4))) func onceTheReloadIsSwappedInSwipesAreTheUsualTurnsAgain() async throws {
+        let rig = try await Self.rig("last-resort-swap-swipe")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        _ = try await Self.jumpUntilTheLastResort(rig)
+        let old = rig.host.navigator
+        rig.host.holdReloadForTest = false
+        #expect(await Self.waitFor(60) { rig.host.navigator !== old }, "the reload was swapped in")
+        #expect(await Self.waitFor(3) { rig.host.lastResortReloaded == "909196632077550380_1342-h-9.htm.html" },
+                "the reload's swap was never finished (\(rig.host.lastResortReloaded ?? "nothing") reloaded)")
+        #expect(rig.host.lastResortWebForTest == nil, "the last resort still holds the old page")
+        rig.host.handlePan(Swipe(.began, speed: -900))
+        #expect(!rig.host.panTakenByLastResortForTest, "a swipe went to the last resort's old page")
+        rig.host.handlePan(Swipe(.cancelled))
+    }
+
+    /// The Contents trip still under way sends the page to his place again (`JumpLanding.resendEvery`) and lands it
+    /// there, both in the chapter the last resort shows: the reload goes on and is swapped in.
+    @Test(.timeLimit(.minutes(4))) func theContentsTripsOwnSendsKeepTheReload() async throws {
+        let rig = try await Self.rig("last-resort-resend")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        _ = try await Self.jumpUntilTheLastResort(rig)
+        let old = rig.host.navigator
+        let target = try #require(await rig.model.publication.locate(rig.entry.link))
+        let jumps = rig.host.jumpsSeenForTest
+        Task { await rig.host.go(to: rig.entry.link) }
+        Task { await rig.host.go(to: target.copy(locations: { $0.fragments = []; $0.progression = 0.2 })) }
+        #expect(await Self.waitFor(5) { rig.host.jumpsSeenForTest == jumps + 2 }, "both sends reached the page")
+        rig.host.holdReloadForTest = false
+        #expect(await Self.waitFor(60) { rig.host.navigator !== old }, "the reload was dropped by the trip's own sends")
+        #expect(await Self.waitFor(3) { rig.host.lastResortReloaded == "909196632077550380_1342-h-9.htm.html" })
+        #expect(rig.host.lastResortWebForTest == nil)
     }
 }

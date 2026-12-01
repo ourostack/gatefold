@@ -140,6 +140,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var panForward = true
     /// The swipe under way turned the last resort's page: the rest of it is ignored.
     private var panToLastResort = false
+    /// Tests: the swipe under way is the last resort's.
+    var panTakenByLastResortForTest: Bool { panToLastResort }
     /// Set when the pan ends before the turn is ready; the preparing task finishes with it.
     private var panEnded: Bool?
     private var columns = 1
@@ -3180,7 +3182,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     // MARK: Pan
 
-    @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
+    @objc func handlePan(_ pan: UIPanGestureRecognizer) {
         guard let model = weakModel else { return }
         guard model.pageTurn == .curl || model.pageTurn == .fade else { return }
         // A swipe on the last resort's page turns it natively once it ends, as far and fast as a swipe that turns
@@ -3427,6 +3429,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// (Contents, `losesLoadForTest`) loses its script's load messages. A launch jump goes to a place and is left
     /// alone, so the opened page shows first (gatefold run 46354763577 lost the launch jump's and never showed it).
     private func jumpStarts(toward target: Locator, losesLoadForTest: Bool = false) {
+        jumpsSeenForTest += 1
         // Any jump, one within the chapter too, is his newer place: a reload still on its way is no longer wanted.
         jumpGeneration += 1
         let file = Self.fileName(target.href.string)
@@ -3442,6 +3445,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var placementWatch: Task<Void, Never>?
     /// Counts his jumps (`jumpStarts`), so a reload swapped in late can tell one came after its own.
     private var jumpGeneration = 0
+    /// Tests: how many jumps reached the page.
+    private(set) var jumpsSeenForTest = 0
 
     /// Watches the page until the jump's chapter is shown. One that loads but never places its page (`NeverPlaced`)
     /// is reloaded once, in a new navigator at the jump's place; one the reload doesn't bring either is shown where it
@@ -3525,6 +3530,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return
         }
         lastResortWeb = nil
+        lastResortReloaded = file
         markForTest("reader.neverPlaced", "reloaded \(file)")
         watchPlacement(toward: target, reloads: false)
     }
@@ -3555,6 +3561,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private(set) var lastAnchorMissChecked = false
     /// Tests: the chapter his turn past the last resort's edge went on to.
     private(set) var lastResortNeighbour: String?
+    /// Tests: the chapter whose reload was last swapped in and watched.
+    private(set) var lastResortReloaded: String?
     var lastResortWebForTest: WKWebView? { lastResortWeb }
     /// Tests: the next jump's chapter loses its load messages, as `-GatefoldLoseChapterLoad` makes it in UI tests.
     var loseNextChapterLoad = false
