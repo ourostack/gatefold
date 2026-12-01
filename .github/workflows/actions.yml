@@ -16,6 +16,17 @@ permissions:
   contents: read
 
 jobs:
+  # Linux only, and outside app.yml: a change to these scripts alone runs no macOS job (scripts/ci-orchestration.py
+  # doesn't count scripts/gh-*, and nothing here reaches the app's build).
+  agent-tools:
+    name: Agent tools, offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: An agent's run watcher makes one status call per poll, 3 min apart, and sleeps out a rate limit
+        run: bash scripts/test-gh-watch-run.sh
+
   ouro-actions:
     name: Ouro actions and X-ray
     runs-on: ubuntu-latest
