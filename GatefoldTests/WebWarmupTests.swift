@@ -9,11 +9,11 @@ import XCTest
 /// never stopped, and every tap after it waited XCTest's 60 s for the app to settle (catch probe 46258478529).
 @MainActor
 final class WebWarmupTests: XCTestCase {
-    func testTheWarmUpLeavesTheWindowOnceWebKitIsWarm() throws {
-        WebWarmup.start()
+    func testTheWarmUpLeavesTheWindowOnceWebKitIsWarm() async throws {
+        await WebWarmup.start()
         let web = try XCTUnwrap(WebWarmup.view, "the warm-up made its web view")
         let end = Date().addingTimeInterval(5)
-        while web.window != nil, Date() < end { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
+        while web.window != nil, Date() < end { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertNil(web.window, "the warm-up's web view left the window")
         XCTAssertNotNil(WebWarmup.view, "and is kept, so WebKit's page process stays warm")
     }
