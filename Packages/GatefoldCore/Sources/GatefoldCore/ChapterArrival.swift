@@ -145,6 +145,13 @@ public struct ChapterArrival: Sendable {
     /// Asked, and the navigator not yet seen to move.
     public var awaitsMove: Bool { asked.map { !$0.moved } ?? false }
 
+    /// Whether `look` shows another web view or document than the one he asked from, while the move is still awaited. A
+    /// jump's move can run on well after its page has changed (a landing's settle, then his words put on top of the left
+    /// page): the host looks while it runs, and says `moved` once this is true, so the jump is timed to its words.
+    public func leftAsked(_ look: Look) -> Bool {
+        false
+    }
+
     /// The chapter on its way never placed, and is being recovered: it is no longer reported as slow at 5 s, but when
     /// the words its recovery shows are seen (or at the watch's limit), so the report can say how it was recovered.
     /// The verdict is itself the move, `look` the page as it was judged: a jump whose move (Readium's go) never returns

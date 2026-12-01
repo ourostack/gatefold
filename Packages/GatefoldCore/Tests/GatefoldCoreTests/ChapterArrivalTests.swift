@@ -284,4 +284,34 @@ struct ChapterArrivalTests {
         #expect(b.look(look(4_500, next, nextDocument, documents: 1, words: true)) == nil)
         #expect(b.end(ms: 9_000) == nil)
     }
+
+    /// A jump's move can run on long after its page has changed: a Cloud place's landing goes, settles, then puts his
+    /// words on top of the left page and records them. Timed from his ask to the move's end, main's App run 46568767335
+    /// (ipad-place-late) said 28196 ms for a landing whose words were on screen at 15.8 s. Looked at while the move
+    /// runs, the jump is timed to its words.
+    @Test func aJumpWhosePageChangesWhileItsMoveRunsIsTimedToItsWords() {
+        var a = asked(.jump)
+        let asking = look(400, old, oldDocument, documents: 1, words: true)
+        #expect(!a.leftAsked(asking), "the page he asked from is not the jump's")
+        #expect(a.awaitsMove, "a look at the page he asked from ended the jump")
+        let loaded = look(3000, old, nextDocument, documents: 2, words: false)
+        #expect(a.leftAsked(loaded), "the jump's own document in view is not seen while its move runs")
+        #expect(a.moved(loaded) == nil)
+        #expect(!a.awaitsMove)
+        #expect(a.look(look(4200, old, nextDocument, documents: 2, words: true)) == .init(via: .jump, bucket: "<5s", webView: .reused))
+        // The move's end comes later, and counts nothing more.
+        #expect(!a.awaitsMove)
+        #expect(a.moved(look(28_196, old, nextDocument, documents: 2, words: true)) == nil)
+    }
+
+    /// Nothing asked, or the move already seen: there is no move to wait for.
+    @Test func onlyAnAskedJumpAwaitsItsMove() {
+        var a = ChapterArrival()
+        #expect(!a.awaitsMove)
+        #expect(!a.leftAsked(look(10, next, nextDocument, documents: 1, words: true)))
+        _ = a.ask(.jump, look: look(0, old, oldDocument, documents: 1, words: true))
+        #expect(a.awaitsMove)
+        _ = a.moved(look(50, next, nil, documents: 0, words: false))
+        #expect(!a.leftAsked(look(60, next, nextDocument, documents: 1, words: false)), "a move seen twice")
+    }
 }
