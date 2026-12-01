@@ -93,17 +93,17 @@ expect fast "says why" "$(grep -c '180' "$work/fast/err" | tr -d ' ')" 1
 watch slow "queued " "completed success" -- 47 --repo o/r --every 300
 expect slow "sleeps" "$(sleeps slow)" "300"
 
-# 7. A rate limit: read the core reset once and sleep until 10 s past it, then carry on.
+# 7. A rate limit: read the core reset once and sleep until 10 s past it, then poll at once.
 RESET=1000600 watch limited "queued " 403 "completed success" -- 48 --repo o/r
 expect limited "exit code" "$(cat "$work/limited/code")" 0
 expect limited "one reset read" "$(calls limited 'api rate_limit --jq .resources.core.reset')" 1
-expect limited "sleeps" "$(sleeps limited)" "180 430 180"
+expect limited "sleeps" "$(sleeps limited)" "180 430"
 expect limited "says until when" "$(grep -c 'rate limit' "$work/limited/err" | tr -d ' ')" 1
 
 # 8. A secondary limit whose core reset is already past still waits 60 s, not 0.
 RESET=999000 watch secondary "queued " 403s "completed success" -- 49 --repo o/r
 expect secondary "exit code" "$(cat "$work/secondary/code")" 0
-expect secondary "sleeps" "$(sleeps secondary)" "180 60 180"
+expect secondary "sleeps" "$(sleeps secondary)" "180 60"
 
 # 9. Any other error is retried at the poll interval; five in a row give up with exit 2.
 watch broken 502 502 502 502 502 "completed success" -- 50 --repo o/r
