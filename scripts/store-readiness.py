@@ -76,9 +76,9 @@ UNMANIFESTED_PACKAGES = {
 TELEMETRY_MARKERS = [r"posthog\.com"]
 
 # Every event the app sends (`capture("gatefold_…"` in its code, plus the place events GatefoldTelemetry names) and
-# the App Privacy data types it is. Every event also carries the app and iOS versions, and one client ID that every
-# copy of Gatefold shares, so no report can be told apart by phone and there is no Device ID to declare (Drift Remote
-# does the same). None is linked to a person or used for tracking. A new event fails the check until it is listed
+# the App Privacy data types it is. Every event also carries the app and iOS versions, phone, pad or foldable
+# (COMMON_PROPERTIES), and one client ID that every copy of Gatefold shares, so no report can be told apart by phone
+# and there is no Device ID to declare (Drift Remote does the same). None is linked to a person or used for tracking. A new event fails the check until it is listed
 # here, in the manifest and on the privacy page.
 TELEMETRY_EVENTS = {
     "gatefold_download": {"NSPrivacyCollectedDataTypeOtherDiagnosticData"},
@@ -119,6 +119,19 @@ DEVICE_IDENTIFIER = r"identifierForVendor|advertisingIdentifier"
 PAGE_OWN_ID = (r"(?<!no )(?<!not a )(?<!not an )\b(random|install(ation)?|unique|anonymous|per[- ]install)\s+ID\b"
                r"|\bID (made|created) (at|when you) install")
 EVENT_NAME = r'"(gatefold_[a-z_]+)"'
+# What every report carries besides its own properties (`props["…"] = ` in the telemetry's capture), and the words
+# the privacy page must use to tell it. `app` is the fixed name "gatefold", which tells nothing. PostHog's own
+# `$` switches are not data and are left out.
+COMMON_PROPERTY = r'props\["([a-z_]+)"\] ='
+COMMON_PROPERTIES = {
+    "app": None,
+    "app_version": r"version of Gatefold",
+    "app_build": r"version of Gatefold",
+    "os_version": r"\bof iOS\b",
+    "device_class": r"\bphone, an iPad or a foldable\b",
+}
+# A model identifier ("iPhone18,3") would say which phone sent a report. Only the class (DeviceClass) may go out.
+MODEL_IDENTIFIER = r"\butsname\b|\bhw\.machine\b|\bhw\.model\b"
 
 # Sentences the privacy page may not carry while telemetry ships.
 NOTHING_COLLECTED = [r"collects nothing", r"No analytics", r"We never see .*anything you do"]
@@ -209,6 +222,16 @@ def check(root: Path) -> list[str]:
         re.search(SHARED_CLIENT_ID, telemetry_code) and re.search(SENDS_SHARED_ID, telemetry_code)
         and not re.search(SENDS_OTHER_ID, telemetry_code) and not re.search(MAKES_UNIQUE_VALUE, telemetry_code)))
     expected = (TELEMETRY_DATA | ({DEVICE_ID} if own_id else set())) if sends else set()
+    m = re.search(MODEL_IDENTIFIER, code)
+    if m:
+        problems.append(f"The app reads a model identifier ({m.group(0)}); reports may say only phone, pad or foldable.")
+    for prop in sorted(set(re.findall(COMMON_PROPERTY, telemetry_code))):
+        if prop not in COMMON_PROPERTIES:
+            problems.append(f"The telemetry sends {prop} on every report, which COMMON_PROPERTIES doesn't list: add it "
+                            f"there with the words {PRIVACY_PAGE} uses to tell it.")
+        elif sends and COMMON_PROPERTIES[prop] and not re.search(COMMON_PROPERTIES[prop], page):
+            problems.append(f"{PRIVACY_PAGE} must say every report carries {prop} "
+                            f"(matching {COMMON_PROPERTIES[prop]!r}).")
     if DEVICE_ID in collected.keys() - expected:
         why = "every copy sends the same client ID" if sends else "the app sends no telemetry"
         problems.append(f"{MANIFEST} declares {DEVICE_ID}, but {why}: drop it.")
@@ -367,6 +390,17 @@ def selftest() -> int:
          dict(manifest=_manifest(), code=telemetry, collects=False), ["collectsData must be true"]),
         ("another privacy URL fails", dict(manifest=_manifest(), url="https://ouroboros.bot/privacy"),
          ["policyUrl must be"]),
+        ("a property every report carries that COMMON_PROPERTIES doesn't list fails",
+         dict(manifest=_manifest(), code=telemetry + 'props["battery_level"] = .int(80)\n'),
+         ["sends battery_level on every report"]),
+        ("a device class the page doesn't tell fails",
+         dict(manifest=_manifest(), code=telemetry + 'props["device_class"] = .string(deviceClass().rawValue)\n'),
+         [f"{PRIVACY_PAGE} must say every report carries device_class"]),
+        ("a device class told on the page passes",
+         dict(manifest=_manifest(), code=telemetry + 'props["device_class"] = .string(deviceClass().rawValue)\n',
+              page="<p>Diagnostic counts. Each says whether a phone, an iPad or a foldable sent it.</p>"), []),
+        ("a model identifier fails",
+         dict(manifest=_manifest(), code=telemetry + "var u = utsname(); uname(&u)\n"), ["model identifier"]),
         ("linked telemetry fails",
          dict(manifest=_manifest(collected=[
              {"NSPrivacyCollectedDataType": k, "NSPrivacyCollectedDataTypeLinked": True,

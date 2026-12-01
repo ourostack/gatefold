@@ -8,8 +8,8 @@ import UIKit
 /// that never reaches the e-reader tells us where and why (P0, 2026-11-13: "can you see the error? if not,
 /// you gotta add telemetry"; 2026-11-20: the InkPad didn't pick up where Gatefold left off).
 ///
-/// It sends stages, status codes, error domains and codes, and yes/no facts. Never a title, author,
-/// file name, hash, link, email or error message. Every copy of Gatefold sends the same client ID, so no report can be
+/// It sends stages, status codes, error domains and codes, and yes/no facts, and whether a phone, an iPad or a
+/// foldable sent it. Never a title, author, file name, hash, link, email, error message or device model. Every copy of Gatefold sends the same client ID, so no report can be
 /// told apart by phone (App Privacy then has no Device ID, as for Drift Remote), and PostHog is told not to place the
 /// event by IP or build a profile.
 /// Off in DEBUG builds, UI tests and the fake Cloud; on in TestFlight and release builds.
@@ -39,6 +39,28 @@ final class GatefoldTelemetry: @unchecked Sendable {
     var appPhase: String {
         get { lock.withLock { _appPhase } }
         set { lock.withLock { _appPhase = newValue } }
+    }
+
+    /// Set once this device's screen has shown a hinge or a fold (`noteFold`).
+    static let hasFoldKey = "GatefoldDeviceHasFold"
+    private var _deviceClass = DeviceClass.phone
+
+    /// What kind of device sends the reports (phone, pad or foldable, never a model): learned on main at launch
+    /// (`learnDeviceClass`) and sent with every report.
+    var deviceClass: DeviceClass {
+        get { lock.withLock { _deviceClass } }
+        set { lock.withLock { _deviceClass = newValue } }
+    }
+
+    /// The class at launch: the interface idiom, and whether this device's screen has ever shown a fold.
+    @MainActor func learnDeviceClass() {
+        deviceClass = .of(pad: UIDevice.current.userInterfaceIdiom == .pad, hasFold: defaults.bool(forKey: Self.hasFoldKey))
+    }
+
+    /// The screen showed a hinge or a fold: this device is a foldable, at this launch and the next.
+    @MainActor func noteFold() {
+        if !defaults.bool(forKey: Self.hasFoldKey) { defaults.set(true, forKey: Self.hasFoldKey) }
+        learnDeviceClass()
     }
 
     init(configuration: Configuration? = GatefoldTelemetry.loadConfiguration(),
@@ -302,6 +324,7 @@ final class GatefoldTelemetry: @unchecked Sendable {
         props["app_version"] = .string(info?["CFBundleShortVersionString"] as? String ?? "?")
         props["app_build"] = .string(info?["CFBundleVersion"] as? String ?? "?")
         props["os_version"] = .string(ProcessInfo.processInfo.operatingSystemVersionString)
+        props["device_class"] = .string(deviceClass.rawValue)
         props["$process_person_profile"] = .bool(false)
         props["$geoip_disable"] = .bool(true)
         let payload = Payload(api_key: configuration.apiKey, event: event, distinct_id: Self.sharedClientID,
