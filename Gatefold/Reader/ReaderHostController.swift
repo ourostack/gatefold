@@ -3676,9 +3676,41 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         markForTest("reader.neverPlaced", "reloaded \(file)")
         reloadedForTest = file
+        markReloadShown(target)
         reloadedAnchorForTest = Self.anchorID(of: target)
         // Watched again only while no newer watch began meanwhile.
         if placementGeneration == generation { watchPlacement(toward: target, reloads: false) }
+    }
+
+    /// UI tests: `reader.reloadShown`, what the reload's page showed as it was swapped in: "anchor" when the page in
+    /// view at the swap held the jump's anchor, else "elsewhere" with that page's range and the anchor's place. The
+    /// page is the web view's own scroll offset, read at once as the swap returns, before the jump's landing or
+    /// Readium's own late move can shift it; only the anchor's place is asked of the page after. A read taken later
+    /// called a page swapped in at its file's head "anchor": probe run 46656728508's scroll view moved from 0 to the
+    /// anchor 231 ms after the swap, and its page read came 193 ms after (gatefold#847).
+    private func markReloadShown(_ target: Locator) {
+        guard LaunchOptions.isUITest, let id = Self.anchorID(of: target) else { return }
+        let shownNavigator = navigator
+        guard let page = shownNavigator.viewIfLoaded, let scroll = Self.webViewOnScreen(in: page)?.scrollView,
+              scroll.contentSize.width > 0 else {
+            markForTest("reader.reloadShown", "elsewhere: no web view at the swap")
+            return
+        }
+        let width = Double(scroll.contentSize.width)
+        let start = Double(scroll.contentOffset.x) / width
+        let end = (Double(scroll.contentOffset.x) + Double(scroll.bounds.width)) / width
+        Task { @MainActor [weak self] in
+            guard let self, self.navigator === shownNavigator else { return }
+            let place = await self.progression(ofFragment: id)
+            let value: String
+            if let place, place >= start - 0.0001, place < end - 0.0001 {
+                value = "anchor"
+            } else {
+                value = "elsewhere: page \(String(format: "%.4f-%.4f", start, end)), anchor \(place.map { String(format: "%.4f", $0) } ?? "none")"
+            }
+            self.markForTest("reader.reloadShown", value)
+            readerLog.notice("UI test: the reload's page as swapped in: \(value, privacy: .public)")
+        }
     }
 
     // MARK: The last resort
