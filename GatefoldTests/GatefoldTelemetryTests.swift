@@ -63,6 +63,35 @@ struct GatefoldTelemetryTests {
         #expect(ids == [GatefoldTelemetry.sharedClientID, GatefoldTelemetry.sharedClientID])
     }
 
+    /// Every report says whether a phone, an iPad or a foldable sent it, so device numbers can be split (build 77's
+    /// opens said only iOS 27.2.1); never which model.
+    @Test func everyReportSaysWhatKindOfDeviceSentIt() throws {
+        let sent = Box()
+        let defaults = try #require(UserDefaults(suiteName: "telemetry-class-\(UUID().uuidString)"))
+        let telemetry = GatefoldTelemetry(configuration: .init(apiKey: "phc_test", captureURL: URL(string: "https://example.invalid/e/")!),
+                                          defaults: defaults, send: { sent.requests.append($0) })
+        telemetry.deviceClass = .foldable
+        telemetry.capture(DownloadReport(stage: .transfer))
+        let body = try #require(sent.requests.first?.httpBody)
+        let json = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let props = try #require(json["properties"] as? [String: Any])
+        #expect(props["device_class"] as? String == "foldable")
+    }
+
+    /// The fold is known only once the screen shows it. Once seen, the device is a foldable from then on, at the
+    /// next launch too, so reports sent before the screen appears say so.
+    @MainActor @Test func aFoldOnceSeenMakesTheDeviceAFoldableAtTheNextLaunchToo() throws {
+        let defaults = try #require(UserDefaults(suiteName: "telemetry-fold-\(UUID().uuidString)"))
+        let first = GatefoldTelemetry(configuration: nil, defaults: defaults, send: { _ in })
+        first.learnDeviceClass()
+        #expect(first.deviceClass != .foldable)
+        first.noteFold()
+        #expect(first.deviceClass == .foldable)
+        let next = GatefoldTelemetry(configuration: nil, defaults: defaults, send: { _ in })
+        next.learnDeviceClass()
+        #expect(next.deviceClass == .foldable)
+    }
+
     /// TestFlight builds kept a random install ID; the first launch after this forgets it.
     @Test func theRandomInstallIDOlderBuildsKeptIsForgotten() throws {
         let defaults = try #require(UserDefaults(suiteName: "telemetry-test-\(UUID().uuidString)"))
