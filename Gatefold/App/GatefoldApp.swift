@@ -42,7 +42,14 @@ struct GatefoldApp: App {
                     app.handOver(url)
                 }
                 .task { await app.start() }
-                .task { LaunchClock.firstFrame(); OwnLaunchWork.firstFrame(); await WebWarmup.startUnlessABookOpens() }
+                .task {
+                    LaunchClock.firstFrame()
+                    OwnLaunchWork.firstFrame()
+                    await WebWarmup.startUnlessABookOpens()
+                    // Then the page curl's turn behind the shelf, once it has gone quiet again (`CurlPrimer`).
+                    await MainQuiet.wait(after: "the web warm-up's turn")
+                    CurlPrimerTurn.shared.come = true
+                }
                 #if DEBUG
                 .task { LaunchMarkRenderer.renderIfAsked() }
                 .task { await SystemInsetInjector.runIfAsked() }
@@ -117,8 +124,7 @@ struct GatefoldApp: App {
 /// How long the app took from its process starting to its first frame, in the log for measuring launches.
 @MainActor
 enum LaunchClock {
-    /// Whether the app's first frame is up.
-    static var firstFrameShown = false
+    private static var logged = false
     /// When this process started, from the kernel.
     static let processStarted: Date? = {
         var info = kinfo_proc()
@@ -133,8 +139,8 @@ enum LaunchClock {
     static var sinceLaunch: Double { processStarted.map { Date().timeIntervalSince($0) } ?? -1 }
 
     static func firstFrame() {
-        guard !firstFrameShown else { return }
-        firstFrameShown = true
+        guard !logged else { return }
+        logged = true
         guard let started = processStarted else { return }
         readerLog.notice("launch: first frame \(Date().timeIntervalSince(started), privacy: .public) s after the process started")
     }
@@ -262,8 +268,6 @@ struct RootView: View {
                     .transition(.opacity)
             }
         }
-        // The page curl drawn beneath the first frame, unseen, and never once the shelf can be touched (`CurlPrimer`).
-        .background { CurlPrimerLayer(may: { CurlPrimer.mayDrawUnderTheShelf }).ignoresSafeArea() }
         .overlay {
             if let picture = reopenPicture, reader?.reopenPicture != nil || reader == nil {
                 ReopenPictureView(image: picture.image, leaf: picture.meta.navigatorFrame, isSpread: picture.meta.columns == 2,
@@ -295,6 +299,19 @@ struct RootView: View {
                     .opacity(0.01)
                     .accessibilityIdentifier("library.warmReady")
                     .accessibilityValue("\(warm.filter(\.pageReady).count) of \(warm.count)")
+                    .allowsHitTesting(false)
+                // The books behind the shelf, and whether the page curl has been drawn (`FirstTurnUITests`).
+                Text("warm books")
+                    .font(.system(size: 1))
+                    .opacity(0.01)
+                    .accessibilityIdentifier("library.warmBooks")
+                    .accessibilityValue(warm.map(\.bookID).joined(separator: ","))
+                    .allowsHitTesting(false)
+                Text("curl")
+                    .font(.system(size: 1))
+                    .opacity(0.01)
+                    .accessibilityIdentifier("library.curlPrimed")
+                    .accessibilityValue(CurlPrimerTurn.shared.drawn ? "yes" : "no")
                     .allowsHitTesting(false)
             }
         }

@@ -2,7 +2,7 @@ import GatefoldCore
 import SwiftUI
 import UIKit
 
-/// Draws the page curl once per process, in the app's first frame, beneath everything.
+/// Draws the page curl once per process, unseen: under an opening reader's cover, or in a book warm behind the shelf.
 ///
 /// SwiftUI's renderer builds a layer effect's Metal pipelines the first time it draws one, on the main thread inside
 /// that frame's commit, and keeps them for the life of the process. Undrawn, the first turn of every launch built them
@@ -11,20 +11,23 @@ import UIKit
 /// - `Shader.compile(as:)` builds the function, not those pipelines (probe run 46339883673).
 /// - A 2x2 stand-in drawn alone built some of them, not all (probe run 46346464495). So the curl is drawn as a turn
 ///   draws it: a page-sized picture, once as the leaf alone and once over a page beneath, both in the same frame.
-/// - Drawn in the reader instead, it held main where a touch could wait on it: after the page came up, about 440 ms
-///   on CI's iPad (probe run 46434313548), and in a book opened behind the shelf, while the shelf took his touches.
+/// - Drawn in the reader after the page came up, it held main about 440 ms on CI's iPad (probe run 46434313548), where
+///   a touch could wait on it.
+/// - Drawn under the app's first frame, it held that frame's commit: 1,073 ms against 266 ms on CI's cold iPad (probe
+///   run 46537888504).
 ///
-/// The first frame is the one iOS holds the launch screen for, so nothing can be touched while it draws, and the
-/// shelf, the welcome or his reopened page lies over it. It calls `done` a few frames after it reached the window,
-/// and its owner takes it away then. With Reduce Motion on every turn fades, so there is nothing to draw.
-/// - It never starts once the shelf can be touched (`mayDrawUnderTheShelf`, read as it draws). One already drawing
-///   finishes its few frames: its build is in its first commit, under the first frame. Books open behind the shelf
-///   (`WarmPage`) have no primer. A launch that missed it (no size in time, or a new size before it had been drawn)
-///   leaves it to the next book opened whose cover is still up (`mayDrawInReader`), under that reader's own paper. A
-///   book already up behind the shelf has lifted its cover, so it builds the curl at its first turn.
-/// - A curl turn that begins while it draws takes it away (`turnBegan`): the turn builds the curl itself.
+/// So it is drawn where nothing waits on it. It calls `done` a few frames after it reached the window, and its owner
+/// takes it away then. With Reduce Motion on every turn fades, so there is nothing to draw.
+/// - A book opened with its cover up draws it under its own paper (`mayDrawInReader`): its page can't be touched yet.
+/// - A book warm behind the shelf (`WarmPage`) lifts its cover before it is tapped, so it draws it behind the shelf on
+///   the primer's turn (`mayDrawBehindTheShelf`): once its page is up, the web warm-up has had its turn, and the shelf
+///   has gone quiet again (`CurlPrimerTurn`). Like WebKit's own start, the hold comes while nothing is being touched.
+/// - Each gate is read as it draws. A curl turn that begins while it draws takes it away (`turnBegan`): the turn builds
+///   the curl itself.
 struct CurlPrimer: UIViewRepresentable {
     let size: CGSize
+    /// Whether its turn has come (`CurlPrimerLayer`): a change sees it placed again.
+    var turnCome = true
     /// Whether it may draw now (`CurlPrimerLayer`).
     var may: @MainActor () -> Bool = { true }
     /// Called once the curls have been on screen for `frames` frames, or at once if there's nothing to draw.
@@ -42,21 +45,22 @@ struct CurlPrimer: UIViewRepresentable {
         let holder = UIView()
         holder.isUserInteractionEnabled = false
         holder.accessibilityElementsHidden = true
-        Self.place(in: holder, size: size, may: may, done: done)
+        if turnCome { Self.place(in: holder, size: size, may: may, done: done) }
         return holder
     }
 
     /// A first layout can come with no size; the curls go in with the first update that has one.
     func updateUIView(_ holder: UIView, context: Context) {
+        guard turnCome else { return }
         Self.place(in: holder, size: size, may: may, done: done)
     }
 
     /// The one drawing now, if any, so a turn can take it away.
     @MainActor private static weak var live: PrimerView?
 
-    /// Whether the launch's primer may draw: only under the app's first frame. Once that frame is up the shelf can be
-    /// touched, and the curl's first build would hold it; a reader opened later draws it under its own paper.
-    @MainActor static var mayDrawUnderTheShelf: Bool { !LaunchClock.firstFrameShown }
+    /// Whether a book warm behind the shelf may draw it: only on the primer's turn (`CurlPrimerTurn`), and only when
+    /// its turns are curls.
+    @MainActor static func mayDrawBehindTheShelf(style: PageTurnStyle, turnCome: Bool) -> Bool { style == .curl && turnCome }
 
     /// Whether an opened reader may draw it: only while its cover is up, so the page can't be touched yet, and only
     /// when its turns are curls (a slide, a scroll or a fade builds none).
@@ -183,24 +187,39 @@ struct CurlPrimer: UIViewRepresentable {
             link = nil
             let done = self.done
             self.done = nil
+            CurlPrimerTurn.shared.drawn = true
+            readerLog.notice("curl primer: drawn")
             done?()
         }
     }
 }
 
-/// The primer, where it is wanted and unseen (under the shelf's first frame, or a reader's paper), taken away once it
-/// says it has been drawn, or after 5 s in case it never had a size to draw at.
+/// The primer's turn behind the shelf: after the web warm-up's, once the shelf has gone quiet again. And, for UI tests,
+/// whether it has been drawn for its frames.
+@MainActor
+@Observable
+final class CurlPrimerTurn {
+    static let shared = CurlPrimerTurn()
+    var come = false
+    var drawn = false
+}
+
+/// The primer, where it is wanted and unseen (under a reader's paper, or the shelf's), taken away once it says it has
+/// been drawn, or 5 s after its turn came in case it never had a size to draw at.
 struct CurlPrimerLayer: View {
-    /// Whether it may draw now, read as it draws: never behind a shelf that can be touched, or over a reader's page.
+    /// Whether its turn has come: until then it draws nothing and waits.
+    var turnCome = true
+    /// Whether it may draw now, read as it draws: never over a page that can be touched.
     let may: @MainActor () -> Bool
     @State private var on = CurlPrimer.wanted
 
     var body: some View {
         if on {
-            GeometryReader { CurlPrimer(size: $0.size, may: may) { on = false } }
-                .task {
+            GeometryReader { CurlPrimer(size: $0.size, turnCome: turnCome, may: may) { on = false } }
+                .task(id: turnCome) {
+                    guard turnCome else { return }
                     try? await Task.sleep(for: .seconds(5))
-                    on = false
+                    if !Task.isCancelled { on = false }
                 }
         }
     }

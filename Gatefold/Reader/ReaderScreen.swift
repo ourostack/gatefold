@@ -1118,6 +1118,9 @@ struct WarmPage: View {
                                     shown: model.layout.posture)
             let layout = ReaderScreen.placed(input, fontScale: model.preferences.fontScale, proxy: proxy, occlusions: FoldReader.occlusions(in: proxy), bare: false, scrolling: model.scrollsReflowable)
             ZStack(alignment: .topLeading) {
+                // The page curl, drawn behind the shelf on its turn once this page is up (`CurlPrimer`).
+                CurlPrimerLayer(turnCome: CurlPrimerTurn.shared.come && model.pageReady,
+                                may: { CurlPrimer.mayDrawBehindTheShelf(style: model.pageTurn, turnCome: CurlPrimerTurn.shared.come) })
                 if let host = model.hostController {
                     ReaderHostView(controller: host)
                         .frame(width: layout.pageFrame.width, height: layout.pageFrame.height)

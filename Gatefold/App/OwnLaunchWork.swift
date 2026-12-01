@@ -56,7 +56,8 @@ final class OwnLaunchWork {
 enum MainQuiet {
     private static func nowMs() -> Int { Int((CACurrentMediaTime() * 1_000).rounded()) }
 
-    static func wait() async {
+    /// Waits for the shelf to go quiet, the half second counted from now, `after` naming now for the log.
+    static func wait(after: String = "the first frame") async {
         let firstFrame = nowMs()
         var quiet = ShelfQuiet(firstFrameMs: firstFrame)
         var woke: Int?
@@ -75,6 +76,6 @@ enum MainQuiet {
         while !quiet.isQuiet(at: nowMs()), !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(100))
         }
-        readerLog.notice("launch: the shelf went quiet \(nowMs() - firstFrame, privacy: .public) ms after the first frame")
+        readerLog.notice("launch: the shelf went quiet \(nowMs() - firstFrame, privacy: .public) ms after \(after, privacy: .public)")
     }
 }
