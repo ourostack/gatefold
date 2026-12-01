@@ -343,6 +343,24 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     try? await Task.sleep(for: .milliseconds(150))
                 }
             }
+            // A jump to an anchor partway into its file (a Contents entry): the page is put on the anchor before it is
+            // shown, so the swap shows his place. Left at the file's head, the swap showed that page for 0.5 s, then the
+            // jump moved it (main run 46632243878, gatefold#847). The place is taken once two reads agree, as a jump's
+            // landing takes it (`ReaderModel.land`): a layout still settling can read another.
+            if locator.text.highlight == nil, let id = Self.anchorID(of: locator) {
+                var last: Double?
+                for _ in 0..<20 where !Task.isCancelled {
+                    let read = (try? await next.evaluateJavaScript(ReaderJS.progressionOfId(id)).get()) as? Double
+                    if let read, read < 0 { break } // laid out, and no such element: Readium's landing stands
+                    if let read, let last, abs(last - read) < 0.001 {
+                        _ = await next.go(to: locator.copy(locations: { $0.fragments = []; $0.progression = read }, text: { $0 = Locator.Text() }), options: .init(animated: false))
+                        readerLog.notice("standby: put on its anchor \(id, privacy: .public) at \(read, privacy: .public) before it is shown")
+                        break
+                    }
+                    last = read
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+            }
             guard !Task.isCancelled else { return }
             self?.standbyLoadsTold += 1
             readerLog.notice("standby: the Cloud place's page loaded \(ReaderModel.ms(since: started), privacy: .public) ms after the slip")
