@@ -23,6 +23,18 @@ struct ContentsIndexTests {
         #expect(index.title(href: "OEBPS/part2.xhtml", precedingFragment: "ch20") == "Chapter XX")
     }
 
+    /// The loading sign names where he's going, as the contents name it, tidied as the running head is: at phone width a
+    /// bare spinner on white read as a blank page for up to 30 s (main run 46632243878, gatefold#847).
+    @Test func namesWhereAJumpGoesForTheLoadingSign() {
+        #expect(index.destination(of: "OEBPS/part2.xhtml#ch20") == "Chapter XX", "a Contents entry's own anchor")
+        #expect(index.destination(of: "/OEBPS/part1.xhtml#ch2") == "Chapter II", "a slash before the href")
+        #expect(index.destination(of: "OEBPS/appendix.xhtml") == "Appendix", "a whole file")
+        #expect(index.destination(of: "OEBPS/part2.xhtml") == "Chapter II", "a file the contents name only by anchors: the chapter running into it")
+        #expect(index.destination(of: "OEBPS/missing.xhtml") == nil, "a file the contents don't know: no line")
+        let shouting = ContentsIndex(entries: [.init(title: "CHAPTER XXXVIII.", href: "OEBPS/9.html", fragment: "c38", level: 0)], readingOrder: ["OEBPS/9.html"])
+        #expect(shouting.destination(of: "OEBPS/9.html#c38") == "Chapter XXXVIII", "tidied as the running head is")
+    }
+
     @Test func listsTheAnchorsTheWebViewShouldLookFor() {
         #expect(index.fragments(in: "OEBPS/part1.xhtml") == ["ch1", "ch2"])
         #expect(index.fragments(in: "/OEBPS/part1.xhtml#ch2") == ["ch1", "ch2"], "Readium hrefs may carry a slash or fragment")
