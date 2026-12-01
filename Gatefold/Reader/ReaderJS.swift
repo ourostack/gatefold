@@ -565,7 +565,14 @@ enum ColumnsLanded {
     /// page. A page with no long paragraph is judged by its style alone.
     static func landed(_ answer: Any?, wanted: Int, width: Double) -> Bool? {
         guard let page = read(answer) else { return nil }
-        return page.css == 0 || page.css == wanted
+        guard page.css == 0 || page.css == wanted else { return false }
+        guard width <= 0 || abs(page.width - width) < 1 else { return false }
+        guard page.widest > 0, page.width > 0 else { return true }
+        switch wanted {
+        case 2: return page.widest <= page.width / 2 + 1
+        case 1: return !page.inRightHalf
+        default: return true
+        }
     }
 
     /// For the log, with no book text.
