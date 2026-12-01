@@ -2826,7 +2826,8 @@ final class ReaderModel {
     /// The landing guard's looks once the cover lifts, and the beat between them (gatefold#780): about 3 s.
     @ObservationIgnored var landingGuardLooks = 12
     @ObservationIgnored var landingGuardBeat: Duration = .milliseconds(250)
-    /// How long the landing guard waits for a page it can judge (gatefold#868). Not used yet.
+    /// How long the landing guard waits for a page it can judge (gatefold#868): App run 46612571034's chapter was still
+    /// loading 9 s after the cover lifted on a starved runner.
     @ObservationIgnored var landingGuardCap: Duration = .seconds(15)
     /// Why the landing guard last ended without judging the page, empty when it judged it.
     @ObservationIgnored private(set) var landingGuardGaveUp = ""
@@ -2853,12 +2854,46 @@ final class ReaderModel {
             return !self.isClosed && self.hisSteps == 0 && !self.hasMoved && !self.touchedSinceLocation && !page.isTurning
                 && self.app.reopenQueuedTurn == nil
         }
-        for look in 0..<landingGuardLooks {
+        // His place is judged on `landingGuardLooks` looks at the page, each a beat apart: about 3 s of a page that can be
+        // judged. A look while a reflow or a load is under way, or one the page doesn't answer, judges nothing and isn't
+        // counted (gatefold#868: a load 9 s past the cover's lift spent every look, and the slip stayed). The wait is
+        // capped: at the cap a page still loading is judged as it answers; a reflow still running owns the page, and a
+        // page that never answers can't be judged, so the guard ends there and says why.
+        let began = ContinuousClock.now
+        let deadline = began + landingGuardCap
+        var judged = 0, look = 0, waitedOn = ""
+        landingGuardGaveUp = ""
+        func giveUp(_ why: String) {
+            landingGuardGaveUp = why
+            readerLog.notice("landing guard: gave up after \(Self.ms(since: began), privacy: .public) ms and \(judged, privacy: .public) looks judged: \(why, privacy: .public)")
+        }
+        while judged < landingGuardLooks {
             if look > 0 { try? await Task.sleep(for: landingGuardBeat) }
+            look += 1
             guard still() else { return }
-            if keeper.reflowing != nil || page.isLoadingChapter { continue }
-            guard let shown = await page.pageRange(), still(), keeper.reflowing == nil else { continue }
-            guard !shown.contains(anchor) else { continue }
+            let atCap = ContinuousClock.now >= deadline
+            if keeper.reflowing != nil {
+                if atCap { giveUp("a reflow still lays the page out"); return }
+                waitedOn = "a reflow"
+                continue
+            }
+            if page.isLoadingChapter, !atCap { waitedOn = "a load"; continue }
+            guard let shown = await page.pageRange(), still() else {
+                if !still() { return }
+                if atCap { giveUp(page.isLoadingChapter ? "the page never answered under a load" : "the page never answered"); return }
+                waitedOn = "the page's answer"
+                continue
+            }
+            guard keeper.reflowing == nil else { continue }
+            judged += 1
+            if !waitedOn.isEmpty {
+                readerLog.notice("landing guard: judged the page after waiting \(Self.ms(since: began), privacy: .public) ms on \(waitedOn, privacy: .public)\(atCap ? ", at the cap" : "", privacy: .public)")
+                waitedOn = ""
+            }
+            guard !shown.contains(anchor) else {
+                if atCap { return }
+                continue
+            }
             readerLog.notice("landing guard: page at \(shown.href, privacy: .public) \(shown.start, privacy: .public)..\(shown.end, privacy: .public), his place \(Self.placeTag(place), privacy: .public), put back")
             // Words read off his place are not his: taken as his anchor as the cover lifted, the next report kept them
             // and its landing check put the page back on them (probe run 46475584623, round 3). His place stands in
@@ -2873,8 +2908,8 @@ final class ReaderModel {
             if still() { landed = await page.pageRange()?.contains(anchor) == true }
             await page.releaseLandingPicture(landed: landed && still(), current: still)
             landingGuardPutBacks += 1
-            readerLog.notice("landing guard: look \(look + 1, privacy: .public), \(held ? "under a picture" : "with nothing over the page", privacy: .public), \(landed ? "on his place" : "not on it", privacy: .public) after the put-back")
-            GatefoldTelemetry.shared.capture("gatefold_landing_guard", properties: ["landed": .bool(landed), "look": .int(look + 1)])
+            readerLog.notice("landing guard: look \(look, privacy: .public), \(held ? "under a picture" : "with nothing over the page", privacy: .public), \(landed ? "on his place" : "not on it", privacy: .public) after the put-back")
+            GatefoldTelemetry.shared.capture("gatefold_landing_guard", properties: ["landed": .bool(landed), "look": .int(look)])
             host?.noteLandingGuard(landingGuardPutBacks)
             if landed, still() {
                 _ = await captureAnchor()
