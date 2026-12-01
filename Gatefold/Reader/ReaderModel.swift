@@ -437,7 +437,10 @@ final class ReaderModel {
         if let href = location?.href.string, let title = contents.title(href: href, precedingFragment: contentsFragment) {
             return ReaderJS.tidyHeading(title)
         }
-        return heading ?? chapterMap.chapter(at: totalProgression)?.title ?? location?.title
+        if let heading { return heading }
+        // Before the first chapter (a cover the contents don't list) the page is in no chapter: the head names the
+        // book. Readium's own title for the page stands in only for a book with no contents at all.
+        return chapterMap.chapters.isEmpty ? location?.title : chapterMap.chapter(at: totalProgression)?.title
     }
     /// The contents entry the reader is in: the one whose anchor is above the first line on screen,
     /// else the file's own entry, else the chapter by progression.
