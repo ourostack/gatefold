@@ -135,6 +135,19 @@ enum LaunchOptions {
     /// Measure a cold open: no book is opened ahead of the tap and WebKit isn't started early. Also the
     /// shelf's screenshot, whose CI simulator stopped answering under the hidden pages' WebKit (gatefold#150).
     static var noWarm: Bool { defaults.bool(forKey: "GatefoldNoWarm") }
+    /// UI tests only: when the web warm-up starts (`WebWarmup.Start`): `launch`, `quiet` or `none`; the app's own
+    /// choice otherwise. For measuring the launch's holds against the first chapter's wait (`LaunchWarmupUITests`).
+    static var webWarmup: WebWarmup.Start? {
+        guard isUITest else { return nil }
+        return defaults.string(forKey: "GatefoldWebWarmup").flatMap(WebWarmup.Start.init(rawValue:))
+    }
+    /// UI tests only: no book opens behind the shelf, as on a shelf with no book of Reading Now on the device; the
+    /// web warm-up still runs.
+    static var noWarmReaders: Bool { isUITest && defaults.bool(forKey: "GatefoldNoWarmReaders") }
+    /// UI tests only: a name for this launch in the log's launch lines.
+    static var launchLabel: String? { isUITest ? defaults.string(forKey: "GatefoldLaunchLabel") : nil }
+    /// ` (launch <label>)`, or nothing.
+    static var launchLabelSuffix: String { launchLabel.map { " (launch \($0))" } ?? "" }
     /// Films only: the spread's pages stay unpainted for this many seconds as the unfold swings, as on
     /// a busy device, to show the old page holding until they paint.
     /// Tests only: every reflow's restore hangs after laying out, as a cold iPad's could; the page must still show.
