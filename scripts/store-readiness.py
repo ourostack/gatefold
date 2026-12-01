@@ -94,9 +94,13 @@ TELEMETRY_EVENTS = {
     "gatefold_catalog_covers": {"NSPrivacyCollectedDataTypeOtherDiagnosticData"},
     "gatefold_open": {"NSPrivacyCollectedDataTypePerformanceData"},
     "gatefold_jump": {"NSPrivacyCollectedDataTypePerformanceData"},
-    # A turn or jump into another chapter: turn or jump, how long its words took to show (in buckets), and whether its
-    # web view was new or reused (#788).
+    # A turn or jump into another chapter: turn or jump, how long its words took to show (in buckets), whether its web
+    # view was new or reused (#788), for a jump whether it came from Contents or a link, and whether it was the first
+    # since launch (#813).
     "gatefold_chapter_arrival": {"NSPrivacyCollectedDataTypePerformanceData"},
+    # The launch's longest gap between frames in the 5 s after the first (in buckets), and whether it was cold or warm
+    # (#813).
+    "gatefold_launch_hold": {"NSPrivacyCollectedDataTypePerformanceData"},
     # A reopened page that slipped off his saved place and was put back on it, once: whether it landed there, and which
     # of the guard's looks found it off (#780). The app's own behaviour, not his: other diagnostic data.
     "gatefold_landing_guard": {"NSPrivacyCollectedDataTypeOtherDiagnosticData"},
