@@ -42,14 +42,7 @@ enum ViewAnimationLedger {
             var lastAt = CACurrentMediaTime()
             while true {
                 try? await Task.sleep(for: .seconds(5))
-                guard let held = AnimationCensus.heldLong(over: 10) else { last = ""; continue }
-                // Again when what is held changes, else once a minute.
-                let key = held.replacing(/\d+\.\d s/, with: "")
-                guard key != last || CACurrentMediaTime() - lastAt >= 60 else { continue }
-                last = key
-                lastAt = CACurrentMediaTime()
-                readerLog.notice("xctest hold: \(held, privacy: .public)")
-                holds?.write(IdleHolds.prefix + held)
+                reportHolds(over: 10, to: holds, last: &last, lastAt: &lastAt)
             }
         }
     }
@@ -60,6 +53,13 @@ enum ViewAnimationLedger {
     @MainActor
     static func reportHolds(over seconds: CFTimeInterval, to holds: HoldsFile?, last: inout String,
                             lastAt: inout CFTimeInterval) {
+        guard let held = AnimationCensus.heldLong(over: seconds) else { last = ""; return }
+        let key = held.replacing(/\d+\.\d s/, with: "")
+        guard key != last || CACurrentMediaTime() - lastAt >= 60 else { return }
+        last = key
+        lastAt = CACurrentMediaTime()
+        readerLog.notice("xctest hold: \(held, privacy: .public)")
+        holds?.write(IdleHolds.prefix + held)
     }
 
     /// Where the app writes the holds it logs (`IdleHolds`), named by the UI test in `GATEFOLD_IDLE_HOLDS`: the test
