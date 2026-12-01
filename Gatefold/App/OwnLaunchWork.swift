@@ -50,8 +50,8 @@ final class OwnLaunchWork {
     }
 }
 
-/// Waits for the shelf to go quiet after the first frame (`ShelfQuiet`): a run-loop observer times each of main's
-/// turns, from its wake to its next wait, and a look every 100 ms asks whether the last half second was quiet.
+/// Waits for main to go quiet (`ShelfQuiet`), after the first frame or any later moment: a run-loop observer times each
+/// of main's turns, from its wake to its next wait, and a look every 100 ms asks whether the last half second was quiet.
 @MainActor
 enum MainQuiet {
     private static func nowMs() -> Int { Int((CACurrentMediaTime() * 1_000).rounded()) }

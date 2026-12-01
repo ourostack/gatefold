@@ -94,8 +94,8 @@ struct ReaderScreen: View {
             // picture whose lift doesn't wait for it, and the picture covers the offer whole meanwhile.
             let slipOverCover = controlsOverCover
             ZStack(alignment: .topLeading) {
-                // A launch that missed drawing the page curl draws it here, under the paper, while the cover is up and
-                // only for curl turns (`CurlPrimer`).
+                // A book opened before this process drew the page curl behind the shelf draws it here, under the paper,
+                // while the cover is up and only for curl turns (`CurlPrimer`).
                 CurlPrimerLayer(may: { CurlPrimer.mayDrawInReader(style: model.pageTurn, coverLifted: model.coverLifted) })
                 model.theme.background
 
@@ -1111,6 +1111,8 @@ struct WarmPage: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var hinge: HingeState = .none
+    /// Main has gone quiet since this page came up on the primer's turn: laying out the page is its own work.
+    @State private var quietAfterPage = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -1118,8 +1120,9 @@ struct WarmPage: View {
                                     shown: model.layout.posture)
             let layout = ReaderScreen.placed(input, fontScale: model.preferences.fontScale, proxy: proxy, occlusions: FoldReader.occlusions(in: proxy), bare: false, scrolling: model.scrollsReflowable)
             ZStack(alignment: .topLeading) {
-                // The page curl, drawn behind the shelf on its turn once this page is up (`CurlPrimer`).
-                CurlPrimerLayer(turnCome: CurlPrimerTurn.shared.come && model.pageReady,
+                // The page curl, drawn behind the shelf on its turn once this page is up and main has gone quiet
+                // after it (`CurlPrimer`).
+                CurlPrimerLayer(turnCome: quietAfterPage,
                                 may: { CurlPrimer.mayDrawBehindTheShelf(style: model.pageTurn, turnCome: CurlPrimerTurn.shared.come) })
                 if let host = model.hostController {
                     ReaderHostView(controller: host)
@@ -1134,6 +1137,12 @@ struct WarmPage: View {
         }
         .ignoresSafeArea()
         .observingHinge($hinge)
+        .task(id: CurlPrimerTurn.shared.come && model.pageReady) {
+            quietAfterPage = false
+            guard CurlPrimerTurn.shared.come, model.pageReady else { return }
+            await MainQuiet.wait(after: "its page came up")
+            if !Task.isCancelled { quietAfterPage = true }
+        }
         .onChange(of: colorScheme, initial: true) { _, scheme in
             let dark = scheme == .dark
             if model.systemIsDark != dark {

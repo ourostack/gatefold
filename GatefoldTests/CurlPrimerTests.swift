@@ -5,8 +5,8 @@ import Testing
 import UIKit
 @testable import Gatefold
 
-/// The curl is drawn once per process, under the first frame (`CurlPrimer`): both of a turn's draws, the leaf alone
-/// and the leaf over a page beneath, at the size it was given, and never again; and it says when it has been drawn.
+/// The curl is drawn once per process, unseen (`CurlPrimer`): both of a turn's draws, the leaf alone and the leaf over a
+/// page beneath, at the size it was given, and never again; and it says when it has been drawn.
 @MainActor @Suite(.serialized) struct CurlPrimerTests {
     @Test func itDrawsBothOfATurnsCurlsOncePerProcess() throws {
         let was = CurlPrimer.drawn
@@ -15,7 +15,7 @@ import UIKit
         #expect(CurlPrimer.view(size: .zero) == nil, "nothing is drawn before there is a size")
         #expect(!CurlPrimer.drawn, "a view with no size yet doesn't count as drawn")
         let size = CGSize(width: 393, height: 852)
-        let view = try #require(CurlPrimer.view(size: size), "the first frame draws it")
+        let view = try #require(CurlPrimer.view(size: size), "the first sized place draws it")
         #expect(view.bounds.size == size)
         #expect(!view.isUserInteractionEnabled, "it never takes a touch")
         #expect(view.accessibilityElementsHidden)
@@ -120,6 +120,33 @@ import UIKit
         }
         #expect(seen == 1, "drawn once its turn has come")
         CurlPrimer.turnBegan(style: .curl)  // so its display link is done with before the test ends
+    }
+
+    /// Its give-up runs from its turn, not from its first appearance: a layer waiting longer than the give-up for its
+    /// turn is still there, and one whose turn came with nothing to draw goes once the give-up has run.
+    @Test func itGivesUpOnlyAfterItsTurn() async throws {
+        let was = (CurlPrimer.drawn, CurlPrimerLayer.giveUp)
+        defer { CurlPrimer.drawn = was.0; CurlPrimerLayer.giveUp = was.1 }
+        CurlPrimer.drawn = false
+        CurlPrimerLayer.giveUp = .milliseconds(200)
+        let turn = Gate()
+        turn.open = false
+        // Nothing to draw: its gate stays shut, so only the give-up takes it away.
+        let host = UIHostingController(rootView: GivingUp(turn: turn))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        for _ in 0..<20 { host.view.layoutIfNeeded(); try await Task.sleep(for: .milliseconds(20)) }
+        #expect(holders(in: host.view) == 1, "still waiting for its turn after twice its give-up")
+        turn.open = true
+        var left = 1
+        for _ in 0..<50 where left > 0 {
+            host.view.layoutIfNeeded()
+            left = holders(in: host.view)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(left == 0, "gone once its give-up has run from its turn")
     }
 
     /// A book opened when the launch didn't draw it draws it under its cover: the reader's own paper lies over it. Where
@@ -228,17 +255,28 @@ import UIKit
     }
 }
 
+/// How many primer holders (the layer's own view, drawn or not) are in `view`'s tree.
+@MainActor private func holders(in view: UIView) -> Int {
+    (view.accessibilityIdentifier == "curlPrimer.holder" ? 1 : 0) + view.subviews.reduce(0) { $0 + holders(in: $1) }
+}
+
+/// A layer whose turn comes but whose gate never opens: nothing to draw.
+private struct GivingUp: View {
+    let turn: Gate
+    var body: some View { CurlPrimerLayer(turnCome: turn.open, may: { false }) }
+}
+
 /// How many primers are in `view`'s tree.
 @MainActor private func primers(in view: UIView) -> Int {
     (String(describing: type(of: view)).contains("PrimerView") ? 1 : 0) + view.subviews.reduce(0) { $0 + primers(in: $1) }
 }
 
-/// A gate the hosted view never observes, as the first frame's isn't.
+/// A gate, observable so a hosted view that reads it in its body is built again when it changes.
 @MainActor @Observable private final class Gate {
     var open = true
 }
 
-/// A reader's paper over its primer, as `ReaderScreen` lays them.
+/// A primer waiting for its turn under a paper, as `WarmPage` lays it under the shelf.
 private struct TurnPrimed: View {
     let turn: Gate
     var body: some View {
@@ -249,6 +287,7 @@ private struct TurnPrimed: View {
     }
 }
 
+/// A reader's paper over its primer, as `ReaderScreen` lays them.
 private struct ReaderPrimed: View {
     let paper: Bool
     var body: some View {

@@ -65,10 +65,11 @@ final class FirstTurnUITests: XCTestCase {
             let parts = ((warm.value as? String) ?? "").components(separatedBy: " of ").compactMap { Int($0) }
             if parts.count == 2, parts[1] > 0, parts[0] == parts[1], primed.exists, (primed.value as? String) == "yes" { break }
             looks += 1
-            guard looks < 300 else {
+            // As long as the shelf's own test waits for its pages: a slow host took 14 to 67 s for one (gatefold#113).
+            guard looks < 600 else {
                 return XCTFail("the pages behind the shelf up and the curl drawn: \(warm.value as? String ?? "none"), primed \(primed.value as? String ?? "none")")
             }
-            usleep(200_000)
+            usleep(300_000)
         }
         // The book most likely to be tapped: the first behind the shelf.
         let books = (app.descendants(matching: .any)["library.warmBooks"].firstMatch.value as? String) ?? ""

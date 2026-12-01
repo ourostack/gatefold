@@ -43,11 +43,16 @@ struct GatefoldApp: App {
                 }
                 .task { await app.start() }
                 .task {
+                    let firstFrame = CACurrentMediaTime()
                     LaunchClock.firstFrame()
                     OwnLaunchWork.firstFrame()
                     await WebWarmup.startUnlessABookOpens()
-                    // Then the page curl's turn behind the shelf, once it has gone quiet again (`CurlPrimer`).
-                    await MainQuiet.wait(after: "the web warm-up's turn")
+                    // Then the page curl's turn behind the shelf (`CurlPrimer`): after the launch's first 5 s, which
+                    // hold our own work under its bar (`LaunchWork`), once the shelf has gone quiet again.
+                    let windowEnds = firstFrame + Double(LaunchWork.windowMs + 100) / 1_000
+                    let left = windowEnds - CACurrentMediaTime()
+                    if left > 0 { try? await Task.sleep(for: .seconds(left)) }
+                    await MainQuiet.wait(after: "the launch's first 5 s and the web warm-up's turn")
                     CurlPrimerTurn.shared.come = true
                 }
                 #if DEBUG

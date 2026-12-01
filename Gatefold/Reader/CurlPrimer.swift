@@ -20,8 +20,10 @@ import UIKit
 /// takes it away then. With Reduce Motion on every turn fades, so there is nothing to draw.
 /// - A book opened with its cover up draws it under its own paper (`mayDrawInReader`): its page can't be touched yet.
 /// - A book warm behind the shelf (`WarmPage`) lifts its cover before it is tapped, so it draws it behind the shelf on
-///   the primer's turn (`mayDrawBehindTheShelf`): once its page is up, the web warm-up has had its turn, and the shelf
-///   has gone quiet again (`CurlPrimerTurn`). Like WebKit's own start, the hold comes while nothing is being touched.
+///   the primer's turn (`mayDrawBehindTheShelf`): after the launch's first 5 s and the web warm-up's turn, once the
+///   shelf has gone quiet again (`CurlPrimerTurn`), and once it has gone quiet after this page came up. Main ran under
+///   100 ms of the last half second, so most likely nothing is being scrolled; a touch that comes in the hold waits.
+/// - Never while the app is in the background: what it builds there isn't the turn's, so it waits to be in front.
 /// - Each gate is read as it draws. A curl turn that begins while it draws takes it away (`turnBegan`): the turn builds
 ///   the curl itself.
 struct CurlPrimer: UIViewRepresentable {
@@ -45,6 +47,7 @@ struct CurlPrimer: UIViewRepresentable {
         let holder = UIView()
         holder.isUserInteractionEnabled = false
         holder.accessibilityElementsHidden = true
+        holder.accessibilityIdentifier = "curlPrimer.holder"
         if turnCome { Self.place(in: holder, size: size, may: may, done: done) }
         return holder
     }
@@ -76,7 +79,7 @@ struct CurlPrimer: UIViewRepresentable {
     /// first builds would hold the turn's frames), and none is drawn after it.
     @MainActor static func turnBegan() {
         drawn = true
-        guard let primer = live else { return }
+        guard let primer = live, primer.isDrawing else { return }
         readerLog.notice("curl primer: taken away by a turn before it had been drawn")
         primer.finish()
     }
@@ -85,10 +88,10 @@ struct CurlPrimer: UIViewRepresentable {
     /// A new size before they have been drawn (a rotation, or a fold opened) takes them away; they are drawn again at
     /// the new size if `may`, and otherwise left for the next reader to draw, and `done` is called so the owner takes
     /// its layer away. Nothing is drawn where `may` is false. `may` is read here, as it draws: the owner's view isn't
-    /// built again when the gate closes.
+    /// built again when the gate closes. Nothing is drawn while the app is in the background.
     @MainActor static func place(in holder: UIView, size: CGSize, may gate: @MainActor () -> Bool = { true },
                                  done: @escaping @MainActor () -> Void) {
-        let may = gate()
+        let may = gate() && UIApplication.shared.applicationState != .background
         if let primer = holder.subviews.first as? PrimerView {
             guard primer.isDrawing, primer.bounds.size != size else { return }
             readerLog.notice("curl primer: a new size before it had been drawn; \(may ? "drawn again at it" : "left for the reader", privacy: .public)")
@@ -116,6 +119,7 @@ struct CurlPrimer: UIViewRepresentable {
         private var done: (@MainActor () -> Void)?
         private var link: CADisplayLink?
         private var ticks = 0
+        private var reached: CFTimeInterval = 0
 
         init(size: CGSize, done: @escaping @MainActor () -> Void) {
             self.done = done
@@ -178,10 +182,16 @@ struct CurlPrimer: UIViewRepresentable {
             let link = CADisplayLink(target: self, selector: #selector(tick))
             link.add(to: .main, forMode: .common)
             self.link = link
+            reached = CACurrentMediaTime()
         }
 
         @objc private func tick() {
             ticks += 1
+            if ticks == 1 {
+                // From reaching the window to the first frame after: the commit that built the pipelines.
+                let ms = Int(((CACurrentMediaTime() - reached) * 1_000).rounded())
+                readerLog.notice("curl primer: held main \(ms, privacy: .public) ms from reaching the window to its first frame")
+            }
             guard ticks >= CurlPrimer.frames else { return }
             link?.invalidate()
             link = nil
@@ -194,8 +204,8 @@ struct CurlPrimer: UIViewRepresentable {
     }
 }
 
-/// The primer's turn behind the shelf: after the web warm-up's, once the shelf has gone quiet again. And, for UI tests,
-/// whether it has been drawn for its frames.
+/// The primer's turn behind the shelf: after the launch's first 5 s and the web warm-up's turn, once the shelf has gone
+/// quiet again. And, for UI tests, whether it has been drawn for its frames.
 @MainActor
 @Observable
 final class CurlPrimerTurn {
@@ -205,8 +215,11 @@ final class CurlPrimerTurn {
 }
 
 /// The primer, where it is wanted and unseen (under a reader's paper, or the shelf's), taken away once it says it has
-/// been drawn, or 5 s after its turn came in case it never had a size to draw at.
+/// been drawn, or `giveUp` after its turn came in case it never drew (no size, or its gate stayed shut).
 struct CurlPrimerLayer: View {
+    /// How long after its turn came it waits to be drawn before it is taken away.
+    @MainActor static var giveUp: Duration = .seconds(5)
+
     /// Whether its turn has come: until then it draws nothing and waits.
     var turnCome = true
     /// Whether it may draw now, read as it draws: never over a page that can be touched.
@@ -218,7 +231,7 @@ struct CurlPrimerLayer: View {
             GeometryReader { CurlPrimer(size: $0.size, turnCome: turnCome, may: may) { on = false } }
                 .task(id: turnCome) {
                     guard turnCome else { return }
-                    try? await Task.sleep(for: .seconds(5))
+                    try? await Task.sleep(for: Self.giveUp)
                     if !Task.isCancelled { on = false }
                 }
         }
