@@ -149,7 +149,8 @@ public struct ChapterArrival: Sendable {
     /// jump's move can run on well after its page has changed (a landing's settle, then his words put on top of the left
     /// page): the host looks while it runs, and says `moved` once this is true, so the jump is timed to its words.
     public func leftAsked(_ look: Look) -> Bool {
-        false
+        guard let now = asked, !now.moved else { return false }
+        return look.view != now.view || look.document != now.document
     }
 
     /// The chapter on its way never placed, and is being recovered: it is no longer reported as slow at 5 s, but when

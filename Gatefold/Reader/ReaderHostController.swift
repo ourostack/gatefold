@@ -2771,6 +2771,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // A move lays out new spreads beside the page, each with a load of its own.
         if navigator === self.navigator { watchLoads() }
         if LaunchOptions.isUITest, navigator === self.navigator { notePageWebView() }
+        if navigator === self.navigator { jumpMayHaveMoved() }
         if let until = losingReportsUntil, ContinuousClock.now < until {
             readerLog.notice("UI test: Readium's report of \(ReaderModel.placeTag(locator), privacy: .public) lost as the leaf lays back")
             return
@@ -4122,13 +4123,29 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return moved
     }
 
-    /// A jump from where he tapped for it, `body` its move.
+    /// A jump from where he tapped for it, `body` its move. A Cloud place's landing goes, settles, then puts his words on
+    /// top of the left page and records them; timed to the end of all that, main's App run 46568767335 (ipad-place-late)
+    /// said 28196 ms for a landing whose words were on screen at 15.8 s. So while the move runs, each report of the page
+    /// (`jumpMayHaveMoved`) asks whether it has left the page he asked from, and from then on it is watched for its words
+    /// as a turn's is.
     private func arrivalJump(from: ChapterArrival.From, _ body: @escaping () async -> Void) -> () async -> Void {
         { [weak self] in
             self?.askArrival(.jump, from: from)
+            self?.jumpMoving += 1
             await body()
+            self?.jumpMoving -= 1
             self?.arrivalMoved()
         }
+    }
+    /// Jumps whose moves are still running.
+    private var jumpMoving = 0
+
+    /// Readium reported the page (a standby page swapped in reports too): if a jump's move is still running and the page
+    /// has left the one he asked from, the jump has moved. Asked on that callback, not on a timer. A jump judged never
+    /// placed has its move from the verdict (`arrivalRecovering`).
+    private func jumpMayHaveMoved() {
+        guard jumpMoving > 0, arrival.awaitsMove, arrival.leftAsked(arrivalLook()) else { return }
+        arrivalMoved()
     }
 
     /// The move was taken back: nothing to count.
