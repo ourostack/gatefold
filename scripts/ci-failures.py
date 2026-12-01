@@ -144,6 +144,25 @@ def selftest():
     test = next(failures({"nodeType": "Test Case", "name": "testA()", "result": "Failed", "children": [
         {"nodeType": "Failure Message", "name": loading[1][1]}]}, ("NavigationPlaceUITests",)))
     check(test == ("NavigationPlaceUITests/testA()", loading[1][1]), f"a failed case's message is read: {test}")
+    # Main's run 46568767335, job 142389136770: the bundle records where the failing expectation stands. A probe keeps
+    # only the end of the test output, so without it a lane rebuilt the order and the line from the bundle by hand.
+    root = "/Users/runner/work/gatefold/gatefold"
+    tap = {"nodeType": "Test Case", "name": "testTapsAfterSwipesAndAJumpAreAnswered()", "result": "Failed", "children": [
+        {"nodeType": "Failure Message", "name": "XCTAssertEqual failed: (\"16\") is not equal to (\"17\")",
+         "sourceLocation": {"filePath": root + "/GatefoldUITests/SwallowedTapUITests.swift", "lineNumber": 139}},
+        {"nodeType": "Failure Message", "name": "Failed to terminate bot.ouro.gatefold:0"}]}
+    got = list(failures(tap, ("SwallowedTapUITests",), root))
+    check([f[2:] for f in got] == [("GatefoldUITests/SwallowedTapUITests.swift:139",), ("",)],
+          f"each failure names its file:line, relative to the checkout, in the bundle's order: {got}")
+    away = list(failures({**tap, "children": tap["children"][:1]}, ("SwallowedTapUITests",), "/elsewhere"))
+    check([f[2:] for f in away] == [("SwallowedTapUITests.swift:139",)], f"outside the checkout, the file's name: {away}")
+    listed = globals().get("report", lambda *_: [])([("taps.xcresult", got)])
+    check(listed == ["### taps.xcresult: 2 failure(s)", "",
+                     "1. `GatefoldUITests/SwallowedTapUITests.swift:139` SwallowedTapUITests/testTapsAfterSwipesAndAJumpAreAnswered(): "
+                     "XCTAssertEqual failed (text withheld)",
+                     "2. (no line) SwallowedTapUITests/testTapsAfterSwipesAndAJumpAreAnswered(): "
+                     "Failed to terminate bot.ouro.gatefold:0", ""],
+          f"the list reads one failure a line, in order, text withheld: {listed}")
     print("checks passed" if not bad else f"{bad} failed")
     return 1 if bad else 0
 
