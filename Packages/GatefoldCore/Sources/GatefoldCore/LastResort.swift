@@ -11,8 +11,10 @@ import Foundation
 public enum LastResort {
     /// A veil held this long shows the loading sign: past it the screen looks frozen, and he can't tell his tap took.
     public static let veilSignAfter: Duration = .seconds(1)
-    /// A page left bare (no words, no spinner) under a jump still on its way this long shows the loading sign.
-    public static let bareSignAfter: Duration = .milliseconds(500)
+    /// A page left bare (no words, no spinner) under a jump still on its way shows the loading sign at once: only his
+    /// tap lets a veil go onto one (`JumpLanding.letsGo`), and Readium's own spinner stops after 2 s on a spread that
+    /// never begins loading.
+    public static let bareSignAfter: Duration = .zero
     /// How long the page's own scripts get to answer a landing, or a look at where the anchor is, before the landing is
     /// made natively (or the look is given up).
     public static let scriptWait: Duration = .milliseconds(500)

@@ -16,17 +16,16 @@ import Testing
         #expect(JumpLanding.letsGo(onto: .bare, byTap: true), "his tap lets the veil go")
     }
 
-    /// The loading sign: over a veil held past 1 s, so the tap is seen to have taken, and over a page left bare under
-    /// a jump still on its way past half a second.
+    /// The loading sign: over a veil held past 1 s, so the tap is seen to have taken, and at once over a page left bare
+    /// under a jump still on its way (only his tap lets a veil go onto one).
     @Test func theLoadingSignShowsOverAVeilHeldPastASecond() {
         #expect(!LastResort.showsSign(veilHeld: .milliseconds(999), bareFor: nil))
         #expect(LastResort.showsSign(veilHeld: .seconds(1), bareFor: nil))
     }
 
-    @Test func theLoadingSignShowsOverABarePageUnderAJumpPastHalfASecond() {
+    @Test func theLoadingSignShowsAtOnceOverABarePageUnderAJump() {
         #expect(!LastResort.showsSign(veilHeld: nil, bareFor: nil), "no jump on its way, or words on the page")
-        #expect(!LastResort.showsSign(veilHeld: nil, bareFor: .milliseconds(499)))
-        #expect(LastResort.showsSign(veilHeld: nil, bareFor: .milliseconds(500)))
+        #expect(LastResort.showsSign(veilHeld: nil, bareFor: .zero))
     }
 
     // MARK: The anchor
