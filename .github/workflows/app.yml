@@ -518,6 +518,8 @@ jobs:
         run: python3 -I scripts/ci-fail-fast.py --selftest
       - name: The TestFlight publish script's upload step, offline (a fake kit; no App Store Connect) (gatefold#337)
         run: bash scripts/test-ci-publish-testflight.sh
+      - name: An agent's run watcher makes one status call per poll, 3 min apart, and sleeps out a rate limit
+        run: bash scripts/test-gh-watch-run.sh
       - name: TestFlight records each build as a deployment, never a tag GITHUB_TOKEN is refused, and reads it back first
         run: python3 -I scripts/ci-testflight-builds.py --selftest
       - name: TestFlight's green gate, and every required check a main push needs comes from one run (32ca994a never published)
