@@ -283,4 +283,43 @@ import WebKit
                 "the reload landed at \(rig.host.navigator.currentLocation?.locations.progression ?? -1), not his newer place 0.8")
         #expect(Self.file(rig.host.navigator.currentLocation) == "909196632077550380_1342-h-9.htm.html")
     }
+
+    /// His newer place in the chapter is in view by the time his send returns, so the veil over it lifts onto it, even
+    /// when the page's scripts are dead and it moves by the estimate.
+    @Test(.timeLimit(.minutes(4))) func hisNewerPlaceIsInViewWhenHisSendReturns() async throws {
+        let rig = try await Self.rig("last-resort-move-awaited")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        rig.host.scriptsDeadForTest = true
+        _ = try await Self.jumpUntilTheLastResort(rig)
+        let web = try #require(rig.host.lastResortWebForTest)
+        let target = try #require(await rig.model.publication.locate(rig.entry.link))
+        let newer = target.copy(locations: { $0 = Locator.Locations(progression: 0.8) }, text: { $0 = Locator.Text() })
+        let scroll = web.scrollView
+        let width = scroll.bounds.width
+        #expect(await rig.host.go(to: newer))
+        let at = LastResort.progression(x: scroll.contentOffset.x + width / 2, contentWidth: scroll.contentSize.width)
+        #expect(abs(at - 0.8) < width / scroll.contentSize.width, "his send returned with the page at \(at), not his newer place 0.8")
+    }
+
+    /// His turn while the page is still on its way to his newer place: his turn is the newer place, and the move
+    /// doesn't land over it afterwards.
+    @Test(.timeLimit(.minutes(4))) func hisTurnDuringAMoveStands() async throws {
+        let rig = try await Self.rig("last-resort-turn-in-move")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        rig.host.scriptsDeadForTest = true
+        _ = try await Self.jumpUntilTheLastResort(rig)
+        let web = try #require(rig.host.lastResortWebForTest)
+        let target = try #require(await rig.model.publication.locate(rig.entry.link))
+        let newer = target.copy(locations: { $0 = Locator.Locations(progression: 0.8) }, text: { $0 = Locator.Text() })
+        let scroll = web.scrollView
+        let width = scroll.bounds.width
+        let x0 = scroll.contentOffset.x
+        Task { await rig.host.go(to: newer) }
+        // The move waits on the page's dead scripts for `LastResort.scriptWait` (500 ms) before it moves by the estimate.
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(rig.host.turn(forward: true))
+        try await Task.sleep(for: .seconds(2))
+        #expect(abs(scroll.contentOffset.x - (x0 + width)) < 1,
+                "the page is at \(scroll.contentOffset.x), not the page his turn went to (\(x0 + width))")
+    }
 }

@@ -3441,7 +3441,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let file = Self.fileName(target.href.string)
         var watchedWherever = false
         if var hold = lastResort {
-            let send = hold.send(to: target, file: file, inFront: navigator)
+            let send = hold.send(to: target, file: file, resend: false, inFront: navigator, onScreen: nil)
             lastResort = hold
             switch send {
             case .resend:

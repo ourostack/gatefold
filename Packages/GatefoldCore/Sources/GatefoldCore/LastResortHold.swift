@@ -72,7 +72,7 @@ public struct LastResortHold<Navigator: AnyObject, Web: AnyObject, Place: Equata
     }
 
     /// A send to `place` in `file`, with `inFront` the navigator in front. Notes his newer place in the chapter.
-    public mutating func send(to place: Place, file: String, inFront: Navigator?) -> Send {
+    public mutating func send(to place: Place, file: String, resend: Bool, inFront: Navigator?, onScreen: Web?) -> Send {
         guard let navigator, inFront === navigator else { return .leaves(watched: false) }
         guard phase != .leaving, file == self.file else { return .leaves(watched: true) }
         if place == self.place { return .resend }
@@ -93,5 +93,15 @@ public struct LastResortHold<Navigator: AnyObject, Web: AnyObject, Place: Equata
     public func reloadPlace(turned: Place?) -> Place? {
         if let turned { return turned }
         return place == jump ? nil : place
+    }
+}
+
+extension LastResort {
+    /// Goes to the place `current` names (red: once).
+    public static func place<P: Equatable>(_ current: () -> P?, go: (P) async -> Bool, stillWanted: () -> Bool,
+                                           tries: Int = 3, isolation: isolated (any Actor)? = #isolation) async -> P? {
+        guard stillWanted(), let p = current() else { return nil }
+        _ = await go(p)
+        return p
     }
 }
