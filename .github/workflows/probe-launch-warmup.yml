@@ -2,10 +2,10 @@ name: Probe when the web warm-up starts, against the launch-hold and first-chapt
 
 on:
   push:
-    branches: [probe/launch-warmup]
+    branches: [probe/launch-warmup, probe/launch-warmup-fix]
 
 concurrency:
-  group: probe-launch-warmup-${{ github.sha }}
+  group: probe-launch-warmup-${{ github.ref_name }}-${{ github.sha }}
 
 jobs:
   # Yields to main: waits while any App push run on main has a job queued, so this probe never takes a Mac main is
