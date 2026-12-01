@@ -134,6 +134,17 @@ final class PageResponderUITests: XCTestCase {
         keyTurns(.rightArrow, "an arrow after the slow chapter")
     }
 
+    /// The first turn past the cover settles once its chapter comes, even when that chapter is still loading after the
+    /// turn's own wait has run out and the turn has landed on a page with no words. On CI's starved iPad that chapter
+    /// had no words for over 3 minutes after the turn (App run 46504895029, gatefold#94), and the test called the page
+    /// blank 200 reads after it landed. Here the chapter is served 180 s after the turn lands, past those 200 reads on
+    /// that runner (102 s), and the settle must have waited on the page loading.
+    func testATurnSettlesOnceItsSlowChapterComes() {
+        openBook(["-GatefoldHoldNextChapterSeconds", "180", "-GatefoldCounters", "0"])
+        print("RESPONDER settle read the page loading \(ReaderReads.lastLoadingReads) times")
+        XCTAssertGreaterThan(ReaderReads.lastLoadingReads, 0, "the turn landed on its chapter still loading, and settle waited for it")
+    }
+
     func testThePageAnswersKeysSelectionAndVoiceOverThroughTurns() throws {
         openBook()
 

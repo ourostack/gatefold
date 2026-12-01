@@ -32,6 +32,12 @@ enum ReaderReads {
         app.descendants(matching: .any)[id].firstMatch
     }
 
+    /// The reader says the page in view is still loading its chapter (`reader.pageLoading`).
+    private static func loading(_ app: XCUIApplication) -> Bool {
+        let probe = el(app, "reader.pageLoading")
+        return probe.exists && (probe.value as? String) == "1"
+    }
+
     /// The reader reports its page ready and no reopen picture covers it. A relaunch's picture can stay up after
     /// `pageReady` (`ReaderModel.showPage`), and the words probe and the count are both held while it is up, so the
     /// ready allowances start only once it is gone.
@@ -69,16 +75,32 @@ enum ReaderReads {
     /// settled, nor do words read before the page is ready: the words probe can report the page laid out beneath the
     /// cover (a restore's watchdog reads it, gatefold#332), which he can't see, and a reopen's place may still be put
     /// back there (gatefold#310). `say` notes why a settle failed.
+    /// The reads the last settled `settle` found its ready page blank and still loading its chapter (gatefold#94).
+    private(set) static var lastLoadingReads = 0
+
     static func settle(_ app: XCUIApplication, _ what: String, say: (String) -> Void,
                        file: StaticString = #filePath, line: UInt = #line) -> (words: String, reads: Int) {
         let guardEnds = Date().addingTimeInterval(HangGuard.seconds(reads: coverReads))
-        var last = "", same = 0, readyAt: Int?
+        var last = "", same = 0, readyAt: Int?, loadingReads = 0, loadingAtLastRead = false
+        // A settle that fails never sets it: a count left by an earlier test must not read as this one's.
+        lastLoadingReads = 0
         for read in 1...coverReads {
             let now = app.readerVisibleText
             if readyAt == nil, ready(app) { readyAt = read }
+            // A ready page with no words whose chapter is still loading is a slow chapter, not a blank page: it waits
+            // out the cover's reads, counted again from its load's end (gatefold#94). Asked only of a blank ready page.
+            loadingAtLastRead = readyAt != nil && now.isEmpty && loading(app)
+            if loadingAtLastRead {
+                readyAt = read
+                loadingReads += 1
+            }
             // Counted only once the page is shown, so words that held still beneath the cover need their quiet reads again.
             if now == last, readyAt != nil { same += 1 } else { last = now; same = 0 }
-            if !now.isEmpty, same >= quietReads { return (now, read) }
+            if !now.isEmpty, same >= quietReads {
+                lastLoadingReads = loadingReads
+                if loadingReads > 0 { say("\(what) settle waited \(loadingReads) reads for a loading chapter (gatefold#94)") }
+                return (now, read)
+            }
             if let readyAt, now.isEmpty, read - readyAt >= readyReads {
                 say("\(what) blank: the page was ready at read \(readyAt) and showed no words \(readyReads) reads later")
                 XCTFail("\(what): the page was ready and showed no words for \(readyReads) reads", file: file, line: line)
@@ -90,9 +112,10 @@ enum ReaderReads {
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.3))
         }
-        say("\(what) no settled words after \(coverReads) reads (words \(!last.isEmpty), ready \(readyAt.map(String.init) ?? "never"))")
-        XCTFail(last.isEmpty ? "\(what): the page never showed words in \(coverReads) reads"
-                             : "\(what): the words never held still in \(coverReads) reads", file: file, line: line)
+        say("\(what) no settled words after \(coverReads) reads (words \(!last.isEmpty), ready \(readyAt.map(String.init) ?? "never"), loading reads \(loadingReads))")
+        XCTFail(last.isEmpty && loadingAtLastRead ? "\(what): the page's chapter was still loading after \(coverReads) reads (gatefold#94)"
+                : last.isEmpty ? "\(what): the page never showed words in \(coverReads) reads"
+                               : "\(what): the words never held still in \(coverReads) reads", file: file, line: line)
         return (last, coverReads)
     }
 

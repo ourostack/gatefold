@@ -573,9 +573,11 @@ jobs:
             cold: false
             lane: 3
           - shard: ipad-place-numbers
-            # 303
+            # 303, and a turn whose chapter loads for 3 minutes after it lands, 361 (gatefold#94; here, not in
+            # ipad-taps-rest with its class, which would put lane 16 over its share)
             tests: >-
               NavigationPlaceUITests/testWithPageNumbersOnReadInPortraitRotatedThenLeftKeepsHisFirstWords
+              PageResponderUITests/testATurnSettlesOnceItsSlowChapterComes
             skip: ""
             pr_tests: none
             cold: false
@@ -808,6 +810,7 @@ jobs:
             tests: >-
               FineTuneTapUITests MarginTapUITests SwallowedTapUITests PageResponderUITests TurnZoneTapUITests
             skip: >-
+              PageResponderUITests/testATurnSettlesOnceItsSlowChapterComes
               MarginTapUITests/testABrushNeverTurnsInPortrait MarginTapUITests/testABrushNeverTurnsOnItsSide MarginTapUITests/testABrushWhoseLayBackGoesUnreportedKeepsThePlaceOnHisPage MarginTapUITests/testAnEdgeTapAlwaysTurnsInPortrait MarginTapUITests/testAnEdgeTapAlwaysTurnsOnItsSide
               FineTuneTapUITests/testAQuickTouchChangesEverySwitchOnce FineTuneTapUITests/testATapOnTheRowsNameChangesItsSwitch FineTuneTapUITests/testEveryTapFlipsJustifyPortrait FineTuneTapUITests/testEveryTapFlipsPageNumbersPortrait FineTuneTapUITests/testEveryTapFlipsPositionLabelPortrait FineTuneTapUITests/testEveryTapFlipsPagesLeftPortrait FineTuneTapUITests/testEveryTapFlipsJustifyLandscape FineTuneTapUITests/testEveryTapFlipsPageNumbersLandscape FineTuneTapUITests/testEveryTapFlipsPositionLabelLandscape FineTuneTapUITests/testEveryTapFlipsPagesLeftLandscape
             pr_tests: none

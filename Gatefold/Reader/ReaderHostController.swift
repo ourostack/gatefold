@@ -199,6 +199,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             heldUntilWordsBeneath = true
         }
         if LaunchOptions.holdOpeningLoadUntilCatchUp { heldUntilCatchUp = true; holdLoadForTest(looks: 0) }
+        if LaunchOptions.isUITest { addLoadingProbe() }
         view.clipsToBounds = true
         // A book opened ahead of the tap waits behind the shelf, out of accessibility's reach until it is tapped.
         if weakModel?.isWarming == true { Self.sealed(view, true) }
@@ -3756,6 +3757,32 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// it (`PageShows`: "words", "spinner" or "bare"). Read off the screen at each look, it never lags the page
     /// the way the words probe does.
     private var screenMarker: UIView?
+
+    /// UI tests: `reader.pageLoading`, "1" while the page in view is still loading its chapter (`isLoadingChapter`),
+    /// read fresh at each look. A test that finds the page ready and blank asks it before calling the page blank: on
+    /// CI's starved iPad a chapter's page had no words for over 3 minutes after its turn landed (App run 46504895029,
+    /// gatefold#94). Every look of a test reads it, so it also tells when a turn that landed on a loading chapter
+    /// (`landedLoading`) has its chapter at last, and logs how long the test waited for it.
+    private func addLoadingProbe() {
+        let marker = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        marker.isAccessibilityElement = true
+        marker.isUserInteractionEnabled = false
+        marker.accessibilityIdentifier = "reader.pageLoading"
+        marker.read = { [weak self] in
+            guard let self else { return nil }
+            let loading = self.isLoadingChapter
+            if !loading, let landed = self.landedLoading {
+                self.landedLoading = nil
+                readerLog.notice("settle waited \(ReaderModel.ms(since: landed.at), privacy: .public) ms after turn \(landed.turn, privacy: .public) landed for its loading chapter (gatefold#94)")
+            }
+            return loading ? "1" : "0"
+        }
+        view.addSubview(marker)
+    }
+
+    /// UI tests: a turn that landed while its chapter was still loading, its turn number and when (`reader.pageLoading`).
+    private var landedLoading: (turn: Int, at: ContinuousClock.Instant)?
+
     /// What the open book's page shows now: its words once Readium has shown a web view in view, else its
     /// spinner if one turns, else nothing.
     private func pageShows() -> PageShows {
@@ -4413,6 +4440,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         let inPlace = overlayOK && close(drawn, atLift) && close(atLift, rest) && sameWords
         landedTurns += 1
+        if LaunchOptions.isUITest, isLoadingChapter {
+            landedLoading = (landedTurns, .now)
+            readerLog.notice("turn: \(self.landedTurns, privacy: .public) landed while its chapter still loads (gatefold#94)")
+        }
+        if LaunchOptions.holdNextChapterSeconds != nil { BookOpener.turnLanded() }
         func list(_ r: [CGRect]) -> String { r.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" }.joined(separator: "; ") }
         let line = "landed \(landedTurns) overlay \(Int(overlay.minX)) page \(Int(page.minX)) drawn [\(list(drawn))] lift [\(list(atLift))] rest [\(list(rest))] words \(sameWords ? "same" : "differ") " + (inPlace ? "in place" : "moved")
         readerLog.notice("turn: \(line, privacy: .public)")

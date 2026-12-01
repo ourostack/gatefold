@@ -14,6 +14,13 @@ final class BookOpener {
     /// out late. Read on Readium's thread as each chapter is served.
     nonisolated static let lateLayoutArmed = OSAllocatedUnfairLock(initialState: false)
     private let lateLayout = LaunchOptions.lateLayout
+    /// UI tests only (`LaunchOptions.holdNextChapterSeconds`): each parsed book's second chapter in its reading order,
+    /// and when the reader's first turn landed (`turnLanded`). Read on Readium's thread as each chapter is served.
+    nonisolated static let nextChapterHold = OSAllocatedUnfairLock<(hrefs: Set<String>, landed: ContinuousClock.Instant?)>(
+        initialState: ([], nil))
+    /// A held chapter is served all the same this long after it was asked for, so nothing waits on it for good.
+    nonisolated static let nextChapterHoldLimit = Duration.seconds(600)
+    private let holdNextChapter = LaunchOptions.holdNextChapterSeconds
     private let lateParagraphs = LaunchOptions.lateParagraphs
 
     private let httpClient = DefaultHTTPClient()
@@ -24,11 +31,17 @@ final class BookOpener {
             assetRetriever: assetRetriever,
             pdfFactory: DefaultPDFDocumentFactory()
         ),
-        onCreatePublication: { [lateLayout, lateParagraphs] _, container, _ in
+        onCreatePublication: { [lateLayout, lateParagraphs, holdNextChapter] manifest, container, _ in
+            if holdNextChapter != nil, manifest.readingOrder.count > 1 {
+                let next = manifest.readingOrder[1].url().normalized.string
+                BookOpener.nextChapterHold.withLock { _ = $0.hrefs.insert(next) }
+            }
             // Gatefold's own few lines of CSS in every chapter (see `BookStyle`).
             container = container.map { href, resource in
                 guard BookStyle.applies(toPath: href.string) else { return resource }
+                let path = href.normalized.string
                 return resource.mapAsString { html in
+                    if let holdNextChapter { await BookOpener.waitOutNextChapterHold(path, seconds: holdNextChapter) }
                     let styled = BookStyle.inject(into: html)
                     guard BookOpener.lateLayoutArmed.withLock({ $0 }) else { return styled }
                     if let lateParagraphs { return BookStyle.layingOutParagraphsLate(styled, seconds: lateParagraphs) }
@@ -38,6 +51,26 @@ final class BookOpener {
             }
         }
     )
+
+    /// UI tests only: `path` is a held chapter's: waits until `seconds` after the first turn landed, or the hold's limit.
+    nonisolated private static func waitOutNextChapterHold(_ path: String, seconds: Double) async {
+        guard nextChapterHold.withLock({ $0.hrefs.contains(path) }) else { return }
+        readerLog.notice("UI test: \(path, privacy: .public) is held until \(seconds, privacy: .public) s after the first turn lands")
+        let asked = ContinuousClock.now
+        func due() -> Bool {
+            guard let landed = nextChapterHold.withLock({ $0.landed }) else { return false }
+            return ContinuousClock.now - landed >= .seconds(seconds)
+        }
+        while !due(), ContinuousClock.now - asked < nextChapterHoldLimit {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        readerLog.notice("UI test: \(path, privacy: .public) served after \(String(describing: ContinuousClock.now - asked), privacy: .public) held")
+    }
+
+    /// UI tests only: the reader's first turn has landed; held chapters are served `holdNextChapterSeconds` after it.
+    nonisolated static func turnLanded() {
+        nextChapterHold.withLock { if $0.landed == nil { $0.landed = .now } }
+    }
 
     enum OpenError: LocalizedError {
         case unreadable(String)
