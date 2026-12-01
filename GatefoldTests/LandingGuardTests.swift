@@ -134,6 +134,25 @@ final class SlipPage: ReaderPage {
         #expect(o.model.keeper.anchor?.text != slipped.text, "the slipped page's words are his anchor after the put-back")
     }
 
+    /// Build 78's red (App run 46532191695, RotationRepro:329, rounds 2 and 3): Readium named his page throughout, so the
+    /// page's slip to its file's start and the put-back onto his place moved the page without changing what Readium
+    /// names, and no report came of either. Everything a report refreshes stayed on the slipped page: the words the
+    /// test reads, and the ribbon of a page he had bookmarked. Round 1 was green only because Readium happened to
+    /// report the slip, and so the put-back too. A put-back that lands with no report since is reported as it stands.
+    @Test func aPutBackReadiumNeverReportsRefreshesWhatAReportWould() async throws {
+        let o = try await open(at: 0.20968)
+        o.page.slip(toProgression: 0)
+        // A bookmark on the slipped page, the file's start: its ribbon is up while that page shows.
+        await o.model.toggleBookmark()
+        #expect(o.model.isBookmarked, "no ribbon on the bookmarked slipped page to begin with")
+        await o.model.guardLanding()
+        #expect(o.page.sent.count == 1, "the slipped page was not put back")
+        #expect(!o.model.isBookmarked, "his page is back under the file start's ribbon: nothing refreshed after a put-back Readium never reported")
+        #expect(o.model.location?.href.string == o.saved.href.string, "the running head and the scrubber name no page of his")
+        #expect(o.model.location.flatMap { $0.locations.progression }.map { abs($0 - 0.20968) < 1.0 / 31 } == true,
+                "the running head and the scrubber name a page other than his")
+    }
+
     @Test func aPageThatSlipsAfterTheFirstLookIsPutBack() async throws {
         let o = try await open(at: 0.20968)
         o.page.beforeRead = { [page = o.page] read in if read == 2 { page.slip(toProgression: 0) } }
