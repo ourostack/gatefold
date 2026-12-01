@@ -1839,18 +1839,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // A page judged before its new columns had landed: the restore isn't complete until they have, and his words
         // have been looked for in them (gatefold#482: back upright, the restore read two narrow columns, and the
         // reader called the reflow settled with his words 115 characters down a page about to be laid out again).
-        // Until then the reflow stays open: everything that takes the page as his once no reflow is running (his
-        // place taken from its first words, its place written, its page numbers counted, the landing guard's look)
-        // would read the old layout. Main's App run 46525758732: told the restore had finished, the reopen's first
-        // capture took the first words of a page still in one column, 963 characters before his, as his place.
-        let late = await columnsLandedLate(generation: generation)
-        guard current(), !Task.isCancelled else { return }
-        model.keeper.restoreDidComplete()
-        model.reflowDidFinish(visible: after)
-        if late {
-            await model.lookAgainInNewColumns()
-            guard generation == reflowGeneration, !Task.isCancelled else { return }
+        // The reflow stays open until then (`finishRestore`).
+        let finished = await model.finishRestore(visible: after) { [weak self] in
+            guard let self else { return nil }
+            let late = await self.columnsLandedLate(generation: generation)
+            return current() && !Task.isCancelled ? late : nil
         }
+        guard finished, generation == reflowGeneration, !Task.isCancelled else { return }
         reflowStage("columns", generation: generation)
         let shownNumber = model.reflowNumber
         // Settled now, not when the swing below has played: the 12 s watchdog took a slow, finished

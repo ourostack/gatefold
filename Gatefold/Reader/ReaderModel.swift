@@ -2653,6 +2653,24 @@ final class ReaderModel {
         judgeReflow(visible, anchor: anchor, when: "late columns", probe: ownVerdict)
     }
 
+    /// The end of a reflow's restore, once it has placed the page (`visible`, as it read it). `lateColumns` waits for
+    /// the new columns when the restore judged the page before they had landed, and says whether they landed late; nil
+    /// when the restore was overtaken meanwhile, and nothing more is done. False then.
+    /// The reflow stays open until the columns have landed: everything that takes the page as his once no reflow is
+    /// running (his place taken from its first words, its place written, the landing guard's look) would read the old
+    /// layout. Main's App run 46525758732: told the restore had finished, the reopen's first capture took the first
+    /// words of a page still in one column, 963 characters before his, as his place. And #759's :297 (job
+    /// 142033627884): a report the layout brought while the columns were late started a look of the landing guard's,
+    /// still moving the page when the cover lifted. Columns that landed late are looked in once, by
+    /// `lookAgainInNewColumns`.
+    func finishRestore(visible: VisibleRange?, lateColumns: @MainActor () async -> Bool?) async -> Bool {
+        keeper.restoreDidComplete()
+        reflowDidFinish(visible: visible)
+        guard let late = await lateColumns() else { return false }
+        if late { await lookAgainInNewColumns() }
+        return true
+    }
+
     func reflowDidFinish(visible: VisibleRange?) {
         // A restore landed: the open's bare place is never put back after it.
         openedOnBarePlace = nil
