@@ -262,6 +262,16 @@ struct GatefoldPlaceTelemetryTests {
         #expect(p["web_view"] == .string("reused"))
     }
 
+    /// A stalled chapter loaded again (gatefold#94): its reloads, how it ended and its bucketed time. No book, chapter
+    /// or place.
+    @Test func aChapterReloadSendsOnlyItsCountItsOutcomeAndItsTime() {
+        let p = GatefoldTelemetry.chapterReloadProperties(.init(reloads: 2, outcome: .loaded, ms: 47_000))
+        #expect(Set(p.keys) == ["reloads", "outcome", "ms_to_end"])
+        #expect(p["reloads"] == .int(2))
+        #expect(p["outcome"] == .string("loaded"))
+        #expect(p["ms_to_end"] == .int(64000))
+    }
+
     @Test func aBucketIsTheBoundJustAbove() {
         #expect(GatefoldTelemetry.msBucket(249) == 250)
         #expect(GatefoldTelemetry.msBucket(250) == 500)

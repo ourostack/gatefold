@@ -231,6 +231,15 @@ final class GatefoldTelemetry: @unchecked Sendable {
          "web_view": .string(report.webView.rawValue)]
     }
 
+    /// A chapter's load that stalled and was loaded again (gatefold#94): how many times, whether it then loaded or was
+    /// taken down still loading, and the bucketed time from when it began. With `gatefold_chapter_arrival`, it tells a
+    /// slow chapter that was recovered from one that came on its own. Nothing about the book, the chapter or the place.
+    static func chapterReloadProperties(_ load: StalledLoads<ObjectIdentifier>.Ended) -> [String: Value] {
+        ["reloads": .int(load.reloads),
+         "outcome": .string(load.outcome.rawValue),
+         "ms_to_end": .int(msBucket(load.ms))]
+    }
+
     /// A book's first page as he saw it: how long from his tap (or, behind the shelf, from the open) until it
     /// showed, and whether it had to be forced past a load that never finished.
     static func openProperties(msToFirstPage: Int, behindShelf: Bool, forced: Bool) -> [String: Value] {

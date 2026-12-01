@@ -254,6 +254,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Taps, keys and touches on the page in view come here.
     private func wire(_ navigator: EPUBNavigatorViewController) {
         navigator.delegate = self
+        watchLoads()
         if let noticer { navigator.view.addGestureRecognizer(noticer) }
         navigator.view.addGestureRecognizer(turnZoneTaps.recognizer)
         observers = [
@@ -369,6 +370,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     func close() {
         closed = true
         endArrival()
+        endLoadsWatch()
         stopCounting()
         dropStandby()
         if let view = viewIfLoaded, view.window != nil, let page = navigator.viewIfLoaded,
@@ -2652,6 +2654,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     func navigator(_ navigator: Navigator, locationDidChange locator: Locator) {
         guard let model = weakModel else { return }
+        // A move lays out new spreads beside the page, each with a load of its own.
+        if navigator === self.navigator { watchLoads() }
         if LaunchOptions.isUITest, navigator === self.navigator { notePageWebView() }
         if let until = losingReportsUntil, ContinuousClock.now < until {
             readerLog.notice("UI test: Readium's report of \(ReaderModel.placeTag(locator), privacy: .public) lost as the leaf lays back")
@@ -3525,6 +3529,70 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         arrivalWatch = nil
         let ms = ReaderModel.ms(since: arrivalAsked)
         sendArrival(arrival.end(ms: ms), ms: ms)
+    }
+
+    // MARK: Stalled loads (gatefold#94)
+
+    /// The spreads still loading, and which to load again (`StalledLoads`): a load that stalls is otherwise never
+    /// recovered, and its page stays blank for good.
+    private var stalledLoads = StalledLoads<ObjectIdentifier>()
+    private var loadsWatch: Task<Void, Never>?
+    private let loadsClock = ContinuousClock.now
+    /// How often the spreads still loading are looked at: about once a second, only while one is.
+    private static let loadsLookEvery = Duration.seconds(1)
+
+    /// Looks at the spreads' loads until none is still loading. A navigator with no spread laid out yet is waited for.
+    private func watchLoads() {
+        guard loadsWatch == nil, !closed else { return }
+        loadsWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.loadsLookEvery)
+                guard !Task.isCancelled, let self, !self.closed else { return }
+                let laidOut = self.lookAtLoads()
+                if laidOut, !self.stalledLoads.isWatching {
+                    self.loadsWatch = nil
+                    return
+                }
+            }
+        }
+    }
+
+    /// One look at the navigator's spreads: loads again those whose load has stalled, and reports the reloaded ones
+    /// that ended. False while the navigator has no spread laid out.
+    private func lookAtLoads() -> Bool {
+        let spreads = navigator.spreadLoads
+        let looks = spreads.map { spread in
+            let web = spread.webView, list = web.backForwardList
+            return StalledLoads<ObjectIdentifier>.Look(
+                id: ObjectIdentifier(web), loaded: spread.isLoaded,
+                state: .init(loading: web.isLoading, progress: web.estimatedProgress,
+                             document: list.currentItem.map(ObjectIdentifier.init),
+                             documents: list.backList.count + (list.currentItem == nil ? 0 : 1)))
+        }
+        let step = stalledLoads.look(looks, ms: ReaderModel.ms(since: loadsClock))
+        for id in step.reload {
+            guard let web = spreads.first(where: { ObjectIdentifier($0.webView) == id })?.webView else { continue }
+            let reloaded = navigator.reloadStalledSpread(in: web)
+            let reload = stalledLoads.reloads(of: id)
+            readerLog.notice("chapter load: a spread's load stalled; reload \(reload, privacy: .public) of \(StalledLoads<ObjectIdentifier>.maxReloads, privacy: .public) \(reloaded ? "began" : "found no spread still loading", privacy: .public) (gatefold#94)")
+            if reloaded, LaunchOptions.stallChapter { BookOpener.stalledSpreadReloaded() }
+        }
+        sendReloads(step.ended)
+        return !spreads.isEmpty
+    }
+
+    private func sendReloads(_ ended: [StalledLoads<ObjectIdentifier>.Ended]) {
+        for load in ended {
+            readerLog.notice("chapter load: a load reloaded \(load.reloads, privacy: .public) times \(load.outcome == .loaded ? "loaded" : "was taken down still loading", privacy: .public) \(load.ms, privacy: .public) ms after it began (gatefold#94)")
+            GatefoldTelemetry.shared.capture("gatefold_chapter_reload", properties: GatefoldTelemetry.chapterReloadProperties(load))
+        }
+    }
+
+    /// The book closed: reloaded loads still under way are reported taken down.
+    private func endLoadsWatch() {
+        loadsWatch?.cancel()
+        loadsWatch = nil
+        sendReloads(stalledLoads.end(ms: ReaderModel.ms(since: loadsClock)))
     }
 
     /// Runs a jump with the old page left on screen, dimmed to 60 %, until the new page has painted;
