@@ -83,7 +83,10 @@ final class PageResponderUITests: XCTestCase {
             "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldForcePosture", "single",
         ] + extra
         app.launch()
-        XCTAssertTrue(readsUntil(reads: 600) { (el("reader.pageReady").value as? String) == "1" }, "the page came up")
+        // Looked for before its value is read: the reader can still be opening at the first look (a slow launch, or a
+        // download), and reading `value` on a probe that isn't there fails the test at once (main run 46525758732).
+        XCTAssertTrue(readsUntil(reads: 600) { el("reader.pageReady").exists && (el("reader.pageReady").value as? String) == "1" },
+                      "the page came up")
         if standbyAppearances > 0 {
             XCTAssertTrue(readsUntil(reads: 600) { standbyCount() >= standbyAppearances },
                           "a standby page came up \(standbyAppearances) times: \(el("reader.standby").label)")

@@ -53,7 +53,10 @@ final class TurnZoneTapUITests: XCTestCase {
             "-GatefoldOpenBook", book, "-GatefoldForcePosture", "single",
         ] + extra
         app.launch()
-        XCTAssertTrue(readsUntil(reads: 600) { (el("reader.pageReady").value as? String) == "1" }, "the page came up")
+        // Looked for before its value is read: the reader can still be opening at the first look (a slow launch, or a
+        // download), and reading `value` on a probe that isn't there fails the test at once (main run 46525758732).
+        XCTAssertTrue(readsUntil(reads: 600) { el("reader.pageReady").exists && (el("reader.pageReady").value as? String) == "1" },
+                      "the page came up")
         // A first open lands on the cover picture, which has no words to settle on: tap on to words (each test
         // counts its own taps from where it starts). A page forced ready under a slow open can still be under the
         // open's cover, which takes the tap (probe run 46374261961), so a tap that turns nothing is made again. A tap
@@ -126,7 +129,10 @@ final class TurnZoneTapUITests: XCTestCase {
     /// The iPad's page keeps 9.65% of its width as margin, 87 pt, against an 88 pt zone, so no link reaches one.
     func testALinkInATurnZoneStillOpens() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "the iPad's text ends at its turn zones (PageMargins.share)")
-        openBook("gutenberg-alice-in-wonderland", ["-GatefoldFontScale", "1.4"])
+        // Every book downloads for 6 s, one after another, and Alice is fifth: the reader comes up some 30 s in, well
+        // after the first look for its page. On main run 46525758732 a slow launch left the reader still opening at
+        // that look, and the test failed reading a probe that wasn't there yet.
+        openBook("gutenberg-alice-in-wonderland", ["-GatefoldFontScale", "1.4", "-GatefoldDownloadSeconds", "6"])
         var turns = 0
         while (el("reader.turnZoneTaps").value as? String ?? "").isEmpty, turns < 16 {
             turns += 1
