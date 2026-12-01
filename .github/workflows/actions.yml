@@ -16,6 +16,19 @@ permissions:
   contents: read
 
 jobs:
+  # Linux only, and outside app.yml: a change to these scripts alone runs no macOS job (scripts/ci-orchestration.py
+  # counts neither scripts/gh-* nor scripts/unfold-*, and nothing here reaches the app's build).
+  agent-tools:
+    name: Scripts outside app.yml, offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: An agent's run watcher makes one status call per poll, 3 min apart, and sleeps out a rate limit
+        run: bash scripts/test-gh-watch-run.sh
+      - name: A Real unfold place says why it ended, and names the device's state (a fake xcrun; no simulator)
+        run: bash scripts/test-unfold-verdicts.sh
+
   ouro-actions:
     name: Ouro actions and X-ray
     runs-on: ubuntu-latest

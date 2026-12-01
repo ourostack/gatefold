@@ -283,8 +283,18 @@ struct ReaderScreen: View {
             .onChange(of: layout, initial: true) { old, new in
                 // Set from the input this very layout came from, before anything reads it (gatefold#537).
                 model.hasFold = input.hasFold
+                // A pass that measured nothing (the zoom from the shelf gives one on some opens, gatefold#742) places
+                // no page: the first real size is the page's first. Nothing animates before the page shows, so the
+                // page is sized once, at the layout it opens in, never on its way there (`ReaderLayout.animates`).
+                guard new.isMeasured else { return }
                 let reason: ReflowReason = old.posture != new.posture ? .posture : .rotation
-                withAnimation(Motion.reflow) { model.updateLayout(new, reason: reason) }
+                if new.animates(from: old, pageShown: model.pageReady) {
+                    withAnimation(Motion.reflow) { model.updateLayout(new, reason: reason) }
+                } else {
+                    var placed = Transaction()
+                    placed.disablesAnimations = true
+                    withTransaction(placed) { model.updateLayout(new, reason: reason) }
+                }
                 if old.posture != .spread, new.posture == .spread { unfold() }
                 // Folding shuts the right page over the left; a turned iPad has no leaf to shut (gatefold#537), and
                 // neither has a spread bending half open, nor a scrolling page (`PostureLeaf`).
@@ -377,6 +387,9 @@ struct ReaderScreen: View {
                 ReaderHostView(controller: host)
                     .frame(width: layout.pageFrame.width, height: layout.pageFrame.height)
                     .offset(x: layout.pageFrame.minX, y: layout.pageFrame.minY)
+                    // Placed at once until the page shows: under the zoom from the shelf, its frame animated from the
+                    // size before the Duo's camera band was known, and each step on the way was a reflow (gatefold#742).
+                    .transaction { if !model.pageReady { $0.animation = nil } }
                     .accessibilityIdentifier("reader.page")
             }
 

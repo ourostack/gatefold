@@ -221,6 +221,14 @@ enum LaunchOptions {
         guard isUITest, defaults.object(forKey: "GatefoldLateParagraphs") != nil else { return nil }
         return defaults.double(forKey: "GatefoldLateParagraphs")
     }
+    /// UI tests only: each book's second chapter in its reading order (the first past the cover) is served only this
+    /// many seconds after the reader's first turn has landed, so the first turn into it outlasts the turn's own wait and
+    /// lands while it loads, as on CI's starved iPad, where that chapter's page had no words for over 3 minutes (App run
+    /// 46504895029, gatefold#94).
+    static var holdNextChapterSeconds: Double? {
+        guard isUITest, defaults.object(forKey: "GatefoldHoldNextChapterSeconds") != nil else { return nil }
+        return defaults.double(forKey: "GatefoldHoldNextChapterSeconds")
+    }
     /// UI tests only: a brush's leaf waits a second before it lays back, so Readium has reported the page beneath, and
     /// Readium's reports for the second after it lays back are lost: the report of the page put back never comes, as on
     /// main's starved iPad (run 46302878010: the place stayed on the page beneath while the page he sees was put back).
