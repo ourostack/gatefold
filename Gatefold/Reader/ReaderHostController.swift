@@ -2658,10 +2658,17 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return
         }
         if model.location == nil { readerLog.notice("open: navigator reports a place after \(Date().timeIntervalSince(model.openedAt), privacy: .public) s") }
+        takeReport()
+        Task { await model.locationDidChange(locator, duringTurn: isTurning) }
+    }
+
+    /// What the host refreshes from a report of the page: panning, the text band, the neighbouring pages and the map of
+    /// what a tap reaches. Readium's own reports come here, and so does a page the reader reports as it stands
+    /// (`ReaderModel.reportPageAsItStands`), so the two can't drift apart.
+    func takeReport() {
         disablePanningIfNeeded()
         publishTextBand()
         if !isTurning { readNeighboursSoon(); refreshHitMap() }
-        Task { await model.locationDidChange(locator, duringTurn: isTurning) }
     }
 
     // MARK: Turn-zone taps
