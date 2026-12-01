@@ -466,7 +466,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if let placing {
             // On to a newer place of his that came while it went (`LastResort.place`).
             promotedPlace = await LastResort.place(placing, go: { place in
-                await next.navigator.go(to: place, options: .init(animated: false))
+                // A page that never places never finishes a go (Readium waits on the spread's load): let go of it in
+                // 3 s, and swapped in all the same, it is watched and shown by the last resort.
+                let going = Task { @MainActor in _ = await next.navigator.go(to: place, options: .init(animated: false)) }
+                return await Self.finished(going, within: .seconds(3))
             }, stillWanted: { [weak self] in self?.standby?.navigator === next.navigator && stillWanted() })
             guard standby?.navigator === next.navigator else { return false }
             guard stillWanted() else { dropStandby(); return false }
@@ -3477,8 +3480,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             lastResort = hold
             switch send {
             case .resend:
+                sendsTakenByHoldForTest += 1
                 return true
             case .moves:
+                sendsTakenByHoldForTest += 1
                 readerLog.notice("place: his newer place in the chapter the last resort shows; its page and its reload go there")
                 moveLastResort()
                 return true
@@ -3603,7 +3608,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         lastResortReloaded = file
         markForTest("reader.neverPlaced", "reloaded \(file)")
         // Watched at the place the reload was placed: his turned page or newer place, else the jump's.
-        watchPlacement(toward: promotedPlace ?? target, reloads: false)
+        watchPlacement(toward: target, reloads: false)
     }
 
     /// Shows a chapter that never placed at `target` (`showAtAnchor`), held (`LastResortHold`) from before it lands so
@@ -3618,8 +3623,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return
         }
         let jump = jumpGeneration
-        lastResort = LastResortHold(file: file, navigator: watched, jump: target, reloading: reloading)
+        // Red (SF4 as it was): the watch after the swap holds only once its page is shown.
+        if reloading { lastResort = LastResortHold(file: file, navigator: watched, jump: target, reloading: reloading) }
         await showAtAnchor(target, file: file, on: watched)
+        if !reloading, jumpGeneration == jump, let web = navigator.viewIfLoaded.flatMap({ Self.webViewOnScreen(in: $0) }), web.scrollView.alpha > 0.99 {
+            lastResort = LastResortHold(file: file, navigator: watched, jump: target, reloading: false)
+            lastResort?.shown(web)
+        }
         if jumpGeneration == jump, lastResort?.web == nil { lastResort = nil }
     }
 
@@ -3660,6 +3670,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     var lastResortWebForTest: WKWebView? { lastResort?.web }
     /// Tests: the next jump's chapter loses its load messages, as `-GatefoldLoseChapterLoad` makes it in UI tests.
     var loseNextChapterLoad = false
+    /// Tests: how many navigators lose it: 1, the jump's own; 2, its reload's too, so the reload never places either.
+    var chapterLoadsToLose = 1
+    /// Tests: how many sends a last resort's hold has taken (`LastResortHold.send`'s resend or move).
+    private(set) var sendsTakenByHoldForTest = 0
     /// Tests: the reload is held from being swapped in, so his turns can come before it.
     var holdReloadForTest = false
     /// Tests: the last resort's page doesn't answer scripts, so it lands by the estimate.
@@ -3980,15 +3994,20 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// (`EPUBNavigatorViewController.losesSpreadLoadMessages`). A counter's or the standby page's spread never does.
     private func loseLoadMessages(of file: String) {
         EPUBNavigatorViewController.losesSpreadLoadMessages = { [weak self] navigator, href in
-            guard let self, navigator === self.navigator, !self.chapterLoadLost, Self.fileName(href) == file else { return false }
+            // The jump's navigator, then its reload's (`chapterLoadsToLose`), each once.
+            guard let self, navigator === self.navigator || navigator === self.standby?.navigator, Self.fileName(href) == file,
+                  !self.lostLoads.contains(ObjectIdentifier(navigator)) else { return false }
+            self.lostLoads.append(ObjectIdentifier(navigator))
             self.chapterLoadLost = true
-            EPUBNavigatorViewController.losesSpreadLoadMessages = nil
+            if self.lostLoads.count >= self.chapterLoadsToLose { EPUBNavigatorViewController.losesSpreadLoadMessages = nil }
             self.markForTest("reader.chapterLoadLost", file)
             readerLog.notice("UI test: the jump's chapter \(file, privacy: .public) loses its load messages")
             return true
         }
     }
     private var chapterLoadLost = false
+    /// The navigators that lost the chapter's load messages.
+    private var lostLoads: [ObjectIdentifier] = []
 
     /// UI tests: a 1-point marker `id`, its value `value`, kept from then on.
     private func markForTest(_ id: String, _ value: String) {

@@ -322,4 +322,47 @@ import WebKit
         #expect(abs(scroll.contentOffset.x - (x0 + width)) < 1,
                 "the page is at \(scroll.contentOffset.x), not the page his turn went to (\(x0 + width))")
     }
+
+    /// The reload never places either (its navigator loses the chapter's load messages too): the last resort shows the
+    /// chapter again, at the page the reload was placed at (the page he turned to), not his first anchor, and the
+    /// trip's resend during that landing is the hold's, so the landing goes on.
+    @Test(.timeLimit(.minutes(5))) func whenTheReloadNeverPlacesEitherTheLastResortShowsHisPlacedPage() async throws {
+        let rig = try await Self.rig("last-resort-reload-starved")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        rig.host.chapterLoadsToLose = 2
+        _ = try await Self.jumpUntilTheLastResort(rig)
+        let web = try #require(rig.host.lastResortWebForTest)
+        let width = web.scrollView.bounds.width
+        let x0 = web.scrollView.contentOffset.x
+        rig.host.turn(forward: true)
+        #expect(await Self.waitFor(3) { abs(web.scrollView.contentOffset.x - (x0 + width)) < 1 })
+        rig.host.turn(forward: true)
+        #expect(await Self.waitFor(3) { abs(web.scrollView.contentOffset.x - (x0 + 2 * width)) < 1 })
+        let his = LastResort.progression(x: x0 + 2.5 * width, contentWidth: web.scrollView.contentSize.width)
+        let target = try #require(await rig.model.publication.locate(rig.entry.link))
+        let firstVerdict = try #require(rig.host.neverPlacedAt)
+        let firstShown = try #require(rig.host.lastResortShown).at
+        // The second landing goes by the estimate (500 ms of dead scripts first), so a send can come during it.
+        rig.host.scriptsDeadForTest = true
+        let old = rig.host.navigator
+        rig.host.holdReloadForTest = false
+        #expect(await Self.waitFor(60) { rig.host.navigator !== old }, "the reload was swapped in")
+        // Its page never places: the watch after the swap calls it, and the last resort lands it again.
+        var verdict = false
+        for _ in 0..<(60 * 50) where !verdict {
+            verdict = (rig.host.neverPlacedAt ?? firstVerdict) > firstVerdict
+            if !verdict { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        try #require(verdict, "the reload's page was never called never placed")
+        let taken = rig.host.sendsTakenByHoldForTest
+        await rig.host.resend(to: target)
+        #expect(rig.host.sendsTakenByHoldForTest == taken + 1, "the trip's resend during the landing wasn't the hold's")
+        #expect(await Self.waitFor(10) { (rig.host.lastResortShown?.at ?? firstShown) > firstShown },
+                "the last resort never showed the reload's page")
+        let shownWeb = try #require(rig.host.lastResortWebForTest)
+        let scroll = shownWeb.scrollView
+        let at = LastResort.progression(x: scroll.contentOffset.x + scroll.bounds.width / 2, contentWidth: scroll.contentSize.width)
+        #expect(abs(at - his) < scroll.bounds.width / scroll.contentSize.width,
+                "the last resort showed \(at), not the page the reload was placed at (\(his))")
+    }
 }
