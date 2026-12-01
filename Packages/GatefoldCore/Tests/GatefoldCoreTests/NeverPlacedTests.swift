@@ -102,4 +102,31 @@ import Testing
         _ = judge.note(old, at: at(0))
         #expect(judge.note(old, at: at(60)) == .waiting)
     }
+
+    /// gatefold#94 review S4: a reload of the stalled spread (StalledLoads) changes its loading and progress, which is
+    /// not the page coming: the clock runs on from when the page first stood still.
+    @Test func aStalledSpreadsReloadIsNotProgress() {
+        var judge = NeverPlaced(file: "h-9.htm.html")
+        let turning = blank { $0.spinner = true; $0.loading = true; $0.progress = 0.1 }
+        _ = judge.note(turning, at: at(0))
+        #expect(judge.note(turning, at: at(15)) == .waiting)
+        // Reloaded: loading again from the start, its progress moving for a moment, then still again.
+        _ = judge.note(blank { $0.spinner = true; $0.loading = true; $0.progress = 0; $0.reloads = 1 }, at: at(15.5))
+        let reloaded = blank { $0.spinner = true; $0.loading = true; $0.progress = 0.1; $0.reloads = 1 }
+        _ = judge.note(reloaded, at: at(16.5))
+        #expect(judge.note(reloaded, at: at(59.9)) == .waiting)
+        #expect(judge.note(reloaded, at: at(60)) == .neverPlaced, "60 s from when the page first stood still")
+    }
+
+    /// A change once the reload has settled is the page moving: the clock starts again.
+    @Test func aChangeAfterAReloadSettlesIsProgress() {
+        var judge = NeverPlaced(file: "h-9.htm.html")
+        let turning = blank { $0.spinner = true; $0.loading = true; $0.progress = 0.1 }
+        _ = judge.note(turning, at: at(0))
+        _ = judge.note(blank { $0.spinner = true; $0.loading = true; $0.progress = 0; $0.reloads = 1 }, at: at(15))
+        let moving = blank { $0.spinner = true; $0.loading = true; $0.progress = 0.6; $0.reloads = 1 }
+        _ = judge.note(moving, at: at(30))
+        #expect(judge.note(moving, at: at(89.9)) == .waiting)
+        #expect(judge.note(moving, at: at(90)) == .neverPlaced)
+    }
 }

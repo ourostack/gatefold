@@ -25,11 +25,17 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
         public var document: ID?
         /// The documents it has had.
         public var documents: Int
-        public init(loading: Bool, progress: Double, document: ID?, documents: Int) {
+        /// Its document's request reached the navigator's server.
+        public var requested: Bool
+        /// The server finished answering it.
+        public var answered: Bool
+        public init(loading: Bool, progress: Double, document: ID?, documents: Int, requested: Bool, answered: Bool) {
             self.loading = loading
             self.progress = progress
             self.document = document
             self.documents = documents
+            self.requested = requested
+            self.answered = answered
         }
     }
 
@@ -45,7 +51,20 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
         }
     }
 
-    public enum Outcome: String, Sendable { case loaded, gone }
+    public enum Outcome: String, Sendable { case loaded, gone, shown }
+
+    /// A watched load's document request reached the server, or its response finished, `ms` after it was first seen.
+    public struct Event: Equatable, Sendable {
+        public enum What: String, Sendable { case requestReached, responseFinished }
+        public var id: ID
+        public var what: What
+        public var ms: Int
+        public init(id: ID, what: What, ms: Int) {
+            self.id = id
+            self.what = what
+            self.ms = ms
+        }
+    }
 
     /// A load that was loaded again, ended: how many times, whether it loaded or was taken down still loading, and the
     /// time from when it was first seen loading.
@@ -64,6 +83,7 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
     public struct Step: Sendable {
         public var reload: [ID] = []
         public var ended: [Ended] = []
+        public var events: [Event] = []
     }
 
     /// Still this long, a load is loaded again the first time.
@@ -126,6 +146,15 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
         }
         return step
     }
+
+    /// Readium made a spread.
+    public mutating func spreadMade() {}
+
+    /// The app left the foreground at `ms`, or came back.
+    public mutating func restartStillTime(ms: Int) {}
+
+    /// The placement watch showed `id`'s page where it stands at `ms`.
+    public mutating func shownAsItStands(_ id: ID, ms: Int) -> Ended? { nil }
 
     /// The host loaded `id` again at `ms`: one more reload, and its still time starts again.
     public mutating func reloaded(_ id: ID, ms: Int) {

@@ -28,6 +28,8 @@ public struct NeverPlaced {
         public var place: String?
         /// The reader is reflowing the page, which keeps it hidden until it is laid out again.
         public var reflowing = false
+        /// How often its stalled load has been loaded again (`StalledLoads`).
+        public var reloads = 0
 
         public init(file: String?, hidden: Bool, spinner: Bool, loading: Bool, progress: Double,
                     width: Double, height: Double, x: Double, y: Double, webView: Int, place: String?,
