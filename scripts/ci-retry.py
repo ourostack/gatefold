@@ -643,6 +643,19 @@ def selftest():
     other = {**never[1], "message": "Failed to launch app with identifier: bot.ouro.gatefold"}
     check(not launch_hung(never + [other]), "a failure of its own from the result bundle: not retried")
     check(not launch_hung(never[:3] + [{**never[3], "title": ""}]), "its words without ci-within's title: not this")
+    # A test step whose runner never started (the reader lane's run 46635577401, job 142625879189, stalled so for 24 min):
+    # ci-within.py stops it under the same title, and ui-tests.yml may add its own "No test started" line. Retried, as a
+    # new job on a fresh runner, never on that simulator.
+    unstarted = [never[2], {"annotation_level": "failure", "title": "The app never launched", "message": "The test step "
+                 "started no test runner or app process in 180 s, so xcodebuild would have waited until the step's limit. "
+                 "No app code ran. Stopped; the shard runs once more, on a fresh runner (scripts/ci-within.py)"}]
+    bootstrap = {"annotation_level": "failure", "title": "The runner, not the app", "message": "No test started: the "
+                 "test runner never launched. No app code ran; rerun it on a fresh runner (gatefold#135)."}
+    check(launch_hung(unstarted), "a test runner that never started, stopped by ci-within: retried")
+    check(launch_hung(unstarted + [bootstrap]), "...with ui-tests.yml's own no-test-started line beside it: retried")
+    check(launch_hung(unstarted + [never[1]]), "...with the result bundle's \"Testing was canceled\": retried")
+    check(not launch_hung(unstarted + [assertion]), "...but an assertion beside it: not retried")
+    check(not launch_hung([never[2], bootstrap]), "ui-tests.yml's line alone is no_app_code's, not this")
     # Main's App run 46254509934, duo-justify (job 141332681399): SpringBoard crashed as the app launched, as the
     # result bundle says. Not retried: a crash beside the launch is judged as a crash, not as a launch that hung.
     board = {**never[1], "title": "JustifyPlaceUITests/testJustifyKeepsHisPageAtAnEighth()", "message": "com.apple.springboard crashed"}

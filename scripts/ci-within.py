@@ -196,13 +196,17 @@ Test Case '-[GatefoldUITests.WarmPageArmsUITests testFirstChapterAfterATap]' sta
 """
 
 
-def replay(text, pids_at, until, step=1.0, limit=None):
+def replay(text, pids_at, until, step=1.0, limit=None, runners_at=None):
     """Feeds `text` (or a list of its chunks) to a LaunchWatch a line per `step` seconds of a fake clock, then waits to `until`; `pids_at(now)` is
-    what pgrep finds then. Returns (the time it fired or None, its line)."""
+    what pgrep finds then, and `runners_at(now)` the test runner's processes (none when not given). Returns (the time it
+    fired or None, its line)."""
     with tempfile.TemporaryDirectory() as scratch:
         path = os.path.join(scratch, "ui.log")
         now = [0.0]
-        watch = LaunchWatch(path, "UDID", pids=lambda: pids_at(now[0]), **({"limit": limit} if limit else {}))
+        extra = {"limit": limit} if limit else {}
+        if runners_at:
+            extra["runners"] = lambda: runners_at(now[0])
+        watch = LaunchWatch(path, "UDID", pids=lambda: pids_at(now[0]), **extra)
         assert watch.poll(0.0) is None, "a log not yet written is no launch"
         lines = text.splitlines(keepends=True) if isinstance(text, str) else list(text)  # or its chunks
         with open(path, "w") as log:
@@ -248,6 +252,37 @@ def launch_selftest():
     chunks = RECORDED[:cut].splitlines(keepends=True) + [RECORDED[cut:]]
     at, _ = replay(chunks, lambda now: [21873] if 8 <= now < 14 else [], 300)
     assert at is not None, "a line read in two parts is one line"
+    # The test step stalls before the test runner starts (the reader lane's run 46635577401, job 142625879189: an
+    # in-place rerun on a simulator whose Duo relaunch had hung; at 96 s its ps showed xcodebuild and testmanagerd, no
+    # test runner and no app, and it sat until the step's limit, 24 min on). No "Launch" line is ever written, so the
+    # launch watch alone never fires. The log here is a made-up preamble: no test case line, no XCUITest step.
+    preamble = ("2026-12-01 10:58:02.120 xcodebuild[5120:31104] Writing error result bundle to /tmp/ResultBundle.xcresult\n"
+                "Command line invocation:\n    /Applications/Xcode_27.1.app/Contents/Developer/usr/bin/xcodebuild test-without-building\n"
+                "2026-12-01 10:58:05.871 xcodebuild[5120:31104] [MT] IDETestOperationsObserverDebug: (01D1) Beginning test session\n")
+    at, line = replay(preamble, lambda now: [], 2 * START_LIMIT)
+    assert at is not None, "a test step whose runner never started is stopped"
+    assert START_LIMIT <= at <= START_LIMIT + 1, f"{START_LIMIT} s after the step began, not before: {at}"
+    assert "no test runner" in line and "No app code ran" in line and f"{START_LIMIT} s" in line, line
+    # The runner started late, but inside the limit: its first test case's line ends this watch for good.
+    late = preamble + "\n" * (START_LIMIT - 20) + "Test Suite 'All tests' started at 2026-12-01 11:01:01.002.\n"
+    at, _ = replay(late, lambda now: [], 4 * START_LIMIT)
+    assert at is None, "a runner that started inside the limit is never stopped by it"
+    # Its process is up but has written nothing yet: not this.
+    at, _ = replay(preamble, lambda now: [], 2 * START_LIMIT, runners_at=lambda now: [4242] if now >= 30 else [])
+    assert at is None, "a runner process on the device, not yet logging: no stop"
+    # The app is up (a runner that launched it before logging): not this either.
+    at, _ = replay(preamble, lambda now: [4243] if now >= 30 else [], 2 * START_LIMIT)
+    assert at is None, "an app process on the device: no stop"
+    # The recorded hang started its runner: only the launch watch stops it, at the same time as before.
+    at, line = replay(RECORDED, lambda now: [21873] if 8 <= now < 14 else [], 300)
+    assert at is not None and "Launch bot.ouro.gatefold" in line, line
+    # The runner's pgrep: this device's test runner, by either name its binary has had.
+    run_pat = re.compile(runner_pattern("AED89D91-4DBD-4298-9008-9236525E87AC"))
+    runner = ("/Users/runner/Library/Developer/CoreSimulator/Devices/AED89D91-4DBD-4298-9008-9236525E87AC/data/Containers/"
+              "Bundle/Application/77AB/GatefoldUITests-Runner.app/")
+    assert run_pat.search(runner + "GatefoldUITests-Runner") and run_pat.search(runner + "XCTRunner -NSTreatUnknown 1")
+    assert not run_pat.search((runner + "XCTRunner").replace("AED89D91", "11111111")), "another device's runner"
+    assert not run_pat.search(runner + "PlugIns/GatefoldUITests.xctest/GatefoldUITests"), "its test bundle is no process"
     # The pgrep: this device's app, the binary itself with or without arguments.
     pat = re.compile(app_pattern("AED89D91-4DBD-4298-9008-9236525E87AC"))
     app = ("/Users/runner/Library/Developer/CoreSimulator/Devices/AED89D91-4DBD-4298-9008-9236525E87AC/data/Containers/"
