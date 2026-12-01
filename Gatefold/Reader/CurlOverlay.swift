@@ -46,11 +46,19 @@ final class CurlModel {
 
     /// The roll's radius. A spread's leaf flattens over the last stretch of its travel, so it lies
     /// flat on the page as it lands, the way a sheet settles, and nothing changes when the overlay lifts.
-    var radius: CGFloat {
+    var radius: CGFloat { radius(at: finger) }
+
+    /// The roll's radius with the finger at `finger` (the curl asks it each frame of a turn's animation).
+    func radius(at finger: CGPoint) -> CGFloat {
         guard isSpread else { return baseRadius }
         let leafFinger = mirrored ? size.width - finger.x : finger.x
         let travel = (leafFinger - spreadLanding) / max(1, size.width / 2 * 0.3)
         return max(0.5, baseRadius * min(1, max(0, travel)))
+    }
+
+    init() {
+        // The curl's own Metal pipeline, built off main before any turn needs it (`CurlRenderer`).
+        CurlRenderer.shared.prepare()
     }
 
     func reset() {
@@ -94,39 +102,25 @@ struct CurlOverlay: View {
             .frame(width: model.size.width, height: model.size.height)
     }
 
-    @ViewBuilder
+    /// The leaf drawn by the app's own Metal pipeline (`CurlRenderer`, PageCurl.metal) over the paper and the page
+    /// beneath, which it draws itself.
     private func curl(top: UIImage, beneath: UIImage?, size: CGSize) -> some View {
-        let mirror: CGFloat = model.mirrored ? -1 : 1
-        let leafMinX = model.isSpread ? size.width / 2 : 0
-        // In mirrored (backward) space the leaf is the left page, drawn as if it were the right one.
         let corner = model.mirrored ? CGPoint(x: size.width - model.corner.x, y: model.corner.y) : model.corner
         let raw = model.mirrored ? CGPoint(x: size.width - model.finger.x, y: model.finger.y) : model.finger
         // A spread's leaf never goes past its landing: dragged further, it lies where it lands.
         let finger = model.isSpread ? CGPoint(x: max(raw.x, model.spreadLanding), y: raw.y) : raw
-        // The leaf's back in a spread shows the destination page, passed to the shader as an image
-        // (laying it beside the page in a double-width layer drew everything shifted).
-        let back = Image(uiImage: beneath ?? top)
-        page(top)
-            .scaleEffect(x: mirror, y: 1)
-            .layerEffect(
-                ShaderLibrary.pageCurl(
-                    .float(size.width),
-                    .float4(leafMinX, 0, size.width, size.height),
-                    .float2(corner),
-                    .float2(finger),
-                    .float(model.radius),
-                    .color(model.paper),
-                    .color(model.ink),
-                    .float(model.isSpread && beneath != nil ? 1 : 0),
-                    .float(model.isDark ? 1 : 0),
-                    .image(back),
-                    .float(model.mirrored ? 1 : 0)
-                ),
-                maxSampleOffset: CGSize(width: size.width, height: size.height)
-            )
-            .frame(width: size.width, height: size.height)
-            .clipped()
-            .scaleEffect(x: mirror, y: 1)
+        let leafMinX = model.isSpread ? size.width / 2 : 0
+        let frame = CurlFrame(size: size, leaf: CGRect(x: leafMinX, y: 0, width: size.width - leafMinX, height: size.height),
+                              corner: corner, finger: finger, radius: 0, paper: model.paper, ink: model.ink,
+                              isDark: model.isDark, mirrored: model.mirrored, backMode: model.isSpread && beneath != nil,
+                              top: top, back: beneath ?? top, beneath: beneath)
+        // The radius is asked of the model in its own (unmirrored, unclamped) space, as the finger was.
+        let model = model
+        let mirrored = model.mirrored
+        return MetalCurl(frame: frame) { f in
+            model.radius(at: mirrored ? CGPoint(x: size.width - f.x, y: f.y) : f)
+        }
+        .frame(width: size.width, height: size.height)
     }
 }
 

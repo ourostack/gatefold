@@ -310,6 +310,13 @@ struct RootView: View {
                     .accessibilityIdentifier("library.warmReady")
                     .accessibilityValue("\(warm.filter(\.pageReady).count) of \(warm.count)")
                     .allowsHitTesting(false)
+                // UI tests only: the books behind the shelf, in order (`FirstTurnUITests` taps the first).
+                Text("warm books")
+                    .font(.system(size: 1))
+                    .opacity(0.01)
+                    .accessibilityIdentifier("library.warmBooks")
+                    .accessibilityValue(warm.map(\.bookID).joined(separator: ","))
+                    .allowsHitTesting(false)
             }
         }
         // UI tests only: our own work in the 5 s after the first frame, once they are over (`OwnLaunchWork`).
