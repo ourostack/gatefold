@@ -3395,7 +3395,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private func jumpStarts(toward target: Locator, losesLoadForTest: Bool = false) {
         let file = Self.fileName(target.href.string)
         guard file != navigator.currentLocation.map({ Self.fileName($0.href.string) }) else { return }
-        if losesLoadForTest, LaunchOptions.isUITest, LaunchOptions.loseChapterLoad, !chapterLoadLost {
+        if losesLoadForTest, loseNextChapterLoad || (LaunchOptions.isUITest && LaunchOptions.loseChapterLoad), !chapterLoadLost {
+            loseNextChapterLoad = false
             loseLoadMessages(of: file)
         }
         watchPlacement(toward: target, reloads: true)
@@ -3421,6 +3422,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 let verdict = judge.note(look, at: .now)
                 if verdict == .placed { return }
                 guard verdict == .neverPlaced else { continue }
+                self.neverPlacedAt = .now
                 if reloads { await self.reloadNeverPlaced(at: target, look: look) } else { self.showWhereItStands(Self.fileName(target.href.string)) }
                 return
             }
@@ -3447,13 +3449,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let limit = look.spinner ? NeverPlaced.spinnerLimit : NeverPlaced.blankLimit
         readerLog.notice("place: a chapter that never placed was reloaded: \(look.file ?? "none", privacy: .public) hidden\(look.spinner ? " under its spinner" : ", its spinner gone", privacy: .public), unchanged for \(limit.components.seconds, privacy: .public) s, at \(look.place ?? "no place", privacy: .public)")
         markForTest("reader.neverPlaced", "reloading \(Self.fileName(target.href.string))")
-        prepareStandby(at: target)
+        if !reloadFailsForTest { prepareStandby(at: target) }
+        if holdReloadForTest, reloadHeld == nil { await withCheckedContinuation { reloadHeld = $0 } }
         guard await promoteStandby(for: target, within: .seconds(30)) else {
             readerLog.notice("place: the reload of a chapter that never placed didn't load in 30 s")
             showWhereItStands(Self.fileName(target.href.string))
             return
         }
         markForTest("reader.neverPlaced", "reloaded \(Self.fileName(target.href.string))")
+        reloadedForTest = Self.fileName(target.href.string)
         watchPlacement(toward: target, reloads: false)
     }
 
@@ -3472,6 +3476,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         if let spread = web.superview { stopSpinner(spread) }
         readerLog.notice("place: a chapter that never placed is shown where it stands")
+        lastResortShown = (.now, "where it stands")
         markForTest("reader.neverPlaced", "shown where it stands \(file)")
     }
 
@@ -3485,15 +3490,57 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// (`EPUBNavigatorViewController.losesSpreadLoadMessages`). A counter's or the standby page's spread never does.
     private func loseLoadMessages(of file: String) {
         EPUBNavigatorViewController.losesSpreadLoadMessages = { [weak self] navigator, href in
-            guard let self, navigator === self.navigator, !self.chapterLoadLost, Self.fileName(href) == file else { return false }
+            // The jump's navigator, then its reload's (`chapterLoadsToLose`), each once.
+            guard let self, navigator === self.navigator || navigator === self.standby?.navigator, Self.fileName(href) == file,
+                  !self.lostLoads.contains(ObjectIdentifier(navigator)) else { return false }
+            self.lostLoads.append(ObjectIdentifier(navigator))
             self.chapterLoadLost = true
-            EPUBNavigatorViewController.losesSpreadLoadMessages = nil
+            if self.lostLoads.count >= self.chapterLoadsToLose { EPUBNavigatorViewController.losesSpreadLoadMessages = nil }
             self.markForTest("reader.chapterLoadLost", file)
             readerLog.notice("UI test: the jump's chapter \(file, privacy: .public) loses its load messages")
             return true
         }
     }
     private var chapterLoadLost = false
+    /// The navigators that lost the chapter's load messages.
+    private var lostLoads: [ObjectIdentifier] = []
+
+    // MARK: Tests' seams for a chapter that never places
+
+    /// Tests: the next jump's chapter loses its load messages, as `-GatefoldLoseChapterLoad` makes it in UI tests.
+    var loseNextChapterLoad = false
+    /// Tests: how many navigators lose it: 1, the jump's own; 2, its reload's too, so the reload never places either.
+    var chapterLoadsToLose = 1
+    /// Tests: the reload's page is never made, so the reload fails at once.
+    var reloadFailsForTest = false
+    /// Tests: the next reload waits, made but not swapped in, until this is set false again (one at a time: a later
+    /// reload meanwhile goes on).
+    var holdReloadForTest = false {
+        didSet {
+            guard !holdReloadForTest, let held = reloadHeld else { return }
+            reloadHeld = nil
+            held.resume()
+        }
+    }
+    private var reloadHeld: CheckedContinuation<Void, Never>?
+    /// Tests: the last resort's page doesn't answer scripts, so it lands by the estimate.
+    var scriptsDeadForTest = false
+    /// Tests: when the judge last called a chapter that never placed.
+    private(set) var neverPlacedAt: ContinuousClock.Instant?
+    /// Tests: the chapter whose reload was last swapped in.
+    private(set) var reloadedForTest: String?
+    /// Tests: when the last resort showed a chapter, and how it landed.
+    private(set) var lastResortShown: (at: ContinuousClock.Instant, how: String)?
+    /// Tests: how many pages the last resort's landing missed his anchor by (0 on screen), nil when unchecked.
+    private(set) var lastAnchorMiss: Int?
+    /// Tests: the last landing's check has run (its miss may still be nil: unchecked).
+    private(set) var lastAnchorMissChecked = false
+    /// Tests: the web view in view.
+    var webOnScreenForTest: WKWebView? { navigator.viewIfLoaded.flatMap { Self.webViewOnScreen(in: $0) } }
+    /// Tests: what the screen shows now: the page, the loading sign, a veil.
+    var screenForTest: (page: PageShows, sign: Bool, veil: Bool) { (pageShowsNow, false, veil != nil) }
+    /// Tests: a tap on the reader at `point`, in the page's coordinates.
+    func tapForTest(at point: CGPoint) { _ = handleTap(at: point) }
 
     /// UI tests: a 1-point marker `id`, its value `value`, kept from then on.
     private func markForTest(_ id: String, _ value: String) {
@@ -4006,6 +4053,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// What the open book's page shows now: its words once Readium has shown a web view in view, else its
     /// spinner if one turns, else nothing.
+    /// What the open book's page shows now (`PageShows`).
+    var pageShowsNow: PageShows { navigator.viewIfLoaded == nil ? .bare : pageShows() }
+
     private func pageShows() -> PageShows {
         let host = navigator.view!
         func shown(_ v: UIView) -> Bool {

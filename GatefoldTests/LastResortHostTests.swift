@@ -1,0 +1,227 @@
+import GatefoldCloud
+import GatefoldCore
+import ReadiumNavigator
+import ReadiumShared
+import Testing
+import UIKit
+import WebKit
+@testable import Gatefold
+
+/// A Contents jump whose chapter never places its page (its spread's load messages lost, as on CI's Duo in main run
+/// 46568767335). From the tap the screen is never blank: the veil holds, the loading sign over it from 1 s, until the
+/// chapter's words show; a tap on the veil brings up the controls; a jump elsewhere ends the wait. When the reload
+/// doesn't bring the chapter either, the last resort shows it at his anchor.
+@MainActor @Suite(.serialized) struct LastResortHostTests {
+    /// A reader on Pride and Prejudice in a window, its first page loaded and its contents read.
+    private struct Rig {
+        let model: ReaderModel
+        let host: ReaderHostController
+        let window: UIWindow
+        /// Chapter XXXVII: about a fifth of the way into its file, h-9, never on its first page.
+        let entry: TOCEntry
+    }
+
+    private static let chapterFile = "909196632077550380_1342-h-9.htm.html"
+
+    private static func rig(_ name: String) async throws -> Rig {
+        let publication = try await HighlightTests.publication()
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 466, height: 678)
+        let root = UIViewController()
+        window.rootViewController = root
+        window.isHidden = false
+        let app = AppModel(sync: FakeSyncService(), libraryRoot: URL.temporaryDirectory.appending(path: "\(name)-\(UUID().uuidString)"))
+        let cloud = CloudBook(fastHash: name, name: "pride-and-prejudice.epub", title: "Pride and Prejudice")
+        await app.library.merge([cloud])
+        let book = try #require(app.library.book(name))
+        let model = ReaderModel(book: book, publication: publication, app: app)
+        let host = try #require(model.hostController)
+        root.addChild(host)
+        host.view.frame = root.view.bounds
+        root.view.addSubview(host.view)
+        host.didMove(toParent: root)
+        // Opened as the reader's view opens it (it reads the contents), its page shown (a jump is veiled only from a
+        // shown page) and loaded (Readium answers scripts only then). 2 min on the clock is a hang guard.
+        Task { await model.load() }
+        let deadline = ContinuousClock.now + .seconds(120)
+        var ready = false
+        while !ready, ContinuousClock.now < deadline {
+            if model.pageReady, !model.toc.isEmpty, case .success = await host.navigator.evaluateJavaScript("1") { ready = true; break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try #require(ready, "the book opened within 2 min: page shown \(model.pageReady), \(model.toc.count) contents entries")
+        let entry = try #require(model.toc.first { $0.link.href.contains("pgepubid00295") }, "Chapter XXXVII is in the contents")
+        return Rig(model: model, host: host, window: window, entry: entry)
+    }
+
+    /// Jumps to Chapter XXXVII, its load messages lost, and samples the screen every 100 ms until `done` or `seconds`:
+    /// past 1 s from the tap, it shows the loading sign, or no veil and a page with words or Readium's spinner. A veil
+    /// held with no sign, or a bare page with none, is blank. Returns the longest blank stretch and whether `done` came.
+    private static func jump(_ rig: Rig, until done: () -> Bool, seconds: Int = 90) async throws -> (blank: Duration, done: Bool) {
+        rig.host.loseNextChapterLoad = true
+        let tapped = ContinuousClock.now
+        Task { await rig.model.go(to: rig.entry) }
+        var worst: Duration = .zero, since: ContinuousClock.Instant?
+        while !done(), ContinuousClock.now - tapped < .seconds(seconds) {
+            let now = ContinuousClock.now
+            let screen = rig.host.screenForTest
+            let fine = screen.sign || (!screen.veil && screen.page != .bare)
+            if now - tapped >= .milliseconds(1_200), !fine {
+                let start = since ?? now
+                if since == nil { print("LASTRESORT blank from \(now - tapped): veil \(screen.veil), page \(screen.page)") }
+                since = start
+                worst = max(worst, now - start)
+            } else {
+                since = nil
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        return (worst, done())
+    }
+
+    private static func waitFor(_ seconds: Int, _ done: () -> Bool) async -> Bool {
+        for _ in 0..<(seconds * 10) {
+            if done() { return true }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return done()
+    }
+
+    private static func file(_ locator: Locator?) -> String {
+        locator.map { $0.href.string.split(separator: "/").last.map(String.init) ?? "" } ?? "none"
+    }
+
+    /// Where Chapter XXXVII's heading is on the page in view, read from the page itself: its left edge and the page's
+    /// width.
+    private static func anchor(in web: WKWebView) async throws -> (left: Double, width: Double) {
+        let rect = try await web.evaluateJavaScript(
+            "(function(){var e=document.getElementById('pgepubid00295');if(!e)return null;var r=e.getBoundingClientRect();return [r.left, window.innerWidth];})()"
+        ) as? [Double]
+        let pair = try #require(rect, "the page has Chapter XXXVII's heading")
+        return (pair[0], pair[1])
+    }
+
+    // MARK: Bar 1: never blank
+
+    /// The reload brings the chapter: from the tap until its words show, the veil holds with the loading sign over it
+    /// from 1 s, never a bare page with nothing on it.
+    @Test(.timeLimit(.minutes(4))) func fromTheTapUntilTheReloadShowsHisChapterTheScreenIsNeverBlank() async throws {
+        let rig = try await Self.rig("never-blank-reload")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        let run = try await Self.jump(rig, until: {
+            host.reloadedForTest == Self.chapterFile && !host.screenForTest.veil && host.screenForTest.page == .words
+        }, seconds: 120)
+        #expect(run.done, "the reload brought the chapter and its words showed; reloaded \(host.reloadedForTest ?? "none"), screen \(host.screenForTest)")
+        #expect(run.blank == .zero, "the screen showed no words, no veil with its sign and no loading sign for \(run.blank) after the first second")
+        if let web = host.webOnScreenForTest, let at = try? await Self.anchor(in: web) {
+            print("LASTRESORT the reload's page: anchor left \(at.left) of \(at.width); \(LastResort.miss(anchorLeft: at.left, pageWidth: at.width)) pages off")
+        }
+    }
+
+    /// Under the veil over a bare page his tap is answered: the controls come up, so he can go elsewhere, and the veil
+    /// holds (with its sign) rather than letting go onto nothing.
+    @Test(.timeLimit(.minutes(4))) func aTapOnTheVeilOverABarePageBringsUpTheControls() async throws {
+        let rig = try await Self.rig("never-blank-tap")
+        defer { rig.host.holdReloadForTest = false; rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        host.holdReloadForTest = true
+        let tapped = ContinuousClock.now
+        let run = try await Self.jump(rig, until: {
+            ContinuousClock.now - tapped >= .milliseconds(1_500) && host.screenForTest.veil && host.screenForTest.page == .bare
+        }, seconds: 30)
+        try #require(run.done, "the veil was up over a bare page 1.5 s after the tap; screen \(host.screenForTest)")
+        #expect(!rig.model.chromeVisible)
+        host.tapForTest(at: CGPoint(x: rig.window.bounds.midX, y: rig.window.bounds.midY))
+        try await Task.sleep(for: .seconds(1))
+        let screen = host.screenForTest
+        print("LASTRESORT a second after his tap on the veil: controls \(rig.model.chromeVisible), \(screen)")
+        #expect(rig.model.chromeVisible, "his tap on the veil brought up the controls")
+        #expect(screen.sign || (!screen.veil && screen.page != .bare), "a second after his tap the screen was blank: \(screen)")
+    }
+
+    /// A jump elsewhere while the veil waits on the chapter: the other chapter shows, and the first chapter's reload,
+    /// late, never replaces it.
+    @Test(.timeLimit(.minutes(5))) func aJumpElsewhereEndsTheWaitAndTheOldReloadNeverReplacesIt() async throws {
+        let rig = try await Self.rig("never-blank-elsewhere")
+        defer { rig.host.holdReloadForTest = false; rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        let elsewhere = try #require(rig.model.toc.first { $0.link.href.contains("pgepubid00096") }, "a chapter in h-3")
+        let elsewhereFile = "909196632077550380_1342-h-3.htm.html"
+        host.holdReloadForTest = true
+        let first = try await Self.jump(rig, until: { host.neverPlacedAt != nil }, seconds: 90)
+        try #require(first.done, "the judge called Chapter XXXVII within 90 s")
+        Task { await rig.model.go(to: elsewhere) }
+        let shown = await Self.waitFor(60) {
+            Self.file(host.navigator.currentLocation) == elsewhereFile && !host.screenForTest.veil && host.screenForTest.page == .words
+        }
+        print("LASTRESORT the jump elsewhere: at \(Self.file(host.navigator.currentLocation)), \(host.screenForTest)")
+        #expect(shown, "the other chapter showed its words with no veil within 60 s")
+        // The first chapter's reload, let go now, finds a newer jump: it is dropped.
+        host.holdReloadForTest = false
+        try await Task.sleep(for: .seconds(8))
+        #expect(host.reloadedForTest != Self.chapterFile, "the old chapter's reload was swapped in over the jump elsewhere")
+        #expect(Self.file(host.navigator.currentLocation) == elsewhereFile, "the page is at \(Self.file(host.navigator.currentLocation))")
+        #expect(host.screenForTest.page == .words)
+    }
+
+    // MARK: Bar 2: the last resort shows his anchor
+
+    /// The reload fails: the last resort shows the chapter at his anchor, read from the page itself.
+    @Test(.timeLimit(.minutes(4))) func whenTheReloadFailsTheLastResortShowsHisAnchor() async throws {
+        let rig = try await Self.rig("last-resort-fails")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        host.reloadFailsForTest = true
+        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil })
+        try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
+        #expect(run.blank == .zero, "the screen showed no words, no veil with its sign and no loading sign for \(run.blank) after the first second")
+        try await Self.expectHisAnchor(host, "the reload failed")
+    }
+
+    /// The reload is swapped in but never places either: the last resort shows it at his anchor.
+    @Test(.timeLimit(.minutes(5))) func whenTheReloadNeverPlacesEitherTheLastResortShowsHisAnchor() async throws {
+        let rig = try await Self.rig("last-resort-twice")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        host.chapterLoadsToLose = 2
+        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil }, seconds: 150)
+        try #require(run.done, "the last resort showed the chapter within 150 s and the veil lifted; screen \(host.screenForTest)")
+        #expect(host.reloadedForTest == Self.chapterFile, "the reload was swapped in first")
+        #expect(run.blank == .zero, "the screen showed no words, no veil with its sign and no loading sign for \(run.blank) after the first second")
+        try await Self.expectHisAnchor(host, "the reload never placed")
+    }
+
+    private static func expectHisAnchor(_ host: ReaderHostController, _ why: String) async throws {
+        let shown = try #require(host.lastResortShown)
+        let web = try #require(host.webOnScreenForTest)
+        #expect(Self.file(host.navigator.currentLocation) == chapterFile || web.url?.lastPathComponent == chapterFile)
+        let at = try await anchor(in: web)
+        _ = await waitFor(3) { host.lastAnchorMissChecked }
+        print("LASTRESORT \(why): landed by \(shown.how); anchor left \(at.left) of \(at.width); own check \(host.lastAnchorMiss.map(String.init) ?? "unchecked") pages")
+        #expect(at.left >= 0 && at.left < at.width, "his anchor is \(at.left) pt from the page in view, \(at.width) wide")
+        #expect(host.lastAnchorMiss == 0, "the landing's own check")
+        #expect(host.screenForTest.page == .words)
+    }
+
+    /// With the page's scripts dead too, the native estimate lands within a page of his anchor.
+    @Test(.timeLimit(.minutes(4))) func withItsScriptsDeadTheEstimateLandsWithinAPageOfHisAnchor() async throws {
+        let rig = try await Self.rig("last-resort-estimate")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        host.reloadFailsForTest = true
+        host.scriptsDeadForTest = true
+        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil })
+        try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
+        let shown = try #require(host.lastResortShown)
+        #expect(shown.how == "an estimate")
+        #expect(await Self.waitFor(3) { host.lastAnchorMissChecked }, "the landing's check ran")
+        #expect(host.lastAnchorMiss == nil, "with its scripts dead the landing can't check itself")
+        let web = try #require(host.webOnScreenForTest)
+        let at = try await Self.anchor(in: web)
+        let miss = LastResort.miss(anchorLeft: at.left, pageWidth: at.width)
+        print("LASTRESORT estimate: anchor left \(at.left) of \(at.width); miss \(miss) pages")
+        #expect(abs(miss) <= 1, "the estimate missed his anchor by \(miss) pages")
+    }
+}
