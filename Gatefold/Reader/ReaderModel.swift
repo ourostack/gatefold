@@ -1579,6 +1579,7 @@ final class ReaderModel {
     /// Returns the jump's step; `step` is one the caller took for it beforehand.
     @discardableResult
     private func veiled(riffle: Bool = false, forward: Bool = true, step: Int? = nil, toward: AnyURL? = nil,
+                        from: ChapterArrival.From = .other,
                         keepsItsOwnWatch: Bool = false, recheck: (() async -> Bool)? = nil,
                         _ body: @escaping () async -> Void) async -> Int {
         let jump = step ?? takeStep()
@@ -1636,16 +1637,18 @@ final class ReaderModel {
         // Keyed on Back's own flag, not on a step taken beforehand: a Contents jump into a chapter's
         // fragment takes its step first too, and must still let go at the limit.
         if !keepsItsOwnWatch, Self.outerVeil == nil { watchVeil(jump: jump, toward: toward, watch) }
-        await Self.$outerVeil.withValue(Self.outerVeil ?? jump) {
+        // A veil inside another's (a landing's own step) is part of his jump, from where he tapped for it.
+        let tappedFrom = Self.outerFrom ?? from
+        await Self.$outerVeil.withValue(Self.outerVeil ?? jump) { await Self.$outerFrom.withValue(tappedFrom) {
             // Behind the cover placeholder there's nothing to veil.
             if let host, pageReady {
                 await host.veiledJump(riffle: riffle && !reduceMotion && pageTurn == .curl, forward: forward, jump: jump,
-                                      recheck: recheck, tracked)
+                                      from: tappedFrom, recheck: recheck, tracked)
             } else {
                 await tracked()
                 await landedPageBeingPictured()
             }
-        }
+        } }
         watch.back = true
         watch.lifted = true
         if strayJump?.jump == jump { strayJump = nil }
@@ -1727,6 +1730,8 @@ final class ReaderModel {
     /// alongside one still out is not taken as inside it. An unstructured `Task {}` started inside a veil
     /// inherits it too: a jump started from one would go unwatched and land on that veil's step.
     @TaskLocal private static var outerVeil: Int?
+    /// Where he tapped for the outermost veil's jump (`ChapterArrival.From`).
+    @TaskLocal private static var outerFrom: ChapterArrival.From?
     /// Late jumps put back where his newest move left the page (tests read it).
     @ObservationIgnored private(set) var jumpsPutBack = 0
     /// The search jump whose veil let go before its page was pictured: its look for the match is still owed.
@@ -1742,6 +1747,14 @@ final class ReaderModel {
         readerLog.notice("veil: jump \(jump, privacy: .public) ended quietly by a move of his; no way back for it")
         return true
     }
+    /// A veil at its limit lets go only onto words or the spinner, never a bare page (`JumpLanding.letsGo`), unless it
+    /// has held one for `JumpLanding.veilHoldsAtMost`. With no page in front (tests' fake pages), it lets go as it
+    /// always has.
+    private func veilMayLetGo(_ limit: JumpLanding.VeilLimit) -> Bool {
+        guard let host else { return true }
+        return JumpLanding.letsGo(onto: host.pageShowsNow, heldFor: limit.held)
+    }
+
     private func watchVeil(jump: Int, toward: AnyURL?, _ watch: VeilWatch) {
         // On the clock as well as in beats (`JumpLanding.VeilLimit`): a beat stretches under load, and 150
         // of them took 31.9 s on CI's iPad at load 360 (main run 46165507672).
@@ -1754,6 +1767,19 @@ final class ReaderModel {
                 beats += 1
             }
             guard let self, !watch.lifted, !self.isClosed else { return }
+            // Its limit (or his tap) has come, but it lets go only onto words or the spinner, never a bare page: it
+            // holds, the loading sign over it, until the page shows something: this jump's chapter, the reload's or the
+            // last resort's, or a newer jump's. His tap meanwhile brings up the controls. A page that never shows
+            // anything is let go at `JumpLanding.veilHoldsAtMost`, onto the loading sign.
+            var heldBare = false
+            while !self.veilMayLetGo(limit) {
+                if !heldBare {
+                    heldBare = true
+                    readerLog.notice("veil: jump \(jump, privacy: .public) at its limit over a bare page; held until the page shows something")
+                }
+                await self.jumpBeat()
+                guard !watch.lifted, !self.isClosed else { return }
+            }
             if watch.back {
                 // Back, its page still being pictured under the veil (a chapter still loading): the veil lets go
                 // and the page shows its own loading. The jump has landed, so nothing is still on its way.
@@ -2648,6 +2674,24 @@ final class ReaderModel {
         judgeReflow(visible, anchor: anchor, when: "late columns", probe: ownVerdict)
     }
 
+    /// The end of a reflow's restore, once it has placed the page (`visible`, as it read it). `lateColumns` waits for
+    /// the new columns when the restore judged the page before they had landed, and says whether they landed late; nil
+    /// when the restore was overtaken meanwhile, and nothing more is done. False then.
+    /// The reflow stays open until the columns have landed: everything that takes the page as his once no reflow is
+    /// running (his place taken from its first words, its place written, the landing guard's look) would read the old
+    /// layout. Main's App run 46525758732: told the restore had finished, the reopen's first capture took the first
+    /// words of a page still in one column, 963 characters before his, as his place. And #759's :297 (job
+    /// 142033627884): a report the layout brought while the columns were late started a look of the landing guard's,
+    /// still moving the page when the cover lifted. Columns that landed late are looked in once, by
+    /// `lookAgainInNewColumns`.
+    func finishRestore(visible: VisibleRange?, lateColumns: @MainActor () async -> Bool?) async -> Bool {
+        guard let late = await lateColumns() else { return false }
+        keeper.restoreDidComplete()
+        reflowDidFinish(visible: visible)
+        if late { await lookAgainInNewColumns() }
+        return true
+    }
+
     func reflowDidFinish(visible: VisibleRange?) {
         // A restore landed: the open's bare place is never put back after it.
         openedOnBarePlace = nil
@@ -2794,7 +2838,10 @@ final class ReaderModel {
         let anchor = ReadingAnchor(href: place.href.string, progression: place.locations.progression ?? 0, text: nil)
         let still: @MainActor () -> Bool = { [weak self] in
             guard let self, let page = self.page else { return false }
-            return !self.isClosed && self.hisMoves == 0 && !self.touchedSinceLocation && !page.isTurning
+            // Any step of his, not only `hisMoves`: a swipe in slide or scroll mode is Readium's move, never counted in
+            // `hisMoves`, and its report clears the touch that brought it; that report counts it in `hisSteps`. And never
+            // once the page has moved off the opened place (`hasMoved`: a Back of his, or a landing of ours).
+            return !self.isClosed && self.hisSteps == 0 && !self.hasMoved && !self.touchedSinceLocation && !page.isTurning
                 && self.app.reopenQueuedTurn == nil
         }
         for look in 0..<landingGuardLooks {
@@ -3810,10 +3857,10 @@ final class ReaderModel {
         // Scrolled, Readium's own fragment scroll finds the chapter: only columns lose it.
         if pageTurn != .scroll, let fragment = entry.link.url().fragment?.removingPercentEncoding, !fragment.isEmpty {
             let move = moves, step = takeStep()
-            let jump = await veiled(step: step, toward: toward) { await self.land(on: entry.link, inside: fragment, placed: entry.placedInFile ? entry.progression : nil, move: move, jump: step) }
+            let jump = await veiled(step: step, toward: toward, from: .contents) { await self.land(on: entry.link, inside: fragment, placed: entry.placedInFile ? entry.progression : nil, move: move, jump: step) }
             if endedQuietly(jump, back: back) { return }
         } else {
-            let jump = await veiled(toward: toward) { await self.page?.go(to: entry.link) }
+            let jump = await veiled(toward: toward, from: .contents) { await self.page?.go(to: entry.link) }
             if endedQuietly(jump, back: back) { return }
         }
         await captureAnchor()
@@ -3859,7 +3906,7 @@ final class ReaderModel {
             read += 1
             // Looked at every read, so its look before (`VeilLimit.letGo`) is the read before.
             let reached = limit.reached(beats: read - 1)
-            if !letGo, budget.waited > 0 || limit.byTap, reached {
+            if !letGo, budget.waited > 0 || limit.byTap, reached, veilMayLetGo(limit) {
                 letGo = true
                 readerLog.notice("contents: the jump to \(fragment, privacy: .public) still on its way after \(read - 1, privacy: .public) reads (\(limit.heldSeconds, privacy: .public) s\(limit.byTap ? ", his tap" : "", privacy: .public)); the veil lets go, the jump goes on")
                 host?.abandonVeil(jump: jump, after: limit.letGo)
@@ -3909,7 +3956,10 @@ final class ReaderModel {
                 let locator = at.copy(locations: { $0.fragments = []; $0.progression = target }, text: { $0 = Locator.Text() })
                 landed = await JumpLanding.land(
                     target: place,
-                    go: { [weak self] in await self?.page?.go(to: locator) == true },
+                    // This jump's own chapter at its measured place: a correction, not a newer jump of his.
+                    // Asked again here, on the main actor as it sends: a newer jump of his that came in since
+                    // `land`'s own check never gets this one's correction sent to its navigator.
+                    go: { [weak self] in wanted() ? await self?.page?.go(correcting: locator) == true : false },
                     visible: { [weak self] in await self?.page?.pageRange() },
                     reported: { [weak self] in
                         self?.page?.currentLocation.map { ReadingAnchor(href: $0.href.string, progression: $0.locations.progression ?? 0, text: nil) }
@@ -4010,7 +4060,7 @@ final class ReaderModel {
         moves += 1
         let back = rememberPlace()
         defer { publishBack(back) }
-        let jump = await veiled(toward: AnyURL(url: link.url().removingFragment().url)) { await self.page?.go(to: link) }
+        let jump = await veiled(toward: AnyURL(url: link.url().removingFragment().url), from: .link) { await self.page?.go(to: link) }
         if endedQuietly(jump, back: back) { return }
         await captureAnchor()
     }
@@ -4197,7 +4247,7 @@ final class ReaderModel {
                 // up says so instead. On the clock as well as in beats (`JumpLanding.VeilLimit`): a beat stretches
                 // under load, so 30 s can come with plain reads still to go.
                 if !letGo, budget.waited > 0 || budget.spent < JumpLanding.reads, self.goingBack == trip,
-                   limit.reached(beats: beats) {
+                   limit.reached(beats: beats), self.veilMayLetGo(limit) {
                     letGo = true
                     readerLog.notice("back: trip \(trip, privacy: .public) still on its way after \(beats, privacy: .public) beats (\(limit.heldSeconds, privacy: .public) s\(limit.byTap ? ", his tap" : "", privacy: .public)); the veil lets go, the trip goes on")
                     self.tripsPastTheVeil += 1
@@ -4353,10 +4403,11 @@ final class ReaderModel {
     @ObservationIgnored var veilClock: () -> ContinuousClock.Instant = { .now }
     /// His taps on a jump's veil (`ReaderHostController`): a veil whose watch began before one lets go at once.
     @ObservationIgnored private var veilTaps = 0
-    /// A tap of his on a jump's veil: it lets go within a beat, and the jump goes on behind it.
+    /// A tap of his on a jump's veil: it lets go within a beat onto words or the spinner (over a bare page it holds, and
+    /// the host brings up the controls), and the jump goes on behind it.
     func veilTapped() {
         veilTaps += 1
-        readerLog.notice("veil: tapped; it lets go, the jump goes on")
+        readerLog.notice("veil: tapped; it lets go onto words or the spinner, the jump goes on")
     }
     /// A veil's limit from now: `JumpLanding.veilLimit` on `veilClock`, or his tap. A UI test's own limit
     /// (`-GatefoldVeilLimitSeconds`) is on the clock only, never reached by a count of beats however slow the runner.

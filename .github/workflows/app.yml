@@ -969,10 +969,12 @@ jobs:
             cold: false
             lane: 6
           - shard: ipad-reviewer-controls
-            # Main only: 900, the first two of five reopens (the other three are ipad-reviewer-controls-more)
+            # Main only: 900, the first two of five reopens (the other three are ipad-reviewer-controls-more), then one
+            # reopen whose columns come late
             tests: >-
               ReopenAfterControlsUITests/testAReturnAfterTheControlsAndNumbersShowsTheSameWords1
               ReopenAfterControlsUITests/testAReturnAfterTheControlsAndNumbersShowsTheSameWords2
+              ReopenAfterControlsUITests/testAReturnWhoseColumnsComeLateShowsTheSameWords
             skip: ""
             pr_tests: none
             cold: false
@@ -1009,10 +1011,10 @@ jobs:
             # reading no reader words, about 60 for showing the controls moving no line (build 53), an estimated 90
             # for the reader's sign-in slip (build 53), an estimated 135 for the arrival note covering nothing, an
             # estimated 120 for the asked-for book opening as it lands (#432), and an estimated 270 for one tap opening a
-            # book in the Cloud
+            # book in the Cloud, and 167 for our own work holding the shelf at most 100 ms after launch
             tests: >-
               ReviewerChecksUITests SingleColumnUITests ShelfAccessibilityUITests ReaderVisibleTextUITests ControlsOverPageUITests
-              SignInPromptUITests ArrivalNoteUITests AskedBookOpensUITests OpenAfterDownloadUITests
+              SignInPromptUITests ArrivalNoteUITests AskedBookOpensUITests OpenAfterDownloadUITests LaunchHoldUITests
             skip: >-
               ReviewerChecksUITests/testTheLastPagesNumberIsTheCount ReviewerChecksUITests/testPageNumbersAreOnOrOffInEveryBook ReviewerChecksUITests/testEveryReopenReturnsTheSameWords
             pr_tests: none
@@ -1178,9 +1180,10 @@ jobs:
             # Main only, the catch-all for new reviewer checks: 964 + 204 (the default spread skips on the Duo), about
             # 240 for one column on the cover screen (#303), about 60 for showing the controls moving no line (build 53),
             # about 45 for a sideways drag in scroll moving no line (2026-11-27), and an estimated 135 for the arrival note
-            # covering nothing
+            # covering nothing, and an estimated 200 for our own work holding the shelf at most 100 ms after launch
             tests: >-
               ReviewerChecksUITests SingleColumnUITests ControlsOverPageUITests SidewaysPanUITests ArrivalNoteUITests
+              LaunchHoldUITests
             skip: >-
               ReviewerChecksUITests/testEveryReopenReturnsTheSameWords ReviewerChecksUITests/testPageNumbersAreOnOrOffInEveryBook
             pr_tests: none
@@ -1273,8 +1276,8 @@ jobs:
   # nothing here: each gate reads its group's `retry-verdict-*`, green when every shard of the group passed, or was
   # cancelled and passed on its retry. A shard that failed is retried only when a starved runner failed it: every
   # failure #363's "Failed to terminate" or an XCUITest query that timed out, no assertion (main's run 46191591093, whose
-  # ipad-place-loading nothing ran again; gatefold#363). Any other failure is never retried (scripts/ci-retry.py has the
-  # rule and its self-test), and each plan logs the shards it retries and why.
+  # ipad-place-loading nothing ran again; gatefold#363), or when its runner was lost, once. Any other failure is never
+  # retried (scripts/ci-retry.py has the rule and its self-test), and each plan logs the shards it retries and why.
   retry-plan-ipad-place:
     name: Which ipad-place shards to retry
     needs: [changes, ipad-place]
@@ -1701,8 +1704,8 @@ jobs:
 
   # A place GitHub cancelled from outside (during the simulator's first boot; gatefold#404, as the shards) unfolds again
   # in this run, on a fresh runner, as soon as every place has ended. The gate reads `retry-verdict-unfold`: green when
-  # every place passed, or was cancelled and passed on its retry. A place that failed is never retried
-  # (scripts/ci-retry.py, GROUP=unfold).
+  # every place passed, or was cancelled and passed on its retry. A place whose runner was lost is retried the same way,
+  # once; any other place that failed is never retried (scripts/ci-retry.py, GROUP=unfold).
   retry-plan-unfold:
     name: Which places were cancelled
     needs: [changes, unfold]

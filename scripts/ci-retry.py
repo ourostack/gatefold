@@ -26,8 +26,11 @@ nothing ran it again, so TestFlight waited hours. So is a failed shard whose sim
 runner never launched (`no_app_code`): its errors say "No app code ran" and are otherwise only exit codes or a step
 out of time. Main's run 46413958149 failed duo-reviewer-numbers that way (its cache-key step timed out, then
 boot-sim.sh exited 97), nothing retried it, and main went red with no test run. Any other failure, an assertion above
-all, is not retried and keeps its gate red. A cancelled shard is one too when its log already shows a test case that
-failed (`failed_test`):
+all, is not retried and keeps its gate red. A shard or place whose runner was lost ("The hosted runner lost
+communication with the server", with no other error but exit codes) is retried like a cancelled one, once: main's
+Real unfold run 46419964540 failed 0.12 that way and nothing retried it. A runner starved of memory can drop, so `plan`
+prints how many jobs in the run lost their runner, retries and builds included. A cancelled or lost shard is not
+retried either when its log already shows a test case that failed (`failed_test`):
 main's run 46354781409 at 30d4fa79 failed RotationMidTransitionUITests.swift:462 in ipad-rotate-midturn, GitHub then
 cancelled the job from outside, and it was retried as if no test had run, so its retry passing would have hidden the
 assertion. A log GitHub won't give is retried, as before. A shard runs at most twice in a run: a retry is never
@@ -92,6 +95,22 @@ def no_app_code(annotations):
             and not any(FAULTS.TEST_FAILED.search(m) for m in errors))
 
 
+# GitHub's words for a runner that dropped mid-job: a runner starved of memory can drop this way, so the plan counts them.
+LOST = re.compile(r"The hosted runner lost communication with the server")
+
+
+def lost_runner(annotations):
+    """`annotations` of one failed job. True when one of its errors says its runner was lost and every other is a step's
+    exit code: an assertion, a failed test case or a crash beside it means a test failed first, and keeps it failed."""
+    errors = [a.get("message", "") for a in annotations if a.get("annotation_level") == "failure"]
+    return any(LOST.search(m) for m in errors) and all(LOST.search(m) or FAULTS.EXIT_CODE.search(m) for m in errors)
+
+
+def lost_jobs(jobs):
+    """The names of a run's jobs whose runner was lost, first tries, retries and builds alike."""
+    return [j["name"] for j in jobs if j.get("lost_runner") is True]
+
+
 # xcodebuild's line for a test that failed, as each test's result prints in the shard's step (ui-tests.yml).
 FAILED_TEST = re.compile(r"Test Case '-\[[^\]]+\]' failed \(")
 
@@ -144,20 +163,22 @@ def real_places(text):
 
 
 def classify(jobs, prefixes, group=None):
-    """`jobs`: [{name, conclusion, starved?, no_app_code?, failed_test?}] of one run (`starved`, `no_app_code`: a
-    failed job's annotations pass `starved` or `no_app_code`; `failed_test`: a cancelled job's log passes `failed_test`,
-    and such a shard counts as failed). Returns ({job id: "ok" | "bad"}, [shards to retry]): a cancelled shard, or a
-    failed one that is starved or ran no app code; with
+    """`jobs`: [{name, conclusion, starved?, no_app_code?, lost_runner?, failed_test?}] of one run (`starved`,
+    `no_app_code`, `lost_runner`: a failed job's annotations pass that test; `failed_test`: a cancelled job's or a lost
+    one's log passes `failed_test`, and such a shard counts as failed). Returns ({job id: "ok" | "bad"}, [shards to
+    retry]): a cancelled shard or place, one whose runner was lost, or a failed shard that is starved or ran no app
+    code; with
     `group` (a job id of `prefixes`), only that group's shards are listed to retry."""
     first, retried = {}, {}
     for j in jobs:
         m = FIRST.match(j["name"]) or FIRST_PLACE.match(j["name"])
         if m and m["inner"] in ("Tests", "Place"):
             cancelled = j["conclusion"] == "cancelled"
-            if cancelled and j.get("failed_test") is True:
+            lost = j["conclusion"] == "failure" and j.get("lost_runner") is True
+            if (cancelled or lost) and j.get("failed_test") is True:
                 first[m["shard"]] = (m["prefix"], "failure")
                 continue
-            again = cancelled or (j["conclusion"] == "failure" and (j.get("starved") is True or j.get("no_app_code") is True))
+            again = cancelled or lost or (j["conclusion"] == "failure" and (j.get("starved") is True or j.get("no_app_code") is True))
             first[m["shard"]] = (m["prefix"], "retry" if again else j["conclusion"])
             continue
         m = RETRY.match(j["name"])
@@ -378,15 +399,22 @@ def gh_lines(path, jq):
 
 
 def gh_jobs(run_id):
-    """The run's latest jobs; a first try that failed also gets `starved` and `no_app_code`, from its annotations (needs
-    checks: read)."""
+    """The run's latest jobs; every failed job gets `lost_runner`, and a shard's first try that failed also gets
+    `starved` and `no_app_code`, from its annotations (needs checks: read). A lost shard or place gets `failed_test`
+    from its log."""
     jobs = gh_lines(f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/jobs?filter=latest", ".jobs[]|{id, name, conclusion}|tojson")
     for j in jobs:
         m = FIRST.match(j["name"])  # App's shards only: Real unfold's places have no ci-failures.py mark
-        if j["conclusion"] == "failure" and m and m["inner"] == "Tests":
+        place = FIRST_PLACE.match(j["name"])
+        if j["conclusion"] == "failure":
+            # Every failed job's, so the plan can count the runners lost in the run (`lost_jobs`).
             annotations = gh_lines(f"repos/{{owner}}/{{repo}}/check-runs/{j['id']}/annotations", ".[]|tojson")
-            j["starved"] = starved(annotations)
-            j["no_app_code"] = no_app_code(annotations)
+            j["lost_runner"] = lost_runner(annotations)
+            if m and m["inner"] == "Tests":
+                j["starved"] = starved(annotations)
+                j["no_app_code"] = no_app_code(annotations)
+            if j["lost_runner"] and ((m and m["inner"] == "Tests") or place):
+                j["failed_test"] = failed_test(gh_log(j["id"]))
         if j["conclusion"] == "cancelled" and m and m["inner"] == "Tests":
             j["failed_test"] = failed_test(gh_log(j["id"]))
     return jobs
@@ -430,8 +458,9 @@ def main(mode):
         for j in jobs:
             m = FIRST.match(j["name"]) or FIRST_PLACE.match(j["name"])
             if m and m["shard"] in again:
-                why[m["shard"]] = ("cancelled" if j["conclusion"] == "cancelled" else "no app code ran"
-                                   if j.get("no_app_code") else "a starved runner failed it")
+                why[m["shard"]] = ("cancelled" if j["conclusion"] == "cancelled" else "its runner was lost"
+                                   if j.get("lost_runner") else "no app code ran" if j.get("no_app_code")
+                                   else "a starved runner failed it")
         print(f"Shards to retry{f' in {group}' if group else ''}: "
               f"{', '.join(f'{s} ({why.get(s)})' for s in again) or 'none'}")
         held = [m["shard"] for j in jobs if j.get("failed_test") is True
@@ -439,7 +468,10 @@ def main(mode):
         for shard in held:
             print(f"::error::{shard} was cancelled after a test had failed, so it stays red and isn't retried "
                   "(its log names the test; scripts/ci-retry.py `failed_test`)")
-        emit(matrix=json.dumps({"include": todo}, separators=(",", ":")), count=len(todo))
+        lost = lost_jobs(jobs)
+        # Run-wide, so each group's plan shows the same count: is our own load dropping runners?
+        print(f"Runners lost in this run: {len(lost)}" + (f" ({', '.join(lost)})" if lost else ""))
+        emit(matrix=json.dumps({"include": todo}, separators=(",", ":")), count=len(todo), lost=len(lost))
     else:
         print("\n".join(f"{job}: {v}" for job, v in verdict.items()))
         emit(**verdict)
@@ -606,6 +638,31 @@ def selftest():
     check(r[0] == {"unfold": "bad"}, "a retry that was cancelled too is bad")
     r = classify([u("0.12", "success"), u("0.31", "success")], groups)
     check(r == ({"unfold": "ok"}, []), "every place passed")
+    # A job whose runner dropped: main's Real unfold run 46419964540 at 5b2df8b6, "Unfold at 0.12" (job 141865828626),
+    # whose one annotation this is, as GitHub gave it. It counts as failed, not cancelled, so it wasn't retried, and
+    # rerun-runner skips a run a newer push replaced. A runner starved of memory can drop this way.
+    dropped = [{"annotation_level": "failure", "title": "", "message": "The hosted runner lost communication with the "
+                "server. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or "
+                "blocks its network access can cause this error."}]
+    check(lost_runner(dropped), "0.12's annotation: its runner was lost")
+    check(not lost_runner(unbooted) and not lost_runner(loading + [mark]), "no app code ran, or a starved runner: not lost")
+    check(not lost_runner(dropped + [assertion]), "an assertion beside it: a test failed before the drop, so not retried")
+    check(not lost_runner(dropped + [failed_case]), "a failed test case beside it: not retried")
+    lr = lambda name, extra={}: {**j(name, "failure"), "lost_runner": True, **extra}
+    r = classify([lr("Unfold at 0.12 / Place"), u("0.31", "success")], groups)
+    check(r == ({"unfold": "bad"}, ["0.12"]), f"a place whose runner was lost is retried, bad until it passes: {r}")
+    r = classify([lr("Unfold at 0.12 / Place"), j("Retry (0.12) / Place", "success")], groups)
+    check(r == ({"unfold": "ok"}, ["0.12"]), f"one that passed its retry is ok: {r}")
+    r = classify([lr("Unfold at 0.12 / Place"), lr("Retry (0.12) / Place")], groups)
+    check(r[0] == {"unfold": "bad"}, "a retry that lost its runner again is bad: one retry only")
+    r = classify([lr("Duo shard (d) / Tests"), j("Retry (d) / Tests", "success")], prefixes, "duo")
+    check(r == ({k: "ok" for k in prefixes}, ["d"]), f"an App shard whose runner was lost is retried: {r}")
+    r = classify([lr("Duo shard (d) / Tests", {"failed_test": True}), j("Retry (d) / Tests", "success")], prefixes, "duo")
+    check(r[0]["duo"] == "bad" and r[1] == [], f"one whose log shows a failed test is bad and never retried: {r}")
+    run = [lr("Unfold at 0.12 / Place"), lr("Retry (0.12) / Place"), lr("Build for testing"), u("0.31", "failure"),
+           {**j("Duo shard (d) / Tests", "failure"), "lost_runner": False}]
+    check(lost_jobs(run) == ["Unfold at 0.12 / Place", "Retry (0.12) / Place", "Build for testing"],
+          f"each job that lost its runner is counted, first tries, retries and builds: {lost_jobs(run)}")
     # App's proof job: judged by its needs, the required checks, never by the shard jobs under them.
     green = {n: "success" for n in PROOF_NEEDS}
     r = classify([t("iPad place", "a", "cancelled"), j("Retry (a) / Tests", "success")], prefixes)[0]

@@ -270,11 +270,44 @@ struct GatefoldPlaceTelemetryTests {
     /// A chapter's arrival (gatefold#94): how it was asked for, its bucketed wait for words and its web view's kind. No book,
     /// chapter or place.
     @Test func aChapterArrivalSendsOnlyItsBucketAndItsWebView() {
-        let p = GatefoldTelemetry.chapterArrivalProperties(.init(via: .jump, bucket: ChapterArrival.bucket(ms: 1400), webView: .reused))
-        #expect(Set(p.keys) == ["via", "time_to_words", "web_view"])
-        #expect(p["via"] == .string("jump"))
+        let p = GatefoldTelemetry.chapterArrivalProperties(.init(via: .turn, bucket: ChapterArrival.bucket(ms: 1400), webView: .reused),
+                                                           firstSinceLaunch: false)
+        #expect(Set(p.keys) == ["via", "time_to_words", "web_view", "first_since_launch"])
+        #expect(p["via"] == .string("turn"))
         #expect(p["time_to_words"] == .string("<2s"))
         #expect(p["web_view"] == .string("reused"))
+        #expect(p["first_since_launch"] == .bool(false))
+    }
+
+    /// A jump also says where he tapped for it, and whether it was the first chapter to arrive since launch: CI's 5 to
+    /// 12 s jump waits look made by the test rig, so only devices can say.
+    @Test func aJumpSaysWhereHeTappedAndWhetherItWasTheFirstSinceLaunch() {
+        let p = GatefoldTelemetry.chapterArrivalProperties(.init(via: .jump, bucket: ChapterArrival.bucket(ms: 6_000), webView: .new,
+                                                                 from: .contents), firstSinceLaunch: true)
+        #expect(Set(p.keys) == ["via", "time_to_words", "web_view", "first_since_launch", "jump_from"])
+        #expect(p["jump_from"] == .string("contents"))
+        #expect(p["time_to_words"] == .string(">=5s"))
+        #expect(p["first_since_launch"] == .bool(true))
+    }
+
+    /// Cold or warm is judged against the last run, which each launch then replaces.
+    @MainActor @Test func aSecondLaunchOfTheSameBuildSoonAfterIsWarm() throws {
+        let suite = "LaunchKind-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(LaunchHoldWatch.launchKind(build: "120", now: 1_000, defaults: defaults) == .cold, "the first ever")
+        #expect(LaunchHoldWatch.launchKind(build: "120", now: 1_100, defaults: defaults) == .warm)
+        #expect(LaunchHoldWatch.launchKind(build: "121", now: 1_200, defaults: defaults) == .cold, "an update")
+        LaunchHoldWatch.ran(now: 5_000, defaults: defaults)
+        #expect(LaunchHoldWatch.launchKind(build: "121", now: 8_000, defaults: defaults) == .warm, "ran until 5,000")
+    }
+
+    /// The launch's hold: only its bucket and whether the launch was cold or warm.
+    @Test func aLaunchHoldSendsOnlyItsBucketAndItsKind() {
+        let p = GatefoldTelemetry.launchHoldProperties(ms: 640, kind: .cold)
+        #expect(Set(p.keys) == ["longest_hold", "launch"])
+        #expect(p["longest_hold"] == .string("<1s"))
+        #expect(p["launch"] == .string("cold"))
     }
 
     @Test func aBucketIsTheBoundJustAbove() {

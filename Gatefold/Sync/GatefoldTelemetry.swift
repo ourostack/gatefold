@@ -227,10 +227,22 @@ final class GatefoldTelemetry: @unchecked Sendable {
     /// A turn or jump into another chapter as he saw it: how long from his ask until its words showed, in the buckets
     /// `ChapterArrival.bucket(ms:)` names, and whether its web view was made new or reused (gatefold#94). Nothing about
     /// the book, the chapter or the place.
-    static func chapterArrivalProperties(_ report: ChapterArrival.Report) -> [String: Value] {
-        ["via": .string(report.via.rawValue),
-         "time_to_words": .string(report.bucket),
-         "web_view": .string(report.webView.rawValue)]
+    /// A jump also says where he tapped for it (a Contents entry, a link in the book, or neither), and each arrival
+    /// whether it was the first since launch: CI's 5 to 12 s jump waits look made by the test rig, so devices' numbers,
+    /// first or not, are the answer.
+    static func chapterArrivalProperties(_ report: ChapterArrival.Report, firstSinceLaunch: Bool) -> [String: Value] {
+        var p: [String: Value] = ["via": .string(report.via.rawValue),
+                                  "time_to_words": .string(report.bucket),
+                                  "web_view": .string(report.webView.rawValue),
+                                  "first_since_launch": .bool(firstSinceLaunch)]
+        if let from = report.from { p["jump_from"] = .string(from.rawValue) }
+        return p
+    }
+
+    /// The launch's hold as he saw it: the longest gap between the frames the app drew in the 5 s after the first,
+    /// in the buckets `LaunchHold.bucket(ms:)` names, and whether the launch was cold or warm. Nothing about the shelf.
+    static func launchHoldProperties(ms: Int, kind: LaunchHold.Kind) -> [String: Value] {
+        ["longest_hold": .string(LaunchHold.bucket(ms: ms)), "launch": .string(kind.rawValue)]
     }
 
     /// A book's first page as he saw it: how long from his tap (or, behind the shelf, from the open) until it
