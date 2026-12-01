@@ -3709,13 +3709,18 @@ final class ReaderModel {
         guard !isClosed, !isWarming, !placeOwed, leavingOnShownPage == nil, keeper.reflowing == nil,
               goingBack == nil, endLeaf == nil else { return }
         let unwritten = lastTurnMove == moves && placeWrittenFor < moves
-        guard turnFalling || unwritten else { return }
+        // His tap's turn has moved Readium onto the page beneath and its leaf has yet to fall (the page beneath still
+        // painting): the turn is his from the move (`ReaderHostController.prepareTurn`), as a falling leaf's is. Left
+        // then, nothing was written and the reopen came back on the page before (CI App run 46719097486).
+        let movedBeneath = beneathOpen && !turnFalling && page?.isTurning == true
+        guard turnFalling || movedBeneath || unwritten else { return }
         func words(_ l: Locator?, on here: Locator) -> Locator? {
             l.flatMap { $0.href == here.href && $0.locations.progression == here.locations.progression && $0.text.highlight != nil ? $0 : nil }
         }
         var place: Locator, bare: Locator, move: Int
-        if turnFalling, let here = page?.currentLocation {
-            // The leaf has let go: Readium is on the page beneath, the turn's page. It counts when it lands.
+        if turnFalling || movedBeneath, let here = page?.currentLocation {
+            // The leaf has let go, or his tap moved the page beneath: Readium is on it, the turn's page. It counts when
+            // it lands.
             (place, bare, move) = (words(anchorLocator, on: here) ?? words(fallingWords, on: here) ?? here, here, moves + 1)
         } else if let onItsWay = turnPlaceOnItsWay, onItsWay.move == moves {
             // His landed turn's own write, still on its way: its place, not the page now under a drag of his.
@@ -3729,7 +3734,7 @@ final class ReaderModel {
         // Readium naming a page the screen doesn't show (gatefold#866: its report after his last turn named the page before,
         // and the turn's write and this one both took it): the screen's own place, the page his turn shows. Not under a
         // drag of his, whose screen is a page on its way.
-        if turnFalling || page?.isTurning != true, let shown = placeAsShown(naming: bare) {
+        if turnFalling || movedBeneath || page?.isTurning != true, let shown = placeAsShown(naming: bare) {
             readerLog.notice("place: Readium names \(Self.placeTag(bare), privacy: .public) as he leaves, off the screen; the screen's \(Self.placeTag(shown), privacy: .public) is kept")
             (place, bare) = (shown, shown)
         }
@@ -3744,7 +3749,7 @@ final class ReaderModel {
             savedPlaceProbe = Self.probeTag(bare)
             savedWordsProbe = place.text.highlight.map(ReaderJS.normalize) ?? ""
         }
-        readerLog.notice("place write [r\(self.readerNumber, privacy: .public)]: his turn, on leaving, at once (\(self.turnFalling ? "the leaf still falling" : "its write still on its way", privacy: .public), \(place.text.highlight == nil ? "Readium's boundary" : "his first words", privacy: .public)) \(Self.placeTag(bare), privacy: .public); move \(move, privacy: .public)")
+        readerLog.notice("place write [r\(self.readerNumber, privacy: .public)]: his turn, on leaving, at once (\(self.turnFalling ? "the leaf still falling" : movedBeneath ? "moved beneath, the leaf yet to fall" : "its write still on its way", privacy: .public), \(place.text.highlight == nil ? "Readium's boundary" : "his first words", privacy: .public)) \(Self.placeTag(bare), privacy: .public); move \(move, privacy: .public)")
         app.library.recordPlace(bookID: bookID, locatorJSON: json, totalProgression: bare.locations.totalProgression ?? 0,
                                 progression: bare.locations.progression ?? 0, at: Date())
     }
