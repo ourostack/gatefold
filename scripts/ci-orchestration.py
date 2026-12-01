@@ -2,6 +2,7 @@
 """CI only: does a change edit what orchestrates App's macOS jobs? (gatefold#630)
 
     python3 -I scripts/ci-orchestration.py <file with changed paths, one per line>   # prints "yes" or "no"
+    python3 -I scripts/ci-orchestration.py <file> --base <rev> --head <rev>        # "yes", "canary" or "no"
     python3 -I scripts/ci-orchestration.py --selftest
 
 A pull request runs no macOS shard (app.yml's `native`), so a change to what those jobs run would first run on main,
@@ -13,7 +14,8 @@ macOS jobs, the jobs they need and that need them, the workflows they call and t
 in those and what each loads. A Linux-only script, another workflow, a comment, app.yml's run-level concurrency or a
 job no macOS job is tied to is not orchestration (2026-12-01: #822 changed App's concurrency group and two Linux-only
 scripts, and would have run every macOS shard). A macOS step that runs a file the map can't place is a problem: the
-answer falls back to the fixed list below, and `check` (in `CI scripts, offline`) fails.
+answer falls back to the fixed list below, and `check` (in `CI scripts, offline`) fails. A change that reaches them only
+through helpers (scripts and actions they run or load) answers "canary": one shard per device runs, not every shard.
 
     python3 -I scripts/ci-orchestration.py check   # this checkout's map; fails on a run it can't place
 
@@ -161,16 +163,24 @@ def touches(paths, read=None, listing=None):
     (None when it can't), `listing(side)` every file there. With both, the answer comes from the workflows on each side
     (macos_map); without them, or when the map has a problem, every CI script, action and app.yml edit counts, as
     before."""
+    return answer(paths, read, listing) != "no"
+
+
+def answer(paths, read=None, listing=None):
+    """"no": nothing App's macOS jobs run changed. "canary": only macOS helpers did (scripts and actions they run or
+    load), so one shard per device runs. "yes": anything else they run did (app.yml's macOS side, a workflow they
+    call), or it can't tell: the full suite."""
     paths = [p.strip() for p in paths if p.strip()]
     if not paths:
-        return True
+        return "yes"
     if read is None or listing is None:
-        return legacy(paths, read)
+        return "yes" if legacy(paths, read) else "no"
     files = {side: listing(side) for side in ("base", "head")}
     maps = {side: macos_map(lambda path, side=side: read(path, side), files[side]) for side in ("base", "head")}
     if any(problems for _, problems in maps.values()):
-        return legacy(paths, read)
+        return "yes" if legacy(paths, read) else "no"
     mapped = maps["base"][0] | maps["head"][0]
+    helpers = False
     for p in paths:
         if p in DATA or p.startswith(DATA_DIR):
             continue
@@ -184,13 +194,15 @@ def touches(paths, read=None, listing=None):
                     continue
             except NotLists:
                 pass
-            return True
+            return "yes"
         if not in_map(p, mapped):
             continue
         if p.startswith((WORKFLOWS, ACTIONS)) and before is not None and after is not None and code(before) == code(after):
             continue  # only comments changed
-        return True
-    return False
+        if not p.startswith(SCRIPT_DIRS + (ACTIONS,)):
+            return "yes"
+        helpers = True
+    return "canary" if helpers else "no"
 
 
 # What App's macOS jobs run (gatefold#630, narrowed 2026-12-01). Read from the workflows on each side of the change, not
@@ -729,7 +741,7 @@ jobs:
     # A change to macOS helpers alone (scripts and actions the macOS jobs run or load) runs one canary shard per device,
     # not every shard: the helper runs on a Mac before main, at a fraction of the full suite's Macs. Anything else
     # App's macOS side runs (app.yml's macOS jobs, a workflow they call) is the full suite; a map problem fails closed.
-    answer_of = globals().get("answer", lambda paths, read, listing: "yes" if touches(paths, read, listing) else "no")
+    answer_of = answer
 
     def answered(path, old, new):
         head = dict(repo)
@@ -772,4 +784,4 @@ if __name__ == "__main__":
         lines = open(args[0]).read().splitlines()
     except (IndexError, OSError):
         lines = []
-    print("yes" if touches(lines, read, listing) else "no")
+    print(answer(lines, read, listing))

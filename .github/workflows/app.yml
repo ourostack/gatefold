@@ -204,6 +204,7 @@ jobs:
           # shots' own target, scripts, and workflows (this one too, unless the edit changes what its macOS jobs run).
           # Anything else, an empty diff or one git can't read compiles: it fails closed. A merge-queue entry diffs its
           # group's commit against the queue's base.
+          canary=false
           if [ "$EVENT" = pull_request ] || [ "$EVENT" = merge_group ]; then
             if [ "$EVENT" = merge_group ]; then range="$GROUP_BASE $GROUP_HEAD"; else range="$BASE...$HEAD"; fi
             # shellcheck disable=SC2086 # the range is one or two revisions
@@ -218,19 +219,29 @@ jobs:
             # change: `CI scripts, offline` checks the lists here and the class runs in its shard on main
             # (gatefold#639: such pull requests ran every shard, 9,928 macOS min in one day). Anything but "no" (a
             # crash prints nothing) counts as a change: it fails closed.
+            # "canary": the change reaches App's macOS jobs only through their helpers (scripts and actions they run or
+            # load), and nothing else it touches reaches the app's build. Then one canary shard per device runs, each
+            # device's smoke shard with its pull-request list (`fired` smoke, `full` false, below), with Build for
+            # testing, the unit tests and the Release build: the helper runs on Macs before main, without every shard.
+            # The proof job skips on a run that isn't full, so main still runs the full suite on that tree.
+            # Anything else App's macOS side runs (its macOS jobs here, a workflow they call) runs the full suite.
+            nobuild='^([^/]+\.md|(docs|changelog\.d|distribution|screenshots|tools|GatefoldListingShots|scripts|\.github/scripts)/.+|\.github/workflows/[^/]+|\.github/[^/]+)$'
             if [ "$EVENT" = merge_group ]; then side=("$GROUP_BASE" "$GROUP_HEAD"); else side=("$BASE" "$HEAD"); fi
             orchestration="$(python3 -I scripts/ci-orchestration.py compile.txt --base "${side[0]}" --head "${side[1]}" || true)"
             if [ "$EVENT" = pull_request ]; then
-              if [ "$orchestration" != no ]; then
+              if [ "$orchestration" = canary ] && [ -s compile.txt ] && ! grep -qvE "$nobuild" compile.txt; then
+                echo "::notice::Only helpers of App's macOS jobs changed: one canary shard per device runs on this pull request, not every shard."
+                echo "native=true" >> "$GITHUB_OUTPUT"
+                canary=true
+              elif [ "$orchestration" != no ]; then
                 echo "::notice::This change edits what App's macOS jobs run: they run on this pull request."
                 echo "native=true" >> "$GITHUB_OUTPUT"
               elif [ "$(python3 -I scripts/ci-orchestration.py compile.txt)" = yes ]; then
                 echo "::notice::Nothing here changes what App's macOS jobs run (shard lists, Linux-only scripts, comments or app.yml outside them): they run on main."
               fi
             fi
-            nobuild='^([^/]+\.md|(docs|changelog\.d|distribution|screenshots|tools|GatefoldListingShots|scripts|\.github/scripts)/.+|\.github/workflows/[^/]+|\.github/[^/]+)$'
             if [ -s compile.txt ] && ! grep -qvE "$nobuild" compile.txt && { [ "$orchestration" = no ] || ! grep -qxF .github/workflows/app.yml compile.txt; }; then
-              echo "::notice::Nothing here reaches the app's build: Build for testing doesn't run."
+              [ "$canary" = true ] || echo "::notice::Nothing here reaches the app's build: Build for testing doesn't run."
               echo "compile=false" >> "$GITHUB_OUTPUT"
             else
               echo "compile=true" >> "$GITHUB_OUTPUT"
@@ -260,6 +271,8 @@ jobs:
           if grep -qE "$place|$everything|^Gatefold/App/" changed.txt; then fired="$fired place-undo"; fi
           if grep -qE "$place|$everything" changed.txt; then fired="$fired place-jumps"; fi
           if grep -qE "$taps|$everything" changed.txt; then fired="$fired taps"; fi
+          # The canary (above): each device's smoke shard, with its pull-request list.
+          if [ "$canary" = true ]; then full=false; fired="smoke"; fi
           echo "::notice::Guards for this change: ${fired:-none}"
           echo "fired=$fired" >> "$GITHUB_OUTPUT"
           # A UI test class this change edits runs in the smoke shard of each device main runs it on (the iPad when main
