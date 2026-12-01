@@ -3560,8 +3560,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private static let loadsLookEvery = Duration.seconds(1)
     /// The app is out of the foreground: its loads are throttled, not stalled, so none is looked at.
     private var loadsPaused = UIApplication.shared.applicationState == .background
-    /// Each reload made, as the UI test reads it: how long its load had stood still, in ms.
-    private var reloadStills: [Int] = []
+    /// Each reload made, as the UI test reads it: how long its load had stood still, and how long on the clock since
+    /// its request reached the server, in ms ("still:clock").
+    private var reloadStills: [String] = []
+    /// When each load's document request was last seen reaching the server, in ms on `loadsClock`.
+    private var requestReachedAt: [Int: Int] = [:]
     private var foregroundObservers: [NSObjectProtocol] = []
 
     /// Looks at the spreads' loads while one may need it. A navigator with no spread laid out yet is waited for.
@@ -3623,6 +3626,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let ms = ReaderModel.ms(since: loadsClock)
         let step = stalledLoads.look(looks, ms: ms)
         for event in step.events {
+            if event.what == .requestReached { requestReachedAt[event.id] = ms }
             readerLog.notice("chapter load: load \(event.id, privacy: .public)'s document request \(event.what == .requestReached ? "reached the server" : "was answered", privacy: .public) \(event.ms, privacy: .public) ms after it was first seen (gatefold#94)")
         }
         for id in step.reload where reloading {
@@ -3633,9 +3637,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 continue
             }
             stalledLoads.reloaded(id, ms: ms)
-            reloadStills.append(still)
+            reloadStills.append("\(still):\(requestReachedAt[id].map { ms - $0 } ?? -1)")
             readerLog.notice("chapter load: load \(id, privacy: .public) stood still \(still, privacy: .public) ms, its request \(spread.requestReached ? "at the server" : "not at the server", privacy: .public), its response \(spread.responseFinished ? "finished" : "not finished", privacy: .public); reload \(self.stalledLoads.reloads(of: id), privacy: .public) of \(StalledLoads<Int>.maxReloads, privacy: .public) began (gatefold#94)")
-            markForTest("reader.stalledReloads", reloadStills.map(String.init).joined(separator: ","))
+            markForTest("reader.stalledReloads", reloadStills.joined(separator: ","))
             if LaunchOptions.stallChapter { BookOpener.stalledSpreadReloaded() }
         }
         sendReloads(step.ended)

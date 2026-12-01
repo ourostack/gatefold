@@ -153,11 +153,15 @@ final class PageResponderUITests: XCTestCase {
     /// blank for over 3 minutes (gatefold#94). Nothing recovered it: the turn past the cover showed no words.
     func testAStalledChapterIsLoadedAgain() {
         openBook(["-GatefoldStallChapter", "YES"])
-        // Once, after 15 s still from when its request reached the server, at most 2 s more for the look's timing.
-        let stills = (el("reader.stalledReloads").value as? String ?? "").split(separator: ",").compactMap { Int($0) }
-        print("RESPONDER stalled chapter: reloads after \(stills) ms still")
-        XCTAssertEqual(stills.count, 1, "the stalled chapter was loaded again once: \(stills)")
-        XCTAssertTrue(stills.allSatisfy { (15_000 ..< 17_000).contains($0) }, "each reload came 15 s still: \(stills)")
+        // Once, after 15 s still from when its request reached the server. Still time adds at most 2 s a look, so it
+        // reads 15 to 17 s; the clock since the request reached the server says the reload came on time, not late.
+        let reloads = (el("reader.stalledReloads").value as? String ?? "").split(separator: ",").map {
+            $0.split(separator: ":").compactMap { Int($0) }
+        }
+        print("RESPONDER stalled chapter: reloads after [still ms, clock ms] \(reloads)")
+        XCTAssertEqual(reloads.count, 1, "the stalled chapter was loaded again once: \(reloads)")
+        XCTAssertTrue(reloads.allSatisfy { $0.count == 2 && (15_000 ..< 17_000).contains($0[0]) }, "each reload came 15 s still: \(reloads)")
+        XCTAssertTrue(reloads.allSatisfy { $0.count == 2 && (15_000 ..< 22_000).contains($0[1]) }, "each reload came 15 to 22 s on the clock after its request reached the server: \(reloads)")
     }
 
     func testThePageAnswersKeysSelectionAndVoiceOverThroughTurns() throws {
