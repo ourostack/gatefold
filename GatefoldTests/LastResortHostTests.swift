@@ -55,10 +55,14 @@ import WebKit
         let entry = try #require(model.toc.first { $0.link.href.contains("pgepubid00295") }, "Chapter XXXVII is in the contents")
         // The open's own start-up can hold main for seconds on CI: the page count makes its counters just after the
         // first page shows, and in probe run 46604330946 neither a 100 ms look nor the sign's ran for 3.4 s after a jump
-        // made then. The jump waits for the count to begin and for main to answer on time for 1 s, so the tests measure
-        // the jump, not the open (that hold is gatefold#832).
-        let counting = ContinuousClock.now + .seconds(15)
-        while !host.countingForTest, ContinuousClock.now < counting { try await Task.sleep(for: .milliseconds(100)) }
+        // made then. The jump waits for main to answer on time for 1 s, so the tests measure the jump, not the open (that
+        // hold is gatefold#832). Most tests count no pages (`noPageCount`): none reads a page number, and the count took
+        // 15 to 28 s of each test (main's runs 46676547102, 46657121020 and 46632243878). With it on, the jump also
+        // waits for the count to begin.
+        if LaunchOptions.counters != 0 {
+            let counting = ContinuousClock.now + .seconds(15)
+            while !host.countingForTest, ContinuousClock.now < counting { try await Task.sleep(for: .milliseconds(100)) }
+        }
         var onTime = 0
         let quiet = ContinuousClock.now + .seconds(30)
         while onTime < 10, ContinuousClock.now < quiet {
@@ -145,7 +149,7 @@ import WebKit
 
     /// The reload brings the chapter: from the tap until its words show, the veil holds with the loading sign over it
     /// from 1 s, never a bare page with nothing on it.
-    @Test(.timeLimit(.minutes(4))) func fromTheTapUntilTheReloadShowsHisChapterTheScreenIsNeverBlank() async throws {
+    @Test(.timeLimit(.minutes(4)), .noPageCount) func fromTheTapUntilTheReloadShowsHisChapterTheScreenIsNeverBlank() async throws {
         let rig = try await Self.rig("never-blank-reload")
         defer { rig.model.close(); rig.window.isHidden = true }
         let host = rig.host
@@ -162,7 +166,7 @@ import WebKit
     /// The jump whose chapter never placed is sent once, as reloaded. Its move (Readium's go) is the one that lost its
     /// load messages, so it may never return: the never-placed verdict starts its arrival, and the reload is marked in
     /// the same step as the swap, before the reload's page can report itself or show its words (gatefold#632).
-    @Test(.timeLimit(.minutes(4))) func aReloadedJumpIsSentOnceAndSaysItWasReloaded() async throws {
+    @Test(.timeLimit(.minutes(4)), .noPageCount) func aReloadedJumpIsSentOnceAndSaysItWasReloaded() async throws {
         let rig = try await Self.rig("never-blank-arrival")
         defer { rig.model.close(); rig.window.isHidden = true }
         let host = rig.host
@@ -182,7 +186,7 @@ import WebKit
 
     /// Under the veil over a bare page his tap is answered: the controls come up, so he can go elsewhere, and the veil
     /// holds (with its sign) rather than letting go onto nothing.
-    @Test(.timeLimit(.minutes(4))) func aTapOnTheVeilOverABarePageBringsUpTheControls() async throws {
+    @Test(.timeLimit(.minutes(4)), .noPageCount) func aTapOnTheVeilOverABarePageBringsUpTheControls() async throws {
         let rig = try await Self.rig("never-blank-tap")
         defer { rig.host.holdReloadForTest = false; rig.model.close(); rig.window.isHidden = true }
         let host = rig.host
@@ -205,6 +209,9 @@ import WebKit
     /// chapter's reload, late, never replaces it. Its own reload takes the one standby slot, so the old one finds
     /// another page there and is never swapped in (`promoteStandby`); the `stillWanted` guard is reached by a newer
     /// jump in the same file instead (`aNewerJumpInTheSameFileLandsThereNotOnTheOldReload`).
+    // Counts pages, unlike most of the suite: at f25d8746 this test caught its bug (the old reload swapped in
+    // over the jump elsewhere) only when the jump showed inside the old reload's 30 s; with no count, probe run
+    // 46720832123's jump took 44 s, the reload had given up, and the test passed on the bug.
     @Test(.timeLimit(.minutes(5))) func aJumpElsewhereEndsTheWaitByItsOwnReloadInTheOldOnesPlace() async throws {
         let rig = try await Self.rig("never-blank-elsewhere")
         defer { rig.host.holdReloadForTest = false; rig.model.close(); rig.window.isHidden = true }
@@ -231,7 +238,7 @@ import WebKit
     /// A jump elsewhere from the hidden page, whose own reload never loads either (its load lost too): that chapter is
     /// shown at its anchor by the last resort, as a chapter that never placed is, and the screen is never blank
     /// meanwhile. Before, the reload's failure left the hidden page in front with no sign once the veil let go.
-    @Test(.timeLimit(.minutes(5))) func aJumpElsewhereWhoseReloadNeverLoadsIsShownAtItsAnchor() async throws {
+    @Test(.timeLimit(.minutes(5)), .noPageCount) func aJumpElsewhereWhoseReloadNeverLoadsIsShownAtItsAnchor() async throws {
         let rig = try await Self.rig("elsewhere-never-loads")
         defer { rig.model.close(); rig.window.isHidden = true }
         let host = rig.host
@@ -260,6 +267,8 @@ import WebKit
     /// A newer jump to another chapter in the same file (Chapter XXXIX, in h-9 too) while the first one's reload is on
     /// its way: he lands on the newer one. The first one's reload, loaded once he has jumped again, is dropped by its
     /// `stillWanted` guard rather than swapped in over his newer jump.
+    // Counts pages, as `aJumpElsewhereEndsTheWaitByItsOwnReloadInTheOldOnesPlace` does: it too holds the old reload and
+    // lets it go late, so it catches its bug only when the newer jump lands inside that reload's 30 s.
     @Test(.timeLimit(.minutes(4))) func aNewerJumpInTheSameFileLandsThereNotOnTheOldReload() async throws {
         let rig = try await Self.rig("newer-same-file")
         defer { rig.host.holdReloadForTest = false; rig.model.close(); rig.window.isHidden = true }
@@ -287,7 +296,7 @@ import WebKit
     /// A newer jump to a place in the same file with no anchor (a bookmark's, a scrub's: 0.8 into h-9) while the
     /// anchored jump to Chapter XXXVII waits on its reload: he lands at that place, not on Chapter XXXVII. A jump with
     /// no anchor is not the anchored jump's own correction; only the model's correction says it is (`go(correcting:)`).
-    @Test(.timeLimit(.minutes(4))) func aNewerJumpToAPlaceInTheSameFileLandsThereNotOnTheAnchoredReload() async throws {
+    @Test(.timeLimit(.minutes(4)), .noPageCount) func aNewerJumpToAPlaceInTheSameFileLandsThereNotOnTheAnchoredReload() async throws {
         let rig = try await Self.rig("newer-place-same-file")
         defer { rig.host.holdReloadForTest = false; rig.model.close(); rig.window.isHidden = true }
         let host = rig.host
@@ -317,7 +326,7 @@ import WebKit
 
     /// A resend of the jump being watched (the model sends a refused jump again every 2 s) leaves its watch be: the judge
     /// still calls the chapter that never placed a few seconds after its page hid, not 3 s after the last send.
-    @Test(.timeLimit(.minutes(3))) func aResendOfTheSameJumpLeavesItsWatchBe() async throws {
+    @Test(.timeLimit(.minutes(3)), .noPageCount) func aResendOfTheSameJumpLeavesItsWatchBe() async throws {
         let rig = try await Self.rig("never-placed-resend")
         let resending = Resending()
         defer { resending.on = false; rig.host.holdReloadForTest = false; rig.model.close(); rig.window.isHidden = true }
@@ -344,7 +353,7 @@ import WebKit
     // MARK: Bar 2: the last resort shows his anchor
 
     /// The reload fails: the last resort shows the chapter at his anchor, read from the page itself.
-    @Test(.timeLimit(.minutes(4))) func whenTheReloadFailsTheLastResortShowsHisAnchor() async throws {
+    @Test(.timeLimit(.minutes(4)), .noPageCount) func whenTheReloadFailsTheLastResortShowsHisAnchor() async throws {
         let rig = try await Self.rig("last-resort-fails")
         defer { rig.model.close(); rig.window.isHidden = true }
         let host = rig.host
@@ -357,7 +366,7 @@ import WebKit
 
     /// The reload's own page loses its load messages too, so it never loads: after its 30 s the last resort shows the
     /// chapter at his anchor. (A reload that loads is swapped in; a lost load is the one way this rig makes it fail.)
-    @Test(.timeLimit(.minutes(5))) func whenTheReloadNeverLoadsEitherTheLastResortShowsHisAnchor() async throws {
+    @Test(.timeLimit(.minutes(5)), .noPageCount) func whenTheReloadNeverLoadsEitherTheLastResortShowsHisAnchor() async throws {
         let rig = try await Self.rig("last-resort-twice")
         defer { rig.model.close(); rig.window.isHidden = true }
         let host = rig.host
@@ -371,7 +380,7 @@ import WebKit
 
     /// On the last resort's page Readium's navigator may refuse every jump (its go into the chapter never returned), so a
     /// Contents jump to another chapter goes by a reload: that chapter's words show, and he is never stuck in the one.
-    @Test(.timeLimit(.minutes(4))) func fromTheLastResortsPageAJumpToAnotherChapterShowsIt() async throws {
+    @Test(.timeLimit(.minutes(4)), .noPageCount) func fromTheLastResortsPageAJumpToAnotherChapterShowsIt() async throws {
         let rig = try await Self.rig("last-resort-leaves")
         defer { rig.model.close(); rig.window.isHidden = true }
         let host = rig.host
@@ -392,7 +401,7 @@ import WebKit
 
     /// From the last resort's page, a jump to another chapter in its own file (Chapter XXXIX, in h-9 too) goes by a
     /// reload as well: its heading comes into view.
-    @Test(.timeLimit(.minutes(4))) func fromTheLastResortsPageAJumpWithinItsFileShowsThatChapter() async throws {
+    @Test(.timeLimit(.minutes(4)), .noPageCount) func fromTheLastResortsPageAJumpWithinItsFileShowsThatChapter() async throws {
         let rig = try await Self.rig("last-resort-within")
         defer { rig.model.close(); rig.window.isHidden = true }
         let host = rig.host
@@ -431,7 +440,7 @@ import WebKit
     }
 
     /// With the page's scripts dead too, the native estimate lands within a page of his anchor.
-    @Test(.timeLimit(.minutes(4))) func withItsScriptsDeadTheEstimateLandsWithinAPageOfHisAnchor() async throws {
+    @Test(.timeLimit(.minutes(4)), .noPageCount) func withItsScriptsDeadTheEstimateLandsWithinAPageOfHisAnchor() async throws {
         let rig = try await Self.rig("last-resort-estimate")
         defer { rig.model.close(); rig.window.isHidden = true }
         let host = rig.host
@@ -451,7 +460,7 @@ import WebKit
 
     /// The page's scripts answer too late to land it (after `LastResort.scriptWait`), so the estimate lands it, up to a
     /// page off; the check that follows does answer, and its miss is scrolled away: his anchor is on screen.
-    @Test(.timeLimit(.minutes(4))) func whenItsScriptsAnswerTooLateToLandItTheCheckPutsHisAnchorOnScreen() async throws {
+    @Test(.timeLimit(.minutes(4)), .noPageCount) func whenItsScriptsAnswerTooLateToLandItTheCheckPutsHisAnchorOnScreen() async throws {
         let rig = try await Self.rig("last-resort-slow")
         defer { rig.model.close(); rig.window.isHidden = true }
         let host = rig.host
@@ -469,7 +478,7 @@ import WebKit
     /// no loading sign and no veil, its chapter is never judged unplaced, and it is never reloaded or shown by the last
     /// resort. It is the first page a book opens on (FirstTurnUITests' Moby-Dick opened on its drawn cover, probe run
     /// 46609675351), and the page a jump to the book's start lands on.
-    @Test(.timeLimit(.minutes(4))) func aPageThatIsOnlyAPictureIsAPageNotABlank() async throws {
+    @Test(.timeLimit(.minutes(4)), .noPageCount) func aPageThatIsOnlyAPictureIsAPageNotABlank() async throws {
         let rig = try await Self.rig("picture-page")
         defer { rig.model.close(); rig.window.isHidden = true }
         let host = rig.host
@@ -512,4 +521,26 @@ import WebKit
         #expect(host.reloadedForTest == nil, "\(what): the picture page was reloaded")
         #expect(host.lastResortShown == nil, "\(what): the last resort showed the picture page")
     }
+}
+
+/// No page count behind the page while a test runs (`LaunchOptions.counters` 0): a test that reads no page number
+/// doesn't wait out a count it never looks at. The setting is put back as it was when the test ends, so the tests
+/// after it count as the app does (the Gatefold scheme runs its test targets one test at a time).
+struct NoPageCount: TestTrait, TestScoping {
+    static let key = "GatefoldCounters"
+
+    func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void) async throws {
+        let defaults = UserDefaults.standard
+        let before = defaults.object(forKey: Self.key) as? Int
+        defaults.set(0, forKey: Self.key)
+        defer {
+            if let before { defaults.set(before, forKey: Self.key) } else { defaults.removeObject(forKey: Self.key) }
+        }
+        try await function()
+    }
+}
+
+extension Trait where Self == NoPageCount {
+    /// See `NoPageCount`.
+    static var noPageCount: Self { Self() }
 }
