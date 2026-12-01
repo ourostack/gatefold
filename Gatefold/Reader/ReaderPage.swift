@@ -21,6 +21,11 @@ protocol ReaderPage: AnyObject {
     /// file's path and where the screen sits in it. Nil while nothing can be read so (no web view in view, a load or a
     /// reflow under way, a right-to-left book).
     func screenNow() -> ScreenNow?
+    /// Puts the web view's scroll view on the spread `place` is on, and waits on the scroll view's own offset (KVO), not
+    /// the page's script or Readium, until it shows it (gatefold#793: after a catch-up landing the script, Readium and the
+    /// place all named the settle's spread while the scroll view stayed a spread back). True once it does, at once when it
+    /// already did; false at its deadline.
+    func bringScreen(to place: Locator) async -> Bool
     /// What's on screen now: the resource, its progression range and the visible text.
     func visibleRange() async -> VisibleRange?
     /// The page on screen, start and end from one live read, in the document it names (a jump's landing).
@@ -88,6 +93,7 @@ extension ReaderPage {
     func promoteStandby(for locator: Locator) async -> Bool { false }
     func screenGeometry() async -> (href: String, geometry: ScreenPageGeometry)? { nil }
     func screenNow() -> ScreenNow? { nil }
+    func bringScreen(to place: Locator) async -> Bool { true }
     func pageRange() async -> VisibleRange? { await visibleRange() }
     func progression(ofFragment id: String) async -> Double? { nil }
     func countPages(_ hrefs: [String], record: @escaping @MainActor (String, Int) -> Void, finished: @escaping @MainActor () -> Void) {}

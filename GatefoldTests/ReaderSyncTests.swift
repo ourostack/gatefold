@@ -195,7 +195,44 @@ final class ScriptedPage: ReaderPage {
         anchorText = words
         namesAnchorWords = true
         staleReads = staleReadsAfterSettle
+        if screenLagsLanding, let here = currentLocation {
+            // The scroll view stays a spread before the one the settle put the words on (gatefold#793).
+            screen = screenShowing(here)
+            screen?.scrollLeft -= Self.viewport
+        }
         return true
+    }
+
+    /// After a landing's settle, the web view's own scroll view stays one spread back while the page's script and
+    /// Readium name the settle's spread (gatefold#793, main run 46709687455: 6880 pt against 8256).
+    var screenLagsLanding = false
+    /// Whether putting the scroll view on the place again brings it there.
+    var screenComesWhenPlacedAgain = true
+    /// The web view's own scroll view (`screenNow`): nil, none read.
+    var screen: ScreenNow?
+    func screenNow() -> ScreenNow? { screen }
+    /// Every place the scroll view was put on again.
+    private(set) var screenPlacements: [Locator] = []
+    func bringScreen(to place: Locator) async -> Bool {
+        if let screen, Self.shows(place, on: screen) { return true }
+        screenPlacements.append(place)
+        guard screenComesWhenPlacedAgain else { return false }
+        screen = screenShowing(place)
+        return true
+    }
+    static let chapterWidth = 36_000.0
+    static let viewport = 900.0
+    /// The scroll view on the spread `place` is on.
+    func screenShowing(_ place: Locator) -> ScreenNow {
+        let left = ((place.locations.progression ?? 0) * Self.chapterWidth / Self.viewport).rounded() * Self.viewport
+        return ScreenNow(path: "/" + place.href.string, scrollLeft: left, scrollWidth: Self.chapterWidth, viewportWidth: Self.viewport)
+    }
+    /// Whether the scroll view shows `place`, as the host judges it.
+    static func shows(_ place: Locator?, on screen: ScreenNow) -> Bool {
+        guard let place, let progression = place.locations.progression,
+              ScreenPageGeometry.document(screen.path, isChapter: place.href.string) else { return false }
+        return ScreenPageGeometry.shows(progression: progression, scrollWidth: screen.scrollWidth,
+                                        scrollLeft: screen.scrollLeft, viewportWidth: screen.viewportWidth)
     }
 
     /// The landing settle puts its words at the top of the left page, as the host's column break does.
@@ -970,6 +1007,51 @@ final class ScriptedPage: ReaderPage {
                                  "the landing kept nothing")
         #expect(saved.text.highlight.map(ReaderJS.normalize)?.hasPrefix(probe) == true, "the landing kept the page before its move")
         #expect(f.model.keeper.anchor?.text?.hasPrefix(probe) == true, "his anchor is the page before the move")
+        f.model.close()
+    }
+
+    /// gatefold#793 (main run 46709687455, ReopenAfterControls round 1): a Cloud catch-up's settle put the words on the
+    /// left page of the spread at 8256 pt, and the page's script, Readium and the landing's write all named it, while the
+    /// web view's own scroll view stayed at 6880, a spread back. He saw that spread, left on it, and the reopen came back
+    /// on the next. The landing is done when the scroll view is there: it is put on the place again and waited for.
+    @Test func aCatchUpWhoseScreenStaysASpreadBackIsPutThereAgain() async throws {
+        let f = try await Self.make(remote: { pub, mapper in
+            try await Self.inkPadPlace(pub, mapper, index: 12, percent: 40)
+        }, book: { $0.totalProgression = 0.05; $0.lastOpened = Date().addingTimeInterval(-600) }, startAt: 0.05)
+        await f.model.load()
+        f.page.placesLandingWordsOnTop = true
+        f.page.screenLagsLanding = true
+        await f.model.acceptSuggestion()
+        try #require(f.page.landingSettles.count == 1, "the Cloud's place had words for the landing to settle")
+        let saved = try #require(f.app.library.book(Self.frankenstein.fastHash)?.locatorJSON.flatMap { try? Locator(jsonString: $0) },
+                                 "the landing kept nothing")
+        #expect(f.page.screenPlacements.count == 1, "the scroll view was put on the landing \(f.page.screenPlacements.count) times")
+        let screen = try #require(f.page.screen)
+        #expect(ScriptedPage.shows(saved, on: screen),
+                "the screen shows \(screen.scrollLeft) of \(screen.scrollWidth) pt; the place written is \(ReaderModel.placeTag(saved))")
+        f.model.close()
+    }
+
+    /// The same, with a scroll view that won't come: the place written is the spread he sees, never the one only the
+    /// script and Readium name, and his words are not the landing's.
+    @Test func aCatchUpWhoseScreenNeverComesKeepsTheSpreadOnScreen() async throws {
+        let f = try await Self.make(remote: { pub, mapper in
+            try await Self.inkPadPlace(pub, mapper, index: 12, percent: 40)
+        }, book: { $0.totalProgression = 0.05; $0.lastOpened = Date().addingTimeInterval(-600) }, startAt: 0.05)
+        await f.model.load()
+        f.page.placesLandingWordsOnTop = true
+        f.page.screenLagsLanding = true
+        f.page.screenComesWhenPlacedAgain = false
+        await f.model.acceptSuggestion()
+        let placed = try #require(f.page.anchorText, "the settle placed the landing's words")
+        let probe = String(placed.prefix(24))
+        let saved = try #require(f.app.library.book(Self.frankenstein.fastHash)?.locatorJSON.flatMap { try? Locator(jsonString: $0) },
+                                 "the landing kept nothing")
+        let screen = try #require(f.page.screen)
+        #expect(ScriptedPage.shows(saved, on: screen),
+                "the screen shows \(screen.scrollLeft) of \(screen.scrollWidth) pt; the place written is \(ReaderModel.placeTag(saved))")
+        #expect(saved.text.highlight.map(ReaderJS.normalize)?.hasPrefix(probe) != true, "the place kept the landing's words, a spread on")
+        #expect(f.model.keeper.anchor?.text?.hasPrefix(probe) != true, "his anchor is the landing's words, a spread on")
         f.model.close()
     }
 
