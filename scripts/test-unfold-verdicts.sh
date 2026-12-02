@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+# Offline test of scripts/unfold-verdicts.sh against made-up logs and a fake xcrun: no simulator.
+#   bash scripts/test-unfold-verdicts.sh
+set -uo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+work="$(mktemp -d)"
+mkdir -p "$work/bin"
+fails=0
+
+# Fake xcrun: `simctl list devices` prints $FAKE_DEVICE; `simctl spawn <udid> launchctl list` prints $FAKE_LAUNCHCTL.
+cat > "$work/bin/xcrun" <<'FAKE'
+#!/usr/bin/env bash
+case "$*" in
+  "simctl list devices") printf '%s\n' "-- iOS 27.1 --" "$FAKE_DEVICE" ;;
+  "simctl spawn "*" launchctl list") printf 'PID\tStatus\tLabel\n%s\n' "$FAKE_LAUNCHCTL" ;;
+  *) echo "fake xcrun: unexpected: $*" >&2; exit 1 ;;
+esac
+FAKE
+chmod +x "$work/bin/xcrun"
+UDID=71320F24-DA74-4CFB-936B-C518751BD5C7
+
+L() { echo "2026-11-30 $1 Df Gatefold[8572:88f4] [bot.ouro.gatefold:reader] $2"; }
+# A place: NAME, then reader.log's lines on stdin; marks.log gets $MARKS (lines) when set.
+place() {
+  mkdir -p "$work/$1"; cat > "$work/$1/reader.log"; printf '%s' "${MARKS:-}" > "$work/$1/marks.log"
+}
+# verdicts NAME PLANNED FAILED STALLED OUT_OF_TIME: runs the verdicts on that place, output in out, code in code.
+verdicts() {
+  name="$1"; shift
+  PATH="$work/bin:$PATH" FAKE_DEVICE="${DEVICE-    Fold (${UDID}) (Booted)}" \
+    FAKE_LAUNCHCTL="${LAUNCHCTL-123	0	UIKitApplication:bot.ouro.gatefold[3f2a][rb-legacy]}" \
+    bash "$here/unfold-verdicts.sh" verdicts "$work/$name" "$@" "$UDID" > "$work/$name/out" 2>&1
+  echo $? > "$work/$name/code"
+}
+state() {  # state NAME WHEN: the device's state for that place
+  PATH="$work/bin:$PATH" FAKE_DEVICE="${DEVICE-    Fold (${UDID}) (Booted)}" \
+    FAKE_LAUNCHCTL="${LAUNCHCTL-123	0	UIKitApplication:bot.ouro.gatefold[3f2a][rb-legacy]}" \
+    bash "$here/unfold-verdicts.sh" state "$work/$1" "$UDID" "$2" > "$work/$1/out" 2>&1
+  echo $? > "$work/$1/code"
+}
+expect() {  # expect NAME WHAT ACTUAL WANTED
+  if [ "$3" = "$4" ]; then echo "ok   $1: $2"
+  else echo "FAIL $1: $2: got [$3], wanted [$4]"; fails=$((fails + 1)); fi
+}
+says() { grep -cF -- "$2" "$work/$1/out" | tr -d ' '; }  # how many output lines of NAME hold the text
+
+# 1. Every unfold judged, his words kept: green, with the counts.
+place green <<EOF
+$(L 22:46:02.328 "layout input 466.000000x678.000000 fold none hinge closed")
+$(L 22:47:05.100 "layout input 951.000000x669.000000 fold (455.5, 0.0, 40.0, 669.0) active false hinge open")
+$(L 22:47:48.507 "reflow check (restore): anchor-visible 2 columns 2 his words at 0 of 1199 characters on screen")
+$(L 22:48:15.362 "reflow check (restore): anchor-visible 4 columns 1 his words at 364 of 694 characters on screen")
+EOF
+verdicts green 6 0 0 0
+expect green "exit code" "$(cat "$work/green/code")" 0
+expect green "counts the spread's verdict" "$(says green "1 anchor-visible")" 1
+expect green "no error" "$(says green "::error::")" 0
+
+# 2. 0.66 at d56af9f7: no verdict at all, nothing flagged. It used to end silently at the count (bash -e and pipefail);
+# now it says no unfold reached a spread, and that the app never saw the device open.
+MARKS="UNFOLD place 0.66 round 1 (at 22:46:43, load unread, free unread)
+" place silent <<EOF
+$(L 22:46:01.452 "layout input 0.000000x0.000000 fold none hinge none")
+$(L 22:46:02.328 "layout input 466.000000x678.000000 fold none hinge closed")
+$(L 22:46:41.417 "pages: counted 16 of 16 chapters with 6 counters in 20369 ms")
+EOF
+verdicts silent 6 0 0 0
+expect silent "exit code" "$(cat "$work/silent/code")" 1
+expect silent "names the cause" "$(says silent "::error::no unfold reached a spread")" 1
+expect silent "says the device never opened" "$(says silent "the app never saw the device open (none of its 2 layout inputs had a fold)")" 1
+expect silent "prints the device" "$(says silent "device: Booted; Gatefold running (pid 123)")" 1
+
+# 2b. The device opened but no verdict came: red, without the claim that the presses didn't reach it.
+place opened <<EOF
+$(L 22:47:05.100 "layout input 951.000000x669.000000 fold (455.5, 0.0, 40.0, 669.0) active false hinge open")
+EOF
+verdicts opened 6 0 0 0
+expect opened "exit code" "$(cat "$work/opened/code")" 1
+expect opened "no unfold reached a spread" "$(says opened "::error::no unfold reached a spread (0 of 6 begun)")" 1
+expect opened "no claim about the presses" "$(says opened "never saw the device open")" 0
+
+# 3. 0.12 at a06546c7: the first launch failed, nothing begun, an empty log. Red, and it says so.
+MARKS="" place nolaunch < /dev/null
+verdicts nolaunch 6 1 0 0
+expect nolaunch "exit code" "$(cat "$work/nolaunch/code")" 1
+expect nolaunch "names the launch" "$(says nolaunch "::error::a launch failed, so the unfolds after it never ran (0 of 6 begun)")" 1
+expect nolaunch "no device line after a launch's own" "$(says nolaunch "device:")" 0
+
+# 4. A lost word is red, whatever else passed.
+place lost <<EOF
+$(L 22:47:48.507 "reflow check (restore): anchor-visible 2 columns 2 his words")
+$(L 22:48:48.507 "reflow check (restore): anchor-lost 4 columns 2 his words")
+EOF
+verdicts lost 6 0 0 0
+expect lost "exit code" "$(cat "$work/lost/code")" 1
+expect lost "names it" "$(says lost "::error::a posture change lost the reader's words")" 1
+
+# 5. A check that read no words is red; a wordless place only warns.
+place unread <<EOF
+$(L 22:47:48.507 "reflow check (restore): anchor-unread 2 columns 2")
+EOF
+verdicts unread 6 0 0 0
+expect unread "exit code" "$(cat "$work/unread/code")" 1
+place wordless <<EOF
+$(L 22:47:48.507 "reflow check (restore): anchor-wordless 2 columns 2")
+EOF
+verdicts wordless 6 0 0 0
+expect wordless "exit code" "$(cat "$work/wordless/code")" 0
+expect wordless "warns" "$(says wordless "::warning::a posture change came while his place had no words")" 1
+
+# 6. A main-thread hold of a minute or more is named; a short one isn't.
+place held <<EOF
+$(L 22:47:48.507 "reflow check (restore): anchor-visible 2 columns 2 his words")
+$(L 22:47:50.000 "main: held 61000 ms")
+$(L 22:47:59.000 "main: held 3000 ms")
+EOF
+verdicts held 6 0 0 0
+expect held "exit code" "$(cat "$work/held/code")" 0
+expect held "one warning" "$(says held "::warning::the app's main thread was held 61 s")" 1
+
+# 7. Stalled and out of time stay red after their verdicts print.
+place stalled <<EOF
+$(L 22:47:48.507 "reflow check (restore): anchor-visible 2 columns 2 his words")
+EOF
+verdicts stalled 6 0 1 0
+expect stalled "exit code" "$(cat "$work/stalled/code")" 1
+expect stalled "names it" "$(says stalled "::error::a DeviceHub press stalled twice")" 1
+verdicts stalled 6 0 0 1
+expect stalled "out of time" "$(says stalled "::error::the unfolds stopped for time")" 1
+
+# 8. A failed launch's state: the simulator shut down (0.12, "Unable to lookup in current state: Shutdown").
+place shutdown < /dev/null
+echo "Unable to lookup in current state: Shutdown" > "$work/shutdown/launch.err"
+DEVICE="    Fold (${UDID}) (Shutdown)" state shutdown launch
+expect shutdown "names it" "$(says shutdown "the simulator had shut down")" 1
+expect shutdown "exit code" "$(cat "$work/shutdown/code")" 0
+
+# 9. A failed launch's state: SpringBoard crashed (0.31 at 6954efb7).
+place springboard < /dev/null
+echo 'The request to terminate "bot.ouro.gatefold" failed. The system shell (SpringBoard:2809) probably crashed.' > "$work/springboard/launch.err"
+LAUNCHCTL="-	0	UIKitApplication:bot.ouro.gatefold[3f2a][rb-legacy]" state springboard launch
+expect springboard "names it" "$(says springboard "the simulator's system shell (SpringBoard) crashed")" 1
+expect springboard "no crash claim at a launch" "$(says springboard "exited unexpectedly")" 0
+
+# 10. At the end of a red step, an app that isn't running exited by itself: the step never ends it.
+place gone < /dev/null
+LAUNCHCTL="-	-9	UIKitApplication:bot.ouro.gatefold[3f2a][rb-legacy]" state gone end
+expect gone "names it" "$(says gone "app exited unexpectedly (crash or jetsam), last exit -9")" 1
+
+# 11. No Gatefold entry at all, and a device the listing doesn't show: said, not guessed.
+place unknown < /dev/null
+DEVICE="" LAUNCHCTL="" state unknown end
+expect unknown "device unknown" "$(says unknown "device: not listed")" 1
+expect unknown "exit code" "$(cat "$work/unknown/code")" 0
+
+# 12. The app's log stream died twice (scripts/unfold-stream.sh wrote stream.fault): a runner fault, named with the
+# crash's signature and the unfolds begun, so scripts/ci-retry.py retries the place. 0.83 at 141f5565 (job 142687060666)
+# said "no unfold reached a spread" with the app at a spread: simctl's log stream had aborted.
+MARKS="UNFOLD place 0.83 round 1 (at 14:13:54, load unread, free unread)
+UNFOLD place 0.83 round 2 (at 14:15:14, load unread, free unread)
+" place streamdied <<EOF
+$(L 14:13:58.100 "reflow check (restore): anchor-visible 2 columns 2 his words at 0 of 1199 characters on screen")
+EOF
+echo "the app's log stream died a second time (simctl abort: Invalid parameter not satisfying: devicePair)" > "$work/streamdied/stream.fault"
+verdicts streamdied 6 0 0 0
+expect streamdied "exit code" "$(cat "$work/streamdied/code")" 1
+expect streamdied "names the fault, its signature and the unfolds begun" "$(says streamdied "::error::the app's log stream died a second time (simctl abort: Invalid parameter not satisfying: devicePair), so the unfolds after it were never judged (2 of 6 begun)")" 1
+expect streamdied "one error" "$(says streamdied "::error::")" 1
+
+# 13. A verdict that lost his words, from the lines the stream did give, stays the cause: that is the app's.
+place streamlost <<EOF
+$(L 14:13:58.100 "reflow check (restore): anchor-lost 2 columns 2")
+EOF
+echo "the app's log stream died a second time (simctl abort: Invalid parameter not satisfying: devicePair)" > "$work/streamlost/stream.fault"
+verdicts streamlost 6 0 0 0
+expect streamlost "the app's failure is the cause" "$(says streamlost "::error::a posture change lost the reader's words")" 1
+expect streamlost "not called the stream's" "$(says streamlost "log stream died")" 0
+
+echo "$fails failed"
+[ "$fails" = 0 ]

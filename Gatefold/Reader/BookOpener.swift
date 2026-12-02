@@ -21,7 +21,9 @@ final class BookOpener {
     /// A held chapter is served all the same this long after it was asked for, so nothing waits on it for good.
     nonisolated static let nextChapterHoldLimit = Duration.seconds(600)
     private let holdNextChapter = LaunchOptions.holdNextChapterSeconds
+    private let freezeNextChapter = LaunchOptions.freezeNextChapterLoads
     private let lateParagraphs = LaunchOptions.lateParagraphs
+    private let launchLabel = LaunchOptions.launchLabelSuffix
 
     private let httpClient = DefaultHTTPClient()
     private lazy var assetRetriever = AssetRetriever(httpClient: httpClient)
@@ -31,18 +33,28 @@ final class BookOpener {
             assetRetriever: assetRetriever,
             pdfFactory: DefaultPDFDocumentFactory()
         ),
-        onCreatePublication: { [lateLayout, lateParagraphs, holdNextChapter] manifest, container, _ in
+        onCreatePublication: { [lateLayout, lateParagraphs, holdNextChapter, freezeNextChapter, launchLabel] manifest, container, _ in
             if holdNextChapter != nil, manifest.readingOrder.count > 1 {
                 let next = manifest.readingOrder[1].url().normalized.string
                 BookOpener.nextChapterHold.withLock { _ = $0.hrefs.insert(next) }
+            }
+            var frozenChapter: String?
+            if let freezeNextChapter, manifest.readingOrder.count > 1 {
+                let next = manifest.readingOrder[1].url().normalized
+                frozenChapter = next.string
+                if let picture = AnyURL(string: FrozenPicture.name).flatMap({ next.resolve($0) }) {
+                    container = CompositeContainer(container, SingleResourceContainer(resource: FrozenPicture(held: freezeNextChapter), at: picture))
+                }
             }
             // Gatefold's own few lines of CSS in every chapter (see `BookStyle`).
             container = container.map { href, resource in
                 guard BookStyle.applies(toPath: href.string) else { return resource }
                 let path = href.normalized.string
                 return resource.mapAsString { html in
+                    BookOpener.chapterAsked(launchLabel)
                     if let holdNextChapter { await BookOpener.waitOutNextChapterHold(path, seconds: holdNextChapter) }
-                    let styled = BookStyle.inject(into: html)
+                    var styled = BookStyle.inject(into: html)
+                    if path == frozenChapter { styled = FrozenPicture.shown(in: styled) }
                     guard BookOpener.lateLayoutArmed.withLock({ $0 }) else { return styled }
                     if let lateParagraphs { return BookStyle.layingOutParagraphsLate(styled, seconds: lateParagraphs) }
                     guard let lateLayout else { return styled }
@@ -65,6 +77,28 @@ final class BookOpener {
             try? await Task.sleep(for: .milliseconds(100))
         }
         readerLog.notice("UI test: \(path, privacy: .public) served after \(String(describing: ContinuousClock.now - asked), privacy: .public) held")
+    }
+
+    /// When he last tapped a book open, until its first chapter was asked of the book.
+    nonisolated private static let tap = OSAllocatedUnfairLock<ContinuousClock.Instant?>(initialState: nil)
+
+    /// He tapped a book open: the first chapter asked of a book after this is logged with its wait.
+    nonisolated static func tapped() {
+        tap.withLock { $0 = .now }
+    }
+
+    /// The open failed: no first chapter is coming for the tap.
+    nonisolated static func forgetTap() {
+        tap.withLock { $0 = nil }
+    }
+
+    /// A chapter was asked of the book (its document's request reached the navigator's server): the first after a tap
+    /// is logged with the time since the tap, the wait a warm WebKit shortens.
+    nonisolated static func chapterAsked(_ launchLabel: String) {
+        guard let tapped = tap.withLock({ value -> ContinuousClock.Instant? in defer { value = nil }; return value }) else { return }
+        let ms = (ContinuousClock.now - tapped).components
+        let total = ms.seconds * 1_000 + ms.attoseconds / 1_000_000_000_000_000
+        readerLog.notice("open: the first chapter was asked of the book \(total, privacy: .public) ms after the tap\(launchLabel, privacy: .public)")
     }
 
     /// UI tests only: the reader's first turn has landed; held chapters are served `holdNextChapterSeconds` after it.
@@ -139,5 +173,41 @@ final class BookOpener {
             author: publication.metadata.authors.map(\.name).joined(separator: ", "),
             cover: cover
         )
+    }
+}
+
+/// UI tests only (`LaunchOptions.freezeNextChapterLoads`): a picture in the first chapter past the cover that the server
+/// holds for the first `held` asks, so each of those loads stands still after its document was answered: the page's
+/// load event, which Readium's script waits on to say the spread has loaded, waits on every picture (gatefold#858). A
+/// later ask, a fresh page's past the held ones, gets it at once. A held ask ends when WebKit stops it, or after 600 s.
+final class FrozenPicture: Resource, @unchecked Sendable {
+    static let name = "gatefold-frozen.svg"
+    private static let asks = OSAllocatedUnfairLock(initialState: 0)
+    private let held: Int
+    private let data = Data("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>".utf8)
+
+    init(held: Int) { self.held = held }
+
+    /// The chapter with the picture at the end of its body. No `&` or `<` beyond the tag, so XHTML still parses.
+    static func shown(in html: String) -> String {
+        guard let body = html.range(of: "</body>", options: .caseInsensitive) else { return html }
+        return html.replacingCharacters(in: body.lowerBound ..< body.lowerBound,
+                                        with: "<img src=\"\(name)\" alt=\"\" width=\"1\" height=\"1\"/>")
+    }
+
+    var sourceURL: AbsoluteURL? { nil }
+    func properties() async -> ReadResult<ResourceProperties> { .success(ResourceProperties()) }
+    func estimatedLength() async -> ReadResult<UInt64?> { .success(UInt64(data.count)) }
+
+    func stream(range: Range<UInt64>?, consume: @escaping (Data) -> Void) async -> ReadResult<Void> {
+        let ask = Self.asks.withLock { $0 += 1; return $0 }
+        if ask <= held {
+            readerLog.notice("UI test: the frozen chapter's picture is held, ask \(ask, privacy: .public) of \(self.held, privacy: .public) held")
+            try? await Task.sleep(for: .seconds(600))
+            readerLog.notice("UI test: the frozen chapter's picture, ask \(ask, privacy: .public), let go (cancelled \(Task.isCancelled, privacy: .public))")
+        }
+        let bytes = range.map { data.subdata(in: Int($0.lowerBound) ..< min(Int($0.upperBound), data.count)) } ?? data
+        consume(bytes)
+        return .success(())
     }
 }

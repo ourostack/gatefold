@@ -19,6 +19,11 @@ A run with a cancelled job ends "cancelled", not "failure" (main's App run 44021
 stopped from outside, and the rerun workflow skipped it twice), so both conclusions come here. A pull request's run
 cancelled because a newer push replaced it (app.yml's cancel-in-progress) is left alone: its newer run is the one.
 
+A run a person cancelled is left alone: GitHub notes "The run was canceled by @<login>." on a job that was running
+then, and a rerun would take back the Macs they had just given back (dispatch run 46726004688, cancelled by hand at
+19:24:58 on 2026-12-01 and rerun at 19:25:31). A cancel by a bot (`@<name>[bot]`, such as stuck-runs.yml's
+watchdog stopping a job its lost runner left running) is still a stop from outside.
+
 A run whose `proof` job passed is left alone: its cancelled shards already ran again and passed in the same run
 (app.yml's `retry` job, scripts/ci-retry.py), so only its conclusion, "cancelled", is stale.
 
@@ -45,10 +50,15 @@ FAULTS = _faults()
 MARK = re.compile("|".join(p.pattern for _, p in FAULTS.MARKS))
 # Jobs that fail only because a job they wait for failed (app.yml's summary checks).
 SUMMARIES = FAULTS.SUMMARIES
+# GitHub's note on a job running when a person cancelled the run; a bot's login ends in "[bot]".
+BY_HAND = re.compile(r"The run was canceled by @(?![\w-]+\[bot\])([\w-]+)")
 
 
 def decide(failed):
     """`failed`: [(job name, conclusion, evidence text)]. Returns (rerun?, reason)."""
+    hand = next((m for m in (BY_HAND.search(text) for _, _, text in failed) if m), None)
+    if hand:
+        return False, f"@{hand.group(1)} cancelled it by hand"
     runner = [n for n, c, text in failed if n not in SUMMARIES and (c == "cancelled" or MARK.search(text))]
     other = [n for n, c, text in failed if n not in SUMMARIES and n not in runner]
     if not runner:
@@ -61,8 +71,9 @@ def decide(failed):
 def superseded(run, newest_id):
     """`run`: the App run ({id, conclusion, event, head_branch}); `newest_id`: the newest App run of its branch and
     event. True when there is nothing to rerun: a pull request's run a newer push cancelled (only pull requests cancel
-    in progress), or a main push run, however it ended, once a newer main push run exists. Main's push runs share one
-    group, so that newer run covers this commit, and a rerun of this one would wait in the group and replace it."""
+    in progress), or a main push run, however it ended, once a newer main push run exists: that newer run covers this
+    commit, so a rerun of this one would spend Macs on a verdict main already has coming. (Until 2026-12-01 such a rerun
+    also waited in main's group and replaced the newer run; now a rerun waits in a group of its own run, app.yml.)"""
     newer = newest_id not in (None, run["id"])
     if run["event"] == "push" and run.get("head_branch") == "main":
         return newer
@@ -76,6 +87,19 @@ def gh(*args):
 def errors(log):
     """A job log's error lines only: the log also echoes each step's script, and ui-tests.yml's holds the mark's words."""
     return "\n".join(line for line in log.splitlines() if "##[error]" in line)
+
+
+def cancelled_by(repo, jobs):
+    """GitHub's note of who cancelled the run, from the first cancelled job that has one ("" when none does). Only the
+    jobs running at the cancel carry it, so each is read until one does."""
+    for job in jobs:
+        try:
+            got = gh("api", f"{repo}/check-runs/{job['id']}/annotations", "--jq", ".[].message")
+        except subprocess.CalledProcessError:
+            continue
+        if "The run was canceled by @" in got:
+            return got
+    return ""
 
 
 def evidence(repo, job_id):
@@ -116,6 +140,9 @@ def main(run_id):
         return
     failed = [(j["name"], j["conclusion"], evidence(repo, j["id"]) if j["conclusion"] == "failure" else "")
               for j in jobs if j["conclusion"] in ("failure", "cancelled", "timed_out")]
+    who = cancelled_by(repo, [j for j in jobs if j["conclusion"] == "cancelled"])
+    if who:
+        failed.append(("(the run)", "cancelled", who))
     rerun, why = decide(failed)
     print(("Rerunning the failed jobs on fresh runners: " if rerun else "Not rerunning: ") + why)
     if rerun:
@@ -137,6 +164,13 @@ def selftest():
         ([(jumps, "failure", launch), ("iPad (place)", "failure", "")], True),
         ([(jumps, "failure", boot), (portrait, "failure", lost), ("iPad (place)", "failure", "")], True),
         ([(jumps, "cancelled", ""), ("iPad (place)", "failure", "")], True),
+        # Cancelled by hand (dispatch run 46726004688, 2026-12-01): GitHub notes who cancelled on a job that was running
+        # then. Rerun at 19:25 as "stopped from outside", it took a Mac its owner had just given back.
+        ([("What this change touches", "cancelled", "The run was canceled by @arimendelow."),
+          ("Build for testing", "cancelled", ""), ("Unit tests (iPhone Duo)", "cancelled", ""),
+          ("Build and unit-test the app", "failure", "")], False),
+        # A bot's cancel (stuck-runs.yml's watchdog, its job's runner lost) is still a stop from outside.
+        ([(jumps, "cancelled", "The run was canceled by @github-actions[bot]."), ("iPad (place)", "failure", "")], True),
         # SIGBUS reading a mapped file back (#429, #435): the runner's disk, rerun; any other crash is the app's.
         ([("iPad reviewer shard (ipad-reviewer-controls) / Tests", "failure", disk + "\n" + test)], True),
         ([(jumps, "failure", app)], False),
@@ -172,9 +206,8 @@ def selftest():
         # push run, it is rerun.
         (({"id": 1, "conclusion": "cancelled", "event": "push", "head_branch": "main"}, 1), False),
         (({"id": 1, "conclusion": "failure", "event": "push", "head_branch": "main"}, 1), False),
-        # Main's push runs share one group per workflow: a newer main push run covers this commit, and a rerun of this
-        # one would wait in that group and replace the newer one (2026-11-27: the coordinator's cancels of 13 stale App
-        # runs were each rerun once).
+        # A newer main push run covers this commit, so a rerun of this one is spent Macs (2026-11-27: the coordinator's
+        # cancels of 13 stale App runs were each rerun once, and each replaced a newer run in main's group then).
         (({"id": 1, "conclusion": "cancelled", "event": "push", "head_branch": "main"}, 2), True),
         (({"id": 1, "conclusion": "failure", "event": "push", "head_branch": "main"}, 2), True),
         (({"id": 1, "conclusion": "cancelled", "event": "push", "head_branch": "main"}, None), False),
@@ -194,6 +227,20 @@ def selftest():
         bad += 1
         print("FAIL: two pages of jobs did not read as two jobs")
     cases.append(pages)
+    # Only the job running at the cancel carries the note (run 46726004688: "What this change touches" alone), so
+    # every cancelled job is read until one does.
+    global gh
+    real, notes = gh, {1: "", 2: "The run was canceled by @arimendelow.\n"}
+    gh = lambda *args: notes[int(args[1].split("/")[-2])]
+    try:
+        found = cancelled_by("repos/o/r", [{"id": 1}, {"id": 2}])
+        none = cancelled_by("repos/o/r", [{"id": 1}])
+    finally:
+        gh = real
+    if not BY_HAND.search(found) or none:
+        bad += 1
+        print(f"FAIL: cancelled_by read {found!r} and {none!r}")
+    cases.append(notes)
     print(f"{len(cases) - bad} of {len(cases)} passed")
     return 1 if bad else 0
 

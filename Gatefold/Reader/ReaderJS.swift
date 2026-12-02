@@ -5,6 +5,13 @@ import Foundation
 /// element, whose start is often on the previous page (the drift in Readium #645). These helpers find
 /// the first *character* on screen instead, and the text that's visible, so the anchor is exact.
 enum ReaderJS {
+    /// UI tests only (`readAnchor`'s "anchor numbers"): the page's width, offset and screen width, and whether
+    /// Readium's virtual column is in it. Numbers only, never the page's words.
+    static let whereThePageStands = """
+    JSON.stringify([document.scrollingElement.scrollWidth, window.scrollX, window.innerWidth, \
+    !!document.getElementById('readium-virtual-page')])
+    """
+
     static let install = #"""
     (function () {
       if (window.gatefold) { return true; }
@@ -413,6 +420,26 @@ enum ReaderJS {
           const text = norm(range.toString());
           return text ? text : null;
         },
+        // UI tests: a picture is drawn on screen (a book's cover has one and no words). Asked of WebKit's hit test at
+        // the points of a grid over the window: a picture taller than its column is painted on into the next page, and
+        // its box's rects still name the column it began in, so on the page after a cover its bottom slice read as off
+        // screen (Moby-Dick on the Duo, probe run 46618500140). An <img> counts once it has decoded (complete, with a
+        // width); an SVG once the document has loaded, which waits for its <image>s. The window spans both pages of a
+        // spread, so a picture on either page counts.
+        visiblePicture: function () {
+          const w = window.innerWidth, h = window.innerHeight, n = 9;
+          const loaded = document.readyState === "complete";
+          for (let i = 0; i < n; i++) {
+            for (let j = 0; j < n; j++) {
+              const at = document.elementFromPoint((j + 0.5) * w / n, (i + 0.5) * h / n);
+              const pic = at && at.closest ? at.closest("img, svg") : null;
+              if (!pic || getComputedStyle(pic).visibility === "hidden") { continue; }
+              if (pic.tagName.toLowerCase() === "img" ? pic.complete && pic.naturalWidth > 0
+                  : loaded && pic.querySelector("image, path, rect, circle, ellipse, polygon, polyline, line, use")) { return true; }
+            }
+          }
+          return false;
+        },
       };
       // WebKit's first layout of a chapter in columns can leave a table row a line too tall (the title page's
       // "London / George Allen." row, 95 points for 62, on 19 of 20 searches on CI's folded Duo, probe run
@@ -446,6 +473,13 @@ enum ReaderJS {
     static func anchor(column: Int, contentsAnchors: [String] = []) -> String {
         let ids = (try? JSONEncoder().encode(contentsAnchors)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
         return "JSON.stringify(window.gatefold ? window.gatefold.anchor(\(column == 1 ? "0.5" : "0"), \(ids)) : null)"
+    }
+
+    /// The first words on screen (`anchor`) and, from the same run of the page's script, where the page stands
+    /// (`geometry`): the words, their place and their spread from one read (`{ a, g }`).
+    static func anchorWithGeometry(column: Int, contentsAnchors: [String] = []) -> String {
+        let ids = (try? JSONEncoder().encode(contentsAnchors)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
+        return "JSON.stringify(window.gatefold ? { a: window.gatefold.anchor(\(column == 1 ? "0.5" : "0"), \(ids)), g: JSON.parse(window.gatefold.geometry()) } : null)"
     }
 
     /// The first words of the screen a turn reaches, read before it moves (`dx` 1 forward, -1 back).
@@ -495,6 +529,7 @@ enum ReaderJS {
 
     static let visibleText = "window.gatefold ? window.gatefold.visibleText() : null"
     static let columns = "window.gatefold ? window.gatefold.columns() : null"
+    static let visiblePicture = "window.gatefold ? window.gatefold.visiblePicture() : null"
 
     static func progressionOf(_ quote: String) -> String {
         let q = (try? JSONEncoder().encode(quote)).map { String(decoding: $0, as: UTF8.self) } ?? "\"\""
@@ -509,6 +544,56 @@ enum ReaderJS {
     static let pageEnd = "window.gatefold ? window.gatefold.pageEnd() : null"
     static let pageRange = "window.gatefold ? window.gatefold.pageRange() : null"
     static let geometry = "window.gatefold ? window.gatefold.geometry() : null"
+
+    /// Readium's script reports where the page is on each scroll (`progressionChanged`); a scroll event with no scroll
+    /// makes it report the page as it stands.
+    static let reportScroll = "window.dispatchEvent(new Event('scroll')); true"
+
+    /// UI tests only (`LaunchOptions.loseMoveReport`): Readium's script tells Readium where the page is after each scroll
+    /// (`progressionChanged`, a first and a last progression). Every report of a place past the page's start is dropped,
+    /// or with `stale` reports that progression instead, until the page is asked to report again (`moveReportHeard`).
+    /// Not only the first: Readium drops a report made before its spread has loaded and keeps only the last of reports
+    /// 0.3 s apart, so a later real report could put Readium right before the cover lifted (App run 46751781391).
+    static func loseMoveReport(stale: Double?) -> String {
+        let instead = stale.map { "{ first: \($0), last: \($0) + (body.last - body.first) }" } ?? "null"
+        return """
+        (function () {
+          var handlers = window.webkit && window.webkit.messageHandlers;
+          var handler = handlers && handlers.progressionChanged;
+          if (!handler || window.gatefoldLosesMoveReport) { return; }
+          window.gatefoldLosesMoveReport = true;
+          var proto = Object.getPrototypeOf(handler), post = proto.postMessage;
+          proto.postMessage = function (body) {
+            if (!window.gatefoldMoveReportHeard && body && typeof body.first === "number" && typeof body.last === "number" && body.first > 0.01) {
+              var instead = \(instead);
+              if (instead) { return post.call(this, instead); }
+              return;
+            }
+            return post.apply(this, arguments);
+          };
+        })();
+        """
+    }
+    /// UI tests only: the page's reports reach Readium as they are again (`loseMoveReport`), sent as the page is asked to
+    /// report again.
+    static let moveReportHeard = "window.gatefoldMoveReportHeard = true; true"
+
+    /// UI tests only (`LaunchOptions.loseTurnReport`): once `loseReportsFromNow` has run, Readium's script tells Readium
+    /// nothing more of where the page is (`progressionChanged`), so Readium keeps naming the page it last heard of.
+    static let loseReportsWhenAsked = """
+    (function () {
+      var handlers = window.webkit && window.webkit.messageHandlers;
+      var handler = handlers && handlers.progressionChanged;
+      if (!handler || window.gatefoldLosesReports !== undefined) { return; }
+      window.gatefoldLosesReports = false;
+      var proto = Object.getPrototypeOf(handler), post = proto.postMessage;
+      proto.postMessage = function (body) {
+        if (window.gatefoldLosesReports && body && typeof body.first === "number") { return; }
+        return post.apply(this, arguments);
+      };
+    })();
+    """
+    static let loseReportsFromNow = "window.gatefoldLosesReports = true; true"
 
     static func sideOf(_ quote: String) -> String {
         let q = (try? JSONEncoder().encode(quote)).map { String(decoding: $0, as: UTF8.self) } ?? "\"\""
@@ -528,8 +613,18 @@ enum ReaderJS {
     static let removeVerso = "window.gatefold ? window.gatefold.removeVerso() : null"
     /// 1 on a page our script hasn't been installed on yet: one loaded since the last look.
     static let isFresh = "window.gatefold ? 0 : 1"
-    /// The column count the page's style lays it out in (Readium's), or 0 when the style leaves it to the width.
-    static let cssColumns = "(function(){var n=parseInt(getComputedStyle(document.documentElement).columnCount,10);return isNaN(n)?0:n;})()"
+    /// The page's columns, for `ColumnsLanded`: the count its style asks for (Readium's, 0 when the style leaves it to
+    /// the width); of the first 20 paragraphs over 200 characters as laid out, the widest column's width of one and
+    /// whether any starts in the right half of a page (1 or 0); and the page's width. A paragraph's client rects are
+    /// its pieces, one per column it runs through, each that column's width.
+    static let columnsLaidOut = """
+        (function(){var n=parseInt(getComputedStyle(document.documentElement).columnCount,10),W=window.innerWidth,
+        wide=0,right=0,k=0,ps=document.querySelectorAll('p');
+        for(var i=0;i<ps.length&&k<20;i++){if((ps[i].textContent||'').length<=200)continue;k++;
+        var rs=ps[i].getClientRects();for(var j=0;j<rs.length;j++){var r=rs[j];if(r.width>wide)wide=r.width;
+        if(W>0&&((r.left%W)+W)%W>=W/2)right=1;}}
+        return [isNaN(n)?0:n,wide,right,W];})()
+        """
 
     static func setColumns(_ n: Int) -> String { "window.gatefoldColumns = \(n); true" }
 
@@ -538,5 +633,44 @@ enum ReaderJS {
 
     static func normalize(_ s: String) -> String {
         s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+}
+
+/// Whether a page is laid out in the reader's columns: one definition for the restore's wait for the page to take its
+/// size and for its wait for columns that land late.
+enum ColumnsLanded {
+    /// `answer` is `ReaderJS.columnsLaidOut`'s, `width` the width the page should be laid out in, in points; nil when
+    /// the page gave no answer.
+    ///
+    /// A style changes at once; the page is laid out in it later, and until then the old columns stand (ReopenAfterControls
+    /// round 5: the style read 2 while a paragraph ran 1100 pt wide on a 1376 pt spread). So the style's count must be
+    /// the reader's (or left to the width), the page laid out at that width, and its paragraphs in those columns: in
+    /// two, none wider than half the page; in one, none starting in a page's right half. One column is never judged
+    /// by how wide its lines are: Readium caps a line's length, and a capped line in one column can be under half the
+    /// page. A page with no long paragraph is judged by its style alone.
+    static func landed(_ answer: Any?, wanted: Int, width: Double) -> Bool? {
+        guard let page = read(answer) else { return nil }
+        guard page.css == 0 || page.css == wanted else { return false }
+        guard width <= 0 || abs(page.width - width) < 1 else { return false }
+        guard page.widest > 0, page.width > 0 else { return true }
+        switch wanted {
+        case 2: return page.widest <= page.width / 2 + 1
+        case 1: return !page.inRightHalf
+        default: return true
+        }
+    }
+
+    /// For the log, with no book text.
+    static func describe(_ answer: Any?) -> String {
+        guard let page = read(answer) else { return "no answer" }
+        return "style \(page.css) columns, paragraphs up to \(Int(page.widest.rounded())) pt wide"
+            + (page.inRightHalf ? ", one in a page's right half" : "") + ", on a page \(Int(page.width.rounded())) pt wide"
+    }
+
+    private static func read(_ answer: Any?) -> (css: Int, widest: Double, inRightHalf: Bool, width: Double)? {
+        guard let a = answer as? [Any], a.count == 4, let css = (a[0] as? NSNumber)?.intValue,
+              let widest = (a[1] as? NSNumber)?.doubleValue, let right = (a[2] as? NSNumber)?.intValue,
+              let width = (a[3] as? NSNumber)?.doubleValue else { return nil }
+        return (css, widest, right != 0, width)
     }
 }

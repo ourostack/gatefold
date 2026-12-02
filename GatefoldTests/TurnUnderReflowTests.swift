@@ -61,6 +61,19 @@ import Testing
         }
     }
 
+    /// A tap at the page's edge while a reflow already hides the page (one the reader's own view catches, since the
+    /// hidden page takes no touch) turns, as a key does then. Begun under the reflow, that turn is his move: the restore
+    /// gives way to it and never puts the page back from under it.
+    @Test func aTapsTurnBegunUnderAReflowIsAMoveTheRestoreGivesWayTo() async throws {
+        let (model, page, publication, _) = try await open()
+        beginReflow(model)
+        #expect(model.keeper.restoreMayMove(move: model.hisMoves), "the restore gave way before any move of his")
+        _ = try await tapTurn(to: 0.21, model, page, publication)
+        model.userTurnedPage()
+        #expect(!model.keeper.restoreMayMove(move: model.hisMoves), "the restore would put the page back from under his turn")
+        model.close()
+    }
+
     @Test func aTurnThatLandsBeforeTheRestoreLooksIsPutBackAndKept() async throws {
         let (model, page, publication, app) = try await open()
         let next = try await tapTurn(to: 0.205, model, page, publication)

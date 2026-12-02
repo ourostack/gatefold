@@ -10,7 +10,8 @@ job ended within a minute of the load falling. The runner's agent (Runner.Listen
 GitHub loses it and cancels the job. This raises the agent's priority and lowers the simulator's own processes', once
 each, as the simulator starts them. With no `seconds` it runs until the job ends and the runner stops it with the job's
 other leftover processes: a freeze can come long after the boot (Real unfold 0.31 in run 46490993721 froze 462 s, 37 min
-into its unfold, and GitHub cancelled it). A renice that fails (no sudo, a process that just ended) is skipped; this
+into its unfold, and GitHub cancelled it). Apps installed on the simulator (the app under test, its test runner) are
+never lowered (job 143081356599: the app went unrun for 10.8 s at nice 10 behind the runner's own services). A renice that fails (no sudo, a process that just ended) is skipped; this
 never fails the job.
 
 Its selftest also reads every workflow and fails on a job that boots a simulator without starting this first, for the
@@ -43,6 +44,11 @@ def is_agent(command):
 
 
 def is_simulator(command):
+    """The simulator's own processes, not the apps installed on it: the app under test and its test runner keep their
+    priority, or they would wait behind the runner's macOS services for the whole test phase (job 143081356599: the
+    app went unrun for 10.8 s with 175 threads waiting on 3 CPUs)."""
+    if "/data/Containers/Bundle/" in command:
+        return False
     return "/RuntimeRoot/" in command or "/CoreSimulator/Devices/" in command
 
 
@@ -123,15 +129,17 @@ def selftest():
         "  104   0 /Users/runner/Library/Developer/CoreSimulator/Devices/ABC/data/Containers/Bundle/App/Gatefold",
         "  105  10 /Library/Developer/CoreSimulator/Volumes/iOS_23A/RuntimeRoot/usr/libexec/searchd",
         "  106   0 /usr/bin/xcodebuild test-without-building",
+        "  108   0 /Users/runner/Library/Developer/CoreSimulator/Devices/ABC/data/Containers/Bundle/Application/"
+        "D1/GatefoldUITests-Runner.app/GatefoldUITests-Runner",
         "  107 -10 /Users/runner/runners/2.330.0/bin/Runner.Listener run",
         "garbage line",
     ])
     rows = parse(ps)
-    assert len(rows) == 7, rows
+    assert len(rows) == 8, rows
     up, down = plan(rows, set())
     assert up == [101, 102], f"the agent not yet raised: {up}"
-    assert down == [103, 104], f"the simulator's processes not yet lowered, never xcodebuild: {down}"
-    assert plan(rows, {101, 103}) == ([102], [104]), "a pid done once is left alone"
+    assert down == [103], f"the simulator's own processes lowered, never the app under test or xcodebuild: {down}"
+    assert plan(rows, {101, 103}) == ([102], []), "a pid done once is left alone"
     fake = "jobs:\n  a:\n    steps:\n      - run: .github/scripts/boot-sim.sh x\n  b:\n    steps:\n" \
            "      - run: nohup python3 -I scripts/ci-runner-priority.py > /dev/null 2>&1 &\n" \
            "      - run: python3 -I scripts/ci-simulator.py start s d\n" \

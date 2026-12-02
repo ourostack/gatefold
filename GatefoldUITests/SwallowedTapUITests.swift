@@ -139,6 +139,56 @@ final class SwallowedTapUITests: XCTestCase {
         XCTAssertEqual(answered, asked, "every tap after the swipes and after the jump is answered")
     }
 
+    /// A tap while a reflow hides the page under its cover gets its answer too. The page waits out a reflow at alpha 0,
+    /// which UIKit's hit-testing passes over, and the cover takes no touch, so the tap reached nothing: no controls, and
+    /// no line in the reader's log. Main's App run 46568767335 (ipad-taps-rest at 7ee879a1) lost the first tap of the
+    /// test above that way, 1 to 2 s into the open's own reflow as the reader grew into place. Here a turn of the iPad
+    /// holds its reflow behind its cover (`-GatefoldStallReflow`) while the middle of the page is tapped.
+    func testATapWhileAReflowHidesThePageIsAnswered() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "the held reflow is the iPad's turn on its side")
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldReset", "YES", "-GatefoldSkipWelcome", "YES", "-GatefoldSignedIn", "YES",
+            "-GatefoldAllowReopen", "YES", "-GatefoldDownloadAll", "YES", "-GatefoldStallReflow", "YES",
+            // The 12 s watchdog leaves the held page covered: XCTest's tap can take seconds to arrive (main's App run
+            // 46632243878 delivered it 8 s after the hold, 0.9 s after the watchdog had shown the page).
+            "-GatefoldHoldReflowWatchdog", "YES",
+        ]
+        app.launch()
+        addTeardownBlock { XCUIDevice.shared.orientation = .portrait }
+        func el(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
+        let cover = el("book.gutenberg-pride-and-prejudice")
+        XCTAssertTrue(readsUntil(reads: Self.reads, "the shelf shows the book") { cover.exists }.ok, "the shelf shows the book")
+        for _ in 0..<8 where !cover.isHittable { el("library.grid").swipeUp() }
+        cover.tap()
+        let probe = el("reader.pageReady"), reflow = el("reader.reflow"), unsettled = el("reader.shownUnsettled")
+        XCTAssertTrue(readsUntil(reads: Self.reads, "the page is ready") { (probe.value as? String) == "1" }.ok, "the page is ready")
+        // The reader's reflow ("N reflowing", "N placed", "N settled") and the 12 s watchdog's showings of a page whose
+        // reflow never settled (`reader.shownUnsettled`).
+        func reflowNow() -> (number: Int, state: String) {
+            let words = ((reflow.value as? String) ?? "").split(separator: " ")
+            return (Int(words.first ?? "") ?? 0, words.count > 1 ? String(words[1]) : "")
+        }
+        func shownUnsettled() -> Int { Int((unsettled.value as? String) ?? "") ?? 0 }
+        // Any reflow of the open has settled, so the turn's is the newest.
+        XCTAssertTrue(readsUntil(reads: Self.reads, "the open's reflows settle") { let r = reflowNow(); return r.number == 0 || r.state == "settled" }.ok,
+                      "the open's reflows settle")
+        let before = reflowNow().number, shownBefore = shownUnsettled()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(readsUntil(reads: Self.reads, "the turn's reflow is held") { let r = reflowNow(); return r.number > before && r.state == "reflowing" }.ok,
+                      "the turn's reflow is held behind its cover")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        // The page was still hidden for the tap: its reflow still held, and not yet shown as it is by the watchdog.
+        let after = reflowNow()
+        print("SWALLOWED reflow tap: reflow \(after.number) \(after.state), shown unsettled \(shownUnsettled()) (was \(shownBefore))")
+        XCTAssertTrue(after.number > before && after.state == "reflowing", "the reflow was no longer held at the tap (\(after.number) \(after.state))")
+        XCTAssertEqual(shownUnsettled(), shownBefore, "the watchdog showed the page before the tap, so the tap was on a page in view")
+        let close = app.buttons["reader.close"].firstMatch
+        let up = readsUntil(reads: Self.answerReads, "the tap brings the controls") { close.exists }
+        print("SWALLOWED reflow tap: controls=\(up.ok) after \(up.reads) reads")
+        XCTAssertTrue(up.ok, "a tap while a reflow hid the page brought no controls")
+    }
+
     /// The reads a wait may take. Each read waits at least 0.1 s.
     private static let reads = 300
     /// The reads a turn under way may take: the app's own bound on its wait for the page beneath, 1200 looks of at

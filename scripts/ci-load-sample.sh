@@ -5,8 +5,10 @@
 # means about 150 threads waiting for each CPU, and the busiest processes by %CPU (the 8 lines under each `==`) can't
 # say whose threads those are. So each sample also counts the runnable threads by process, and splits the CPU between
 # the host and the simulator (a process whose path is inside a simulator runtime or device). Every process with a
-# runnable thread goes to <out file>.threads, one line a sample, for the long tail the 8 busiest leave out. Names and
-# numbers only.
+# runnable thread goes to <out file>.threads, one line a sample, for the long tail the 8 busiest leave out. Each
+# sample's `nice:` line gives the priority of the apps installed on the simulator (the app under test, its test
+# runner) and the runner's agent, and how many of the simulator's own processes scripts/ci-runner-priority.py has
+# lowered, so a starved app's report shows whether it was waiting at a lower priority. Names and numbers only.
 set -u
 out="$1"
 every="${2:-20}"
@@ -19,17 +21,20 @@ while :; do
     # the system's own figure), swap in use, the pages compressed and swapped out so far, and the processes' total RSS.
     echo "memory: free $(sysctl -n kern.memorystatus_level 2>/dev/null || echo ?)%, swap $(sysctl -n vm.swapusage 2>/dev/null | sed 's/.*used = \([0-9.]*M\).*/\1/'), $(vm_stat 2>/dev/null | awk '/Pages occupied by compressor/ { c = $NF + 0 } /Swapouts/ { s = $NF + 0 } END { printf "compressor %d pages, swapouts %d", c, s }'), rss $(ps -Ao rss= | awk '{ t += $1 } END { printf "%d MB", t / 1024 }')"
     ps -Aceo pcpu=,rss=,comm= -r | head -8
-    ps -Ao pid=,pcpu=,comm= > "$tmp/procs"
+    ps -Ao pid=,pcpu=,nice=,comm= > "$tmp/procs"
     # One line per thread; its last two fields are the process and the thread's state (R runnable, U blocked).
     ps -AM -o pid=,state= > "$tmp/threads"
     awk -v ncpu="$(sysctl -n hw.ncpu)" -v top="$tmp/top" '
       FNR == NR {
-        pid = $1; cpu = $2
-        sub(/^ *[0-9]+ +[0-9.]+ +/, "")
+        pid = $1; cpu = $2; nice = $3
+        sub(/^ *[0-9]+ +[0-9.]+ +-?[0-9]+ +/, "")
         name = $0; sub(/.*\//, "", name); names[pid] = name
         sim[pid] = $0 ~ /RuntimeRoot\/|CoreSimulator\/Devices\//
         procs++; sprocs += sim[pid]
         if (sim[pid]) scpu += cpu; else hcpu += cpu
+        if ($0 ~ /\/data\/Containers\/Bundle\//) apps = apps sprintf(", %s %d", name, nice)
+        else if (name == "Runner.Worker" || name == "Runner.Listener") apps = apps sprintf(", %s %d", name, nice)
+        else if (sim[pid]) { own++; if (nice > 0) lowered++ }
         next
       }
       FNR > 1 {
@@ -41,6 +46,7 @@ while :; do
         printf "cpu: host %d%%, simulator %d%% of %d%%; threads %d, runnable %d (simulator %d), blocked %d\n",
           hcpu, scpu, ncpu * 100, all, run, srun, blocked
         printf "processes: %d (simulator %d), with a runnable thread %d (simulator %d)\n", procs, sprocs, rprocs, srprocs
+        printf "nice: %s; simulator processes lowered %d of %d\n", (apps == "" ? "no app or agent" : substr(apps, 3)), lowered, own
         for (p in byproc) printf "%d %s%s\n", byproc[p], (p in names ? names[p] : p), (sim[p] ? "*" : "") > top
       }' "$tmp/procs" "$tmp/threads"
     { printf "%s" "$(date -u +%T)"; sort -rn "$tmp/top" 2>/dev/null | awk '{ $1 = $1; printf " %s,", $0 }' | sed 's/,$//'; echo; } >> "$out.threads"

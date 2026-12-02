@@ -135,10 +135,27 @@ enum LaunchOptions {
     /// Measure a cold open: no book is opened ahead of the tap and WebKit isn't started early. Also the
     /// shelf's screenshot, whose CI simulator stopped answering under the hidden pages' WebKit (gatefold#150).
     static var noWarm: Bool { defaults.bool(forKey: "GatefoldNoWarm") }
+    /// UI tests only: when the web warm-up starts (`WebWarmup.Start`): `launch`, `quiet` or `none`; the app's own
+    /// choice otherwise. For measuring the launch's holds against the first chapter's wait (`LaunchWarmupUITests`).
+    static var webWarmup: WebWarmup.Start? {
+        guard isUITest else { return nil }
+        return defaults.string(forKey: "GatefoldWebWarmup").flatMap(WebWarmup.Start.init(rawValue:))
+    }
+    /// UI tests only: no book opens behind the shelf, as on a shelf with no book of Reading Now on the device; the
+    /// web warm-up still runs.
+    static var noWarmReaders: Bool { isUITest && defaults.bool(forKey: "GatefoldNoWarmReaders") }
+    /// UI tests only: a name for this launch in the log's launch lines.
+    static var launchLabel: String? { isUITest ? defaults.string(forKey: "GatefoldLaunchLabel") : nil }
+    /// ` (launch <label>)`, or nothing.
+    static var launchLabelSuffix: String { launchLabel.map { " (launch \($0))" } ?? "" }
     /// Films only: the spread's pages stay unpainted for this many seconds as the unfold swings, as on
     /// a busy device, to show the old page holding until they paint.
     /// Tests only: every reflow's restore hangs after laying out, as a cold iPad's could; the page must still show.
     static var stallReflow: Bool { defaults.bool(forKey: "GatefoldStallReflow") }
+    /// Tests only: with `stallReflow`, the 12 s watchdog leaves the held page under its cover, so a test's tap meets the
+    /// hidden page however long XCTest takes to deliver it. Main's App run 46632243878 (ipad-taps-rest) delivered its tap
+    /// 8 s after the hold, and the watchdog had shown the page 0.9 s before it arrived.
+    static var holdReflowWatchdog: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldReflowWatchdog") }
     /// Tests only: the first new look's reflow (the switch to Scroll) never has its first script back, so the 12 s
     /// watchdog shows the page and starts the reflow again; the restart's script answers. As on main's starved iPad
     /// (run 46300269134), where six swipes after that restart moved nothing.
@@ -155,6 +172,11 @@ enum LaunchOptions {
     /// kept its own place, a page before or after his (merge-queue runs 44355208879, 44371614305 and 44378147938,
     /// gatefold#482).
     static var lateColumns: Bool { isUITest && defaults.bool(forKey: "GatefoldLateColumns") }
+    /// Tests only, with `lateColumns`: the held columns reach Readium 3 s after their release, not at once, and the
+    /// reader takes his place from the page as they are on their way, as a reopen's first capture did in round 2 of
+    /// main's App run 46525758732 (ReopenAfterControlsUITests:223): it read the first words of the page still laid out
+    /// in one column, 963 characters before his, and kept them as his place.
+    static var captureWhileColumnsLate: Bool { isUITest && defaults.bool(forKey: "GatefoldCaptureWhileColumnsLate") }
     /// Tests only: once a launch, just after a restore has placed the page, the page goes to its file's start, as a
     /// reopen's did in gatefold#780's reds (main's App run 46428376091: put back on his spread, then on the file's first).
     static var slipToFileStart: Bool { isUITest && defaults.bool(forKey: "GatefoldSlipToFileStart") }
@@ -229,10 +251,38 @@ enum LaunchOptions {
         guard isUITest, defaults.object(forKey: "GatefoldHoldNextChapterSeconds") != nil else { return nil }
         return defaults.double(forKey: "GatefoldHoldNextChapterSeconds")
     }
+    /// UI tests only: each book's second chapter in its reading order (the first past the cover) needs a picture the
+    /// server holds for good, so its load stands still after its document was answered, as load 14 did for 15 minutes on
+    /// main's iPad (run 46657121020, gatefold#858). This many of its loads are held: 1, its own, and its fresh page
+    /// loads; 2, its fresh page's too (`BookOpener.FrozenPicture`).
+    static var freezeNextChapterLoads: Int? {
+        guard isUITest, defaults.object(forKey: "GatefoldFreezeNextChapterLoads") != nil else { return nil }
+        return defaults.integer(forKey: "GatefoldFreezeNextChapterLoads")
+    }
     /// UI tests only: a brush's leaf waits a second before it lays back, so Readium has reported the page beneath, and
     /// Readium's reports for the second after it lays back are lost: the report of the page put back never comes, as on
     /// main's starved iPad (run 46302878010: the place stayed on the page beneath while the page he sees was put back).
     static var loseLayBackReport: Bool { isUITest && defaults.bool(forKey: "GatefoldLoseLayBackReport") }
+    /// UI tests only: for this many seconds after a brush's leaf begins to lay back, the page's words read as the page
+    /// beneath's, and the web view's scroll view as still on that page. Main's iPad did that for 650 ms (run 46643836298):
+    /// Readium reported his page put back, its words were read off the page beneath, and the scroll view came back with
+    /// no report after it (gatefold#855).
+    static var holdLayBackScroll: Double? {
+        guard isUITest, defaults.object(forKey: "GatefoldHoldLayBackScroll") != nil else { return nil }
+        return defaults.double(forKey: "GatefoldHoldLayBackScroll")
+    }
+    /// UI tests only: each page loses its script's first report to Readium of a place past the page's start, as main's
+    /// iPad lost the report of a reopen's move after its load (App run 46643836298: the page on chapter XL, 0.78 into its
+    /// file, and Readium still naming the file's start). "YES" drops it; a number reports that progression instead, so
+    /// Readium names a stale place partway through the file. Nil when off.
+    /// UI tests only: from his first tap's turn on, the page's reports of where it is never reach Readium, so Readium goes
+    /// on naming the page he turned from while the page beneath is shown (gatefold#866: App run 46635087840's leave saved
+    /// Readium's place, the page before the one his last turn showed).
+    static var loseTurnReport: Bool { isUITest && defaults.bool(forKey: "GatefoldLoseTurnReport") }
+    static var loseMoveReport: String? {
+        guard isUITest, let value = defaults.string(forKey: "GatefoldLoseMoveReport"), value != "NO" else { return nil }
+        return value
+    }
     /// UI tests only: a tap's turn holds this many seconds once Readium is on the page beneath, before its leaf
     /// falls and it lands, so a turn of the iPad straight after the tap always begins under the turn (gatefold#534).
     static var holdTapTurnLanding: Double? {

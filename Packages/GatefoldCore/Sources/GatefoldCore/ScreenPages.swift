@@ -166,6 +166,19 @@ public struct ScreenPageGeometry: Equatable, Sendable {
         return abs(progression * scrollWidth - abs(scrollLeft)) < viewportWidth / 2
     }
 
+    /// The place to save or remember for the screen the web view shows (gatefold#866, #867): Readium's named place
+    /// stands when it is in the shown file and on the screen (`shows`), and nil is returned; otherwise the screen's own
+    /// place, its left edge over the chapter's width. Nil too when the screen isn't laid out, so Readium's place stands.
+    public static func placeAsShown(named progression: Double?, inShownFile: Bool, scrollWidth: Double, scrollLeft: Double,
+                                    viewportWidth: Double) -> Double? {
+        guard scrollWidth > 0, viewportWidth > 0 else { return nil }
+        if inShownFile, let progression,
+           shows(progression: progression, scrollWidth: scrollWidth, scrollLeft: scrollLeft, viewportWidth: viewportWidth) {
+            return nil
+        }
+        return min(max(abs(scrollLeft) / scrollWidth, 0), 1)
+    }
+
     /// Laid out as any reader would see the chapter, so its columns are the chapter's count.
     public var isClean: Bool { !verso && !pinned }
 }
