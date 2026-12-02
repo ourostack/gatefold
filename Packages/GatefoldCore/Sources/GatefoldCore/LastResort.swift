@@ -173,13 +173,13 @@ public enum LastResort {
     /// view was before a native scroll: on CI's Duo (run 46990963632) it read his anchor 9 pages on from a page it still
     /// saw at the chapter's start, while the scroll view showed the estimate's page 10, one page past it.
     public static func miss(box: Double, pageScroll: Double, shownFrom: Double, pageWidth: Double) -> Int {
-        miss(anchorLeft: box, pageWidth: pageWidth)
+        miss(anchorLeft: box + pageScroll - shownFrom, pageWidth: pageWidth)
     }
 
     /// The page's own scroll (`window.scrollX`) as the scroll view's offset: the same left to right; right to left,
     /// WebKit's runs from 0 at the right page down to minus the rest, where the scroll view's runs from 0 at the left.
     public static func scrollViewOffset(ofPageScroll scroll: Double, rightToLeft: Bool, contentWidth: Double, pageWidth: Double) -> Double {
-        scroll
+        rightToLeft ? max(0, contentWidth - pageWidth) + scroll : scroll
     }
 }
 

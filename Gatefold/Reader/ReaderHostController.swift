@@ -4303,18 +4303,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         updateSign()
         readerLog.notice("place: a chapter that never placed is shown at his place in it, landed by \(how, privacy: .public)")
         markForTest("reader.neverPlaced", "shown at its anchor \(file)")
-        // A native landing is laid out in the next frames: the anchor is looked for once they have drawn.
-        try? await Task.sleep(for: .milliseconds(150))
-        guard current() else { return }
-        var miss = await anchorMiss(web, id: id)
+        // Looked for once the page's script and the scroll view agree where the page is, each heard on its own event
+        // (`scrollsAgree`). A fixed 150 ms wait here, before and after the scroll, was a guess at that; on CI's Duo
+        // (run 46990963632) it fell short, and the miss was scrolled the wrong way.
+        var miss = await anchorMiss(web, id: id, after: how == "an estimate" ? .scrollView : .page)
         guard current() else { return }
         // A miss is scrolled away once: the page is moved by the pages it measured, and looked at again. An estimate
         // can land a page off, and scripts that answered too late to land it can still answer this.
         if let first = miss, first != 0 {
             scrollPages(web, by: first)
-            try? await Task.sleep(for: .milliseconds(150))
-            guard current() else { return }
-            miss = await anchorMiss(web, id: id)
+            miss = await anchorMiss(web, id: id, after: .scrollView)
             guard current() else { return }
             readerLog.notice("place: the last resort's landing missed his anchor by \(first, privacy: .public) pages; scrolled by them")
         }
@@ -4404,16 +4402,73 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return Double(place.offset) / Double(place.total)
     }
 
-    /// How many pages the anchor is from the page in view, read from the page (0 is on screen): across, by its left
-    /// edge, where pages run across; down, by its top, in scroll mode. Nil when its scripts don't answer, or there is no
-    /// anchor to look for.
-    private func anchorMiss(_ web: WKWebView, id: String?) async -> Int? {
+    /// How many pages the anchor is from the page the scroll view shows (0 is on screen): across, by its left edge,
+    /// where pages run across; down, by its top, in scroll mode. Read once the page's script and the scroll view agree
+    /// where the page is (`scrollsAgree`, `moved` saying which moved last). Its place in the page is the script's (its box
+    /// plus the page's own scroll), the page in view the scroll view's (`LastResort.miss(box:pageScroll:shownFrom:pageWidth:)`),
+    /// so a page they still don't agree on after a second is measured as truly as it can be. Nil when its scripts don't
+    /// answer, or there is no anchor to look for.
+    private func anchorMiss(_ web: WKWebView, id: String?, after moved: ScrollMover) async -> Int? {
         guard let id else { return nil }
-        let rect = "(function(){var e=document.getElementById(\(Self.jsString(id)));if(!e)return null;var r=e.getBoundingClientRect();return [r.left, window.innerWidth, r.top, window.innerHeight];})()"
+        if await scrollsAgree(web, after: moved) == false {
+            readerLog.notice("place: the page's script and its scroll view didn't agree where the page is within 1 s of a move by \(moved == .page ? "the script" : "the scroll view", privacy: .public); the anchor measured as it stands")
+        }
+        let rect = "(function(){var e=document.getElementById(\(Self.jsString(id)));if(!e)return null;var r=e.getBoundingClientRect();return [r.left, window.scrollX, r.top, window.scrollY];})()"
         guard let json = await ask(web, rect, within: .seconds(1)), let data = json.data(using: .utf8),
               let at = try? JSONSerialization.jsonObject(with: data) as? [Double], at.count == 4 else { return nil }
-        return Self.pagesRunAcross(web.scrollView)
-            ? LastResort.miss(anchorLeft: at[0], pageWidth: at[1]) : LastResort.miss(anchorLeft: at[2], pageWidth: at[3])
+        let scroll = web.scrollView
+        if Self.pagesRunAcross(scroll) {
+            let width = Double(scroll.bounds.width)
+            let pageScroll = LastResort.scrollViewOffset(ofPageScroll: at[1], rightToLeft: navigator.settings.readingProgression == .rtl,
+                                                         contentWidth: Double(scroll.contentSize.width), pageWidth: width)
+            return LastResort.miss(box: at[0], pageScroll: pageScroll, shownFrom: Double(scroll.contentOffset.x), pageWidth: width)
+        }
+        // Down the page, WebKit's own scroll is the scroll view's below its top inset.
+        let shownFrom = Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
+        return LastResort.miss(box: at[2], pageScroll: at[3], shownFrom: shownFrom, pageWidth: Double(scroll.bounds.height))
+    }
+
+    /// Which side of a page last moved it: its scroll view (a native scroll) or its script (Readium's own scroll).
+    private enum ScrollMover { case scrollView, page }
+
+    /// True once the page's script and its scroll view see the page at the same place, false if they don't within a
+    /// second, nil if the script doesn't answer at all. Each waits on its own event, as a laid-back page does (`remeasureLaidBack`), with nothing polled: after
+    /// a native scroll, the script on its scroll events (`ReaderJS.scrollReaches`), since WebKit tells the page later;
+    /// after the script's, the scroll view on its `contentOffset` (KVO), since the scroll view hears of it later.
+    private func scrollsAgree(_ web: WKWebView, after moved: ScrollMover) async -> Bool? {
+        if scriptsDeadForTest { return nil }
+        let scroll = web.scrollView
+        let across = Self.pagesRunAcross(scroll), rtl = navigator.settings.readingProgression == .rtl
+        // The scroll view's offset in the page's own terms: right to left, WebKit's scrollX runs from 0 at the right.
+        let inPageTerms: @MainActor () -> Double = {
+            across
+                ? Double(scroll.contentOffset.x) - (rtl ? max(0, Double(scroll.contentSize.width - scroll.bounds.width)) : 0)
+                : Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
+        }
+        let once = AnswerOnce<Bool>()
+        let deadline = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1))
+            once.resume(false)
+        }
+        defer { deadline.cancel() }
+        switch moved {
+        case .scrollView:
+            web.callAsyncJavaScript(ReaderJS.scrollReaches, arguments: ["axis": across ? "x" : "y", "to": inPageTerms(), "ms": 1000],
+                                    in: nil, in: .page) { result in
+                once.resume((try? result.get()) as? Bool)
+            }
+            return await withCheckedContinuation { once.wait($0) }
+        case .page:
+            guard let json = await ask(web, across ? "window.scrollX" : "window.scrollY", within: .seconds(1)),
+                  let to = Double(json) else { return nil }
+            let agree: @MainActor () -> Bool = { abs(inPageTerms() - to) <= 0.5 }
+            if agree() { return true }
+            let watch = scroll.observe(\.contentOffset, options: [.new]) { _, _ in
+                MainActor.assumeIsolated { if agree() { once.resume(true) } }
+            }
+            defer { watch.invalidate() }
+            return await withCheckedContinuation { once.wait($0) }
+        }
     }
 
     /// Whether the page's pages run across (columns) rather than down (scroll mode).
