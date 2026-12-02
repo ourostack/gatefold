@@ -12,6 +12,11 @@
 #     simulator), and the cause by name when it is one of these: the simulator had shut down, SpringBoard crashed (from
 #     OUT/launch.err, a failed launch's errors), or, at the end of the step, the app exited by itself (crash or jetsam),
 #     since the step never ends the app it last launched. Never fails.
+#   scripts/unfold-verdicts.sh press STATUS CONTROL OUT
+#     Classifies a DeviceHub press's answer (.github/scripts/duo/devicehub.swift's exit status). One DeviceHub can't make
+#     (1 no DeviceHub process, 2 no such control, 3 not trusted for accessibility) is a broken DeviceHub: it prints the
+#     cause as an error, writes it to OUT/press.fault for the verdicts and exits 1. A press DeviceHub refused (4) or any
+#     other answer is a warning, as before; 0 is silent.
 #
 # Places 0.66 at d56af9f7 and 0.12 at a06546c7 ended "exit code 1" with no cause: under the step's bash -e and
 # pipefail, the verdict count with no "reflow check" line (a grep that finds nothing) ended the step before the lines
@@ -77,6 +82,8 @@ verdicts() {
     # simctl's words, so scripts/ci-retry.py retries the place. Its own lines' verdicts above still count: a word lost
     # in them is the app's, and is the cause.
     if [ -s "$out/stream.fault" ]; then red="$(head -1 "$out/stream.fault"), so the unfolds after it were never judged ($begun of $planned begun)"
+    # A press DeviceHub couldn't make (`press` above wrote why): DeviceHub is broken, named, not a stall or a spread.
+    elif [ -s "$out/press.fault" ]; then red="$(head -1 "$out/press.fault"), so the unfolds after it never ran ($begun of $planned begun)"
     elif [ "$failed" = 1 ]; then red="a launch failed, so the unfolds after it never ran ($begun of $planned begun)"
     elif [ "$stalled" = 1 ]; then red="a DeviceHub press stalled twice, so the unfolds after it never ran ($begun of $planned begun)"
     elif [ "$out_of_time" = 1 ]; then red="the unfolds stopped for time with $begun of $planned begun"
@@ -98,10 +105,26 @@ verdicts() {
   return 1
 }
 
+press() {
+  local status="$1" control="$2" out="$3" cause=""
+  case "$status" in
+    0) return 0 ;;
+    1) cause="DeviceHub wasn't running" ;;
+    2) cause="DeviceHub has no \"$control\" control" ;;
+    3) cause="this runner can't drive DeviceHub (not trusted for accessibility)" ;;
+    *) echo "::warning::press $control answered status $status"; return 0 ;;
+  esac
+  echo "press $control: $cause" > "$out/press.fault"
+  echo "::error::press $control: $cause"
+  return 1
+}
+
 case "${1:-}" in
   verdicts) [ $# -ge 6 ] || { echo "usage: $0 verdicts OUT PLANNED FAILED STALLED OUT_OF_TIME [UDID]" >&2; exit 2; }
     shift; verdicts "$@" ;;
   state) [ $# -eq 4 ] || { echo "usage: $0 state OUT UDID launch|end" >&2; exit 2; }
     shift; state "$@"; exit 0 ;;
-  *) echo "usage: $0 verdicts|state ..." >&2; exit 2 ;;
+  press) [ $# -eq 4 ] || { echo "usage: $0 press STATUS CONTROL OUT" >&2; exit 2; }
+    shift; press "$@" ;;
+  *) echo "usage: $0 verdicts|state|press ..." >&2; exit 2 ;;
 esac

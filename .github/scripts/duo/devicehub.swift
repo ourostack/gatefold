@@ -1,6 +1,9 @@
 // Drives Xcode's DeviceHub app through accessibility, for the Duo tour workflow.
 //   devicehub dump          print the window's buttons (description and frame)
 //   devicehub press <desc>  press the first element whose description or help matches, e.g. "Partially Open"
+//   devicehub has <desc>    exit 0 when press would find that element, 2 when it wouldn't (the same lookup, no press):
+//                           what real-unfold-place.yml waits on after opening DeviceHub. `dump` lists AXButtons only,
+//                           and listed none 20 s after the open on main's places, green or red (run 46847953337).
 import AppKit
 import ApplicationServices
 import Foundation
@@ -54,6 +57,11 @@ walk(root, 0)
 
 let args = CommandLine.arguments
 switch args.count > 1 ? args[1] : "dump" {
+case "has":
+    let query = args[2]
+    let found = all.contains(where: { [str($0, kAXDescriptionAttribute), str($0, kAXHelpAttribute)].contains(query) })
+    print(found ? "has \(query)" : "not found: \(query)")
+    exit(found ? 0 : 2)
 case "press":
     let query = args[2]
     guard let e = all.first(where: { [str($0, kAXDescriptionAttribute), str($0, kAXHelpAttribute)].contains(query) }) else {

@@ -215,6 +215,7 @@ expect devicehub "one bootstatus at most" "$(printf '%s\n' "$step" | grep -c 'si
 expect devicehub "the helper's cache is keyed on its source" "$(grep -c "hashFiles('.github/scripts/duo/devicehub.swift')" "$wf" | tr -d ' ')" 1
 expect devicehub "compiled only on a cache miss" "$(grep -cE "if: steps.hubcache.outputs.cache-hit != 'true'" "$wf" | tr -d ' ')" 2
 expect devicehub "the unfold step's presses go through the classifier" "$(grep -c 'unfold-verdicts.sh press "$status" "$1" "$out"' "$wf" | tr -d ' ')" 1
+expect devicehub "each mark carries the kernel's memory pressure" "$(grep -c 'sysctl -n kern.memorystatus_vm_pressure_level' "$wf" | tr -d ' ')$(grep -c 'pressure ${pressure:-unread})"' "$wf" | tr -d ' ')" 11
 expect devicehub "devicehub.swift answers has" "$(grep -c 'case "has":' "$here/../.github/scripts/duo/devicehub.swift" | tr -d ' ')" 1
 
 echo "$fails failed"
