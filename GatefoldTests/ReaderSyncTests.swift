@@ -310,7 +310,7 @@ final class ScriptedPage: ReaderPage {
     var wordsBeforeTheMove = "stand-in words at the top of the left page before the move"
     private var staleReads = 0
     /// The anchor's locator carries its words, as the host's does.
-    private var namesAnchorWords = false
+    var namesAnchorWords = false
 
     /// Reflows the host ended because a standby swap retired the page they were laying out.
     private(set) var reflowsEndedBySwap = 0
