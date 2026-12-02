@@ -986,6 +986,43 @@ def selftest():
            {**j("Duo shard (d) / Tests", "failure"), "lost_runner": False}]
     check(lost_jobs(run) == ["Unfold at 0.12 / Place", "Retry (0.12) / Place", "Build for testing"],
           f"each job that lost its runner is counted, first tries, retries and builds: {lost_jobs(run)}")
+    # A shard whose runner couldn't reach GitHub's artifact service: main's App run 46831022123 at daaffe45,
+    # duo-pagenumber (job 143287943571). Both tries to download the build failed on a DNS lookup, so no test ran, and the
+    # plan said "Shards to retry in duo: none". Its annotations, as GitHub gave them.
+    hint = ("\nIf you are using self-hosted runners, please make sure your runner has access to all GitHub endpoints: "
+            "https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/"
+            "about-self-hosted-runners#communication-between-self-hosted-runners-and-github")
+    listing = {"annotation_level": "failure", "title": "",
+               "message": "Unable to download artifact(s): Failed to ListArtifacts: Unable to make request: ENOTFOUND" + hint}
+    offline = [{"annotation_level": "warning", "title": "", "message": "No files were found with the provided path: "
+                "/Users/runner/work/_temp/ui.xcresult. No artifacts will be uploaded."},
+               {"annotation_level": "failure", "title": "", "message": "Failed to CreateArtifact: Unable to make request: ENOTFOUND" + hint},
+               listing, listing]
+    exit65 = {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 65."}
+    try:
+        check(unreachable(offline), "duo-pagenumber's annotations: its runner couldn't reach GitHub")
+        check(not unreachable(offline + [exit65]), "a step of ours that failed beside it: a test may have failed, so not retried")
+        check(not unreachable(offline + [assertion]), "an assertion beside it: not retried")
+        check(not unreachable(offline + [failed_case]), "a failed test case beside it: not retried")
+        check(not unreachable(offline[:1]) and not unreachable([]), "no error at all: not this")
+        missing = {"annotation_level": "failure", "title": "",
+                   "message": "Unable to download artifact(s): Artifact not found for name: gatefold-tests-abc"}
+        check(not unreachable([missing]), "an artifact that isn't there: the build's, not the network's, so not retried")
+        check(not unreachable(dropped) and not unreachable(unbooted), "a lost runner or no app code: their own rules")
+        un = lambda name: {**j(name, "failure"), "unreachable": True}
+        r = classify([un("Duo shard (duo-pagenumber) / Tests"), t("Duo", "duo-contents", "success")], prefixes, "duo")
+        check(r[1] == ["duo-pagenumber"] and r[0]["duo"] == "bad", f"a shard that couldn't reach GitHub is retried, bad until it passes: {r}")
+        r = classify([un("Duo shard (duo-pagenumber) / Tests"), j("Retry (duo-pagenumber) / Tests", "success")], prefixes, "duo")
+        check(r == ({k: "ok" for k in prefixes}, ["duo-pagenumber"]), f"one that passed its retry is ok: {r}")
+        r = classify([un("Duo shard (duo-pagenumber) / Tests"), un("Retry (duo-pagenumber) / Tests")], prefixes, "duo")
+        check(r[0]["duo"] == "bad", "a retry that couldn't reach GitHub either is bad: one retry only")
+        r = classify([{**j("Unfold at 0.12 / Place", "failure"), "unreachable": True}], groups)
+        check(r == ({"unfold": "bad"}, ["0.12"]), f"so is a Real unfold place: {r}")
+        src = open(os.path.abspath(__file__)).read()
+        check('j["unreachable"] = unreachable(annotations)' in src, "gh_jobs reads it from every failed job's annotations")
+        check('"its runner couldn\'t reach GitHub"' in src, "the plan says why it retries one")
+    except NameError as err:
+        check(False, f"a shard whose runner couldn't reach GitHub is retried: {err}")
     # App's proof job: judged by its needs, the required checks, never by the shard jobs under them.
     green = {n: "success" for n in PROOF_NEEDS}
     r = classify([t("iPad place", "a", "cancelled"), j("Retry (a) / Tests", "success")], prefixes)[0]
