@@ -1,5 +1,5 @@
 {
-  "originHash" : "65195be5fe100d391dcacdcbe76b587b2ba1c37ad833298a1265802300cdb8f0",
+  "originHash" : "cceb8bf74069146404cfdc6fa0a88cbd9c330834905a7dbb7f6ffa214c6614e5",
   "pins" : [
     {
       "identity" : "cryptoswift",
@@ -38,6 +38,15 @@
       }
     },
     {
+      "identity" : "ouro-ui-apple",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/ourostack/ouro-ui-apple",
+      "state" : {
+        "revision" : "45b1051ba818251b42b97aaa21065e057812ac29",
+        "version" : "1.12.1"
+      }
+    },
+    {
       "identity" : "sqlite.swift",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/stephencelis/SQLite.swift.git",
@@ -49,9 +58,9 @@
     {
       "identity" : "swift-toolkit",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/ourostack/swift-toolkit.git",
+      "location" : "https://github.com/ourostack/swift-toolkit",
       "state" : {
-        "revision" : "2b2fe6ec58489ca5acf72bc7d615f62817494b6a"
+        "revision" : "7379477df949bd56437038def0db6181ba6600a4"
       }
     },
     {

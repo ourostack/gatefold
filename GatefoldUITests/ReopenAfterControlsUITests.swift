@@ -7,7 +7,7 @@ import XCTest
 /// boundary), then back to the shelf and in again. The return must show the very words he left, every
 /// time. About 1 in 11 missed before the fix. Pages are compared by hash; no book text is printed.
 @MainActor
-final class ReopenAfterControlsUITests: XCTestCase {
+class ReopenAfterControlsUITests: XCTestCase {
     private var app: XCUIApplication!
     private var pad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     /// Rounds per run, over all five methods: 20 by default, `GATEFOLD_REOPEN_ROUNDS` to change it.
@@ -235,3 +235,13 @@ final class ReopenAfterControlsUITests: XCTestCase {
         print("REOPEN SUMMARY method \(k): same=\(same) of \(mine.count) (rounds \(mine.map(String.init).joined(separator: ",")))")
     }
 }
+
+// PROBE (gatefold#94): the late-columns return, eight times in one shard, with the server's requests traced.
+final class ReopenRepeat1UITests: ReopenAfterControlsUITests {}
+final class ReopenRepeat2UITests: ReopenAfterControlsUITests {}
+final class ReopenRepeat3UITests: ReopenAfterControlsUITests {}
+final class ReopenRepeat4UITests: ReopenAfterControlsUITests {}
+final class ReopenRepeat5UITests: ReopenAfterControlsUITests {}
+final class ReopenRepeat6UITests: ReopenAfterControlsUITests {}
+final class ReopenRepeat7UITests: ReopenAfterControlsUITests {}
+final class ReopenRepeat8UITests: ReopenAfterControlsUITests {}

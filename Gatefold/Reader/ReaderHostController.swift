@@ -251,6 +251,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     }
 
     override func viewDidLoad() {
+        // PROBE (gatefold#94): each stage of the navigators' servers' requests, in the reader's log.
+        EPUBNavigatorViewController.serverTrace = { readerLog.notice("\($0, privacy: .public)") }
         super.viewDidLoad()
         ReaderKeys.watchTyping()
         if let model = weakModel { readerLog.notice("open: host loads after \(Date().timeIntervalSince(model.openedAt), privacy: .public) s") }
