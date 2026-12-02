@@ -130,6 +130,8 @@ jobs:
       app: ${{ steps.diff.outputs.app }}
       native: ${{ steps.diff.outputs.native }}
       reader: ${{ steps.reader.outputs.reader }}
+      # false in a person's verify run whose verify_jobs name none of Real unfold's jobs: no place starts (`verify`).
+      unfold: ${{ steps.verify.outputs.unfold }}
       compile: ${{ steps.diff.outputs.compile }}
       full: ${{ steps.diff.outputs.full }}
       fired: ${{ steps.diff.outputs.fired }}
@@ -145,10 +147,11 @@ jobs:
       lanes: ${{ steps.lanes.outputs.lanes }}
       timeouts: ${{ steps.timeouts.outputs.timeouts }}
     # Its own token scope: the proof reads which pull request was merged as this commit, and the lane pick reads the
-    # other pull requests' runs and the lanes they picked (their annotations, so `checks: read`).
+    # other pull requests' runs and the lanes they picked (their annotations, so `checks: read`). `actions: write`: a
+    # dispatch by hand whose verify_jobs can't be mapped cancels its own run (step "Stop this run").
     permissions:
       contents: read
-      actions: read
+      actions: write
       checks: read
       pull-requests: read
     steps:
@@ -379,8 +382,9 @@ jobs:
           echo "::notice title=Shard limits::$timeouts"
       # red-main's verify run, at a red main commit: only the jobs that failed there run, and every other shard reports
       # "Not in this verify run" (as `passed`, ui-tests.yml). A full verify run held up to 35 of the enterprise's 50
-      # macOS runners for one failed shard (46358714309, 2026-11-30). A name it can't map runs everything
-      # (scripts/ci-verify-jobs.py). The run then proves nothing for a tree: the proof job skips.
+      # macOS runners for one failed shard (46358714309, 2026-11-30). In red-main's verify run a name it can't map runs
+      # everything; in a dispatch by hand it fails, naming the closest job (scripts/ci-verify-jobs.py). The run then
+      # proves nothing for a tree: the proof job skips.
       - id: verify
         name: Which failed jobs this verify run runs (red-main's verify runs only)
         if: github.event_name == 'workflow_dispatch' && inputs.verify_jobs != ''
@@ -388,6 +392,14 @@ jobs:
           VERIFY_JOBS: ${{ inputs.verify_jobs }}
           TIMEOUTS: ${{ steps.timeouts.outputs.timeouts }}
         run: python3 -I scripts/ci-verify-jobs.py
+      # A dispatch by hand whose verify_jobs the script can't map failed just above. Every macOS job would still start
+      # and run the full suite (their `if:` has `!cancelled()`, and this job's outputs are set), so this cancels the run
+      # before they are made: #847's probes held about 12 Macs for some 10 min that way (scripts/ci-verify-jobs.py).
+      - name: Stop this run (a verify_jobs name it can't map)
+        if: failure() && steps.verify.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/cancel"
       # A pull request's shards share 16 lanes ("macOS lanes" above): pick each one that runs the lane with the fewest
       # minutes ahead of it now, from the other pull requests' shards still waiting or running, and record the picks
       # (annotation "Lanes picked") for the runs after this one. A main push lays its shards over main's own 19 lanes,
@@ -1695,8 +1707,10 @@ jobs:
     name: Unfold at ${{ matrix.place }}
     needs: changes
     # Starts with the run, so the simulator boots and DeviceHub opens while `build` builds. A failed `changes` leaves
-    # `reader` empty, so the unfolds run rather than skipping as a pass.
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.reader != 'false' }}
+    # `reader` empty, so the unfolds run rather than skipping as a pass. `unfold` is false only in a person's verify run
+    # whose verify_jobs name none of Real unfold's jobs (scripts/ci-verify-jobs.py): #847's probes each started all
+    # five places for one Duo shard.
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.reader != 'false' && needs.changes.outputs.unfold != 'false' }}
     strategy:
       # Every place gives its verdict: one red place says nothing about the others.
       fail-fast: false
@@ -1751,7 +1765,7 @@ jobs:
   retry-plan-unfold:
     name: Which places were cancelled
     needs: [changes, unfold]
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.reader != 'false' }}
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.reader != 'false' && needs.changes.outputs.unfold != 'false' }}
     runs-on: ubuntu-latest
     # checks: read, for a failed job's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
     permissions:
@@ -1795,7 +1809,7 @@ jobs:
   retry-verdict-unfold:
     name: Judge the places after their retries
     needs: [changes, retry-plan-unfold, retry-unfold]
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.reader != 'false' }}
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.reader != 'false' && needs.changes.outputs.unfold != 'false' }}
     runs-on: ubuntu-latest
     # checks: read, for a failed job's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
     permissions:
@@ -1828,11 +1842,13 @@ jobs:
       - env:
           EVENT: ${{ github.event_name }}
           READER: ${{ needs.changes.outputs.reader }}
+          VERIFY_UNFOLD: ${{ needs.changes.outputs.unfold }}
           BUILD: ${{ needs.build.result }}
           UNFOLD: ${{ needs.unfold.result }}
           RETRIED: ${{ needs.retry-verdict-unfold.outputs.unfold }}
         run: |
           if [ "$EVENT" != push ] && [ "$EVENT" != workflow_dispatch ]; then echo "The unfolds run on main after the merge, not on a pull request or in the merge queue."; exit 0; fi
+          if [ "$VERIFY_UNFOLD" = false ]; then echo "Not in this verify run: its verify_jobs name none of Real unfold's jobs, so no place unfolds."; exit 0; fi
           if [ "$READER" = false ]; then echo "This change doesn't touch the reader, so the unfolds have nothing to judge."; exit 0; fi
           echo "Build: $BUILD; unfolds at every place: $UNFOLD; after retrying the cancelled ones: ${RETRIED:-not judged}"
           # A place GitHub cancelled and `retry-unfold` unfolded again counts as passed; a failed place never does.
