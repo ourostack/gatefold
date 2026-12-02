@@ -105,10 +105,14 @@ concurrency:
 #     waiting with 10 or more Macs free). If the pick fails, a shard waits in its matrix `lane`, 1 to 16, balanced by
 #     limit: no lane's shard limits (derived from scripts/ci-shards/) may sum past LANE_SHARE of the mean
 #     (scripts/ci-lanes.py); when a new shard trips it, move a shard to the lightest lane.
-#   - Unit tests: 2 lanes, by whether the pull request's number is odd, which its one retry (`unit-retry`) shares.
+#   - Unit tests: 3 lanes, which its one retry (`unit-retry`) shares. A product pull request waits in one of 2 by
+#     whether its number is odd; a CI-only one (`changes` output `ci-only`: every file it changes is one the app's
+#     build never reads) in the third, so its unit tests never queue ahead of a product pull request's (2026-12-02:
+#     CI pull requests #792 and #840 waited ahead of #898 and #896, and only cancelling their runs by hand moved them).
 #     Release build: 1 lane.
 #   - Duo tour, the cloud package, and the screenshots' build and shots: 1 lane they share (`misc`).
-#   - Real unfold's five places: 2 lanes, unused while no pull request unfolds (real-unfold-place.yml).
+#   - Real unfold's five places: 1 lane, unused while no pull request unfolds (real-unfold-place.yml); it had 2 until
+#     the CI-only unit lane took one.
 # 24 + 22 leaves 4 slots for what isn't laned: one Build for testing per run being pushed (the shards and Unit tests
 # wait for its artifact inside their own jobs), main's warm-sim and App Intents jobs, the merge queue's and dispatch
 # runs (each job's group there is its own: run id, attempt, shard), and the other ourostack repos. scripts/ci-lanes.py
@@ -135,6 +139,7 @@ jobs:
       # false in a person's verify run whose verify_jobs name none of Real unfold's jobs: no place starts (`verify`).
       unfold: ${{ steps.verify.outputs.unfold }}
       compile: ${{ steps.diff.outputs.compile }}
+      ci-only: ${{ steps.diff.outputs.ci-only }}
       full: ${{ steps.diff.outputs.full }}
       fired: ${{ steps.diff.outputs.fired }}
       edited-ipad: ${{ steps.diff.outputs.edited-ipad }}
@@ -222,6 +227,8 @@ jobs:
             if [ "$EVENT" = merge_group ]; then range="$GROUP_BASE $GROUP_HEAD"; else range="$BASE...$HEAD"; fi
             # shellcheck disable=SC2086 # the range is one or two revisions
             git diff --name-only $range > compile.txt || : > compile.txt
+            # CI-only: every file this pull request changes is one the app's build never reads (`nobuild`, below). Its
+            # unit tests wait in a unit lane of their own, never a product pull request's ("macOS lanes" above).
             # A pull request that changes what App's macOS jobs run (a script or action they run or load, a workflow
             # they call, this workflow's macOS jobs, the jobs those need or that need them, or its own keys) runs them:
             # they would otherwise first run on main. scripts/ci-orchestration.py reads that from the workflows on
@@ -248,6 +255,7 @@ jobs:
             # a test gained or lost, or a failed expansion, runs the full suite.
             # Anything else App's macOS side runs (its macOS jobs here, a workflow they call) runs the full suite.
             nobuild='^([^/]+\.md|(docs|changelog\.d|distribution|screenshots|tools|GatefoldListingShots|scripts|\.github/scripts)/.+|\.github/workflows/[^/]+|\.github/[^/]+)$'
+            if [ "$EVENT" = pull_request ] && [ -s compile.txt ] && ! grep -qvE "$nobuild" compile.txt; then echo "ci-only=true" >> "$GITHUB_OUTPUT"; fi
             if [ "$EVENT" = merge_group ]; then side=("$GROUP_BASE" "$GROUP_HEAD"); else side=("$BASE" "$HEAD"); fi
             orchestration="$(python3 -I scripts/ci-orchestration.py compile.txt --base "${side[0]}" --head "${side[1]}" || true)"
             if [ "$EVENT" = pull_request ]; then
@@ -1778,7 +1786,7 @@ jobs:
         include:
           # Five places in the book, and the eight early unfolds spread over them (0.12, 0.31 and 0.47 get two).
           # `main_lane` is a main push's (1 to 3), longest place first: on main run 46244925124 they took 29.6 (0.12),
-          # 22.9 (0.47), 21.8 (0.66), 19.3 (0.83) and 13.6 min (0.31). `lane` (1 to 2) is the pull requests' place
+          # 22.9 (0.47), 21.8 (0.66), 19.3 (0.83) and 13.6 min (0.31). `lane` (1) is the pull requests' place
           # lane, which real-unfold-place.yml requires; no pull request unfolds.
           - place: "0.12"
             early: "0.12 0.12"
@@ -1788,17 +1796,17 @@ jobs:
           - place: "0.31"
             early: "0.31 0.31"
             timeout: 77
-            lane: 2
+            lane: 1
             main_lane: 2
           - place: "0.47"
             early: "0.47 0.47"
             timeout: 77
-            lane: 2
+            lane: 1
             main_lane: 2
           - place: "0.66"
             early: "0.66"
             timeout: 77
-            lane: 2
+            lane: 1
             main_lane: 3
           - place: "0.83"
             early: "0.83"
@@ -2127,7 +2135,7 @@ jobs:
     concurrency:
       group: >-
         ${{ github.event_name == 'pull_request'
-        && format('gatefold-macos-pr-lane-unit-{0}', (endsWith(format('{0}', github.event.pull_request.number), '1') || endsWith(format('{0}', github.event.pull_request.number), '3') || endsWith(format('{0}', github.event.pull_request.number), '5') || endsWith(format('{0}', github.event.pull_request.number), '7') || endsWith(format('{0}', github.event.pull_request.number), '9')) && '1' || '0')
+        && format('gatefold-macos-pr-lane-unit-{0}', needs.changes.outputs.ci-only == 'true' && '2' || (endsWith(format('{0}', github.event.pull_request.number), '1') || endsWith(format('{0}', github.event.pull_request.number), '3') || endsWith(format('{0}', github.event.pull_request.number), '5') || endsWith(format('{0}', github.event.pull_request.number), '7') || endsWith(format('{0}', github.event.pull_request.number), '9')) && '1' || '0')
         || github.event_name == 'push' && 'gatefold-macos-main-lane-unit'
         || format('app-unit-{0}-{1}', github.run_id, github.run_attempt) }}
       queue: max
@@ -2266,7 +2274,7 @@ jobs:
     concurrency:
       group: >-
         ${{ github.event_name == 'pull_request'
-        && format('gatefold-macos-pr-lane-unit-{0}', (endsWith(format('{0}', github.event.pull_request.number), '1') || endsWith(format('{0}', github.event.pull_request.number), '3') || endsWith(format('{0}', github.event.pull_request.number), '5') || endsWith(format('{0}', github.event.pull_request.number), '7') || endsWith(format('{0}', github.event.pull_request.number), '9')) && '1' || '0')
+        && format('gatefold-macos-pr-lane-unit-{0}', needs.changes.outputs.ci-only == 'true' && '2' || (endsWith(format('{0}', github.event.pull_request.number), '1') || endsWith(format('{0}', github.event.pull_request.number), '3') || endsWith(format('{0}', github.event.pull_request.number), '5') || endsWith(format('{0}', github.event.pull_request.number), '7') || endsWith(format('{0}', github.event.pull_request.number), '9')) && '1' || '0')
         || github.event_name == 'push' && 'gatefold-macos-main-lane-unit'
         || format('app-unit-retry-{0}-{1}', github.run_id, github.run_attempt) }}
       queue: max
