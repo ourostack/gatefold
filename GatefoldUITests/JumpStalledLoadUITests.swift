@@ -56,6 +56,19 @@ final class JumpStalledLoadUITests: XCTestCase {
         XCTAssertTrue(readsUntil(reads: 600) { el("reader.pageReady").exists && (el("reader.pageReady").value as? String) == "1" },
                       "the page came up")
         _ = ReaderReads.settle(app, "the opened page") { print("JUMPSTALL \($0)") }
+        // Premise: the stall is armed on a chapter (`reader.stall`, "N held of <href>") and has held nothing yet. Four
+        // reds in a row missed in their setup; a wrong one now fails here, or just after the tap, saying "premise".
+        let stallProbe = el("reader.stall")
+        func stallNow() -> (held: Int, href: String)? {
+            guard stallProbe.exists, let value = stallProbe.value as? String, let cut = value.range(of: " held of "),
+                  let held = Int(value[..<cut.lowerBound]) else { return nil }
+            return (held, String(value[cut.upperBound...]))
+        }
+        guard let armed = stallNow() else {
+            XCTFail("premise: no stall armed; reader.stall reads \(stallProbe.exists ? String(describing: stallProbe.value) : "nothing")")
+            return
+        }
+        guard armed.held == 0 else { XCTFail("premise: the stall held \(armed.held) of \(armed.href) before the jump"); return }
 
         for _ in 0..<4 where !app.buttons["reader.contents"].exists {
             el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
@@ -63,22 +76,23 @@ final class JumpStalledLoadUITests: XCTestCase {
         }
         XCTAssertTrue(app.buttons["reader.contents"].exists, "the controls came up")
         app.buttons["reader.contents"].tap()
-        // Entry 0, "Chapter I": an anchor in h-0, the first chapter past the cover, which the stall holds. The list
-        // starts at chapter one (`ContentsCleaner`), so entry 1 is Chapter II, in h-1, which nothing holds: run
-        // 46887595230 jumped there and it loaded in 1.4 s. The list opens on his chapter, mid-book, and builds only the
-        // rows near it. Drags inside the list pull it back towards its top; entry 0 is tapped at its middle once that is
-        // inside the list and has held still a read. Not `ContentsRow.tap`: it waits for the row to be wholly shown, and
-        // a row near the top never was (run 46883792333); its next pull at the list's top closed the sheet. Nor drags
-        // across the window: twelve never brought it into view (run 46879544758).
+        // The row is picked by the file it goes to (its value in UI tests), the stalled one, not by its place: the list
+        // starts at chapter one (`ContentsCleaner`), so entry 1 was Chapter II, in a file nothing holds, and run
+        // 46887595230 jumped there and loaded in 1.4 s. The list opens on his chapter, mid-book, and builds only the
+        // rows near it. Drags inside the list pull it back towards its top; the row is tapped at its middle once that
+        // is inside the list and has held still a read. Not `ContentsRow.tap`: it waits for the row to be wholly shown,
+        // and a row near the top never was (run 46883792333); its next pull at the list's top closed the sheet. Nor
+        // drags across the window: twelve never brought it into view (run 46879544758).
         let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'contents.entry.'"))
         XCTAssertTrue(readsUntil(reads: 60) { rows.firstMatch.exists }, "Contents opened")
-        let list = app.collectionViews.firstMatch, row = app.buttons["contents.entry.0"]
+        let list = app.collectionViews.firstMatch, row = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH 'contents.entry.' AND value == %@", armed.href)).firstMatch
         var tapped = false, drags = 0, last = CGRect.null
         for _ in 0..<60 where !tapped && list.exists {
             let frame = row.exists ? row.frame : .null
             if !frame.isNull, !frame.isEmpty, list.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) {
                 if frame == last {
-                    print("JUMPSTALL \(what): jumping to contents.entry.0 after \(drags) drags")
+                    print("JUMPSTALL \(what): jumping to \(row.identifier), into \(armed.href), after \(drags) drags")
                     app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: frame.midY)).tap()
                     tapped = true
                 } else {
@@ -88,18 +102,34 @@ final class JumpStalledLoadUITests: XCTestCase {
                 continue
             }
             last = .null
+            // Premise: some row goes to the stalled file. Once the list's first row is in it and none does, more drags
+            // would only pull at its top and close the sheet.
+            let first = app.buttons["contents.entry.0"]
+            if first.exists, list.frame.contains(CGPoint(x: first.frame.midX, y: first.frame.midY)) {
+                let shown = rows.allElementsBoundByIndex.prefix(6).map { "\($0.identifier) \(($0.value as? String) ?? "?")" }
+                XCTFail("premise: no Contents row goes to \(armed.href); the list's top rows go to \(shown)")
+                return
+            }
             guard drags < 30 else { break }
             list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
                 .press(forDuration: 0.1, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65)),
                        withVelocity: .slow, thenHoldForDuration: 0.3)
             drags += 1
         }
-        XCTAssertTrue(tapped, "entry 0 brought into the list and tapped (contents.entry.0), \(drags) drags, list up \(list.exists)")
+        XCTAssertTrue(tapped, "a row into \(armed.href) brought into the list and tapped, \(drags) drags, list up \(list.exists)")
+        guard tapped else { return }
 
         // The fresh page is made 3 s after the stall and loads at once; 300 reads (30 s or more) is well past that, and
         // past the 13 s message a deferred replacement ends in.
         let stalled = el("reader.stalledLoad"), message = el("reader.loadMessage")
         func said() -> String { stalled.exists ? (stalled.value as? String ?? "") : "nothing" }
+        // Premise: the jump's load is the stalled one; the stall holds it within seconds of the tap.
+        let held = readsUntil(reads: 60) { (stallNow()?.held ?? 0) >= 1 }
+        guard held else {
+            XCTFail("premise: the jump's load was not the stalled one: nothing held of \(armed.href) 60 reads after the tap "
+                    + "(reader.stall \(stallNow().map { "\($0.held) held" } ?? "gone"), stalledLoad \(said()))")
+            return
+        }
         let landed = readsUntil(reads: 300) { said().hasPrefix("replaced 1, loaded") || message.exists }
         let words = ReaderReads.settle(app, "the jump's chapter") { print("JUMPSTALL \($0)") }.words
         print("JUMPSTALL \(what): \(said()); message \(message.exists ? message.label : "none"); words \(words.isEmpty ? "none" : "some")")

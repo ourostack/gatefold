@@ -291,7 +291,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             heldUntilWordsBeneath = true
         }
         if LaunchOptions.holdOpeningLoadUntilCatchUp { heldUntilCatchUp = true; holdLoadForTest(looks: 0) }
-        if LaunchOptions.isUITest { addLoadingProbe(); addPictureProbe(); addAskedAgainProbe() }
+        if LaunchOptions.isUITest { addLoadingProbe(); addPictureProbe(); addAskedAgainProbe(); addStallProbe() }
         view.clipsToBounds = true
         // A book opened ahead of the tap waits behind the shelf, out of accessibility's reach until it is tapped.
         if weakModel?.isWarming == true { Self.sealed(view, true) }
@@ -5591,6 +5591,20 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         named.accessibilityIdentifier = "reader.namedAtLift"
         named.read = { [weak self] in self?.namedAtLiftProbe ?? "" }
         view.addSubview(named)
+    }
+
+    /// UI tests: the chapter a hold or a freeze stands still and how many of its loads have stood still so far
+    /// (`BookOpener.stallForTest`), as "N held of <href>", or nothing when no stall was asked for.
+    private func addStallProbe() {
+        let marker = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        marker.isAccessibilityElement = true
+        marker.isUserInteractionEnabled = false
+        marker.accessibilityIdentifier = "reader.stall"
+        marker.read = {
+            let stall = BookOpener.stallForTest.withLock { $0 }
+            return stall.href.map { "\(stall.held) held of \($0)" } ?? ""
+        }
+        view.addSubview(marker)
     }
 
     private func addPictureProbe() {
