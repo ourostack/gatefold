@@ -151,9 +151,13 @@ final class GatefoldTelemetry: @unchecked Sendable {
     /// Keeps a place report to send at the next launch or return to the app: for a moment when nothing
     /// can be sent (iOS ending the background time). Keeps the latest `deferredLimit`.
     func captureLater(_ report: PlaceReport, phase: String = "background") {
+        keep(Deferred(event: Self.eventName(of: report), properties: Self.properties(of: report, phase: phase)))
+    }
+
+    private func keep(_ event: Deferred) {
         guard configuration != nil else { return }
         var kept = (defaults.data(forKey: Self.deferredKey)).flatMap { try? JSONDecoder().decode([Deferred].self, from: $0) } ?? []
-        kept.append(Deferred(event: Self.eventName(of: report), properties: Self.properties(of: report, phase: phase)))
+        kept.append(event)
         if kept.count > Self.deferredLimit { kept.removeFirst(kept.count - Self.deferredLimit) }
         defaults.set(try? JSONEncoder().encode(kept), forKey: Self.deferredKey)
     }
@@ -274,6 +278,30 @@ final class GatefoldTelemetry: @unchecked Sendable {
     /// in the buckets `LaunchHold.bucket(ms:)` names, and whether the launch was cold or warm. Nothing about the shelf.
     static func launchHoldProperties(ms: Int, kind: LaunchHold.Kind) -> [String: Value] {
         ["longest_hold": .string(LaunchHold.bucket(ms: ms)), "launch": .string(kind.rawValue)]
+    }
+
+    /// Turns' longest frames, counted (`TurnFrames`): for each kind (the first after the open, a tap's, a swipe's) and
+    /// bucket of longest frame, how many turns; the turns in all; and why it was sent. Counts only, nothing about the book.
+    static func turnFramesProperties(_ counts: TurnFrames.Counts, sent: TurnFrames.Sent) -> [String: Value] {
+        var p: [String: Value] = ["turns": .int(counts.turns), "sent": .string(sent.rawValue)]
+        for kind in TurnFrames.Kind.allCases {
+            for bucket in TurnFrames.Bucket.allCases {
+                p["\(kind.rawValue)_\(bucket.rawValue)"] = .int(counts.count(kind, bucket))
+            }
+        }
+        return p
+    }
+
+    /// Turns' longest frames, sent now (`turnFramesProperties`). Nothing when no turn is counted.
+    func capture(_ counts: TurnFrames.Counts, sent: TurnFrames.Sent) {
+        guard counts.turns > 0 else { return }
+        capture("gatefold_turn_frames", properties: Self.turnFramesProperties(counts, sent: sent))
+    }
+
+    /// Turns' longest frames, kept for the next launch or return: he left the app, and iOS may end it before a send.
+    func captureLater(_ counts: TurnFrames.Counts, sent: TurnFrames.Sent) {
+        guard counts.turns > 0 else { return }
+        keep(Deferred(event: "gatefold_turn_frames", properties: Self.turnFramesProperties(counts, sent: sent)))
     }
 
     /// A book's first page as he saw it: how long from his tap (or, behind the shelf, from the open) until it

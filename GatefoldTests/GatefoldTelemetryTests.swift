@@ -278,6 +278,28 @@ struct GatefoldPlaceTelemetryTests {
         #expect(event.properties["app_phase"] as? String == "background")
     }
 
+    /// Turns counted when he leaves the app are kept and sent at the next launch or return, once; none counted, none kept.
+    @Test func turnsCountedWhenHeLeavesAreSentAtTheNextLaunch() throws {
+        let sent = Box()
+        let defaults = try #require(UserDefaults(suiteName: "telemetry-turns-\(UUID().uuidString)"))
+        let telemetry = GatefoldTelemetry(configuration: Self.config, defaults: defaults, send: { sent.requests.append($0) })
+        var frames = TurnFrames()
+        telemetry.captureLater(frames.take(), sent: .left)
+        #expect(defaults.data(forKey: GatefoldTelemetry.deferredKey) == nil, "no turns, nothing kept")
+        frames.add(.swipe, longestMs: 230)
+        telemetry.captureLater(frames.take(), sent: .left)
+        #expect(sent.requests.isEmpty)
+
+        let nextLaunch = GatefoldTelemetry(configuration: Self.config, defaults: defaults, send: { sent.requests.append($0) })
+        nextLaunch.sendDeferred()
+        nextLaunch.sendDeferred()
+        #expect(sent.requests.count == 1)
+        let event = try Self.event(sent.requests.first)
+        #expect(event.name == "gatefold_turn_frames")
+        #expect(event.properties["first_200_400"] as? Int == 1)
+        #expect(event.properties["sent"] as? String == "left")
+    }
+
     /// A jump's and an open's timing go out bucketed, under a fixed set of names, with nothing about the book.
     @Test func aJumpSendsOnlyItsBucketedTimes() {
         let p = GatefoldTelemetry.jumpProperties(riffled: false, msToArrive: 180, msToLift: 7593)
@@ -374,6 +396,70 @@ struct GatefoldPlaceTelemetryTests {
         #expect(Set(p.keys) == ["longest_hold", "launch"])
         #expect(p["longest_hold"] == .string("<1s"))
         #expect(p["launch"] == .string("cold"))
+    }
+
+    /// A turn's longest frame lands in the bucket whose range holds it: <50, 50-100, 100-200, 200-400, >=400 ms.
+    @Test func aTurnsLongestFrameIsBucketedByItsRange() {
+        #expect(TurnFrames.bucket(ms: 0) == .under50)
+        #expect(TurnFrames.bucket(ms: 49) == .under50)
+        #expect(TurnFrames.bucket(ms: 50) == .to100)
+        #expect(TurnFrames.bucket(ms: 99) == .to100)
+        #expect(TurnFrames.bucket(ms: 100) == .to200)
+        #expect(TurnFrames.bucket(ms: 199) == .to200)
+        #expect(TurnFrames.bucket(ms: 200) == .to400)
+        #expect(TurnFrames.bucket(ms: 399) == .to400)
+        #expect(TurnFrames.bucket(ms: 400) == .over400)
+        #expect(TurnFrames.bucket(ms: 5_000) == .over400)
+    }
+
+    /// The first turn after the book opens is its own kind, whether tapped or swiped; the turns after it go by input.
+    @Test func theFirstTurnAfterTheOpenIsItsOwnKind() {
+        var frames = TurnFrames()
+        #expect(frames.add(.swipe, longestMs: 450) == nil)
+        #expect(frames.add(.tap, longestMs: 30) == nil)
+        #expect(frames.add(.swipe, longestMs: 120) == nil)
+        #expect(frames.add(.tap, longestMs: 60) == nil)
+        let p = GatefoldTelemetry.turnFramesProperties(frames.take(), sent: .closed)
+        #expect(p["first_ge400"] == .int(1))
+        #expect(p["swipe_ge400"] == .int(0), "the first turn isn't counted again as a swipe")
+        #expect(p["tap_lt50"] == .int(1))
+        #expect(p["tap_50_100"] == .int(1))
+        #expect(p["swipe_100_200"] == .int(1))
+        #expect(p["turns"] == .int(4))
+        #expect(p["sent"] == .string("closed"))
+    }
+
+    /// One summary for every 50 turns, not one event a turn: the 50th turn hands back the batch and starts the next.
+    /// A batch after the first has no first turn in it.
+    @Test func everyFiftyTurnsMakeOneSummary() {
+        var frames = TurnFrames()
+        for n in 1..<TurnFrames.batch { #expect(frames.add(.tap, longestMs: 20) == nil, "turn \(n)") }
+        let batch = frames.add(.tap, longestMs: 20)
+        #expect(batch?.turns == 50)
+        let p = GatefoldTelemetry.turnFramesProperties(batch!, sent: .batch)
+        #expect(p["first_lt50"] == .int(1))
+        #expect(p["tap_lt50"] == .int(49))
+        #expect(p["sent"] == .string("batch"))
+        #expect(frames.add(.tap, longestMs: 20) == nil)
+        let rest = frames.take()
+        #expect(rest.turns == 1)
+        #expect(GatefoldTelemetry.turnFramesProperties(rest, sent: .left)["first_lt50"] == .int(0))
+        #expect(frames.take().turns == 0, "taken: nothing left to send")
+    }
+
+    /// Counts only: a count for each kind and bucket, the turns in all, and why it was sent. Nothing about the book.
+    @Test func aTurnSummarySendsOnlyCounts() {
+        var frames = TurnFrames()
+        frames.add(.tap, longestMs: 80)
+        let p = GatefoldTelemetry.turnFramesProperties(frames.take(), sent: .left)
+        var keys: Set<String> = ["turns", "sent"]
+        for kind in ["first", "tap", "swipe"] {
+            for bucket in ["lt50", "50_100", "100_200", "200_400", "ge400"] { keys.insert("\(kind)_\(bucket)") }
+        }
+        #expect(Set(p.keys) == keys)
+        for (key, value) in p where key != "sent" {
+            guard case .int = value else { Issue.record("\(key) is a count"); continue }
+        }
     }
 
     @Test func aBucketIsTheBoundJustAbove() {
