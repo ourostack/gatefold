@@ -5,7 +5,8 @@ Every pull request that changes the app adds a fragment, changelog.d/<slug>.md (
 changelog.d/README.md). At publish, CI strings the fragments added since the last published build into TestFlight's
 What to Test, in the order they merged. Nothing here writes prose: the same commits always give the same text.
 
-    python3 -I scripts/changelog.py check --base <sha> --head <sha> [--labels a,b]   # a pull request's fragment
+    python3 -I scripts/changelog.py check --base <sha> --head <sha> [--labels a,b] [--pr <n>]   # a pull request's fragment
+                                       # --pr reads its labels now from the API ($GH_REPO), --labels if that fails
     python3 -I scripts/changelog.py lint                                             # every fragment on disk
     python3 -I scripts/changelog.py assemble --head <sha> [--since <ref>] [--out f]  # What to Test
     python3 -I scripts/changelog.py --selftest
@@ -239,6 +240,22 @@ def assemble(head, since=None, cwd=None):
     return render(tales, head, subjects)
 
 
+def pr_labels(repo, pr, fallback, run=subprocess.run):
+    """The pull request's labels as they are now, from the API. The event's list is fixed when the event fires, so a
+    rerun of the run for `opened` never sees a `no-changelog` added since (#887, #890). The event's list if the API
+    can't be asked or doesn't answer."""
+    if not repo or not pr:
+        return fallback
+    try:
+        p = run(["gh", "api", f"repos/{repo}/issues/{pr}/labels", "--jq", ".[].name"],
+                capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return fallback
+    if p.returncode != 0:
+        return fallback
+    return [x.strip() for x in p.stdout.splitlines() if x.strip()]
+
+
 def arg(argv, name, default=None):
     return argv[argv.index(name) + 1] if name in argv else default
 
@@ -305,6 +322,17 @@ def selftest():
         assert len(text) <= LIMIT and "XII. Tale 11" in text and "I. Tale 0\n" + "w" * 690 in text, len(text)
         errs = lint(d)
         assert any("Bad_Name" in e for e in errs) and any("too-long" in e for e in errs), errs
+    # The pull request's labels now, not the event's: #887's run for `opened` (no label yet) was rerun after
+    # `no-changelog` was added, failed again on the event's empty list and cancelled the `labeled` run beside it.
+    class Done:
+        def __init__(self, code, out): self.returncode, self.stdout = code, out
+    asked = []
+    now = lambda args, **k: asked.append(args) or Done(0, "no-changelog\nci\n")
+    assert pr_labels("ourostack/gatefold", "887", [], run=now) == ["no-changelog", "ci"], "the labels it has now"
+    assert asked[0][:2] == ["gh", "api"] and asked[0][2] == "repos/ourostack/gatefold/issues/887/labels", asked
+    down = lambda args, **k: Done(1, "")
+    assert pr_labels("ourostack/gatefold", "887", ["from-event"], run=down) == ["from-event"], "the event's, if the API fails"
+    assert pr_labels("", "887", ["from-event"], run=now) == ["from-event"], "the event's, with no repository to ask"
     # Ouro Current adds the fragment .github/ouro-current.json declares to each Ouro UI update pull request; it must
     # pass this check with the longest release names and versions it fills in.
     rules = json.loads(pathlib.Path(__file__).resolve().parent.parent.joinpath(".github/ouro-current.json").read_text())
@@ -327,6 +355,7 @@ def main(argv):
             print(__doc__, file=sys.stderr)
             return 2
         labels = [x.strip() for x in arg(argv, "--labels", "").split(",") if x.strip()]
+        labels = pr_labels(os.environ.get("GH_REPO", ""), arg(argv, "--pr"), labels)
         ok, msgs = check(arg(argv, "--base"), arg(argv, "--head", "HEAD"), labels)
         for m in msgs:
             info = m.startswith(("No app change", "No fragment, and", "Fragment ok"))
