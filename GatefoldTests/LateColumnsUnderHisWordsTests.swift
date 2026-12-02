@@ -38,7 +38,14 @@ final class RelaidPage: ReaderPage {
         return VisibleRange(href: here.href.string, start: start, end: min(1, start + 0.03), text: words + " and on down the page")
     }
 
-    func progression(of quote: String) async -> Double? { currentLocation?.locations.progression }
+    /// Where his words are in the page as it is laid out now, when that differs from the page shown (late columns).
+    var hisWordsAt: Double?
+
+    func progression(of quote: String) async -> Double? {
+        if let hisWordsAt, ReaderJS.normalize(quote) == ReaderJS.normalize(LateColumnsUnderHisWordsTests.hisWords) { return hisWordsAt }
+        return currentLocation?.locations.progression
+    }
+
 
     func currentAnchor() async -> (ReadingAnchor, Locator)? {
         guard let here = currentLocation else { return nil }
@@ -181,6 +188,44 @@ final class RelaidPage: ReaderPage {
         for _ in 0..<200 where page.putBacks.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(model.keeper.anchor?.text == ReaderJS.normalize(Self.hisWords), "read as the layout's, his words stay his anchor")
         #expect(page.putBacks == [true], "read as the layout's, his words are put back once (\(page.putBacks))")
+        model.close()
+    }
+
+    /// Back after a late layout (#911's third comparison across layouts, `lagsBehindThePage`): a jump he makes while
+    /// the late columns still show the next page, before his words are put back, remembers his words, not the page the
+    /// new layout happened to leave on screen. His words are his place; that page was never his.
+    @Test func aJumpAfterALateLayoutRemembersHisWordsForBack() async throws {
+        let sync = StubSync()
+        await sync.setLibrary(.success([ReaderSyncTests.frankenstein]))
+        await sync.setRemote(nil)
+        let app = AppModel(sync: sync, libraryRoot: URL.temporaryDirectory.appending(path: "relaid-back-\(UUID().uuidString)"))
+        await app.library.refresh()
+        let publication = try await ReaderSyncTests.publication()
+        let book = try #require(app.library.book(ReaderSyncTests.frankenstein.fastHash))
+        let href = try #require(AnyURL(string: publication.readingOrder[10].url().string))
+        let start = Locator(href: href, mediaType: .xhtml, locations: .init(progression: 0.05, totalProgression: 0.29))
+        let his = Locator(href: href, mediaType: .xhtml, locations: .init(progression: 0.162162, totalProgression: 0.30))
+        let next = Locator(href: href, mediaType: .xhtml, locations: .init(progression: 0.2, totalProgression: 0.302))
+        let page = RelaidPage(at: start, words: "the words at the start of the chapter")
+        let model = ReaderModel(book: book, publication: publication, app: app, page: page)
+        await model.load()
+        await model.locationDidChange(start)
+        page.words = Self.hisWords
+        page.currentLocation = his
+        model.noteInteraction()
+        await model.locationDidChange(his)
+        try #require(model.keeper.anchor?.text == ReaderJS.normalize(Self.hisWords), "his words were read on his page")
+        // The late columns show the next page, and the put-back hasn't moved the page yet when he jumps. In the new
+        // layout his words are on the spread before, at 0.166667.
+        page.width = 41280
+        page.hisWordsAt = 0.166667
+        page.words = Self.nextWords
+        page.currentLocation = next
+        await model.locationDidChange(next)
+        _ = await model.go(toProgression: 0.7, rememberBack: true)
+        let back = try #require(model.backLocator, "the jump left no way back")
+        #expect(back.href == his.href && abs((back.locations.progression ?? -1) - 0.166667) < 0.001,
+                "Back goes to \(back.locations.progression ?? -1), not his words where the new layout has them (0.166667)")
         model.close()
     }
 }

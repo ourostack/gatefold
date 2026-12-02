@@ -310,7 +310,7 @@ final class ScriptedPage: ReaderPage {
     var wordsBeforeTheMove = "stand-in words at the top of the left page before the move"
     private var staleReads = 0
     /// The anchor's locator carries its words, as the host's does.
-    private var namesAnchorWords = false
+    var namesAnchorWords = false
 
     /// Reflows the host ended because a standby swap retired the page they were laying out.
     private(set) var reflowsEndedBySwap = 0
@@ -709,6 +709,37 @@ final class ScriptedPage: ReaderPage {
         let screen = try #require(f.page.screen)
         #expect(ScriptedPage.shows(back, on: screen),
                 "the screen shows \(screen.path) at \(screen.scrollLeft) of \(screen.scrollWidth) pt; Back landed on \(ReaderModel.placeTag(back))")
+        f.model.close()
+    }
+
+    /// The screen rule for Back (the sweep after main run 46790996619): Back whose page the scroll view shows, while
+    /// Readium's report stays on the jump's page and never catches up, is landed with its first send, and his page is
+    /// the place kept. Before, it waited on Readium's report, resent until its reads ran out, and kept the jump's page.
+    @Test func backTheScreenShowsIsLandedThoughReadiumStaysOnTheJumpsPage() async throws {
+        let f = try await Self.make(remote: { _, _ in nil }, startAt: 0.05)
+        await f.model.load()
+        let his = try #require(f.page.currentLocation)
+        await f.model.locationDidChange(his)
+        f.page.screenFollowsJumps = true
+        await f.model.go(toProgression: 0.7, rememberBack: true)
+        let jumped = try #require(f.page.currentLocation)
+        func saved() -> Locator? {
+            f.app.library.book(Self.frankenstein.fastHash)?.locatorJSON.flatMap { try? Locator(jsonString: $0) }
+        }
+        for _ in 0..<60 where saved()?.locations.progression != jumped.locations.progression {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        // Back: the page and the scroll view go to his page; Readium's report stays on the jump's.
+        f.page.readiumStaysPut = true
+        let sentBefore = f.page.jumps.count
+        await f.model.goBack()
+        for _ in 0..<60 where saved()?.href.string != his.href.string { try await Task.sleep(for: .milliseconds(20)) }
+        let kept = try #require(saved(), "Back kept no place")
+        let screen = try #require(f.page.screen)
+        #expect(kept.href.string == his.href.string && ScriptedPage.shows(kept, on: screen),
+                "kept \(ReaderModel.placeTag(kept)); the screen shows his page, \(ReaderModel.placeTag(his))")
+        #expect(f.page.jumps.count - sentBefore == 1, "Back was sent \(f.page.jumps.count - sentBefore) times for a page the screen showed")
+        #expect(!f.model.backGaveUp, "Back said it didn't go, over a page the screen shows")
         f.model.close()
     }
 

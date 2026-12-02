@@ -293,6 +293,20 @@ final class GatefoldTelemetry: @unchecked Sendable {
         return p
     }
 
+    /// The page count behind an open book (`PageCountTime`): its time in all and per chapter and the book's chapters,
+    /// each in wide steps; its counters; whether every chapter was counted; and whether it gave way to his turns, which
+    /// adds their time to its own. Counts only, nothing about the book.
+    static func pageCountProperties(ms: Int, chapters: Int, counted: Int, counters: Int, waitedForTurns: Bool) -> [String: Value] {
+        [
+            "count_time": .string(PageCountTime.bucket(ms: ms).rawValue),
+            "per_chapter": .string(PageCountTime.perChapter(ms: ms, chapters: chapters)?.rawValue ?? "none"),
+            "chapters": .string(PageCountTime.chapters(chapters).rawValue),
+            "counters": .int(counters),
+            "complete": .bool(counted >= chapters),
+            "waited_for_turns": .bool(waitedForTurns),
+        ]
+    }
+
     /// The waits before the reader's server (`ServerWaits`): for a web view's first document and a later one, how many
     /// chapter requests reached the server in each bucket after their load was first seen; the loads in all; and why it
     /// was sent. Counts only, nothing about the book.
