@@ -2250,6 +2250,8 @@ jobs:
       - uses: ./.github/actions/select-xcode
         with:
           xcode: "27.2"
+      - name: Keep the runner's agent ahead of the simulator for the whole job (gatefold#404)
+        run: nohup python3 -I scripts/ci-runner-priority.py > /dev/null 2>&1 &
       - name: Start an iPhone Duo booting
         run: python3 -I scripts/ci-simulator.py start gatefold-duo "iPhone Duo"
       - name: Wait for this commit's build (Build for testing runs while the simulator boots)
