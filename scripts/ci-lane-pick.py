@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CI only: pick each UI shard's lane, from the lanes that are free now (gatefold#286).
 
-    python3 -I scripts/ci-lane-pick.py pick       # GH_TOKEN, GH_REPO, RUN_ID, EVENT, FULL, FIRED set; writes lanes= to $GITHUB_OUTPUT
+    python3 -I scripts/ci-lane-pick.py pick       # GH_TOKEN, GH_REPO, RUN_ID, EVENT, FULL, FIRED, CI_ONLY set; writes lanes= to $GITHUB_OUTPUT
     python3 -I scripts/ci-lane-pick.py --selftest
 
 A pull request's shards wait in POOL shared lanes (ui-tests.yml's `gatefold-macos-pr-lane-shard-<n>`, `queue: max`),
@@ -90,11 +90,18 @@ def remaining(job, now):
     return max(minutes, 1.0)
 
 
-def pick(shards, inflight, now, full, fired, pool=POOL, turn=0):
+# A CI-only pull request's full suite (a change to how a shard runs, `changes` output `ci-only` and `full`) waits in the
+# pool's last CI_LANES lanes, never the rest. Product pull requests and CI canaries pick from every lane, so they pick
+# first: on 2026-12-02 at 12:03 five CI pull requests' full suites held 89 of the 95 shard jobs in the 16 lanes, with
+# 204 to 311 min ahead in each, and product pull requests queued behind them.
+CI_LANES = 4
+
+
+def pick(shards, inflight, now, full, fired, pool=POOL, turn=0, lanes_from=1):
     """{shard: lane} and {lane: minutes} after picking. inflight: the other runs' unfinished laned jobs, {shard, lane,
     status, started_at, timeout}. A shard that won't run keeps its matrix lane: it never enters one. Ties go to the
     lane `turn` (this run's id) points at first, so two runs that start together, neither seeing the other, don't
-    stack the same shards in the same lanes."""
+    stack the same shards in the same lanes. Shards go only to lanes `lanes_from` to `pool` (a CI-only full suite's)."""
     load = {n: 0.0 for n in range(1, pool + 1)}
     order = lambda k: (load[k], (k - 1 - turn) % pool)
     for job in inflight:
@@ -102,7 +109,7 @@ def pick(shards, inflight, now, full, fired, pool=POOL, turn=0):
             load[job["lane"]] += remaining(job, now)
     lanes = {e["shard"]: e["lane"] for e in shards}
     for e in sorted((e for e in shards if runs_here(e, full, fired)), key=lambda e: (-e["timeout"], e["shard"])):
-        n = min(load, key=order)
+        n = min((k for k in load if k >= lanes_from), key=order)
         lanes[e["shard"]] = n
         load[n] += expected(e["timeout"])
     return lanes, load
@@ -202,9 +209,13 @@ def run_pick(text, api, env, now, out, limits=None):
         except Exception as err:  # noqa: BLE001 - the run list unreadable: pick from empty lanes, still within POOL
             out(f"::warning::Could not read the other pull requests' lanes ({type(err).__name__}); picking as if they were empty.")
             others = []
+    ci_suite = not main and env.get("CI_ONLY") == "true" and full == "true"
     lanes, load = pick(shards, others, now, full, fired, pool=MAIN_POOL if main else POOL,
-                       turn=0 if main else int(run_id) if run_id.isdigit() else 0)
+                       turn=0 if main else int(run_id) if run_id.isdigit() else 0,
+                       lanes_from=POOL - CI_LANES + 1 if ci_suite else 1)
     running = sorted(e["shard"] for e in shards if runs_here(e, full, fired))
+    if ci_suite:
+        out(f"A CI-only full suite: lanes {POOL - CI_LANES + 1} to {POOL} only, so product pull requests keep the rest.")
     out(("A main push: main's own lanes, empty when its run begins" if main else
          f"{len(others)} shard(s) of other pull requests wait or run in the lanes") + f"; this run's {len(running)} shard(s):")
     for s in running:
@@ -341,6 +352,30 @@ def selftest():
     mean = sum(e["timeout"] / 2 for e in shards) / POOL
     check(worst <= 1.3 * mean, f"a lone full run's busiest lane is near the mean ({worst:.0f} against {mean:.0f} min)")
     check(all(1 <= e["lane"] <= POOL for e in shards), "every matrix lane (the fallback) is within the pull requests' pool")
+
+    # A CI-only pull request's full suite waits in CI_LANES of the pool, the last ones, never the rest: on 2026-12-02 at
+    # 12:03 five CI pull requests' full suites held 89 of the 95 shard jobs in the 16 lanes, 204 to 311 min ahead in
+    # each, and product pull requests queued behind them. Product pull requests and canaries still pick from all 16.
+    ci = [s(f"c{i}", 60) for i in range(10)]
+    lanes, load = pick(ci, [], now, "true", "", lanes_from=POOL - CI_LANES + 1)
+    check(set(lanes.values()) == set(range(POOL - CI_LANES + 1, POOL + 1)),
+          f"a CI-only full suite spreads over its {CI_LANES} lanes and no others: {sorted(set(lanes.values()))}")
+    check(CI_LANES == 4 and POOL - CI_LANES >= 8, f"CI-only full suites get {CI_LANES} of {POOL} lanes")
+    product, _ = pick(ci, [{"shard": "o", "lane": n, "status": "pending", "started_at": None, "timeout": 60}
+                           for n in range(1, POOL - CI_LANES + 1)], now, "true", "")
+    check(set(product.values()) <= set(range(1, POOL + 1)) and len(set(product.values())) > CI_LANES,
+          f"a product pull request still picks from every lane: {sorted(set(product.values()))}")
+    texts = []
+    picked = json.loads(run_pick(text, lambda *_: [], {"EVENT": "pull_request", "FULL": "true", "CI_ONLY": "true", "RUN_ID": "8"},
+                                 now, texts.append))
+    check(set(picked.values()) == set(range(POOL - CI_LANES + 1, POOL + 1)),
+          f"run_pick keeps a CI-only full suite in its lanes: {sorted(set(picked.values()))}")
+    check(any(f"CI-only full suite: lanes {POOL - CI_LANES + 1} to {POOL}" in t for t in texts), "and says so")
+    picked = json.loads(run_pick(text, lambda *_: [], {"EVENT": "pull_request", "FULL": "true", "RUN_ID": "8"}, now, texts.append))
+    check(len(set(picked.values())) == POOL, "a product pull request's full suite uses all the lanes")
+    picked = json.loads(run_pick(text, lambda *_: [], {"EVENT": "pull_request", "FULL": "false", "FIRED": "smoke", "CI_ONLY": "true",
+                                                       "RUN_ID": "8"}, now, texts.append))
+    check(all(n <= POOL for n in picked.values()), "a CI canary picks as a product pull request does")
 
     # A main push reads no other run, puts every shard in main's own pool, and fills it longest first.
     def no_reads(*_):

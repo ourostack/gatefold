@@ -1,0 +1,32 @@
+name: Cancel a closed pull request's runs
+
+# A closed or merged pull request's runs keep going and hold the pull requests' macOS lanes: #840, closed at 11:16 on
+# 2026-12-02, still had a shard retry waiting in one 63 min later. A newer push already cancels an older run of the same
+# pull request (App's run-level concurrency); this does the same on close. scripts/ci-closed-pr.py.
+on:
+  pull_request:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  cancel:
+    name: Cancel its runs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/ci-closed-pr.py
+          sparse-checkout-cone-mode: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          RUN_ID: ${{ github.run_id }}
+        run: python3 -I scripts/ci-closed-pr.py cancel
