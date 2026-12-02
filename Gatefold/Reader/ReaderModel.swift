@@ -1311,8 +1311,12 @@ final class ReaderModel {
 
     /// The first words of the sentence at a place in the book, read from the book itself, and a
     /// locator that finds them.
+    /// Unit tests: a percent place whose words aren't found (a page with no sentence there), so the landing goes by the
+    /// percent alone (`keepPercentLanding`).
+    @ObservationIgnored var findsSentences = true
+
     private func sentence(atTotalProgression total: Double) async -> (text: String, locator: Locator?)? {
-        guard let index = resourceStarts.lastIndex(where: { $0 <= total }), index < publication.readingOrder.count else { return nil }
+        guard findsSentences, let index = resourceStarts.lastIndex(where: { $0 <= total }), index < publication.readingOrder.count else { return nil }
         let start = resourceStarts[index]
         let end = index + 1 < resourceStarts.count ? resourceStarts[index + 1] : 1
         let within = end > start ? (total - start) / (end - start) : 0
@@ -2007,8 +2011,7 @@ final class ReaderModel {
         // never Readium's report beside another spread's words (main run 46762668411, Words3 round 3: the script read
         // the words at 8256 pt while Readium's last report and the scroll view were the spread before, and the write
         // paired the two). Readium's place only when no read gave words.
-        let read = anchorsTaken != takenBefore ? anchorLocator : nil
-        let named = read.flatMap { $0.href == readium.href && $0.text.highlight != nil ? $0 : nil } ?? readium
+        let named = landingRead(since: takenBefore, readium: readium)
         // Done when the screen is there (gatefold#793): the spread the web view's scroll view shows, not the script's.
         let onScreen = await landingOnScreen(named, move: move, his: hisAtStart)
         guard moves == move, hisSteps == hisAtStart, !isClosed else { return back }
@@ -2062,9 +2065,14 @@ final class ReaderModel {
             return
         }
         guard let here = page?.currentLocation else { return }
-        readerLog.notice("place: \(taken.reads, privacy: .public) reads of the first words never found the words the landing's settle put on top; its own words are kept")
-        keeper.userSettled(on: ReadingAnchor(href: here.href.string, progression: here.locations.progression ?? 0, text: words))
-        anchorLocator = here.copy(text: { $0 = Locator.Text(highlight: landing.text.highlight ?? words) })
+        // The words keep their own place, the landing's, where the settle put them: never Readium's report or the spread
+        // the reads found beside them (main run 46790996619, Words5: the settle's words on top at 8256, eight reads and
+        // Readium at 6880, and the write paired 6880 with the words, so the reopen went a spread on). The landing then
+        // brings the screen to it (`landingOnScreen`).
+        let wordsAt = landing.href == here.href && landing.locations.progression != nil ? landing : here
+        readerLog.notice("place: \(taken.reads, privacy: .public) reads of the first words never found the words the landing's settle put on top; its own words are kept at their own place, \(Self.placeTag(wordsAt), privacy: .public) (Readium names \(Self.placeTag(here), privacy: .public))")
+        keeper.userSettled(on: ReadingAnchor(href: wordsAt.href.string, progression: wordsAt.locations.progression ?? 0, text: words))
+        anchorLocator = wordsAt.copy(text: { $0 = Locator.Text(highlight: landing.text.highlight ?? words) })
     }
 
     /// The standby page swapped in was laid out at the size the open reflow brought; the page that
@@ -2079,13 +2087,26 @@ final class ReaderModel {
         reflowShown(reflowCount)
     }
 
-    /// Keeps the page a percent landing settled on, unless he has moved since.
+    /// A landing's place from the read that gave its words (main run 46762668411, Words3): its words, its place and its
+    /// spread from one measure, never Readium's report beside another spread's words. Readium's place only when no read
+    /// since `takenBefore` gave words in its file.
+    private func landingRead(since takenBefore: Int, readium: Locator) -> Locator {
+        let read = anchorsTaken != takenBefore ? anchorLocator : nil
+        return read.flatMap { $0.href == readium.href && $0.text.highlight != nil ? $0 : nil } ?? readium
+    }
+
+    /// Keeps the page a percent landing settled on, unless he has moved since: its read's place, once the screen shows it
+    /// (gatefold#793's path, as a landing on words ends).
     private func keepPercentLanding(move: Int, his: Int, target: ReadingPosition?, cloud: Double?) async {
         defer { if landingMove == move { landingMove = nil } }
         guard moves == move, hisSteps == his, !isClosed else { return }
+        let takenBefore = anchorsTaken
         await captureAnchor()
-        guard moves == move, hisSteps == his, !isClosed, let here = page?.currentLocation else { return }
-        await recordLanding(here, target: target, cloud: cloud)
+        guard moves == move, hisSteps == his, !isClosed, let readium = page?.currentLocation else { return }
+        let named = landingRead(since: takenBefore, readium: readium)
+        let onScreen = await landingOnScreen(named, move: move, his: his)
+        guard moves == move, hisSteps == his, !isClosed else { return }
+        await recordLanding(onScreen ?? named, target: target, cloud: cloud, retake: onScreen == nil)
     }
 
     /// A place in the log without its words: the file, the progression in it and in the book.
@@ -2186,11 +2207,13 @@ final class ReaderModel {
                 captures += 1
                 await captureAnchor()
                 guard !isClosed, moves == move else { return }
-                if keeper.reflowing == nil, let now = page?.currentLocation, let a = anchorLocator,
-                   a.href == now.href, a.locations.progression == now.locations.progression,
+                // The read's own place with its words (one read, as a landing's), in Readium's file; then the screen.
+                if keeper.reflowing == nil, let now = page?.currentLocation, let a = anchorLocator, a.href == now.href,
                    wordsOnTop.map({ PlacedWords.begin(a.text.highlight, with: $0) }) != false {
                     readerLog.notice("place: the landing's first words taken once the layout was still (try \(captures, privacy: .public))")
-                    return await recordLanding(now, target: target, cloud: cloud, retake: false)
+                    let onScreen = await landingOnScreen(a, move: move, his: hisSteps)
+                    guard !isClosed, moves == move else { return }
+                    return await recordLanding(onScreen ?? a, target: target, cloud: cloud, retake: false)
                 }
             }
             try? await Task.sleep(for: .milliseconds(500))
