@@ -18,8 +18,7 @@ shard's limit, which ci-shards.py `timeouts` derives as twice its measured time 
 has already spent), and gives this run's shards that will run, longest first, each to the lane with the fewest
 minutes ahead of it.
 
-A rerun's picks are read from the attempt that recorded them (`run_picks`). Anything it can't read (the API, a run
-without the annotation, which came before this) counts as nothing in the
+Anything it can't read (the API, a run without the annotation, which came before this) counts as nothing in the
 lanes, and if it fails outright each shard keeps its `lane` from app.yml's matrix, 1 to 16 (the callers fall back to
 `matrix.lane`): fewer lanes, never more Macs. Dispatch and merge-queue runs don't use it; their shards wait in groups of
 their own (see "macOS lanes" in app.yml).
