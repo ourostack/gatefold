@@ -148,6 +148,7 @@ jobs:
       unit: ${{ steps.verify.outputs.unit || steps.diff.outputs.unit }}
       lanes: ${{ steps.lanes.outputs.lanes }}
       timeouts: ${{ steps.timeouts.outputs.timeouts }}
+      lists: ${{ steps.lists.outputs.lists }}
     # Its own token scope: the proof reads which pull request was merged as this commit, and the lane pick reads the
     # other pull requests' runs and the lanes they picked (their annotations, so `checks: read`). `actions: write`: a
     # dispatch by hand whose verify_jobs can't be mapped cancels its own run (step "Stop this run").
@@ -227,8 +228,8 @@ jobs:
             # both sides; `CI scripts, offline` fails when a macOS step runs something it can't place. A Linux-only
             # script, another workflow, a comment, this workflow's run-level concurrency or a job no macOS job is tied
             # to runs no macOS job (2026-12-01; until then every scripts/ci-* and app.yml edit ran them all). A change
-            # to the UI shard lists alone (a test class added to a shard, its files in scripts/ci-shards/) is a test
-            # change: `CI scripts, offline` checks the lists here and the class runs in its shard on main
+            # to the UI shard lists alone (a test added to a shard by its file in scripts/ci-shards/, or a class added
+            # to a list here) is a test change: `CI scripts, offline` checks the lists here and the test runs in its shard on main
             # (gatefold#639: such pull requests ran every shard, 9,928 macOS min in one day). Anything but "no" (a
             # crash prints nothing) counts as a change: it fails closed.
             # "canary": the change reaches App's macOS jobs, but not how a shard runs (a helper they run or load, a step
@@ -376,6 +377,15 @@ jobs:
             echo "::notice::Nothing here touches the reader: Real unfold reports success without unfolding."
             echo "reader=false" >> "$GITHUB_OUTPUT"
           fi
+      # Each UI shard's lists as it runs them: its `tests`, `skip` and `pr_tests` below merged with the tests
+      # scripts/ci-shards/ places in it (a `tier|device|shard` line in a test's file), on every event. Each shard job
+      # passes its shard's to ui-tests.yml, and a retry its plan's, merged the same way (scripts/ci-retry.py). See "UI
+      # tests run in shards" above ipad-place. If it fails, this job fails and no shard runs.
+      - id: lists
+        name: Each UI shard's lists, with the tests scripts/ci-shards/ places in it
+        run: |
+          lists=$(python3 -I scripts/ci-shards.py lists)
+          echo "lists=$lists" >> "$GITHUB_OUTPUT"
       # Each UI shard's limit, derived from its tests' slowest passes in scripts/ci-shards/ by the shards' formula
       # (scripts/ci-shards.py; see "Each shard's limit" above ipad-place), on every event: every shard job and its
       # retry passes its shard's to ui-tests.yml. On a pull request that runs the PR lists, a smoke shard also runs the
@@ -610,6 +620,12 @@ jobs:
           python3 -I scripts/store-readiness.py --selftest
           python3 -I scripts/store-readiness.py check
 
+  # Which tests a shard runs: its `tests`, `skip` and `pr_tests` below, merged with the tests scripts/ci-shards/ places
+  # in it, a line `tier|device|shard` in a test's own file (`changes`' step `lists`; scripts/ci-shards.py). The inline
+  # lists below are deprecated: add a test to a shard with its file in scripts/ci-shards/ alone, never here, so two
+  # pull requests that each add a test to one shard add two files and don't conflict on its lines (each conflict
+  # restarted hours of macOS tests). A pull request made before this that adds a test to a list here still merges and
+  # still counts. A later `ci-shards.py write --fold` moves these lists into the store and deletes them.
   # UI tests run in shards, each on its own runner (.github/workflows/ui-tests.yml). A shard starts with the run, or
   # when its matrix has a free slot: it boots its new simulator (alongside `build`, when it starts with the run), then
   # waits for the build's artifact.
@@ -632,7 +648,8 @@ jobs:
   # run 2-3x its usual time; a shard that still hits its limit is a red to fix at its cause, not a limit to raise. The
   # rotation shards (`cold`) run on the job's new iPad, before anything warms it.
   # scripts/ci-shards.py (in `CI scripts, offline`, which `GatefoldCore tests` stands for) fails when a listed test does
-  # not exist, runs in two shards, or differs from scripts/ci-shards/, when a test it runs has no slowest pass there,
+  # not exist, runs in two shards (this list and a test's file naming two), or differs from scripts/ci-shards/, when a
+  # test it runs has no slowest pass there,
   # and when a shard's `timeout:` line differs from its derived limit; each error names the test or the line to write.
   ipad-place:
     name: iPad place shard (${{ matrix.shard }})
@@ -836,9 +853,9 @@ jobs:
       device: "iPad Pro 13-inch"
       sim: gatefold-ipad
       shard: ${{ matrix.shard }}
-      tests: ${{ matrix.tests }}
-      skip: ${{ matrix.skip }}
-      pr_tests: ${{ matrix.pr_tests }}
+      tests: ${{ fromJSON(needs.changes.outputs.lists || '{}')[matrix.shard].tests || matrix.tests }}
+      skip: ${{ fromJSON(needs.changes.outputs.lists || '{}')[matrix.shard].skip || matrix.skip }}
+      pr_tests: ${{ fromJSON(needs.changes.outputs.lists || '{}')[matrix.shard].pr_tests || matrix.pr_tests }}
       pr_when: ${{ matrix.pr_when || '' }}
       fired: ${{ needs.changes.outputs.fired }}
       passed: ${{ needs.changes.outputs.shards }}
@@ -902,9 +919,9 @@ jobs:
       device: "iPad Pro 13-inch"
       sim: gatefold-ipad
       shard: ${{ matrix.shard }}
-      tests: ${{ matrix.tests }}
-      skip: ${{ matrix.skip }}
-      pr_tests: ${{ matrix.pr_tests }}
+      tests: ${{ fromJSON(needs.changes.outputs.lists || '{}')[matrix.shard].tests || matrix.tests }}
+      skip: ${{ fromJSON(needs.changes.outputs.lists || '{}')[matrix.shard].skip || matrix.skip }}
+      pr_tests: ${{ fromJSON(needs.changes.outputs.lists || '{}')[matrix.shard].pr_tests || matrix.pr_tests }}
       pr_when: ${{ matrix.pr_when || '' }}
       fired: ${{ needs.changes.outputs.fired }}
       passed: ${{ needs.changes.outputs.shards }}
@@ -1009,9 +1026,9 @@ jobs:
       device: "iPad Pro 13-inch"
       sim: gatefold-ipad
       shard: ${{ matrix.shard }}
-      tests: ${{ matrix.tests }}
-      skip: ${{ matrix.skip }}
-      pr_tests: ${{ matrix.pr_tests }}
+      tests: ${{ fromJSON(needs.changes.outputs.lists || '{}')[matrix.shard].tests || matrix.tests }}
+      skip: ${{ fromJSON(needs.changes.outputs.lists || '{}')[matrix.shard].skip || matrix.skip }}
+      pr_tests: ${{ fromJSON(needs.changes.outputs.lists || '{}')[matrix.shard].pr_tests || matrix.pr_tests }}
       pr_when: ${{ matrix.pr_when || '' }}
       fired: ${{ needs.changes.outputs.fired }}
       passed: ${{ needs.changes.outputs.shards }}
@@ -1120,9 +1137,9 @@ jobs:
       device: "iPad Pro 13-inch"
       sim: gatefold-ipad
       shard: ${{ matrix.shard }}
-      tests: ${{ matrix.tests }}
-      skip: ${{ matrix.skip }}
-      pr_tests: ${{ matrix.pr_tests }}
+      tests: ${{ fromJSON(needs.changes.outputs.lists || '{}')[matrix.shard].tests || matrix.tests }}
+      skip: ${{ fromJSON(needs.changes.outputs.lists || '{}')[matrix.shard].skip || matrix.skip }}
+      pr_tests: ${{ fromJSON(needs.changes.outputs.lists || '{}')[matrix.shard].pr_tests || matrix.pr_tests }}
       pr_when: ${{ matrix.pr_when || '' }}
       fired: ${{ needs.changes.outputs.fired }}
       passed: ${{ needs.changes.outputs.shards }}
@@ -1328,9 +1345,9 @@ jobs:
       device: "iPhone Duo"
       sim: gatefold-duo
       shard: ${{ matrix.shard }}
-      tests: ${{ matrix.tests }}
-      skip: ${{ matrix.skip }}
-      pr_tests: ${{ matrix.pr_tests }}
+      tests: ${{ fromJSON(needs.changes.outputs.lists || '{}')[matrix.shard].tests || matrix.tests }}
+      skip: ${{ fromJSON(needs.changes.outputs.lists || '{}')[matrix.shard].skip || matrix.skip }}
+      pr_tests: ${{ fromJSON(needs.changes.outputs.lists || '{}')[matrix.shard].pr_tests || matrix.pr_tests }}
       pr_when: ${{ matrix.pr_when || '' }}
       fired: ${{ needs.changes.outputs.fired }}
       passed: ${{ needs.changes.outputs.shards }}
@@ -1353,6 +1370,8 @@ jobs:
   # failure #363's "Failed to terminate" or an XCUITest query that timed out, no assertion (main's run 46191591093, whose
   # ipad-place-loading nothing ran again; gatefold#363), or when its runner was lost, once. Any other failure is never
   # retried (scripts/ci-retry.py has the rule and its self-test), and each plan logs the shards it retries and why.
+  # A retry runs what its first try ran: both tiers' lists from its plan, and `full`, `fired` and `extra` as its first
+  # try passes them, so on a pull request it runs the pull-request list (ci-retry.py `retry_caller_problems`).
   retry-plan-ipad-place:
     name: Which ipad-place shards to retry
     needs: [changes, ipad-place]
@@ -1396,6 +1415,10 @@ jobs:
       shard: ${{ matrix.shard }}
       tests: ${{ matrix.tests }}
       skip: ${{ matrix.skip }}
+      pr_tests: ${{ matrix.pr_tests }}
+      pr_when: ${{ matrix.pr_when }}
+      fired: ${{ needs.changes.outputs.fired }}
+      extra: ${{ needs.changes.outputs.edited-ipad }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
@@ -1467,6 +1490,10 @@ jobs:
       shard: ${{ matrix.shard }}
       tests: ${{ matrix.tests }}
       skip: ${{ matrix.skip }}
+      pr_tests: ${{ matrix.pr_tests }}
+      pr_when: ${{ matrix.pr_when }}
+      fired: ${{ needs.changes.outputs.fired }}
+      extra: ${{ needs.changes.outputs.edited-ipad }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
@@ -1538,6 +1565,10 @@ jobs:
       shard: ${{ matrix.shard }}
       tests: ${{ matrix.tests }}
       skip: ${{ matrix.skip }}
+      pr_tests: ${{ matrix.pr_tests }}
+      pr_when: ${{ matrix.pr_when }}
+      fired: ${{ needs.changes.outputs.fired }}
+      extra: ${{ needs.changes.outputs.edited-ipad }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
@@ -1609,6 +1640,10 @@ jobs:
       shard: ${{ matrix.shard }}
       tests: ${{ matrix.tests }}
       skip: ${{ matrix.skip }}
+      pr_tests: ${{ matrix.pr_tests }}
+      pr_when: ${{ matrix.pr_when }}
+      fired: ${{ needs.changes.outputs.fired }}
+      extra: ${{ needs.changes.outputs.edited-ipad }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
@@ -1680,6 +1715,10 @@ jobs:
       shard: ${{ matrix.shard }}
       tests: ${{ matrix.tests }}
       skip: ${{ matrix.skip }}
+      pr_tests: ${{ matrix.pr_tests }}
+      pr_when: ${{ matrix.pr_when }}
+      fired: ${{ needs.changes.outputs.fired }}
+      extra: ${{ needs.changes.outputs.edited-duo }}
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}

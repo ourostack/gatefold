@@ -729,6 +729,13 @@ jobs:
     check(not touches([app] + data + ["GatefoldUITests/NewUITests.swift"], sides(added)),
           "a new class in a shard's list with its store files runs no macOS shard")
     check(not touches(data, sides(base)), "the store's files alone are data")
+    # A test added to a shard through the store alone (its file's `tier|device|shard` lines; app.yml untouched) is
+    # handled as narrowly as a class added to an inline list: no macOS shard runs on the pull request, and without
+    # both sides it counts as a list change, as app.yml would.
+    store_only = ["GatefoldUITests/NewUITests.swift", "scripts/ci-shards/NewUITests/testOne"]
+    check(not touches(store_only, sides(base)), "a test placed in a shard by its store file alone runs no macOS shard")
+    check(touches(store_only) == touches([app, "GatefoldUITests/NewUITests.swift"]),
+          "without both sides, a store-only placement counts as an inline list change does")
     check(not touches(["scripts/ci-shards/README.md"], sides(base)), "the store's README is data")
     check(not touches(["scripts/ci-shards.expect", "scripts/ci-shards.times"], sides(base)),
           "the one-file lists the store replaced are data too (a branch from before it)")
