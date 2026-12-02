@@ -978,6 +978,9 @@ final class ReaderModel {
     /// Looks (one every 50 ms) the cover's forced reveal waits for a test's launch jump still on its way: 900,
     /// about 45 s. The jump ends itself in reads (`JumpLanding`); this only bounds one whose page never answers.
     static let launchJumpLooks = 900
+    /// How long a landing may take to be judged done before it is finished from the screen and says why: 15 s, as the
+    /// reflow's cover waits for his words (gatefold#868). Past it the page shown stays shown, and the cover lifts.
+    @ObservationIgnored var landingCap: Duration = .seconds(15)
 
     /// The cover gives way to the page. A reopen's picture of the page stays over it a moment longer,
     /// while the running head and footer come up beneath, then goes at once: the two are the same

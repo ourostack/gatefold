@@ -71,6 +71,17 @@ final class ScriptedPage: ReaderPage {
             if let model, reportsJumps, reportsOnGo, let here = currentLocation { Task { await model.locationDidChange(here) } }
             return true
         }
+        if readiumStaysPut {
+            // The page goes to the jump and the script reads it there, but Readium's report stays where it was and no
+            // report comes (main run 46790996619, duo-position-rest: a launch jump's page at 4660 of 32154 pt, Readium
+            // still on the cover's file). The scroll view shows the jump's page unless it stays put too.
+            let before = pageStartsBefore
+            shownLocation = locator.copy(locations: {
+                $0.progression = max(0, ($0.progression ?? 0) - before); $0.position = nil
+            }, text: { $0 = Locator.Text() })
+            if !screenStaysPut { screen = screenShowing(locator) }
+            return true
+        }
         let before = pageStartsBefore
         let landed = locator.copy(
             locations: {
@@ -80,6 +91,7 @@ final class ScriptedPage: ReaderPage {
             text: { $0 = Locator.Text() }
         )
         currentLocation = landed
+        if screenFollowsJumps { screen = screenShowing(landed) }
         if let words = locator.text.highlight {
             visibleText = showsWords(locator) ? "the lines above the place. " + words + " and on down the page" : "a page of something else entirely"
         }
@@ -88,6 +100,13 @@ final class ScriptedPage: ReaderPage {
         }
         return true
     }
+
+    /// The scroll view goes where each jump lands, as it does on a quiet device.
+    var screenFollowsJumps = false
+    /// A jump moves the page and its script, but Readium never reports it: its report stays on the page before.
+    var readiumStaysPut = false
+    /// With `readiumStaysPut`, the scroll view stays put too: only the page's script reads the jump's page.
+    var screenStaysPut = false
 
     /// Readium reports where a jump took it on its own (off: a test sends the reports itself, in order).
     var reportsOnGo = true
@@ -627,6 +646,53 @@ final class ScriptedPage: ReaderPage {
     /// One jump, one place: once his jump is kept, a later report with no turn, jump or touch since
     /// (Readium naming the chapter's first page as the web view finishes loading) is the layout's.
     /// Build 20's real-unfold run wrote it as a second move and lost his words on the next unfold.
+    /// A jump ends on the screen (gatefold#793's path, the sweep's item 6): its page as Readium and the page's script
+    /// have it, and the web view's scroll view on that spread before the veil lifts. A scroll view that stayed on the
+    /// page before the jump is put there and waited for.
+    @Test func aJumpWhoseScreenStaysBehindIsBroughtToItsPage() async throws {
+        let f = try await Self.make(remote: { _, _ in nil })
+        await f.model.load()
+        let opened = try #require(f.page.currentLocation)
+        f.page.screen = f.page.screenShowing(opened)
+        await f.model.go(toProgression: 0.5, rememberBack: false)
+        let landed = try #require(f.page.currentLocation)
+        #expect(f.page.screenPlacements.count == 1, "the scroll view was put on the jump's page \(f.page.screenPlacements.count) times")
+        let screen = try #require(f.page.screen)
+        #expect(ScriptedPage.shows(landed, on: screen),
+                "the screen shows \(screen.path) at \(screen.scrollLeft) of \(screen.scrollWidth) pt; the jump landed on \(ReaderModel.placeTag(landed))")
+        f.model.close()
+    }
+
+    /// The common case costs nothing: a scroll view already on the jump's page is never put there or waited for.
+    @Test func aJumpWhoseScreenFollowsIsLeftAlone() async throws {
+        let f = try await Self.make(remote: { _, _ in nil })
+        await f.model.load()
+        f.page.screen = f.page.screenShowing(try #require(f.page.currentLocation))
+        f.page.screenFollowsJumps = true
+        await f.model.go(toProgression: 0.5, rememberBack: false)
+        #expect(f.page.screenPlacements.isEmpty, "a scroll view already on the page was put there \(f.page.screenPlacements.count) times")
+        f.model.close()
+    }
+
+    /// Back is a jump too: its page on the screen before its veil lifts.
+    @Test func backWhoseScreenStaysBehindIsBroughtToHisPage() async throws {
+        let f = try await Self.make(remote: { _, _ in nil }, startAt: 0.05)
+        await f.model.load()
+        await f.model.locationDidChange(try #require(f.page.currentLocation))
+        f.page.screenFollowsJumps = true
+        f.page.screen = f.page.screenShowing(try #require(f.page.currentLocation))
+        await f.model.go(toProgression: 0.7, rememberBack: true)
+        // Back: the scroll view stays on the jump's page.
+        f.page.screenFollowsJumps = false
+        await f.model.goBack()
+        let back = try #require(f.page.currentLocation)
+        #expect(f.page.screenPlacements.count == 1, "the scroll view was put on his page \(f.page.screenPlacements.count) times")
+        let screen = try #require(f.page.screen)
+        #expect(ScriptedPage.shows(back, on: screen),
+                "the screen shows \(screen.path) at \(screen.scrollLeft) of \(screen.scrollWidth) pt; Back landed on \(ReaderModel.placeTag(back))")
+        f.model.close()
+    }
+
     @Test func aSecondReportAfterAKeptJumpLeavesThePlace() async throws {
         let f = try await Self.make(remote: { _, _ in nil })
         await f.model.load()
