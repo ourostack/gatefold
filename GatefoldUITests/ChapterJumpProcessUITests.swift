@@ -94,6 +94,15 @@ final class ChapterJumpProcessUITests: XCTestCase {
         let chapter = shownFile()
         XCTAssertTrue(chapter.contains("h-4"), "opened in h-4, not \(chapter)")
         searchJump(inChapter: chapter, within: true, "a search within the chapter")
+        // With no veil, what it hid must not show: every frame from the jump's start to 0.5 s after it is done shows
+        // words, the chapter is never laid out again, no picture of the page comes back blank, and the page moves once,
+        // from the old page to the new (`reader.jumpScreen`, `JumpScreen`).
+        let screen = el("reader.jumpScreen")
+        let judged = readsUntil(reads: 100) { (screen.value as? String ?? "").hasPrefix("jump ") }
+        let shown = screen.value as? String ?? ""
+        print("CHAPTERJUMP screen through the jump: \(shown)")
+        XCTAssertTrue(judged.ok, "the screen through the jump was judged: \(shown)")
+        XCTAssertTrue(shown.contains("clean yes"), "a search within the chapter showed what its veil hid: \(shown)")
         keyTurns(.rightArrow, "an arrow after a search within the chapter")
         keyTurns(.leftArrow, "an arrow back")
         XCTAssertEqual(el("reader.jumpVeiled").value as? String, "unveiled", "a search within the chapter on screen put up a veil")

@@ -44,6 +44,21 @@ public struct JumpScreen: Equatable, Sendable {
     public static func judge(_ frames: [Frame], blankShots: [Bool]) -> JumpScreen {
         var screen = JumpScreen()
         screen.frames = frames.count
+        var width: Int?
+        for frame in frames {
+            if frame.shows != .words { screen.notWords += 1 }
+            if let page = frame.page {
+                if screen.pages.last != page { screen.pages.append(page) }
+            } else if frame.shows == .words {
+                screen.between += 1
+            }
+            if frame.width > 0 {
+                if let width, width != frame.width { screen.relaid += 1 }
+                width = frame.width
+            }
+        }
+        screen.shots = blankShots.count
+        screen.blankShots = blankShots.filter { $0 }.count
         return screen
     }
 
