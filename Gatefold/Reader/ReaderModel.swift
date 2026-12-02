@@ -221,7 +221,25 @@ final class ReaderModel {
     var turnSettle = "none"
 
     var keeper = AnchorKeeper()
-    private var anchorLocator: Locator?
+    private var anchorLocator: Locator? {
+        didSet { anchorReadOnWidth = anchorLocator == nil ? nil : page?.screenNow()?.scrollWidth }
+    }
+    /// The scroll view's width as his words were taken as `anchorLocator`: a progression is a place in one layout only.
+    @ObservationIgnored private var anchorReadOnWidth: Double?
+    /// The page was laid out again since his words were read (columns that landed late: the scroll view's width
+    /// changed under the same offset). Their progression and the page's are then places in two layouts, and neither
+    /// says which comes first: main's run 46820264138 at e70c37de read his words at 0.162162 of a 50912 pt layout, took
+    /// them as before a page at 0.2 of 41280 pt, and read his anchor again from the next page's words.
+    /// His words seen on the page as it is laid out now (a restore's, a late look's or a put-back's read): that layout
+    /// is the one they were read on from here.
+    private func wordsSeenInThisLayout(_ visible: VisibleRange?) {
+        guard anchorLocator != nil, let anchor = keeper.anchor, visible?.contains(anchor) == true else { return }
+        anchorReadOnWidth = page?.screenNow()?.scrollWidth
+    }
+    private var laidOutSinceWordsRead: Bool {
+        guard let then = anchorReadOnWidth, let now = page?.screenNow()?.scrollWidth else { return false }
+        return abs(then - now) >= 1
+    }
     private var pendingReflowReason: ReflowReason?
     weak var host: ReaderHostController?
     /// A picture of the page taken as the hinge started to move (`ReaderHostController.holdPageForUnfold`).
@@ -2801,6 +2819,7 @@ final class ReaderModel {
             // A put-back that moved the page ends on the screen too (gatefold#793's path), once: no cover waits here.
             let after = await self.page?.wordsOnScreen(anchor, stillWanted: stillWanted) ?? moved
             guard stillWanted() else { return }
+            self.wordsSeenInThisLayout(after)
             // The page as the look left it: its last move (a verso put in or taken out) may bring no report, and the
             // bookmark and what's on screen stayed the page from before it (gatefold#482, probe 44389433156).
             self.refreshBookmarkState(after)
@@ -2839,6 +2858,7 @@ final class ReaderModel {
             readerLog.notice("reflow check (late columns): page text not read; the restore's verdict stands")
             return
         }
+        wordsSeenInThisLayout(visible)
         let ownVerdict = anchorCheck.hasPrefix("anchor-") && anchorCheck.hasSuffix(" \(reflow)")
         judgeReflow(visible, anchor: anchor, when: "late columns", probe: ownVerdict)
     }
@@ -2855,6 +2875,7 @@ final class ReaderModel {
     /// `lookAgainInNewColumns`.
     func finishRestore(visible: VisibleRange?, lateColumns: @MainActor () async -> Bool?) async -> Bool {
         guard let late = await lateColumns() else { return false }
+        if !late { wordsSeenInThisLayout(visible) }
         keeper.restoreDidComplete()
         reflowDidFinish(visible: visible)
         if late { await lookAgainInNewColumns() }
@@ -3421,8 +3442,13 @@ final class ReaderModel {
             // landing check would take the page back to them, so they are read again from his page.
             // Not after a restore that put them on screen: then the layout moved the page off them, and
             // reading them again from the page took the layout's page as his (gatefold#482).
+            // His anchor is never read again from a page laid out differently from the one his words were read on: the
+            // layout moved the page off them, and they are put back the way a restore places them.
+            let relaid = !afterRestore && laidOutSinceWordsRead
             if afterRestore {
                 readerLog.notice("location without a move, after a restore put his words on screen; anchor kept, his words looked for again (reported \(Self.placeTag(locator), privacy: .public))")
+            } else if relaid {
+                readerLog.notice("location without a move, the page laid out again since his words were read; anchor kept, his words put back (reported \(Self.placeTag(locator), privacy: .public))")
             } else if keeper.reflowing == nil, !openSettling, let words = anchorLocator, Self.lies(words, before: locator) {
                 await captureAnchor()
                 let taken = anchorLocator.map { !Self.lies($0, before: locator) } == true
@@ -3430,7 +3456,7 @@ final class ReaderModel {
             } else {
                 readerLog.notice("location without a move; anchor and place kept, anchor at \(self.anchorLocator.map(Self.placeTag) ?? "none", privacy: .public) (reported \(Self.placeTag(locator), privacy: .public))")
             }
-            recheckLanding(afterRestore: afterRestore, counts: landingCheckCounts)
+            recheckLanding(afterRestore: afterRestore || relaid, counts: landingCheckCounts)
         } else {
             let held = keeper.anchor, heldLocator = anchorLocator
             await captureAnchor()
@@ -3475,9 +3501,10 @@ final class ReaderModel {
         // his words were read on the chapter's start and his page came up with no move of his; the head,
         // the scrubber and the Cloud's "here" all named the start). Mid-reflow or while the open settles,
         // Readium's place is a guess, and from the layout his words were just seen first on screen (their
-        // place is the old layout's): his words stand.
+        // place is the old layout's): his words stand. So do words read on a page since laid out again: the two
+        // progressions are places in two layouts.
         if notHisMove, !placeOnly, let words = anchorLocator, keeper.anchor?.text != nil,
-           layoutReport || keeper.reflowing != nil || openSettling || !Self.lies(words, before: locator) { location = words }
+           layoutReport || keeper.reflowing != nil || openSettling || laidOutSinceWordsRead || !Self.lies(words, before: locator) { location = words }
         let fromLayout = layoutReport
         layoutReport = false
         // A swipe or a scroll of his that moved the page is reading on, as a turn is (slide and scroll
