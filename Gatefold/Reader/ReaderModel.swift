@@ -998,6 +998,11 @@ final class ReaderModel {
         if landingGuardPlace != nil { Task { [weak self] in await self?.guardLanding() } }
         withAnimation(.easeOut(duration: 0.3)) { pageReady = true } completion: { [weak self] in self?.coverLifted = true }
         if LaunchOptions.isUITest { host?.notePageWebView() }
+        // The open put the page on its place itself, with no restore to check Readium's place as its cover lifted: a
+        // load's move Readium never heard of leaves it naming the file's start under his page (App run 46762668411:
+        // h-5 shown at 0.154, Readium at 0.0), and the running head, the page number and the Cloud's "here" with it.
+        // Checked once the cover has lifted, never before: the cover never waits on it.
+        if keeper.reflowing == nil, let page { Task { await page.checkReadiumAtOpenLift() } }
         if anchorPutOff { anchorPutOff = false; Task { await captureAnchor() } }
         if let owed = standbyOwed, !isClosed { standbyOwed = nil; page?.prepareStandby(at: owed) }
         foldOnceSeen()

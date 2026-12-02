@@ -26,6 +26,10 @@ protocol ReaderPage: AnyObject {
     /// place all named the settle's spread while the scroll view stayed a spread back). True once it does, at once when it
     /// already did; false at its deadline.
     func bringScreen(to place: Locator) async -> Bool
+    /// An open's cover has lifted with no restore under it, the open having put the page on its place itself: Readium's
+    /// place is checked against the page as shown, and the page stands in and is asked to report again when Readium names
+    /// another (#860's stand-in, as at a restore's lift).
+    func checkReadiumAtOpenLift() async
     /// What's on screen now: the resource, its progression range and the visible text.
     func visibleRange() async -> VisibleRange?
     /// The page on screen, start and end from one live read, in the document it names (a jump's landing).
@@ -100,6 +104,7 @@ extension ReaderPage {
     func screenGeometry() async -> (href: String, geometry: ScreenPageGeometry)? { nil }
     func screenNow() -> ScreenNow? { nil }
     func bringScreen(to place: Locator) async -> Bool { true }
+    func checkReadiumAtOpenLift() async {}
     func pageRange() async -> VisibleRange? { await visibleRange() }
     func progression(ofFragment id: String) async -> Double? { nil }
     func countPages(_ hrefs: [String], record: @escaping @MainActor (String, Int) -> Void, finished: @escaping @MainActor () -> Void) {}

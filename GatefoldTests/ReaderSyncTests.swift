@@ -246,6 +246,9 @@ final class ScriptedPage: ReaderPage {
         screen = screenShowing(place)
         return true
     }
+    /// Times the page was asked, as an open's cover lifted, to check Readium's place against the page shown.
+    private(set) var openLiftChecks = 0
+    func checkReadiumAtOpenLift() async { openLiftChecks += 1 }
     static let chapterWidth = 36_000.0
     static let viewport = 900.0
     /// The scroll view on the spread `place` is on.
