@@ -222,23 +222,26 @@ final class ReaderModel {
 
     var keeper = AnchorKeeper()
     private var anchorLocator: Locator? {
-        didSet { anchorReadOnWidth = anchorLocator == nil ? nil : page?.screenNow()?.scrollWidth }
+        didSet { anchorReadOn = anchorLocator == nil ? nil : page?.screenNow() }
     }
-    /// The scroll view's width as his words were taken as `anchorLocator`: a progression is a place in one layout only.
-    @ObservationIgnored private var anchorReadOnWidth: Double?
-    /// The page was laid out again since his words were read (columns that landed late: the scroll view's width
-    /// changed under the same offset). Their progression and the page's are then places in two layouts, and neither
-    /// says which comes first: main's run 46820264138 at e70c37de read his words at 0.162162 of a 50912 pt layout, took
-    /// them as before a page at 0.2 of 41280 pt, and read his anchor again from the next page's words.
+    /// The scroll view as his words were taken as `anchorLocator`: a progression is a place in one layout only.
+    @ObservationIgnored private var anchorReadOn: ScreenNow?
     /// His words seen on the page as it is laid out now (a restore's, a late look's or a put-back's read): that layout
     /// is the one they were read on from here.
     private func wordsSeenInThisLayout(_ visible: VisibleRange?) {
         guard anchorLocator != nil, let anchor = keeper.anchor, visible?.contains(anchor) == true else { return }
-        anchorReadOnWidth = page?.screenNow()?.scrollWidth
+        anchorReadOn = page?.screenNow()
     }
+    /// The page was laid out again under his words since they were read: the scroll view's width changed and its offset
+    /// didn't (columns that landed late). Their progression and the page's are then places in two layouts, and neither
+    /// says which comes first: main's run 46820264138 at e70c37de read his words at 0.162162 of a 50912 pt layout, took
+    /// them as before a page at 0.2 of 41280 pt, and read his anchor again from the next page's words. A page whose
+    /// offset moved too was moved by Readium, not by the layout under it: its end hold took a turn back into a chapter
+    /// still laying out from the end it had so far to its real end (#911's head, ipad-rotate-midturn :462), and words
+    /// read on the half-laid end are not his.
     private var laidOutSinceWordsRead: Bool {
-        guard let then = anchorReadOnWidth, let now = page?.screenNow()?.scrollWidth else { return false }
-        return abs(then - now) >= 1
+        guard let then = anchorReadOn, let now = page?.screenNow(), then.path == now.path else { return false }
+        return abs(then.scrollWidth - now.scrollWidth) >= 1 && abs(then.scrollLeft - now.scrollLeft) < 1
     }
     private var pendingReflowReason: ReflowReason?
     weak var host: ReaderHostController?
