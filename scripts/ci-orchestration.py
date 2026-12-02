@@ -1048,6 +1048,13 @@ jobs:
     ):
         got = answered(path, old, new)
         check(got == want, f"{what}: {want}, not {got}")
+    # An input's description documents it, like a comment (#932 renumbered the lanes in the `lane` input's description).
+    got = answered(".github/workflows/ui-tests.yml", "      device:\n        type: string",
+                   "      device:\n        description: >-\n          The device.\n        type: string")
+    check(got == "no", f"an input's description: no, not {got}")
+    got = answered(".github/workflows/ui-tests.yml", "      device:\n        type: string",
+                   "      device:\n        description: The device.\n        type: number")
+    check(got == "shards", f"an input's type beside its description: shards, not {got}")
     # The lane is only lane picking while the shards' workflow reads it in the lane group alone.
     reads_lane = {**repo, ".github/workflows/ui-tests.yml": repo[".github/workflows/ui-tests.yml"].replace(
         "run: echo tests", "run: echo tests ${{ inputs.lane }}")}
