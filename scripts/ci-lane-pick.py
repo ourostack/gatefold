@@ -386,9 +386,48 @@ def selftest():
                                                        "RUN_ID": "8"}, now, texts.append))
     check(all(n <= POOL for n in picked.values()), "a CI canary picks as a product pull request does")
 
-    # A main push reads no other run, puts every shard in main's own pool, and fills it longest first.
-    def no_reads(*_):
-        raise AssertionError("a main push read another run")
+    # Main's layout packs by each shard's median real time over main's last full runs (`history`), and by half its
+    # limit (`expected`, as today) when it has none: a limit ranks a shard by its slowest passes, so on main run
+    # 46820264138 a shard ranked short ran long, landed behind another long one, and a replay at 16 lanes added 18 min.
+    lanes, load = pick([s("long", 120), s("short", 20), s("mid", 60)], [], now, "true", "", pool=2, weights={"short": 90})
+    check(lanes == {"short": 1, "long": 2, "mid": 2} and load == {1: 90.0, 2: 90.0},
+          f"a median outranks a limit, and a shard with no history packs by half its limit: {lanes} {load}")
+    lanes, _ = pick([s("a", 60, lane=3)], [], now, "false", "", weights={"a": 500})
+    check(lanes == {"a": 3}, f"a shard that won't run keeps its lane, whatever its median: {lanes}")
+
+    stamp = lambda m: f"2026-12-02T{10 + m // 60:02d}:{m % 60:02d}:00Z"
+    J = lambda name, minutes, c="success": {"name": name, "status": "completed", "conclusion": c,
+                                            "started_at": stamp(0), "completed_at": stamp(minutes)}
+    full = lambda *extra: [J(f"Duo shard (f{i}) / Tests", 1) for i in range(FULL_RUN)] + list(extra)
+    hist_runs = [{"id": i} for i in range(1, 9)]
+    hist_jobs = {1: full(J("Duo shard (a) / Tests", 10)), 2: full(J("Duo shard (a) / Tests", 20)),
+                 3: full(J("Duo shard (a) / Tests", 30), J("Duo shard (b) / Tests", 50, "failure")),
+                 4: [J("Duo shard (a) / Tests", 59)],  # a proven push runs a few shards: not a full run
+                 5: full(J("Retry (a) / Tests", 40), J("Duo shard (c) / Tests", 7, "cancelled")),
+                 6: full(J("Duo shard (a) / Tests", 50), J("iPad place shard (d) / Main only", 3)),
+                 7: full(J("Duo shard (a) / Tests", 59)), 8: full(J("Duo shard (a) / Tests", 59))}
+
+    def hist_api(path, key):
+        if path.startswith("actions/workflows/app.yml/runs?branch=main&event=push&status=completed"):
+            return hist_runs
+        m = re.match(r"actions/runs/(\d+)/jobs", path)
+        if m:
+            return hist_jobs[int(m.group(1))]
+        raise AssertionError(f"a main push read {path}")
+    medians, used = history(hist_api)
+    check(used == [1, 2, 3, 5, 6], f"the history is main's last {HISTORY} full runs, a proven push skipped: {used}")
+    check(medians.get("a") == 30 and medians.get("f0") == 1, f"each shard's median over them, a retry's pass too: {medians}")
+    check("b" not in medians and "c" not in medians and "d" not in medians,
+          f"a failed or cancelled try, or a job that isn't the tests, isn't a time: {sorted(medians)}")
+    hist_jobs[2] = None
+    medians, used = history(lambda p, k: (_ for _ in ()).throw(RuntimeError("502")) if p == "actions/runs/2/jobs?filter=latest&per_page=50" else hist_api(p, k))
+    check(used == [1, 3, 5, 6, 7], f"a run it can't read is skipped, not the history: {used}")
+
+    # A main push reads main's own history, never a pull request's run, and fills main's own pool.
+    def no_reads(path, key):
+        if path.startswith("actions/workflows/app.yml/runs?branch=main&event=push&status=completed"):
+            return []
+        raise AssertionError(f"a main push read {path}")
     lines = []
     picked = json.loads(run_pick(text, no_reads, {"EVENT": "push", "FULL": "true", "RUN_ID": "7"}, now, lines.append))
     used = set(picked.values())
@@ -400,6 +439,23 @@ def selftest():
     check(worst <= 1.3 * mean, f"main's busiest lane is near the mean ({worst:.0f} against {mean:.0f} min)")
     picked = json.loads(run_pick(text, no_reads, {"EVENT": "push", "FULL": "false", "FIRED": ""}, now, lines.append))
     check(len(set(picked.values())) == MAIN_POOL, "on main every shard runs, whatever FULL says")
+    check(any(f"0 of {len(shards)} shards by their median time" in l for l in lines), f"with no history it says so: {lines[-3:]}")
+    longest = max(shards, key=lambda e: e["timeout"])["shard"]
+    shortest = min(shards, key=lambda e: e["timeout"])["shard"]
+    hist_jobs.update({n: full(J(f"Duo shard ({shortest}) / Tests", 400), J(f"Duo shard ({longest}) / Tests", 2)) for n in hist_jobs})
+    lines = []
+    picked = json.loads(run_pick(text, hist_api, {"EVENT": "push", "FULL": "true", "RUN_ID": "7"}, now, lines.append))
+    alone = [s_ for s_, n in picked.items() if n == picked[shortest]]
+    check(alone == [shortest], f"main packs by medians: the shard whose median is longest gets a lane to itself: {alone}")
+    check(any(f"2 of {len(shards)} shards by their median time over main's last {HISTORY} full runs" in l for l in lines),
+          f"and says how many it packed by their median: {[l for l in lines if 'median' in l]}")
+    lines = []
+
+    def broken(path, key):
+        raise RuntimeError("HTTP 502")
+    picked = json.loads(run_pick(text, broken, {"EVENT": "push", "FULL": "true", "RUN_ID": "7"}, now, lines.append))
+    check(set(picked.values()) == set(range(1, MAIN_POOL + 1)) and any(l.startswith("::warning::") and "limit" in l for l in lines),
+          f"main's history unreadable: a warning, and the layout by limits, as before: {[l for l in lines if 'warning' in l]}")
     print(f"{failed} failed")
     return 1 if failed else 0
 
