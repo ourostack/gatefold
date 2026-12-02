@@ -115,6 +115,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             }
         }
     }
+    /// An open's cover has lifted with no restore under it (`ReaderModel.showPage`): the page's script measures the page
+    /// shown, as at a restore's lift, and the same stand-in follows. Not while the page has already been asked again.
+    func checkReadiumAtOpenLift() async {
+        guard askedAgainAt == nil else { return }
+        let generation = reflowGeneration
+        guard let shown = await notePageAgainstReport("open's cover lifts"), askedAgainAt == nil else { return }
+        askAgainIfReadiumNamesAnotherPage(shown, generation: generation)
+    }
     /// UI tests (`-GatefoldLoseTurnReport`): the page's reports have been stopped.
     private var reportsLostForTest = false
     /// When the page was last asked to report again (`askAgainIfReadiumNamesAnotherPage`), until Readium's report.
