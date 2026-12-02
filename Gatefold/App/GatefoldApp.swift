@@ -232,11 +232,16 @@ enum WebWarmup {
         // Then out again, and kept: WebKit stays started. Left in the window, its scroll view re-insets in
         // UIKit's animation each time the status bar shows or hides with the reader's controls, and a UI test's
         // taps wait on those animations (one that never stopped held every tap after it 60 s).
-        Task { @MainActor in
+        tripOut = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(500))
             OwnLaunchWork.measure("web warm-up: out of the window") { web.removeFromSuperview() }
         }
     }
+
+    /// The web view's trip out of the window, 500 ms after its trip in.
+    private static var tripOut: Task<Void, Never>?
+    /// Tests: the newest warm-up's trip out of the window (`tripOut`).
+    static var tripOutForTest: Task<Void, Never>? { tripOut }
 
     /// A frame on: what the shelf drew meanwhile is shown before the next piece.
     private static func nextFrame() async {
