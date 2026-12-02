@@ -1271,8 +1271,12 @@ final class ReaderModel {
 
     /// The first words of the sentence at a place in the book, read from the book itself, and a
     /// locator that finds them.
+    /// Unit tests: a percent place whose words aren't found (a page with no sentence there), so the landing goes by the
+    /// percent alone (`keepPercentLanding`).
+    @ObservationIgnored var findsSentences = true
+
     private func sentence(atTotalProgression total: Double) async -> (text: String, locator: Locator?)? {
-        guard let index = resourceStarts.lastIndex(where: { $0 <= total }), index < publication.readingOrder.count else { return nil }
+        guard findsSentences, let index = resourceStarts.lastIndex(where: { $0 <= total }), index < publication.readingOrder.count else { return nil }
         let start = resourceStarts[index]
         let end = index + 1 < resourceStarts.count ? resourceStarts[index + 1] : 1
         let within = end > start ? (total - start) / (end - start) : 0
