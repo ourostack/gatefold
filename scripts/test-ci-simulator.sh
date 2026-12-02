@@ -48,10 +48,13 @@ case "$*" in
     echo "$FAKE_ROOT" ;;
   # One bootout for many jobs: each plist's job (its file is named for its label here) is no longer loaded. With
   # $FAKE_BOOTOUT_HANGS it gets no answer and removes nothing.
+  # $FAKE_BOOTOUT_SLOW: it takes that many seconds, then works. Its end is logged, so a test can tell what ran during it.
   "simctl spawn "*" launchctl bootout "*)
     echo "$*" >> "$FAKE/simctl"
     [ -z "${FAKE_BOOTOUT_HANGS:-}" ] || exec /bin/sleep 5
-    for path in "${@:6}"; do b="${path##*/}"; echo "${b%.plist}" >> "$FAKE/booted-out"; done ;;
+    [ -z "${FAKE_BOOTOUT_SLOW:-}" ] || /bin/sleep "$FAKE_BOOTOUT_SLOW"
+    for path in "${@:6}"; do b="${path##*/}"; echo "${b%.plist}" >> "$FAKE/booted-out"; done
+    echo "bootout ended" >> "$FAKE/simctl" ;;
   # launchd's list: every label in $FAKE_LABELS not booted out, then an unrelated one.
   "simctl spawn "*" launchctl list")
     echo "$*" >> "$FAKE/simctl"
@@ -542,6 +545,38 @@ if [ "$code" = 0 ] && grep -qF "removed $want of $want first-boot jobs" <<<"$out
    && [ "$(grep -c '^simctl spawn devQ launchctl remove ' "$qd/fake/simctl")" = "$want" ]; then
   echo "ok   quiet: a bootout with no answer falls back to removing each job"
 else echo "FAIL quiet: batch hangs: exit $code"; echo "$out" | tail -4; fails=$((fails + 1)); fi
+# A bootout that answered (exit 0) for every plist it found needs no `launchctl list` after it: in #899's canary
+# (run 46806118534, duo-pagenumber) the list got no answer and cost up to 20 s of a 53 s step.
+qd="$work/quiet-batch-trusted"; mkdir -p "$qd/fake"
+out="$(PATH="$work/bin:$PATH" FAKE="$qd/fake" FAKE_ROOT="$root" FAKE_LABELS="$labels" CI_SIMULATOR_QUIET_LIMIT=20 \
+  python3 -I "$here/ci-simulator.py" quiet devQ 2>&1)"; code=$?
+if [ "$code" = 0 ] && grep -qF "removed $want of $want first-boot jobs" <<<"$out" \
+   && ! grep -q "launchctl list" "$qd/fake/simctl"; then
+  echo "ok   quiet: a bootout that answered is trusted, with no launchctl list after it"
+else echo "FAIL quiet: trusted bootout: exit $code, list calls $(grep -c 'launchctl list' "$qd/fake/simctl")"; fails=$((fails + 1)); fi
+# A bootout that failed is not trusted: launchd's list says which jobs are left, and those go one by one.
+qd="$work/quiet-batch-failed"; mkdir -p "$qd/fake"
+out="$(PATH="$work/bin:$PATH" FAKE="$qd/fake" FAKE_ROOT="$root" FAKE_LABELS="$labels" FAKE_BOOTOUT_HANGS=1 \
+  CI_SIMULATOR_QUIET_BATCH_CALL=1 CI_SIMULATOR_QUIET_LIMIT=20 python3 -I "$here/ci-simulator.py" quiet devQ 2>&1)"; code=$?
+if [ "$code" = 0 ] && grep -q "launchctl list" "$qd/fake/simctl" && grep -qF "removed $want of $want first-boot jobs" <<<"$out"; then
+  echo "ok   quiet: a bootout with no answer is checked against launchd's list"
+else echo "FAIL quiet: failed bootout unchecked: exit $code"; fails=$((fails + 1)); fi
+# The jobs with no plist (PosterBoard) are removed while the bootout runs, not after it: in #899's canary its removal
+# got no answer in 20 s after the bootout, then went on a retry.
+qd="$work/quiet-batch-overlap"; mkdir -p "$qd/fake"
+out="$(PATH="$work/bin:$PATH" FAKE="$qd/fake" FAKE_ROOT="$root" FAKE_LABELS="$labels" FAKE_BOOTOUT_SLOW=2 \
+  CI_SIMULATOR_QUIET_LIMIT=20 python3 -I "$here/ci-simulator.py" quiet devQ 2>&1)"; code=$?
+first_remove=$(grep -n "launchctl remove com.apple.PosterBoard" "$qd/fake/simctl" | head -1 | cut -d: -f1)
+ended=$(grep -n "^bootout ended" "$qd/fake/simctl" | head -1 | cut -d: -f1)
+if [ "$code" = 0 ] && [ -n "$first_remove" ] && [ -n "$ended" ] && [ "$first_remove" -lt "$ended" ] \
+   && grep -qF "removed $want of $want first-boot jobs" <<<"$out"; then
+  echo "ok   quiet: PosterBoard is removed while the bootout runs"
+else echo "FAIL quiet: PosterBoard waited for the bootout (remove at line ${first_remove:-none}, bootout ended at ${ended:-none})"; fails=$((fails + 1)); fi
+# Each part's time is in the log, so a run shows where the step's seconds went.
+if grep -qE "runtime root in [0-9]+ s; bootout in [0-9]+ s; launchd's list (not read|in [0-9]+ s)" <<<"$out" \
+   && grep -qE "one by one: 1, the longest [0-9]+ s \(com.apple.PosterBoard\)" <<<"$out"; then
+  echo "ok   quiet: the log times the runtime root, the bootout, the list and the removals one by one"
+else echo "FAIL quiet: parts untimed:"; echo "$out" | grep quieted; fails=$((fails + 1)); fi
 # A runtime with none of the jobs' plists: never a bootout (with no paths it would boot out the whole domain, as the
 # probe's second call did), only the removals one by one.
 empty="$work/runtime-empty"; mkdir -p "$empty/System/Library/LaunchDaemons"
