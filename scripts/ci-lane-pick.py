@@ -18,7 +18,8 @@ shard's limit, which ci-shards.py `timeouts` derives as twice its measured time 
 has already spent), and gives this run's shards that will run, longest first, each to the lane with the fewest
 minutes ahead of it.
 
-Anything it can't read (the API, a run without the annotation, which came before this) counts as nothing in the
+A rerun's picks are read from the attempt that recorded them (`run_picks`). Anything it can't read (the API, a run
+without the annotation, which came before this) counts as nothing in the
 lanes, and if it fails outright each shard keeps its `lane` from app.yml's matrix, 1 to 16 (the callers fall back to
 `matrix.lane`): fewer lanes, never more Macs. Dispatch and merge-queue runs don't use it; their shards wait in groups of
 their own (see "macOS lanes" in app.yml).
@@ -140,10 +141,25 @@ def inflight(api, run_id, timeouts, warn=print, deadline=None):
     return out
 
 
+def run_picks(api, run, jobs):
+    """The picks `run`'s `changes` recorded, or None. A rerun's latest attempt carries a copy of `changes` with a new id
+    and no annotations, so they are read back from each earlier attempt, newest first: uncounted, a rerun's shards made
+    their lanes look empty (run 46802792614's attempt 3 ran duo-reviewer-reopen in lane 16 while #919's run 46877150526
+    picked lane 16 as the emptiest, 2026-12-02)."""
+    changes = next((j for j in jobs if j["name"] == CHANGES), None)
+    attempt = (changes or {}).get("run_attempt") or 1
+    picks = picks_of(api(f"check-runs/{changes['id']}/annotations?per_page=100", None)) if changes else None
+    while not picks and changes and attempt > 1:
+        attempt -= 1
+        earlier = api(f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=100", "jobs")
+        changes = next((j for j in earlier if j["name"] == CHANGES), None)
+        picks = picks_of(api(f"check-runs/{changes['id']}/annotations?per_page=100", None)) if changes else None
+    return picks
+
+
 def run_jobs(api, run, timeouts):
     jobs = api(f"actions/runs/{run}/jobs?filter=latest&per_page=100", "jobs")
-    changes = next((j for j in jobs if j["name"] == CHANGES), None)
-    picks = picks_of(api(f"check-runs/{changes['id']}/annotations?per_page=100", None)) if changes else None
+    picks = run_picks(api, run, jobs)
     if not picks:
         return []
     shard_jobs = [(SHARD_JOB.match(j["name"]), j) for j in jobs]
