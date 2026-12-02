@@ -177,11 +177,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 // A test waits on the turn itself, not a count of reads: one into another chapter waits for that
                 // chapter's page beneath, which on CI's busy iPad took up to 58 s (gatefold#492).
                 weakModel?.turningProbe = isTurning
+                if isTurning { turnBeneathPictured = false }
                 if !isTurning, let since = loadMessageUnderTurnSince {
                     loadMessageUnderTurnSince = nil
                     let ms = ReaderModel.ms(since: since)
+                    // Attached, not judged: the curl's own finish after the veil let go, so a slow one still shows.
+                    let finish = frames.finish.map { "\($0.frames):\($0.late):\($0.worstMs)" } ?? "?"
                     markForTest("reader.loadMessageCovered", "\(ms)")
-                    readerLog.notice("UI test: the didn't-load message was under the turn \(ms, privacy: .public) ms")
+                    markForTest("reader.loadMessageCurlFinish", finish)
+                    readerLog.notice("UI test: the didn't-load message was under the turn \(ms, privacy: .public) ms; the curl's finish [frames:late:worst ms] \(finish, privacy: .public)")
                 }
             }
             // A chapter still loading behind the page shares its web process with the turn: stop the count
@@ -3470,6 +3474,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // columns; caught halfway it ghosts).
         let pictureBeneath = turnSignposts.beginInterval("turn: picture the page beneath", id: turnPost)
         curl.beneath = await renderedSnapshot(afterChange: true)
+        turnPicturedBeneath()
         turnSignposts.endInterval("turn: picture the page beneath", pictureBeneath)
         beneathFrames = lastSnapshotFrames
         // Counted from the tap, not after it: a test's tap waits for the app to go idle, which hides the wait.
@@ -3733,6 +3738,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // Readium is on the turn's page, beneath the leaf: leaving now leaves it.
         weakModel?.turnCommitted()
         lifted.beneath = await renderedSnapshot(afterChange: true)
+        turnPicturedBeneath()
         let t = lifted.turnedFinger
         let target = lifted.mirrored ? CGPoint(x: lifted.size.width - t.x, y: t.y) : t
         let landing = CurlTiming.landing(isSpread: lifted.isSpread)
@@ -4970,6 +4976,22 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var loadMessageCoverSaid: String?
     /// UI tests: when the load message came up under a turn still under way (`reader.loadMessageCovered`).
     private var loadMessageUnderTurnSince: ContinuousClock.Instant?
+    /// UI tests: the turn under way has let go of its veil and pictured the page beneath (`turnPicturedBeneath`).
+    private var turnBeneathPictured = false
+
+    /// UI tests: the turn let go of its veil and pictured the page beneath. When the didn't-load message showed under
+    /// it first, how long the old page was held over the message before the turn let go (`reader.loadMessagePictured`):
+    /// what the app owns. The curl's finish after it is the animation's, logged beside it on landing. On verify run
+    /// 46840788101 the turn hunted 40 looks for a usable picture and held the old page over the message 8.4 s.
+    private func turnPicturedBeneath() {
+        guard LaunchOptions.isUITest else { return }
+        turnBeneathPictured = true
+        guard let since = loadMessageUnderTurnSince else { return }
+        let ms = ReaderModel.ms(since: since)
+        frames.markFinish()
+        markForTest("reader.loadMessagePictured", "\(ms)")
+        readerLog.notice("UI test: the turn let go and pictured the didn't-load message \(ms, privacy: .public) ms after it showed")
+    }
     /// Try again is loading the chapter in a new page.
     private var tryingAgain = false
     /// A chapter that never placed is being reloaded (`reloadNeverPlaced`): the standby slot is its jump's.
@@ -5259,7 +5281,17 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             view.insertSubview(message, belowSubview: curlHost.view)
             if LaunchOptions.isUITest {
                 // A turn to this page holds the old page over the message until it lands: how long, for the tests.
-                if isTurning { loadMessageUnderTurnSince = .now } else { markForTest("reader.loadMessageCovered", "0") }
+                if isTurning {
+                    loadMessageUnderTurnSince = .now
+                    // The turn had already let go and pictured the page beneath: the message was never held under it.
+                    if turnBeneathPictured {
+                        frames.markFinish()
+                        markForTest("reader.loadMessagePictured", "0")
+                    }
+                } else {
+                    markForTest("reader.loadMessagePictured", "0")
+                    markForTest("reader.loadMessageCovered", "0")
+                }
             }
             UIAccessibility.post(notification: .layoutChanged, argument: message.subviews.first)
             readerLog.notice("chapter load: the page in view says it didn't load (load \(due.id, privacy: .public), gatefold#858)")
@@ -6387,7 +6419,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             guard stillWanted() else { break }
             // The page beneath says it didn't load (`showLoadMessageIfDue`): there is no picture of it to wait for, and the
             // turn waiting on one held his old page over the message, 8.4 s on verify run 46840788101.
-            if afterChange, loadMessage?.superview != nil {
+            // RED ONLY: #896's fix taken out, to show the new measure catches its 40-look hunt. Restored in the next commit.
+            if afterChange, loadMessage?.superview != nil, Bool("false") ?? false {
                 readerLog.notice("snapshot: the page beneath says it didn't load; pictured as it is")
                 break
             }
@@ -6746,10 +6779,14 @@ final class FrameWatch: NSObject {
     private var began: CFTimeInterval = 0
     private var frames = 0, late = 0
     private var worst: CFTimeInterval = 0
+    /// The frames since `markFinish`: the turn's finish, once it let go of its veil.
+    private(set) var finish: (frames: Int, late: Int, worstMs: Int)?
+    private var finishWorst: CFTimeInterval = 0
 
     func start() {
         link?.invalidate()
         frames = 0; late = 0; worst = 0; last = 0
+        finish = nil; finishWorst = 0
         began = CACurrentMediaTime()
         let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
         link.add(to: .main, forMode: .common)
@@ -6769,7 +6806,18 @@ final class FrameWatch: NSObject {
         let gap = link.timestamp - last
         let due = link.targetTimestamp - link.timestamp
         worst = max(worst, gap)
-        if due > 0, gap > due * 1.5 { late += 1 }
+        let isLate = due > 0 && gap > due * 1.5
+        if isLate { late += 1 }
+        if let counted = finish {
+            finishWorst = max(finishWorst, gap)
+            finish = (counted.frames + 1, counted.late + (isLate ? 1 : 0), Int(finishWorst * 1000))
+        }
+    }
+
+    /// From here on the frames are the turn's finish too (`finish`).
+    func markFinish() {
+        guard link != nil, finish == nil else { return }
+        finish = (0, 0, 0)
     }
 
     /// The turn's longest frame in ms, nil if no frame came (or the watch never started).
