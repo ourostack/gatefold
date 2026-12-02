@@ -4859,6 +4859,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// The page's words that it didn't load and its Try again button, while a page in view says so, and whose load it is.
     private var loadMessage: UIView?
     private var loadMessageFor: Int?
+    private var loadMessageCoverSaid: String?
     /// Try again is loading the chapter in a new page.
     private var tryingAgain = false
     /// A chapter that never placed is being reloaded (`reloadNeverPlaced`): the standby slot is its jump's.
@@ -5102,6 +5103,22 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             readerLog.notice("chapter load: the page in view says it didn't load (load \(due.id, privacy: .public), gatefold#858)")
         }
         loadMessageFor = due.id
+        if LaunchOptions.isUITest { logWhatCoversLoadMessage(message) }
+    }
+
+    /// UI tests: what sits over the load message, each time that changes, so a test that finds Try again can't be
+    /// tapped says what hid it (the never-answered test's verify pictured the cover there).
+    private func logWhatCoversLoadMessage(_ message: UIView) {
+        guard let at = view.subviews.firstIndex(of: message) else { return }
+        let over = view.subviews[(at + 1)...].filter {
+            !$0.isHidden && $0.alpha > 0.01 && $0.frame.intersects(message.frame)
+        }.map { v in "\(type(of: v))\(v.accessibilityIdentifier.map { "#\($0)" } ?? "")\(v === curlHost.view ? "(curl, \(v.subviews.count) in)" : "")" }
+        let point = message.convert(CGPoint(x: message.bounds.midX, y: message.bounds.maxY - 8), to: view)
+        let hit = view.hitTest(point, with: nil).map { "\(type(of: $0))" } ?? "nothing"
+        let said = "over: \(over.isEmpty ? "nothing" : over.joined(separator: ", ")); a touch on Try again reaches \(hit)"
+        guard said != loadMessageCoverSaid else { return }
+        loadMessageCoverSaid = said
+        readerLog.notice("chapter load: the didn't-load message, \(said, privacy: .public)")
     }
 
     private func makeLoadMessage() -> UIView {
