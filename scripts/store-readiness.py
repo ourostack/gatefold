@@ -112,6 +112,13 @@ TELEMETRY_EVENTS = {
     # their longest frame in each bucket, sent every 50 turns, on closing the book and on leaving the app. How the app
     # performs: performance data.
     "gatefold_turn_frames": {"NSPrivacyCollectedDataTypePerformanceData"},
+    # An open's holds in the 30 s after he asked for the book: how many gaps between frames of 100 ms or more fell in
+    # each bucket, the longest's bucket, and whether it was the first open since launch (#832). Performance data.
+    "gatefold_open_holds": {"NSPrivacyCollectedDataTypePerformanceData"},
+    # How long chapter requests took to reach the reader's server after their load began, counted by bucket for a web
+    # view's first document and a later one, sent every 50 loads, on closing the book and on leaving the app (#832).
+    # Performance data.
+    "gatefold_server_waits": {"NSPrivacyCollectedDataTypePerformanceData"},
 }
 TELEMETRY_DATA = set().union(*TELEMETRY_EVENTS.values())
 DEVICE_ID = "NSPrivacyCollectedDataTypeDeviceID"

@@ -36,8 +36,10 @@ name: App
 # and each gate job (`iPad (...)`, `Duo (the reviewers' checks)`, `Build and unit-test the app`) reports success
 # (gatefold#42). The jobs run unless `changes` said "only Markdown", and a failed `build` turns them red at the wait
 # instead of letting them skip, which would count as a pass. A failed `changes` leaves `full` empty, which runs the full
-# lists. A pull request that edits the CI runs the full lists; one that edits a UI test class runs it in the smoke shard
-# of each device main runs it on (`edited-ipad`, `edited-duo`).
+# lists. A pull request that changes how a shard runs (ui-tests.yml's shard job or its inputs, or what this workflow
+# passes it) runs the full lists; any other CI change App's macOS jobs run takes the canary, one smoke shard per device
+# (`changes`, "canary"). One that edits a UI test class runs it in the smoke shard of each device main runs it on
+# (`edited-ipad`, `edited-duo`).
 
 on:
   pull_request:
@@ -134,6 +136,8 @@ jobs:
       app: ${{ steps.diff.outputs.app }}
       native: ${{ steps.diff.outputs.native }}
       reader: ${{ steps.reader.outputs.reader }}
+      # false in a person's verify run whose verify_jobs name none of Real unfold's jobs: no place starts (`verify`).
+      unfold: ${{ steps.verify.outputs.unfold }}
       compile: ${{ steps.diff.outputs.compile }}
       ci-only: ${{ steps.diff.outputs.ci-only }}
       full: ${{ steps.diff.outputs.full }}
@@ -145,15 +149,16 @@ jobs:
       proof: ${{ steps.proof.outputs.proof }}
       shards: ${{ steps.shards.outputs.shards || steps.verify.outputs.skip }}
       subset: ${{ steps.verify.outputs.subset }}
-      release: ${{ steps.verify.outputs.release }}
-      unit: ${{ steps.verify.outputs.unit }}
+      release: ${{ steps.verify.outputs.release || steps.diff.outputs.release }}
+      unit: ${{ steps.verify.outputs.unit || steps.diff.outputs.unit }}
       lanes: ${{ steps.lanes.outputs.lanes }}
       timeouts: ${{ steps.timeouts.outputs.timeouts }}
     # Its own token scope: the proof reads which pull request was merged as this commit, and the lane pick reads the
-    # other pull requests' runs and the lanes they picked (their annotations, so `checks: read`).
+    # other pull requests' runs and the lanes they picked (their annotations, so `checks: read`). `actions: write`: a
+    # dispatch by hand whose verify_jobs can't be mapped cancels its own run (step "Stop this run").
     permissions:
       contents: read
-      actions: read
+      actions: write
       checks: read
       pull-requests: read
     steps:
@@ -233,10 +238,16 @@ jobs:
             # change: `CI scripts, offline` checks the lists here and the class runs in its shard on main
             # (gatefold#639: such pull requests ran every shard, 9,928 macOS min in one day). Anything but "no" (a
             # crash prints nothing) counts as a change: it fails closed.
-            # "canary": the change reaches App's macOS jobs only through their helpers (scripts and actions they run or
-            # load), and nothing else it touches reaches the app's build. Then one canary shard per device runs, each
-            # device's smoke shard with its pull-request list (`fired` smoke, `full` false, below), with Build for
-            # testing, the unit tests and the Release build: the helper runs on Macs before main, without every shard.
+            # "canary": the change reaches App's macOS jobs, but not how a shard runs (a helper they run or load, a step
+            # of one of their jobs that isn't a shard, a workflow they call other than ui-tests.yml), and nothing else
+            # it touches reaches the app's build. Then one canary shard per device runs, each device's smoke shard with
+            # its pull-request list (`fired` smoke, `full` false, below), with Build for testing, and the unit tests and
+            # the Release build only when the change reaches them (`ci-orchestration.py reaches`; `unit`, `release`):
+            # the change runs on Macs before main, without every shard, and main's full run is its full test. On
+            # 2026-12-01 16 CI pull-request runs ran every shard, 1,072 Mac min each against a canary's 58, and #792
+            # and #840's unit tests waited ahead of product pull requests' in the unit lanes. "shards": the change
+            # alters how a shard runs (ui-tests.yml's shard job or its inputs, or what app.yml passes it), so it can
+            # break every shard, and a red main holds back every TestFlight build: the full suite runs here first.
             # The proof job skips on a run that isn't full, so main still runs the full suite on that tree. A helper can
             # change what a shard the canary never runs would run (scripts/ci-shards.py expands every list), so every
             # shard's list is expanded with this change's scripts and with the base's (`ci-orchestration.py lists`):
@@ -252,10 +263,22 @@ jobs:
                 if [ "$moved" = same ]; then
                   echo "::notice::Only helpers of App's macOS jobs changed, and every shard's list is as it was: one canary shard per device runs on this pull request, not every shard."
                   canary=true
+                  # The unit tests and the Release build: only when the change reaches them. Fail closed: they run.
+                  for part in "unit unit,unit-retry,build" "release release"; do
+                    # shellcheck disable=SC2086 # the job's output name, then the jobs it judges by
+                    set -- $part
+                    if [ "$(python3 -I scripts/ci-orchestration.py reaches compile.txt --base "$BASE" --head "$HEAD" --jobs "$2" || echo yes)" = no ]; then
+                      echo "::notice::Nothing here reaches the $1 job: it runs on main, not on this pull request."
+                      echo "$1=false" >> "$GITHUB_OUTPUT"
+                    fi
+                  done
                 else
                   echo "::notice::Only helpers of App's macOS jobs changed, but they move what the shards run: the full suite runs. $(echo "$moved" | tail -n +2 | head -5 | tr '\n' ' ')"
                   lists_moved=true
                 fi
+                echo "native=true" >> "$GITHUB_OUTPUT"
+              elif [ "$orchestration" = shards ]; then
+                echo "::notice::This change alters how a shard runs (ui-tests.yml's shard job or its inputs, or what app.yml passes it): the full suite runs on this pull request."
                 echo "native=true" >> "$GITHUB_OUTPUT"
               elif [ "$orchestration" != no ]; then
                 echo "::notice::This change edits what App's macOS jobs run: they run on this pull request."
@@ -387,8 +410,9 @@ jobs:
           echo "::notice title=Shard limits::$timeouts"
       # red-main's verify run, at a red main commit: only the jobs that failed there run, and every other shard reports
       # "Not in this verify run" (as `passed`, ui-tests.yml). A full verify run held up to 35 of the enterprise's 50
-      # macOS runners for one failed shard (46358714309, 2026-11-30). A name it can't map runs everything
-      # (scripts/ci-verify-jobs.py). The run then proves nothing for a tree: the proof job skips.
+      # macOS runners for one failed shard (46358714309, 2026-11-30). In red-main's verify run a name it can't map runs
+      # everything; in a dispatch by hand it fails, naming the closest job (scripts/ci-verify-jobs.py). The run then
+      # proves nothing for a tree: the proof job skips.
       - id: verify
         name: Which failed jobs this verify run runs (red-main's verify runs only)
         if: github.event_name == 'workflow_dispatch' && inputs.verify_jobs != ''
@@ -396,6 +420,14 @@ jobs:
           VERIFY_JOBS: ${{ inputs.verify_jobs }}
           TIMEOUTS: ${{ steps.timeouts.outputs.timeouts }}
         run: python3 -I scripts/ci-verify-jobs.py
+      # A dispatch by hand whose verify_jobs the script can't map failed just above. Every macOS job would still start
+      # and run the full suite (their `if:` has `!cancelled()`, and this job's outputs are set), so this cancels the run
+      # before they are made: #847's probes held about 12 Macs for some 10 min that way (scripts/ci-verify-jobs.py).
+      - name: Stop this run (a verify_jobs name it can't map)
+        if: failure() && steps.verify.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/cancel"
       # A pull request's shards share 16 lanes ("macOS lanes" above): pick each one that runs the lane with the fewest
       # minutes ahead of it now, from the other pull requests' shards still waiting or running, and record the picks
       # (annotation "Lanes picked") for the runs after this one. A main push lays its shards over main's own 19 lanes,
@@ -706,10 +738,12 @@ jobs:
             lane: 1
           - shard: ipad-place-scroll-stalled
             # The switch to Scroll under a stalled reflow (gatefold#342) and with its first script stalled: 280 + 280 (an
-            # estimate) on CI, their own job so place-rest keeps its budget
+            # estimate) on CI, their own job so place-rest keeps its budget; and the first turn after launch against the turns
+            # after it over three cold launches, 480 estimated
             tests: >-
               NavigationPlaceUITests/testScrolledAfterAStalledSwitchToScrollKeepsWhereHeScrolled
               NavigationPlaceUITests/testScrolledAfterASwitchToScrollWhoseScriptStalledKeepsWhereHeScrolled
+              FirstTurnUITests
             skip: ""
             pr_tests: none
             cold: false
@@ -1205,12 +1239,13 @@ jobs:
             lane: 16
           - shard: duo-turnback
             # The folded Duo's turn checks (#61): within 12 reads and 24 looks, a TURNWAIT line each: 120 + 99, about
-            # 600 for the listing's page scene reading ready 0 on eight opens, and a link and a highlight in a turn zone
-            # still open (the iPad's text never reaches one, so they run here)
+            # 600 for the listing's page scene reading ready 0 on eight opens, a link and a highlight in a turn zone
+            # still open (the iPad's text never reaches one, so they run here), and the first turn after launch against the
+            # turns after it over three cold launches, 480 estimated
             tests: >-
               PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptly PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptlyWithinAChapter
               FirstLayoutAnchorUITests/testThePageSceneReadsReadyZeroOnEveryOpen
-              TurnZoneTapUITests/testALinkInATurnZoneStillOpens TurnZoneTapUITests/testAHighlightInATurnZoneStillOpens
+              TurnZoneTapUITests/testALinkInATurnZoneStillOpens TurnZoneTapUITests/testAHighlightInATurnZoneStillOpens FirstTurnUITests
             skip: ""
             pr_tests: none
             cold: false
@@ -1700,8 +1735,10 @@ jobs:
     name: Unfold at ${{ matrix.place }}
     needs: changes
     # Starts with the run, so the simulator boots and DeviceHub opens while `build` builds. A failed `changes` leaves
-    # `reader` empty, so the unfolds run rather than skipping as a pass.
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.reader != 'false' }}
+    # `reader` empty, so the unfolds run rather than skipping as a pass. `unfold` is false only in a person's verify run
+    # whose verify_jobs name none of Real unfold's jobs (scripts/ci-verify-jobs.py): #847's probes each started all
+    # five places for one Duo shard.
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.reader != 'false' && needs.changes.outputs.unfold != 'false' }}
     strategy:
       # Every place gives its verdict: one red place says nothing about the others.
       fail-fast: false
@@ -1756,7 +1793,7 @@ jobs:
   retry-plan-unfold:
     name: Which places were cancelled
     needs: [changes, unfold]
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.reader != 'false' }}
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.reader != 'false' && needs.changes.outputs.unfold != 'false' }}
     runs-on: ubuntu-latest
     # checks: read, for a failed job's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
     permissions:
@@ -1800,7 +1837,7 @@ jobs:
   retry-verdict-unfold:
     name: Judge the places after their retries
     needs: [changes, retry-plan-unfold, retry-unfold]
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.reader != 'false' }}
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.reader != 'false' && needs.changes.outputs.unfold != 'false' }}
     runs-on: ubuntu-latest
     # checks: read, for a failed job's annotations (scripts/ci-retry.py's `starved`; gatefold#363).
     permissions:
@@ -1833,11 +1870,13 @@ jobs:
       - env:
           EVENT: ${{ github.event_name }}
           READER: ${{ needs.changes.outputs.reader }}
+          VERIFY_UNFOLD: ${{ needs.changes.outputs.unfold }}
           BUILD: ${{ needs.build.result }}
           UNFOLD: ${{ needs.unfold.result }}
           RETRIED: ${{ needs.retry-verdict-unfold.outputs.unfold }}
         run: |
           if [ "$EVENT" != push ] && [ "$EVENT" != workflow_dispatch ]; then echo "The unfolds run on main after the merge, not on a pull request or in the merge queue."; exit 0; fi
+          if [ "$VERIFY_UNFOLD" = false ]; then echo "Not in this verify run: its verify_jobs name none of Real unfold's jobs, so no place unfolds."; exit 0; fi
           if [ "$READER" = false ]; then echo "This change doesn't touch the reader, so the unfolds have nothing to judge."; exit 0; fi
           echo "Build: $BUILD; unfolds at every place: $UNFOLD; after retrying the cancelled ones: ${RETRIED:-not judged}"
           # A place GitHub cancelled and `retry-unfold` unfolded again counts as passed; a failed place never does.
@@ -2066,8 +2105,9 @@ jobs:
     permissions:
       contents: read
       actions: write
-    # `launch` is true when the tests failed before any test started, for a reason in the machine: `unit-retry` then
-    # runs the same steps once more on a fresh runner.
+    # `launch` is true when the tests failed before any test started, for a reason in the machine, or when our own stop
+    # ended them at the step's time limit with no test failed: `unit-retry` then runs the same steps once more on a
+    # fresh runner.
     outputs:
       launch: ${{ steps.launch.outputs.launch }}
     steps: &unit-steps
@@ -2138,17 +2178,22 @@ jobs:
       # The test runner never started, for a reason in the machine (scripts/ci-bootstrap.py; gatefold#135): main's App
       # run 46238422178 (job 141273691229) failed here on "Mach error -308 - (ipc/mig) server died" as GatefoldTests
       # launched, and nothing ran it again, so TestFlight waited. `unit-retry` runs the job once more on a fresh runner;
-      # the line is also the one rerun-runner.yml reads. A run in which any test started is never retried: its failure
-      # is the test's.
-      - name: Did any test start? (a launch the machine failed runs once more, on a fresh runner)
+      # the line is also the one rerun-runner.yml reads. So does a run our own stop (ci-within.py) ended at the step's
+      # time limit with no test failed: main's run 46689373993 (job 142809689532) lost its Unit tests that way, its first
+      # test 4 min 16 s into the step, and nothing ran them again. Its line is not rerun-runner.yml's: app code ran.
+      # Any test that failed or crashed keeps the failure the tests', never retried.
+      - name: Did the tests fail, or only never start or run out of time? (those run once more, on a fresh runner)
         id: launch
         if: failure() && steps.tests.outcome == 'failure'
         run: |
           if why=$(python3 -I scripts/ci-bootstrap.py why "$RUNNER_TEMP/unit.log"); then
             echo "launch=true" >> "$GITHUB_OUTPUT"
             echo "::error title=The runner, not the app::No test started: $why. No app code ran; rerun it on a fresh runner (gatefold#135)."
+          elif stopped=$(python3 -I scripts/ci-bootstrap.py stopped "$RUNNER_TEMP/unit.log"); then
+            echo "launch=true" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Out of time, not a failed test::Unit tests: $stopped. They run once more, on a fresh runner."
           else
-            echo "A test started, so this failure is the tests' and is not retried."
+            echo "A test failed or crashed, so this failure is the tests' and is not retried."
           fi
       - name: Why each failed test failed (from the result bundles, text withheld)
         if: failure() || cancelled()
@@ -2175,9 +2220,9 @@ jobs:
       - if: failure() && github.event_name == 'merge_group'
         uses: ./.github/actions/fail-fast
 
-  # Unit tests once more, on a fresh runner, only when the first try's tests never started for a reason in the machine
-  # (`launch`, from scripts/ci-bootstrap.py). A failure after any test started is never retried, and a retry is never
-  # retried; rerun-runner.yml still reruns the run's failed jobs once after it ends if every failure was the runner's.
+  # Unit tests once more, on a fresh runner, only when the first try's tests never started for a reason in the machine,
+  # or our own stop ended them at the time limit with no test failed (`launch`, from scripts/ci-bootstrap.py). A test
+  # that failed or crashed is never retried, and a retry is never retried; rerun-runner.yml still reruns the run's failed jobs once after it ends if every failure was the runner's.
   # The same steps as `unit` (its anchor), so the two never drift.
   unit-retry:
     name: Unit tests (iPhone Duo), once more
@@ -2232,6 +2277,11 @@ jobs:
             [ "$RUN_RELEASE" = true ] || RELEASE=success
             [ "$RUN_UNIT" = true ] || UNIT=success
             echo "Verify run: Release build ${RUN_RELEASE:-false}, unit tests ${RUN_UNIT:-false} (the others weren't given to it)"
+          fi
+          # A canary pull request runs the Release build and the unit tests only when the change reaches them (`changes`).
+          if [ "$EVENT" = pull_request ] && [ "$SUBSET" != true ]; then
+            if [ "$RUN_RELEASE" = false ]; then echo "Nothing here reaches the Release build: it runs on main."; RELEASE=success; fi
+            if [ "$RUN_UNIT" = false ]; then echo "Nothing here reaches the unit tests: they run on main."; UNIT=success; fi
           fi
           if [ "$NATIVE" = false ]; then
             echo "The Release build runs on main after the merge, not on a pull request or in the merge queue."

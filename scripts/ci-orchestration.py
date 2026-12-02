@@ -14,8 +14,16 @@ macOS jobs, the jobs they need and that need them, the workflows they call and t
 in those and what each loads. A Linux-only script, another workflow, a comment, app.yml's run-level concurrency or a
 job no macOS job is tied to is not orchestration (2026-12-01: #822 changed App's concurrency group and two Linux-only
 scripts, and would have run every macOS shard). A macOS step that runs a file the map can't place is a problem: the
-answer falls back to the fixed list below, and `check` (in `CI scripts, offline`) fails. A change that reaches them only
-through helpers (scripts and actions they run or load) answers "canary": one shard per device runs, not every shard.
+answer falls back to the fixed list below, and `check` (in `CI scripts, offline`) fails. A change that reaches them but
+not how a shard runs (helpers they run or load, a step of a job of theirs that isn't a shard, a workflow they call other
+than ui-tests.yml) answers "canary": one shard per device runs, not every shard, and main's full run is its full test.
+One that changes how a shard runs (ui-tests.yml's shard job or its inputs, or what app.yml passes it) answers "shards":
+the full suite runs on its pull request, since it can break every shard and a red main holds back every TestFlight build.
+
+    python3 -I scripts/ci-orchestration.py reaches <file> --base <rev> --head <rev> --jobs unit,unit-retry,build
+
+"yes" when the change reaches those App jobs (their own steps, the workflow's keys, a file they run or load), so a
+canary runs the unit tests and the Release build only when it reaches them.
 
     python3 -I scripts/ci-orchestration.py check   # this checkout's map; fails on a run it can't place
 
@@ -168,9 +176,11 @@ def touches(paths, read=None, listing=None):
 
 
 def answer(paths, read=None, listing=None):
-    """"no": nothing App's macOS jobs run changed. "canary": only macOS helpers did (scripts and actions they run or
-    load), so one shard per device runs. "yes": anything else they run did (app.yml's macOS side, a workflow they
-    call), or it can't tell: the full suite."""
+    """"no": nothing App's macOS jobs run changed. "canary": what they run changed, but not how a shard runs (a helper
+    they run or load, a step of a job of theirs that isn't a shard, a workflow they call other than the shards'), so
+    one shard per device runs and main's full run is the full test. "shards": how a shard runs changed (the shard job
+    in ui-tests.yml, its inputs there, or what app.yml passes it): the full suite on the pull request. "yes": app.yml's
+    own keys changed, or it can't tell: the full suite."""
     paths = [p.strip() for p in paths if p.strip()]
     if not paths:
         return "yes"
@@ -189,21 +199,148 @@ def answer(paths, read=None, listing=None):
         if p == APP:
             if lists_only(before, after):
                 continue
-            try:
-                if before is not None and after is not None and side_text(before, lambda f: read(f, "base")) == \
-                        side_text(after, lambda f: read(f, "head")):
-                    continue
-            except NotLists:
-                pass
-            return "yes"
+            kind = app_change(before, after, lambda f: read(f, "base"), lambda f: read(f, "head"))
+            if kind in ("yes", "shards"):
+                return kind
+            helpers = helpers or kind == "canary"
+            continue
         if not in_map(p, mapped):
+            continue
+        if p == SHARDS:
+            kind = shards_change(before, after)
+            if kind == "shards":
+                return kind
+            helpers = helpers or kind == "canary"
             continue
         if p.startswith((WORKFLOWS, ACTIONS)) and before is not None and after is not None and code(before) == code(after):
             continue  # only comments changed
-        if not p.startswith(SCRIPT_DIRS + (ACTIONS,)):
-            return "yes"
-        helpers = True
+        helpers = True  # a helper, or a workflow App's macOS side calls that isn't the shards'
     return "canary" if helpers else "no"
+
+
+SHARDS = ".github/workflows/ui-tests.yml"
+
+
+def job_key(body, key):
+    """The lines of a job's `key:` (at the job's own indent) and what is nested under it."""
+    out, inside = [], False
+    for line in (body or "").splitlines():
+        if re.match(rf"    {key}:", line):
+            inside = True
+        elif inside and line.strip() and not line.lstrip().startswith("#") and len(line) - len(line.lstrip()) <= 4:
+            inside = False
+        if inside:
+            out.append(line)
+    return "\n".join(out)
+
+
+def without_key(body, key):
+    drop = set(job_key(body, key).splitlines())
+    return "\n".join(line for line in (body or "").splitlines() if line not in drop)
+
+
+def side_parts(text, read):
+    """side_text in parts: (the workflow's own keys but its run-level concurrency, {macOS-side job: its code}), without
+    comments or the shard lists."""
+    text = normalized(text)
+    top, _ = workflow_parts(text)
+    kept, skipping = [], False
+    for line in top:
+        if re.match(r"concurrency:", line):
+            skipping = True
+            continue
+        if skipping and (not line.strip() or line[0] in " \t#"):
+            continue
+        skipping = False
+        kept.append(line)
+    jobs, side = macos_side(text, read)
+    return code("\n".join(kept)), {name: code(jobs[name]) for name in side}
+
+
+def caller_inputs(body):
+    """What app.yml passes a shard: the workflow it calls, its inputs and the matrix they're drawn from."""
+    return "\n".join(code(job_key(body, key)) for key in ("uses", "with", "strategy"))
+
+
+def app_change(before, after, read_base, read_head):
+    """How app.yml's macOS side changed: "same", "canary" (a job of it that isn't a shard caller, or when a shard job
+    starts), "shards" (a shard caller's inputs, or a shard caller added or removed) or "yes" (the workflow's own keys,
+    or a side that can't be read)."""
+    if before is None or after is None:
+        return "yes"
+    try:
+        top_b, jobs_b = side_parts(before, read_base)
+        top_a, jobs_a = side_parts(after, read_head)
+        all_b, all_a = workflow_parts(normalized(before))[1], workflow_parts(normalized(after))[1]
+    except NotLists:
+        return "yes"
+    if top_b != top_a:
+        return "yes"
+    kind = "same"
+    for name in sorted(set(jobs_b) | set(jobs_a)):
+        if jobs_b.get(name) == jobs_a.get(name):
+            continue
+        bodies = [all_b.get(name), all_a.get(name)]
+        callers = [b for b in bodies if b is not None and called(b) == SHARDS]
+        if callers and (len(callers) < 2 or caller_inputs(bodies[0]) != caller_inputs(bodies[1])):
+            return "shards"
+        kind = "canary"
+    return kind
+
+
+def shards_change(before, after):
+    """How ui-tests.yml changed: "same" (comments), "canary" (a job that doesn't run the shard, or the lane group the
+    shard job waits in) or "shards" (its inputs or the shard job, the one on a Mac; unreadable: "shards")."""
+    if before is None or after is None:
+        return "shards"
+    top_b, jobs_b = workflow_parts(before)
+    top_a, jobs_a = workflow_parts(after)
+    if code("\n".join(top_b)) != code("\n".join(top_a)):
+        return "shards"
+    kind = "same"
+    for name in sorted(set(jobs_b) | set(jobs_a)):
+        b, a = jobs_b.get(name), jobs_a.get(name)
+        if code(b) == code(a):
+            continue
+        mac = any(x is not None and not (job_field(x, "runs-on") or "").startswith("ubuntu") for x in (b, a))
+        if mac and (b is None or a is None or code(without_key(b, "concurrency")) != code(without_key(a, "concurrency"))):
+            return "shards"
+        kind = "canary"
+    return kind
+
+
+def reaches(paths, read, listing, jobs):
+    """Does this change reach these App jobs: their own text in app.yml, the workflow's own keys, or a file they run or
+    load (macos_map over those jobs alone)? Anything it can't tell: yes."""
+    paths = [p.strip() for p in paths if p.strip()]
+    if not paths or read is None or listing is None:
+        return True
+    files = {side: listing(side) for side in ("base", "head")}
+    maps = {side: macos_map(lambda path, side=side: read(path, side), files[side], only=jobs) for side in ("base", "head")}
+    if any(problems for _, problems in maps.values()):
+        return True
+    mapped = maps["base"][0] | maps["head"][0]
+    for p in paths:
+        if p in DATA or p.startswith(DATA_DIR):
+            continue
+        before, after = read(p, "base"), read(p, "head")
+        if p == APP:
+            if before is None or after is None:
+                return True
+            try:
+                top_b, jobs_b = side_parts(before, lambda f: read(f, "base"))
+                top_a, jobs_a = side_parts(after, lambda f: read(f, "head"))
+            except NotLists:
+                return True
+            if top_b != top_a or any(jobs_b.get(j) != jobs_a.get(j) for j in jobs):
+                return True
+            continue
+        if not in_map(p, mapped):
+            continue
+        if p.startswith((WORKFLOWS, ACTIONS)) and before is not None and after is not None and code(before) == code(after):
+            continue
+        return True
+    return False
 
 
 # What App's macOS jobs run (gatefold#630, narrowed 2026-12-01). Read from the workflows on each side of the change, not
@@ -311,24 +448,14 @@ def macos_side(text, read):
 def side_text(text, read):
     """What of app.yml the macOS jobs run with: the workflow's own keys but its run-level `concurrency:` (which group a
     run waits in, not what it runs), and the macOS side's jobs, without comments or the shard lists."""
-    text = normalized(text)
-    top, _ = workflow_parts(text)
-    kept, skipping = [], False
-    for line in top:
-        if re.match(r"concurrency:", line):
-            skipping = True
-            continue
-        if skipping and (not line.strip() or line[0] in " \t#"):
-            continue
-        skipping = False
-        kept.append(line)
-    jobs, side = macos_side(text, read)
-    return code("\n".join(kept)) + "\n" + "\n".join(f"{name}:\n{code(jobs[name])}" for name in sorted(side))
+    top, jobs = side_parts(text, read)
+    return top + "\n" + "\n".join(f"{name}:\n{jobs[name]}" for name in sorted(jobs))
 
 
-def macos_map(read, files):
+def macos_map(read, files, only=None):
     """(the paths App's macOS side runs or loads, problems). `read(path)` gives a file's text (None when it can't),
-    `files` every file in the tree. A problem is a run the map can't place, so the map can't be trusted."""
+    `files` every file in the tree. A problem is a run the map can't place, so the map can't be trusted. `only`: map
+    just these of App's jobs (`reaches`)."""
     if files is None:
         return set(), ["no listing of the tree"]
     text = read(APP)
@@ -338,6 +465,8 @@ def macos_map(read, files):
         jobs, side = macos_side(text, read)
     except NotLists as e:
         return set(), [f"{APP}: {e}"]
+    if only is not None:
+        side = {name for name in side if name in only}
     dirs = {"/".join(f.split("/")[:i]) for f in files for i in range(1, f.count("/") + 1)}
 
     def place(ref):
@@ -675,7 +804,18 @@ jobs:
       - run: python3 -I scripts/ci-plan.py
   shard:
     needs: changes
+    strategy:
+      matrix:
+        include:
+          - shard: s1
+            lane: 1
     uses: ./.github/workflows/ui-tests.yml
+    with:
+      device: iPad
+      lane: ${{ matrix.lane }}
+  unfold:
+    needs: changes
+    uses: ./.github/workflows/place.yml
   build:
     needs: changes
     runs-on: xcode-27
@@ -698,14 +838,26 @@ jobs:
       - run: python3 -I scripts/ci-green.py --selftest
       - uses: ./.github/actions/linux-only
 """,
-        ".github/workflows/ui-tests.yml": """on: workflow_call
+        ".github/workflows/ui-tests.yml": """on:
+  workflow_call:
+    inputs:
+      device:
+        type: string
 jobs:
+  passed:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo passed
   run:
     runs-on: xcode-27
+    concurrency:
+      group: lane-${{ inputs.lane }}
+      queue: max
     steps:
       # A comment
       - run: bash scripts/ci-shard.sh
 """,
+        ".github/workflows/place.yml": "on: workflow_call\njobs:\n  place:\n    runs-on: xcode-27\n    steps:\n      - run: echo unfold\n",
         ".github/workflows/other.yml": "jobs:\n  x:\n    runs-on: xcode-27\n    steps:\n      - run: sh scripts/ci-other.sh\n",
         ".github/actions/await-build/action.yml": "runs:\n  steps:\n    - run: python3 -I scripts/ci-await.py\n",
         ".github/actions/linux-only/action.yml": "runs:\n  steps:\n    - run: echo hi\n",
@@ -801,9 +953,59 @@ jobs:
         check(answer_of(paths, *same) == want, f"{what}: {want}")
     check(answered(".github/actions/await-build/action.yml", "ci-await.py", "ci-await.py --x") == "canary",
           "an action a macOS job uses: canary")
-    check(answered(APP, "pkill -f ci-sim.py", "pkill -f ci-sim.py -9") == "yes", "a macOS job's step in app.yml: the full suite")
-    check(answered(".github/workflows/ui-tests.yml", "bash scripts/ci-shard.sh", "bash scripts/ci-shard.sh x") == "yes",
-          "the shards' workflow: the full suite")
+    # A CI-only change that doesn't change how a shard runs takes the canary too, and main's full run is its full test
+    # (2026-12-02: 15 full CI pull-request runs in a day, 1,072 Mac min each, against 58 for a canary). One that changes
+    # how a shard runs (the shard job's steps in ui-tests.yml, its inputs there, or what app.yml passes it) still runs
+    # the full suite on its pull request: it can break every shard, and a red main holds back every TestFlight build.
+    for path, old, new, want, what in (
+            (APP, "pkill -f ci-sim.py", "pkill -f ci-sim.py -9", "canary", "a macOS job's step in app.yml"),
+            (APP, "python3 -I scripts/ci-plan.py", "python3 -I scripts/ci-plan.py --x", "canary", "the plan the shards need"),
+            (APP, "python3 -I scripts/ci-judge.py", "python3 -I scripts/ci-judge.py --x", "canary", "the gate after them"),
+            (APP, "  shard:\n    needs: changes", "  shard:\n    needs: [changes, build]", "canary", "when a shard job starts"),
+            (APP, "      lane: ${{ matrix.lane }}", "      lane: ${{ matrix.lane }}\n      try: x", "shards", "an input app.yml passes a shard"),
+            (APP, "      device: iPad", "      device: iPhone", "shards", "a changed input app.yml passes a shard"),
+            (APP, "            lane: 1\n", "            lane: 1\n            cold: true\n", "shards", "a shard's matrix entry"),
+            (APP, "          - shard: s1\n", "          - shard: s0\n            lane: 2\n          - shard: s1\n", "shards", "a shard added"),
+            (APP, "  A: 1", "  A: 2", "yes", "the workflow's env"),
+            (APP, "on: [push]", "on: [push, pull_request]", "yes", "the workflow's triggers"),
+            (".github/workflows/ui-tests.yml", "bash scripts/ci-shard.sh", "bash scripts/ci-shard.sh x", "shards", "the shard job's step"),
+            (".github/workflows/ui-tests.yml", "    runs-on: xcode-27", "    runs-on: xcode-28", "shards", "the shard job's runner"),
+            (".github/workflows/ui-tests.yml", "        type: string", "        type: number", "shards", "the shards' inputs"),
+            (".github/workflows/ui-tests.yml", "group: lane-", "group: shard-lane-", "canary", "the shard job's lane group"),
+            (".github/workflows/ui-tests.yml", "echo passed", "echo passed here", "canary", "a Linux job in the shards' workflow"),
+            (".github/workflows/ui-tests.yml", "# A comment", "# Another", "no", "a comment in the shards' workflow"),
+            (".github/workflows/place.yml", "echo unfold", "echo unfold now", "canary", "another workflow App's macOS side calls"),
+    ):
+        got = answered(path, old, new)
+        check(got == want, f"{what}: {want}, not {got}")
+    shards_too = {**repo, APP: repo[APP].replace("device: iPad", "device: iPhone")}
+    check(answer_of(["scripts/ci-sim.py", APP], *tree(shards_too)) == "shards", "a helper beside a shard's inputs: the full suite")
+    gone = {**repo, ".github/workflows/ui-tests.yml": None}
+    check(answer_of([".github/workflows/ui-tests.yml"], *tree(gone)) in ("shards", "yes"), "an unreadable shards' workflow: the full suite")
+
+    # Which of App's jobs a canary still runs (`reaches`): the Release build and the unit tests run only when the change
+    # reaches them (their own steps in app.yml, the workflow's keys, or a file they run or load), so a CI pull request
+    # that touches neither doesn't wait in the unit lanes ahead of product pull requests (2026-12-02: #792 and #840
+    # ahead of #898 and #896 in PR unit lane 0).
+    def reached(paths, head, jobs):
+        return reaches(paths, *tree(head), jobs)
+
+    build = {"build"}
+    check(reached(["scripts/ci-sim.py"], repo, build), "a script the job runs reaches it")
+    check(reached(["scripts/ci-faults.py"], repo, build), "a script that one loads reaches it")
+    check(reached([".github/actions/await-build/action.yml"], {**repo, ".github/actions/await-build/action.yml": repo[
+        ".github/actions/await-build/action.yml"].replace("ci-await.py", "ci-await.py --x")}, build), "an action it uses reaches it")
+    check(not reached([".github/actions/await-build/action.yml"], repo, build), "...but not when it is as it was")
+    check(not reached(["scripts/ci-judge.py"], repo, build), "a script only the gate runs doesn't")
+    check(not reached(["scripts/ci-plan.py"], repo, build), "a script only the job it needs runs doesn't")
+    check(reached([APP], {**repo, APP: repo[APP].replace("pkill -f ci-sim.py", "pkill -f ci-sim.py -9")}, build),
+          "its own step in app.yml reaches it")
+    check(not reached([APP], {**repo, APP: repo[APP].replace("ci-judge.py", "ci-judge.py --x")}, build),
+          "another job's step in app.yml doesn't")
+    check(reached([APP], {**repo, APP: repo[APP].replace("  A: 1", "  A: 2")}, build), "the workflow's env reaches it")
+    check(reached([APP], {**repo, APP: None}, build), "an unreadable app.yml reaches it: fail closed")
+    check(reaches(["scripts/ci-judge.py"], lambda path, side: None, lambda side: None, build), "an unreadable tree reaches it")
+    check(reaches([], *same, build), "an empty list reaches it")
     check(answer_of(["scripts/ci-sim.py", APP], *tree({**repo, APP: repo[APP].replace("  A: 1", "  A: 2")})) == "yes",
           "a helper beside an app.yml edit the macOS jobs run with: the full suite")
     check(answer_of(["scripts/ci-sim.py"], *tree(hidden, hidden)) == "yes", "a helper with a problem in the map: the full suite")
@@ -856,6 +1058,16 @@ if __name__ == "__main__":
         print("same" if not moved else "\n".join(["moved"] + moved[:20]))
         sys.exit(0)
     args = sys.argv[1:]
+    if args[:1] == ["reaches"]:
+        # reaches <changed paths file> --base <rev> --head <rev> --jobs <id,id>: "yes" or "no" (see reaches).
+        try:
+            r, lst = git_reader(args[args.index("--base") + 1], args[args.index("--head") + 1])
+            jobs = set(args[args.index("--jobs") + 1].split(","))
+            got = reaches(open(args[1]).read().splitlines(), r, lst, jobs)
+        except Exception:  # noqa: BLE001 - anything unexpected: they run
+            got = True
+        print("yes" if got else "no")
+        sys.exit(0)
     read = listing = None
     if "--base" in args and "--head" in args:
         try:

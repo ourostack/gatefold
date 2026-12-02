@@ -258,8 +258,10 @@ def proof_job(text):
 
 
 # Unit tests' one retry (app.yml's `unit-retry`): only when the first try's tests never started, for a reason in the
-# machine (scripts/ci-bootstrap.py `why`), never after any test started. Main's App run 46238422178 (job 141273691229)
-# failed Unit tests on "Mach error -308 - (ipc/mig) server died" as GatefoldTests launched, and nothing ran it again.
+# machine (scripts/ci-bootstrap.py `why`), or our own stop ended them at the time limit with no test failed (`stopped`),
+# never after a test failed or crashed. Main's App run 46238422178 (job 141273691229) failed Unit tests on "Mach error
+# -308 - (ipc/mig) server died" as GatefoldTests launched, and 46689373993 (job 142809689532) when they ran out of time
+# with every test passed; nothing ran either again.
 UNIT_RETRY_IF = "${{ !cancelled() && needs.unit.result == 'failure' && needs.unit.outputs.launch == 'true' }}"
 UNIT_GATE = "UNIT: ${{ needs.unit.result == 'failure' && needs.unit-retry.result || needs.unit.result }}"
 
@@ -273,13 +275,17 @@ def unit_retry_problems(text):
         problems.append("unit must output `launch` from its step `launch`")
     if "    steps: &unit-steps" not in unit or "    steps: *unit-steps" not in retry:
         problems.append("unit-retry must run unit's own steps (`steps: *unit-steps`)")
-    step = re.search(r"^      - name: Did any test start\?.*\n((?:        .*\n)+)", unit + "\n", re.M)
+    step = re.search(r"^      - name: Did the tests fail, or only never start or run out of time\?.*\n((?:        .*\n)+)", unit + "\n", re.M)
     body = step.group(1) if step else ""
     if not re.search(r"^        id: launch$", body, re.M) or not re.search(
             r'if why=\$\(python3 -I scripts/ci-bootstrap\.py why "\$RUNNER_TEMP/unit\.log"\); then\n\s+echo "launch=true"', body):
         problems.append("unit's step `launch` must write launch=true only when ci-bootstrap.py finds no test started")
-    if body.count("launch=true") != 1:
-        problems.append("unit's step `launch` writes launch=true in one place only")
+    if not re.search(r'\n\s+elif stopped=\$\(python3 -I scripts/ci-bootstrap\.py stopped "\$RUNNER_TEMP/unit\.log"\); then\n'
+                     r'\s+echo "launch=true"', body):
+        problems.append("unit's step `launch` must write launch=true when ci-bootstrap.py finds our own stop with no test "
+                        "failed")
+    if body.count("launch=true") != 2:
+        problems.append("unit's step `launch` writes launch=true in those two places only")
     cond = re.search(r"^    if: (.*)$", retry, re.M)
     if not cond or cond.group(1) != UNIT_RETRY_IF:
         problems.append(f"unit-retry's `if` must be {UNIT_RETRY_IF}: {cond.group(1) if cond else 'none'}")
@@ -826,6 +832,8 @@ def selftest():
         "a gate that ignores the retry": text.replace(UNIT_GATE, "UNIT: ${{ needs.unit.result }}"),
         "launch on any failure": text.replace('if why=$(python3 -I scripts/ci-bootstrap.py why "$RUNNER_TEMP/unit.log"); then\n            echo "launch=true" >> "$GITHUB_OUTPUT"',
                                               'echo "launch=true" >> "$GITHUB_OUTPUT"\n          if why=$(python3 -I scripts/ci-bootstrap.py why "$RUNNER_TEMP/unit.log"); then'),
+        "a stop with a failed test retried": text.replace('elif stopped=$(python3 -I scripts/ci-bootstrap.py stopped "$RUNNER_TEMP/unit.log"); then',
+                                                           'elif grep -q "Still running" "$RUNNER_TEMP/unit.log"; then'),
         "a retry with steps of its own": text.replace("    steps: *unit-steps", "    steps:\n      - run: true"),
         "no retry at all": re.sub(r"^  unit-retry:\n(?:(?:    .*|\s*)\n)+?(?=^  \S)", "", text, flags=re.M),
     }
@@ -866,6 +874,22 @@ def selftest():
     check(job_runs(text, "unit", {}, main, "push"), "main runs the unit tests")
     code, out, env = app_gate(text, {"build": "success", "release": "success", "unit": "skipped", "unit-retry": "skipped"}, main, "push")
     check(code != 0, f"main with its unit tests skipped: the gate is red: {out.strip()}")
+    # A canary pull request (CI only, not how a shard runs) runs the Release build and the unit tests only when the
+    # change reaches them: `changes` says `release`/`unit` false, and the gate takes the skip as theirs to judge on main.
+    canary = {"app": "true", "native": "true", "compile": "true", "proven": "", "unit": "false", "release": "false"}
+    built = {"build": "success", "release": "skipped", "unit": "skipped", "unit-retry": "skipped"}
+    code, out, env = app_gate(text, built, canary, "pull_request")
+    check(code == 0 and "runs on main" in out, f"a canary that reaches neither: green, saying so: {env} {out.strip()}")
+    check(not job_runs(text, "unit", {}, canary, "pull_request") and not job_runs(text, "release", {}, canary, "pull_request"),
+          "...and runs neither")
+    reached = {**canary, "unit": ""}
+    check(job_runs(text, "unit", {}, reached, "pull_request"), "a canary that reaches the unit tests runs them")
+    code, out, env = app_gate(text, built, reached, "pull_request")
+    check(code != 0, f"...and a skip of them there is red: {out.strip()}")
+    code, out, env = app_gate(text, built | {"unit": "success"}, {**canary, "release": ""}, "pull_request")
+    check(code != 0, f"a canary that reaches the Release build, skipped: red: {out.strip()}")
+    code, out, env = app_gate(text, built, canary, "push")
+    check(code != 0, f"`unit`/`release` false lets no skip pass on main: {out.strip()}")
     # Real unfold, App's own since 32ca994a's Real unfold run was replaced while it waited and TestFlight never published
     # it: it unfolds on main pushes that touch the reader and on demand, never on a pull request or in the merge queue,
     # and its gate is red unless every place passed (or passed its retry). A failed `changes` (no `reader`) unfolds.
