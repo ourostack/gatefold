@@ -1235,7 +1235,8 @@ final class ReaderModel {
             let href = file.string
             guard let start = starts[href], let end = ends[href], end > start else { continue }
             if files[href] == nil {
-                guard let data = try? await publication.get(file)?.read().get() else { continue }
+                guard let data = try? await BookOpener.appReading.withValue(true, operation: { try await publication.get(file)?.read().get() })
+                else { continue }
                 files[href] = data
             }
             guard !isClosed, let data = files[href], let fraction = FragmentPlace.fraction(of: fragment, in: data) else { continue }
@@ -1371,7 +1372,9 @@ final class ReaderModel {
         let within = end > start ? (total - start) / (end - start) : 0
         nonisolated(unsafe) let publication = publication
         let link = publication.readingOrder[index]
-        guard let resource = publication.get(link), let data = try? await resource.read().get(),
+        guard let found = publication.get(link) else { return nil }
+        nonisolated(unsafe) let resource = found
+        guard let data = try? await BookOpener.appReading.withValue(true, operation: { try await resource.read().get() }),
               let text = PassageText.sentence(inHTML: String(decoding: data, as: UTF8.self), at: within) else { return nil }
         // Cut at a word's end, so the underline that marks it never stops mid-word.
         let words = WordEdge.complete(highlight: String(text.prefix(60)), after: String(text.dropFirst(60))).highlight
@@ -1386,6 +1389,10 @@ final class ReaderModel {
 
     /// Up to `limit` places where `query` occurs, in reading order, each with a little text around it.
     func search(_ query: String, limit: Int) async -> [Locator] {
+        await BookOpener.appReading.withValue(true) { await searchReading(query, limit: limit) }
+    }
+
+    private func searchReading(_ query: String, limit: Int) async -> [Locator] {
         nonisolated(unsafe) let publication = publication
         guard case let .success(iterator) = await publication.search(query: query) else {
             readerLog.notice("search: this book can't be searched")

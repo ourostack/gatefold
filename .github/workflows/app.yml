@@ -752,9 +752,11 @@ jobs:
             cold: false
             lane: 14
           - shard: ipad-place-jumps
-            # 180 + 165
+            # 180 + 165, and a Contents jump into a chapter that stands still, answered and never answered: 120 each,
+            # estimated
             tests: >-
               NavigationPlaceUITests/testAContentsJumpKeepsThePlace NavigationPlaceUITests/testScrolledAfterTheLaunchReflowThenLeftKeepsWhereHeScrolled
+              JumpStalledLoadUITests
             skip: ""
             pr_tests: none
             cold: false

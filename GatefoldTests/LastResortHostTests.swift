@@ -167,6 +167,24 @@ import WebKit
         }
     }
 
+    /// The line between the two recoveries of a jump's chapter: one whose web view loaded but never placed its page
+    /// (its spread's load messages lost) also stands still to `StalledLoads`, 3 s after its request. It stays its
+    /// placement watch's (`NeverPlaced`, its reload, the last resort), never the fresh page's as the jump's reload,
+    /// which is for a chapter still loading (gatefold#931 first gave it this one, and every test here ran out its time).
+    @Test(.timeLimit(.minutes(4)), .noPageCount) func aJumpsChapterLoadedButNeverPlacedStaysWithItsPlacementWatch() async throws {
+        let rig = try await Self.rig("loaded-never-placed-owner")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        let before = host.stalledJumpOwnersForTest.count
+        let run = try await Self.jump(rig, until: {
+            host.reloadedForTest == Self.chapterFile && !host.screenForTest.veil && host.screenForTest.page == .words
+        }, seconds: 120)
+        let owners = Array(host.stalledJumpOwnersForTest.dropFirst(before))
+        try #require(!owners.isEmpty, "premise: the jump's chapter, loaded but never placed, stood still to StalledLoads; reloaded \(host.reloadedForTest ?? "none")")
+        #expect(owners == ["watch"], "the stalled chapter went to \(owners), not only its placement watch")
+        #expect(run.done, "the placement watch's reload brought the chapter and its words showed; reloaded \(host.reloadedForTest ?? "none"), screen \(host.screenForTest)")
+    }
+
     /// The jump whose chapter never placed is sent once, as reloaded. Its move (Readium's go) is the one that lost its
     /// load messages, so it may never return: the never-placed verdict starts its arrival, and the reload is marked in
     /// the same step as the swap, before the reload's page can report itself or show its words (gatefold#632).
