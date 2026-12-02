@@ -4602,10 +4602,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard page === navigator, !closed else { return }
         let ms = ReaderModel.ms(since: loadsClock)
         switch event {
+        case .began, .requested: break
         case .answered:
             guard !load.isLoaded, let wait = stalledLoads.answered(load.id, ms: ms) else { return }
             waitOnStalled(load.id, for: wait)
-        case .loaded: endStalled(load.id, .loaded, ms: ms)
+        // A first load that finished before its reload committed: Readium stopped the reload, and its page stays.
+        case .loaded: endStalled(load.id, load.reload == .stopped ? .firstLoadWon : .loaded, ms: ms)
         case .failed: endStalled(load.id, .failed, ms: ms)
         case .cleared: endStalled(load.id, .gone, ms: ms)
         }
@@ -4636,7 +4638,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             readerLog.notice("chapter load: load \(id, privacy: .public)'s wait ran out more than \(StalledLoads<Int>.lateMs, privacy: .public) ms late, the main thread held; it waits again (gatefold#858)")
             if let next = due.next { waitOnStalled(id, for: next) }
         case .reload:
-            let again = load.webView.reload() != nil
+            // Through Readium, which follows the reload's own navigation: a load message before it commits is the first
+            // load's (gatefold#880).
+            let again = navigator.reloadSpread(id)
             readerLog.notice("chapter load: load \(id, privacy: .public) stood still \(StalledLoads<Int>.reloadAfter.components.seconds, privacy: .public) s after its document was answered\(inView ? ", in view" : ", beside the page", privacy: .public); \(again ? "loaded again" : "nothing to load again: its first load never began", privacy: .public) (gatefold#858)")
             if inView, arrival.isWatching || arrival.awaitsMove {
                 arrivalRecovering()
@@ -4675,6 +4679,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         case .gone:
             readerLog.notice("chapter load: load \(id, privacy: .public), loaded again, was taken down still loading\(message, privacy: .public) (gatefold#858)")
             markForTest("reader.stalledLoad", "reloaded 1, gone")
+        case .firstLoadWon:
+            readerLog.notice("chapter load: load \(id, privacy: .public): first load won, reload stopped; its first load finished before its reload committed, and its page stays\(message, privacy: .public) (gatefold#880)")
+            markForTest("reader.stalledLoad", "reloaded 1, first load won")
         }
     }
 

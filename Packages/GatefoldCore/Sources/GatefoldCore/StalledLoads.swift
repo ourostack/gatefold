@@ -34,8 +34,10 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
         }
     }
 
-    /// How a load ended: it loaded, its navigation failed, or its spread was taken down still loading.
-    public enum End: String, Sendable { case loaded, failed, gone }
+    /// How a load ended: it loaded, its navigation failed, or its spread was taken down still loading. `firstLoadWon`:
+    /// its first load finished after all, before its reload committed, so the reload was stopped and the page that
+    /// loaded stays (gatefold#880).
+    public enum End: String, Sendable { case loaded, failed, gone, firstLoadWon = "first load won" }
 
     /// How a reloaded load ended.
     public struct Report: Equatable, Sendable {
