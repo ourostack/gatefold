@@ -3064,6 +3064,8 @@ final class ReaderModel {
     /// The open's saved place when it had no words (`init`), for the landing guard. Kept past the restore's own
     /// put-back, which clears `openedOnBarePlace`; taken by the guard's one run.
     @ObservationIgnored private var landingGuardPlace: Locator?
+    /// The place the landing guard is judging, while its run lasts (`guardLanding`).
+    @ObservationIgnored private var guardingPlace: Locator?
     /// The landing guard's looks once the cover lifts, and the beat between them (gatefold#780): about 3 s.
     @ObservationIgnored var landingGuardLooks = 12
     @ObservationIgnored var landingGuardBeat: Duration = .milliseconds(250)
@@ -3086,6 +3088,8 @@ final class ReaderModel {
     func guardLanding() async {
         guard let place = landingGuardPlace, let page else { return }
         landingGuardPlace = nil
+        guardingPlace = place
+        defer { guardingPlace = nil }
         let anchor = ReadingAnchor(href: place.href.string, progression: place.locations.progression ?? 0, text: nil)
         let still: @MainActor () -> Bool = { [weak self] in
             guard let self, let page = self.page else { return false }
@@ -3194,6 +3198,15 @@ final class ReaderModel {
     /// Its words and Readium's position are left out, as they were the other page's. Not his move: nothing is written.
     func reportPageAsShown(_ named: Locator, at progression: Double) async {
         guard !isClosed else { return }
+        // The open's place with no words, still the landing guard's to judge or being put back by it: a page shown off it
+        // is the guard's to put back, never a place to stand in. Main's App run 46882017676 (RotationRepro:329, round 1):
+        // the reopen's page slipped to its file's start as Readium named his spread, the slipped page stood in, its first
+        // words became his anchor, and the spread put them back over the guard's put-back, at the file's start.
+        if let guarded = landingGuardPlace ?? guardingPlace, let shown = await page?.pageRange(), !isClosed,
+           !shown.contains(ReadingAnchor(href: guarded.href.string, progression: guarded.locations.progression ?? 0, text: nil)) {
+            readerLog.notice("place: the page shown (\(shown.href, privacy: .public) \(shown.start, privacy: .public)..\(shown.end, privacy: .public)) is off the open's place the landing guard holds (\(Self.placeTag(guarded), privacy: .public)); no stand-in, the guard puts it back")
+            return
+        }
         let shown = shownLocator(named, at: progression)
         readerLog.notice("place: the page as shown stands in for Readium's report (\(Self.placeTag(shown), privacy: .public))")
         host?.takeReport()
