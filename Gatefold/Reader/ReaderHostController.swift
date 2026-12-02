@@ -4549,6 +4549,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         await withCheckedContinuation { reloadHeld = $0 }
     }
 
+    /// The clock the reader's deadlines run on (`DeadlineClock`): the real one, unless a test skips it past a deadline
+    /// in which nothing happens.
+    let deadlines = DeadlineClock()
     #if DEBUG
     /// Tests: how long a reload waits on its page before the last resort, for `LastResort.reloadLimit`. Tests whose
     /// reload's load is lost wait less for a page that never loads.

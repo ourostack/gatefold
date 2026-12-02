@@ -129,6 +129,18 @@ import WebKit
         return done()
     }
 
+    /// Skips the host's deadline clock past `NeverPlaced.blankLimit` until the judge calls the hidden page (its look
+    /// unchanged since before the skip), at most `seconds` of real time. Returns how long that took, or nil if it never did.
+    private static func skipPastBlankLimit(_ host: ReaderHostController, seconds: Int = 10) async -> Duration? {
+        let started = ContinuousClock.now
+        while host.neverPlacedAt == nil, ContinuousClock.now - started < .seconds(seconds) {
+            host.deadlines.skip(NeverPlaced.blankLimit)
+            // Longer than one of the placement watch's looks (250 ms), so a skip is seen before the next.
+            for _ in 0..<4 where host.neverPlacedAt == nil { try? await Task.sleep(for: .milliseconds(100)) }
+        }
+        return host.neverPlacedAt.map { $0 - started }
+    }
+
     private static func file(_ locator: Locator?) -> String {
         locator.map { $0.href.string.split(separator: "/").last.map(String.init) ?? "" } ?? "none"
     }
@@ -147,6 +159,23 @@ import WebKit
     private static func anchorNow(_ id: String, in host: ReaderHostController) async -> (left: Double, width: Double)? {
         guard let web = host.webOnScreenForTest else { return nil }
         return try? await anchor(id, in: web)
+    }
+
+    // MARK: The deadline clock
+
+    /// The never-placed verdict runs on the host's deadline clock (`DeadlineClock`): skipped past
+    /// `NeverPlaced.blankLimit` once the page is hidden and bare, the chapter is judged at once, as the reader's would
+    /// be 3 s on. The tests below skip that wait, in which nothing happens, rather than sit it out.
+    @Test(.timeLimit(.minutes(4)), .noPageCount) func aSkipPastTheBlankLimitHasTheChapterJudgedAtOnce() async throws {
+        let rig = try await Self.rig("skip-blank-limit")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        let bare = try await Self.jump(rig, until: { host.screenForTest.page == .bare }, seconds: 30)
+        try #require(bare.done && host.neverPlacedAt == nil, "Chapter XXXVII's page went bare, not yet judged; screen \(host.screenForTest)")
+        let judged = await Self.skipPastBlankLimit(host)
+        print("LASTRESORT skipped past the blank limit: judged \(judged.map { "\($0)" } ?? "never") after the first skip")
+        let took = try #require(judged, "the chapter was judged within 10 s of the first skip")
+        #expect(took < .milliseconds(1_500), "judged \(took) after the clock was skipped past its 3 s limit, not at once")
     }
 
     // MARK: Bar 1: never blank
