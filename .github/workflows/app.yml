@@ -513,6 +513,32 @@ jobs:
       - uses: ./.github/actions/select-xcode
         with:
           xcode: "27.2"
+      # Real unfold's DeviceHub helper (real-unfold-place.yml), compiled here on a miss and kept in the cache, so no
+      # place compiles it on its loaded Mac. Only where Real unfold runs (a main push or a manual run). Never fails the
+      # build: a place that misses compiles it itself, and says so.
+      - name: Real unfold's DeviceHub helper, from the cache
+        id: hubcache
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/unfold/devicehub
+          key: devicehub-${{ runner.os }}-${{ runner.arch }}-${{ env.GATEFOLD_XCODE_ID }}-${{ hashFiles('.github/scripts/duo/devicehub.swift') }}
+      - name: Compile Real unfold's DeviceHub helper (not in the cache)
+        id: hubcompile
+        if: steps.hubcache.outcome == 'success' && steps.hubcache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          mkdir -p "$RUNNER_TEMP/unfold"
+          swiftc -Onone .github/scripts/duo/devicehub.swift -o "$RUNNER_TEMP/unfold/devicehub"
+      - name: Keep Real unfold's DeviceHub helper in the cache
+        if: steps.hubcompile.outcome == 'success' && steps.hubcache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/unfold/devicehub
+          key: ${{ steps.hubcache.outputs.cache-primary-key }}
       - name: The test-step stopper passes its selftest (#126)
         run: python3 -I scripts/ci-within.py --selftest
       - id: name
