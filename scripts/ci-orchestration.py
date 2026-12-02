@@ -863,6 +863,11 @@ jobs:
     steps:
       # A comment
       - run: bash scripts/ci-shard.sh
+      - name: This shard's tests
+        run: echo tests
+      - name: Why each failed test failed
+        if: always()
+        run: echo why
 """,
         ".github/workflows/place.yml": "on: workflow_call\njobs:\n  place:\n    runs-on: xcode-27\n    steps:\n      - run: echo unfold\n",
         ".github/workflows/other.yml": "jobs:\n  x:\n    runs-on: xcode-27\n    steps:\n      - run: sh scripts/ci-other.sh\n",
@@ -985,6 +990,42 @@ jobs:
     ):
         got = answered(path, old, new)
         check(got == want, f"{what}: {want}, not {got}")
+    # A CI-only change runs the full suite only when it changes how a shard runs (the runner, the simulator, the app's
+    # build, the test harness), not when it changes the lane a shard waits in, its retries or what it reports after its
+    # tests (2026-12-02: #932's rerun waited from 20:52 in lane 15 behind two CI pull requests' full suites, 112 shards
+    # in the four CI lanes, and #944, which changes only the lane app.yml passes, would have queued 56 more).
+    for path, old, new, want, what in (
+            (APP, "      lane: ${{ matrix.lane }}", "      lane: ${{ github.run_attempt != '1' && 16 || matrix.lane }}",
+             "canary", "the lane app.yml passes a shard"),
+            (APP, "            lane: 1\n", "            lane: 2\n", "canary", "a shard's matrix lane"),
+            (".github/workflows/ui-tests.yml", "run: echo why", "run: echo why; echo more", "canary",
+             "a step after the shard's tests"),
+            (".github/workflows/ui-tests.yml", "        run: echo why\n", "        run: echo why\n      - run: echo upload\n",
+             "canary", "a step added after the shard's tests"),
+            (".github/workflows/ui-tests.yml", "run: echo tests", "run: echo tests --more", "shards", "the shard's tests step"),
+            (".github/workflows/ui-tests.yml", "      - name: This shard's tests\n", "      - name: Its tests\n", "shards",
+             "a shards' workflow without its tests step"),
+            (".github/workflows/ui-tests.yml", "    runs-on: xcode-27\n    concurrency",
+             "    runs-on: xcode-27\n    timeout-minutes: 9\n    concurrency", "shards", "the shard job's own keys"),
+    ):
+        got = answered(path, old, new)
+        check(got == want, f"{what}: {want}, not {got}")
+    # The lane is only lane picking while the shards' workflow reads it in the lane group alone.
+    reads_lane = {**repo, ".github/workflows/ui-tests.yml": repo[".github/workflows/ui-tests.yml"].replace(
+        "run: echo tests", "run: echo tests ${{ inputs.lane }}")}
+    moved = {**reads_lane, APP: reads_lane[APP].replace("            lane: 1\n", "            lane: 2\n")}
+    got = answer_of([APP], *tree(moved, reads_lane))
+    check(got == "shards", f"a lane a shard's step reads: shards, not {got}")
+    # A retry caller (retry-<group>) runs only after a shard failed, so the full suite proves no more of it than a canary.
+    retry = ("  retry-shard:\n    needs: changes\n    strategy:\n      matrix: ${{ fromJSON(needs.changes.outputs.retry) }}\n"
+             "    uses: ./.github/workflows/ui-tests.yml\n    with:\n      device: iPad\n      lane: 16\n")
+    with_retry = {**repo, APP: repo[APP].replace("  unfold:\n", retry + "  unfold:\n")}
+    got = answer_of([APP], *tree(with_retry))
+    check(got == "canary", f"a retry caller added: canary, not {got}")
+    got = answer_of([APP], *tree({**with_retry, APP: with_retry[APP].replace("      lane: 16\n", "      lane: 16\n      try: -retry\n")}, with_retry))
+    check(got == "canary", f"a retry caller's inputs: canary, not {got}")
+    got = answer_of([APP], *tree({**with_retry, APP: with_retry[APP].replace("      device: iPad\n      lane: ${{", "      device: iPhone\n      lane: ${{")}, with_retry))
+    check(got == "shards", f"a first try's inputs beside a retry caller: shards, not {got}")
     shards_too = {**repo, APP: repo[APP].replace("device: iPad", "device: iPhone")}
     check(answer_of(["scripts/ci-sim.py", APP], *tree(shards_too)) == "shards", "a helper beside a shard's inputs: the full suite")
     gone = {**repo, ".github/workflows/ui-tests.yml": None}
