@@ -2077,8 +2077,9 @@ jobs:
     permissions:
       contents: read
       actions: write
-    # `launch` is true when the tests failed before any test started, for a reason in the machine: `unit-retry` then
-    # runs the same steps once more on a fresh runner.
+    # `launch` is true when the tests failed before any test started, for a reason in the machine, or when our own stop
+    # ended them at the step's time limit with no test failed: `unit-retry` then runs the same steps once more on a
+    # fresh runner.
     outputs:
       launch: ${{ steps.launch.outputs.launch }}
     steps: &unit-steps
@@ -2149,17 +2150,22 @@ jobs:
       # The test runner never started, for a reason in the machine (scripts/ci-bootstrap.py; gatefold#135): main's App
       # run 46238422178 (job 141273691229) failed here on "Mach error -308 - (ipc/mig) server died" as GatefoldTests
       # launched, and nothing ran it again, so TestFlight waited. `unit-retry` runs the job once more on a fresh runner;
-      # the line is also the one rerun-runner.yml reads. A run in which any test started is never retried: its failure
-      # is the test's.
-      - name: Did any test start? (a launch the machine failed runs once more, on a fresh runner)
+      # the line is also the one rerun-runner.yml reads. So does a run our own stop (ci-within.py) ended at the step's
+      # time limit with no test failed: main's run 46689373993 (job 142809689532) lost its Unit tests that way, its first
+      # test 4 min 16 s into the step, and nothing ran them again. Its line is not rerun-runner.yml's: app code ran.
+      # Any test that failed or crashed keeps the failure the tests', never retried.
+      - name: Did the tests fail, or only never start or run out of time? (those run once more, on a fresh runner)
         id: launch
         if: failure() && steps.tests.outcome == 'failure'
         run: |
           if why=$(python3 -I scripts/ci-bootstrap.py why "$RUNNER_TEMP/unit.log"); then
             echo "launch=true" >> "$GITHUB_OUTPUT"
             echo "::error title=The runner, not the app::No test started: $why. No app code ran; rerun it on a fresh runner (gatefold#135)."
+          elif stopped=$(python3 -I scripts/ci-bootstrap.py stopped "$RUNNER_TEMP/unit.log"); then
+            echo "launch=true" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Out of time, not a failed test::Unit tests: $stopped. They run once more, on a fresh runner."
           else
-            echo "A test started, so this failure is the tests' and is not retried."
+            echo "A test failed or crashed, so this failure is the tests' and is not retried."
           fi
       - name: Why each failed test failed (from the result bundles, text withheld)
         if: failure() || cancelled()
@@ -2186,9 +2192,9 @@ jobs:
       - if: failure() && github.event_name == 'merge_group'
         uses: ./.github/actions/fail-fast
 
-  # Unit tests once more, on a fresh runner, only when the first try's tests never started for a reason in the machine
-  # (`launch`, from scripts/ci-bootstrap.py). A failure after any test started is never retried, and a retry is never
-  # retried; rerun-runner.yml still reruns the run's failed jobs once after it ends if every failure was the runner's.
+  # Unit tests once more, on a fresh runner, only when the first try's tests never started for a reason in the machine,
+  # or our own stop ended them at the time limit with no test failed (`launch`, from scripts/ci-bootstrap.py). A test
+  # that failed or crashed is never retried, and a retry is never retried; rerun-runner.yml still reruns the run's failed jobs once after it ends if every failure was the runner's.
   # The same steps as `unit` (its anchor), so the two never drift.
   unit-retry:
     name: Unit tests (iPhone Duo), once more

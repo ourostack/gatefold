@@ -258,8 +258,10 @@ def proof_job(text):
 
 
 # Unit tests' one retry (app.yml's `unit-retry`): only when the first try's tests never started, for a reason in the
-# machine (scripts/ci-bootstrap.py `why`), never after any test started. Main's App run 46238422178 (job 141273691229)
-# failed Unit tests on "Mach error -308 - (ipc/mig) server died" as GatefoldTests launched, and nothing ran it again.
+# machine (scripts/ci-bootstrap.py `why`), or our own stop ended them at the time limit with no test failed (`stopped`),
+# never after a test failed or crashed. Main's App run 46238422178 (job 141273691229) failed Unit tests on "Mach error
+# -308 - (ipc/mig) server died" as GatefoldTests launched, and 46689373993 (job 142809689532) when they ran out of time
+# with every test passed; nothing ran either again.
 UNIT_RETRY_IF = "${{ !cancelled() && needs.unit.result == 'failure' && needs.unit.outputs.launch == 'true' }}"
 UNIT_GATE = "UNIT: ${{ needs.unit.result == 'failure' && needs.unit-retry.result || needs.unit.result }}"
 
@@ -273,13 +275,17 @@ def unit_retry_problems(text):
         problems.append("unit must output `launch` from its step `launch`")
     if "    steps: &unit-steps" not in unit or "    steps: *unit-steps" not in retry:
         problems.append("unit-retry must run unit's own steps (`steps: *unit-steps`)")
-    step = re.search(r"^      - name: Did any test start\?.*\n((?:        .*\n)+)", unit + "\n", re.M)
+    step = re.search(r"^      - name: Did the tests fail, or only never start or run out of time\?.*\n((?:        .*\n)+)", unit + "\n", re.M)
     body = step.group(1) if step else ""
     if not re.search(r"^        id: launch$", body, re.M) or not re.search(
             r'if why=\$\(python3 -I scripts/ci-bootstrap\.py why "\$RUNNER_TEMP/unit\.log"\); then\n\s+echo "launch=true"', body):
         problems.append("unit's step `launch` must write launch=true only when ci-bootstrap.py finds no test started")
-    if body.count("launch=true") != 1:
-        problems.append("unit's step `launch` writes launch=true in one place only")
+    if not re.search(r'\n\s+elif stopped=\$\(python3 -I scripts/ci-bootstrap\.py stopped "\$RUNNER_TEMP/unit\.log"\); then\n'
+                     r'\s+echo "launch=true"', body):
+        problems.append("unit's step `launch` must write launch=true when ci-bootstrap.py finds our own stop with no test "
+                        "failed")
+    if body.count("launch=true") != 2:
+        problems.append("unit's step `launch` writes launch=true in those two places only")
     cond = re.search(r"^    if: (.*)$", retry, re.M)
     if not cond or cond.group(1) != UNIT_RETRY_IF:
         problems.append(f"unit-retry's `if` must be {UNIT_RETRY_IF}: {cond.group(1) if cond else 'none'}")
@@ -826,6 +832,8 @@ def selftest():
         "a gate that ignores the retry": text.replace(UNIT_GATE, "UNIT: ${{ needs.unit.result }}"),
         "launch on any failure": text.replace('if why=$(python3 -I scripts/ci-bootstrap.py why "$RUNNER_TEMP/unit.log"); then\n            echo "launch=true" >> "$GITHUB_OUTPUT"',
                                               'echo "launch=true" >> "$GITHUB_OUTPUT"\n          if why=$(python3 -I scripts/ci-bootstrap.py why "$RUNNER_TEMP/unit.log"); then'),
+        "a stop with a failed test retried": text.replace('elif stopped=$(python3 -I scripts/ci-bootstrap.py stopped "$RUNNER_TEMP/unit.log"); then',
+                                                           'elif grep -q "Still running" "$RUNNER_TEMP/unit.log"; then'),
         "a retry with steps of its own": text.replace("    steps: *unit-steps", "    steps:\n      - run: true"),
         "no retry at all": re.sub(r"^  unit-retry:\n(?:(?:    .*|\s*)\n)+?(?=^  \S)", "", text, flags=re.M),
     }
