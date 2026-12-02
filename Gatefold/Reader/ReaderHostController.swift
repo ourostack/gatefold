@@ -2211,23 +2211,33 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// UI tests only (`-GatefoldLoseMoveReport <progression>`): the restore's first cover lifts once Readium names the
     /// stale place the hook reports, so the test has its premise whatever the runner's speed
     /// (`ReaderJS.staleReportStillOnItsWay`). The page is asked to report, which the hook turns into the stale place, and
-    /// Readium is read every 0.1 s, for 3 s at most; past that the cover lifts and the test says its premise didn't hold.
-    /// Never in the app, never with the report lost, and never past the first lift.
+    /// Readium's next location (`locationDidChange`) that names it ends the wait; one 3 s timer ends it otherwise, the
+    /// cover lifts, and the test says its premise didn't hold. Never in the app, never with the report lost, and never
+    /// past the first lift.
     private func letTheStaleReportReachReadium(generation: Int) async {
         let stale = LaunchOptions.loseMoveReport.flatMap(Double.init)
-        func onItsWay() -> Bool {
-            ReaderJS.staleReportStillOnItsWay(stale: stale, named: navigator.currentLocation?.locations.progression,
-                                              firstLift: namedAtLiftProbe.isEmpty)
-        }
-        guard onItsWay() else { return }
+        guard ReaderJS.staleReportStillOnItsWay(stale: stale, named: navigator.currentLocation?.locations.progression,
+                                                firstLift: namedAtLiftProbe.isEmpty) else { return }
         let started = ContinuousClock.now
-        _ = try? await navigator.answer(ReaderJS.reportScroll)
-        while onItsWay(), ReaderModel.ms(since: started) < 3000, generation == reflowGeneration, !Task.isCancelled {
-            try? await Task.sleep(for: .milliseconds(100))
+        let once = AnswerOnce<Bool>()
+        staleReportArrived = { [weak self] locator in
+            guard let self, !ReaderJS.staleReportStillOnItsWay(stale: stale, named: locator.locations.progression,
+                                                               firstLift: self.namedAtLiftProbe.isEmpty) else { return }
+            once.resume(true)
         }
+        let deadline = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            once.resume(false)
+        }
+        _ = try? await navigator.answer(ReaderJS.reportScroll)
+        let came = await withCheckedContinuation { once.wait($0) } ?? false
+        staleReportArrived = nil
+        deadline.cancel()
         let named = navigator.currentLocation?.locations.progression ?? -1
-        readerLog.notice("UI test: the restore's cover waited \(ReaderModel.ms(since: started), privacy: .public) ms for the stale report; Readium names @\(named, privacy: .public) (GatefoldLoseMoveReport)")
+        readerLog.notice("UI test: the restore's cover waited \(ReaderModel.ms(since: started), privacy: .public) ms for the stale report, \(came ? "which came" : "which never came", privacy: .public); Readium names @\(named, privacy: .public) (GatefoldLoseMoveReport)")
     }
+    /// UI tests only: while the restore's first cover waits for the stale-report hook's place, each location Readium names.
+    private var staleReportArrived: ((Locator) -> Void)?
 
     /// Whether the page was still laid out in other columns than the reader's when the restore judged it. If so,
     /// waits (8 s at most) for the new columns to land and the page to stand still in them, with the reflow still
@@ -3124,6 +3134,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     func navigator(_ navigator: Navigator, locationDidChange locator: Locator) {
         guard let model = weakModel else { return }
+        if navigator === self.navigator { staleReportArrived?(locator) }
         if navigator === self.navigator, let asked = askedAgainAt {
             askedAgainAt = nil
             readerLog.notice("place: Readium reported again \(ReaderModel.ms(since: asked), privacy: .public) ms after it was asked (\(ReaderModel.placeTag(locator), privacy: .public))")
