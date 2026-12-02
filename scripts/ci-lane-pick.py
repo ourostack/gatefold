@@ -7,8 +7,9 @@
 A pull request's shards wait in POOL shared lanes (ui-tests.yml's `gatefold-macos-pr-lane-shard-<n>`, `queue: max`),
 which every open pull request draws on and which cap gatefold's pull requests at POOL Macs for shards. A main push's
 shards wait in MAIN_POOL lanes of main's own (`gatefold-macos-main-lane-shard-<n>`), which no pull request uses: main's
-App runs share one group, so one runs at a time, and its shards are laid out over empty lanes, longest first, without
-reading any other run. A lane fixed in
+App runs share one group, so one runs at a time, and its shards are laid out over empty lanes, longest first by each
+one's median time over main's last full runs (`history`; half its limit without one), reading no pull request's run. A
+lane fixed in
 app.yml's matrix made a pull request queue behind a busy lane while others sat empty: from 2026-11-27 17:30 to 11-28
 18:02, 40,082 job-minutes of waiting happened with 10 or more Macs free, every one of them with a lane empty, and at
 17:30 about 35 shards waited in two lanes while the other 34 were idle. So `changes` runs this before any shard is
@@ -28,6 +29,7 @@ import importlib.util
 import json
 import os
 import re
+import statistics
 import subprocess
 import sys
 import time
@@ -101,22 +103,59 @@ def remaining(job, now):
 CI_LANES = 4
 
 
-def pick(shards, inflight, now, full, fired, pool=POOL, turn=0, lanes_from=1):
+def pick(shards, inflight, now, full, fired, pool=POOL, turn=0, lanes_from=1, weights=None):
     """{shard: lane} and {lane: minutes} after picking. inflight: the other runs' unfinished laned jobs, {shard, lane,
     status, started_at, timeout}. A shard that won't run keeps its matrix lane: it never enters one. Ties go to the
     lane `turn` (this run's id) points at first, so two runs that start together, neither seeing the other, don't
-    stack the same shards in the same lanes. Shards go only to lanes `lanes_from` to `pool` (a CI-only full suite's)."""
+    stack the same shards in the same lanes. Shards go only to lanes `lanes_from` to `pool` (a CI-only full suite's).
+    `weights`: {shard: minutes} a shard is expected to hold its lane (main's medians, `history`); a shard without one
+    weighs half its limit (`expected`)."""
+    weights = weights or {}
+    weight = lambda e: weights.get(e["shard"]) or expected(e["timeout"])
     load = {n: 0.0 for n in range(1, pool + 1)}
     order = lambda k: (load[k], (k - 1 - turn) % pool)
     for job in inflight:
         if job["lane"] in load:
             load[job["lane"]] += remaining(job, now)
     lanes = {e["shard"]: e["lane"] for e in shards}
-    for e in sorted((e for e in shards if runs_here(e, full, fired)), key=lambda e: (-e["timeout"], e["shard"])):
+    for e in sorted((e for e in shards if runs_here(e, full, fired)), key=lambda e: (-weight(e), e["shard"])):
         n = min((k for k in load if k >= lanes_from), key=order)
         lanes[e["shard"]] = n
-        load[n] += expected(e["timeout"])
+        load[n] += weight(e)
     return lanes, load
+
+
+# Main's layout weighs each shard by its median real time (start to end of its Tests job) over main's last HISTORY full
+# runs: a push that ran at least FULL_RUN shards, so a proven push (no shards, or Real unfold's alone) doesn't count.
+# A limit is twice a shard's slowest passes plus margins, so it ranks shards by their worst runs, not their usual
+# ones: on main run 46820264138 (2026-12-02) a shard ranked short ran long and landed behind another long one, and a
+# replay of that run over 16 lanes added 18 min. A shard with no passing time in them weighs half its limit.
+HISTORY = 5
+FULL_RUN = 20
+
+
+def history(api, deadline=None, warn=print):
+    """({shard: median minutes}, [run ids used]) over main's last HISTORY full push runs of App: each shard's passing
+    Tests jobs, a retry's too. A run it can't read is skipped; past `deadline` (a time.monotonic()) it stops."""
+    times, used = {}, []
+    for run in api("actions/workflows/app.yml/runs?branch=main&event=push&status=completed&per_page=30", "workflow_runs"):
+        if len(used) == HISTORY or (deadline is not None and time.monotonic() > deadline):
+            break
+        try:
+            jobs = api(f"actions/runs/{run['id']}/jobs?filter=latest&per_page=50", "jobs")
+        except Exception as err:  # noqa: BLE001 - one unreadable run is skipped, not the history
+            warn(f"::warning::Could not read main run {run['id']}'s shard times ({type(err).__name__}); skipped.")
+            continue
+        ran = [(m.group("shard"), j) for j in jobs or [] for m in [SHARD_JOB.match(j.get("name", ""))]
+               if m and j.get("started_at") and j.get("completed_at") and j.get("conclusion") in ("success", "failure", "cancelled")]
+        if len(ran) < FULL_RUN:
+            continue
+        used.append(run["id"])
+        for shard, j in ran:
+            if j["conclusion"] == "success":
+                start, end = (dt.datetime.fromisoformat(j[k].replace("Z", "+00:00")) for k in ("started_at", "completed_at"))
+                times.setdefault(shard, []).append((end - start).total_seconds() / 60)
+    return {s: statistics.median(t) for s, t in times.items()}, used
 
 
 def picks_of(annotations):
@@ -206,9 +245,14 @@ def run_pick(text, api, env, now, out, limits=None):
     full, fired = env.get("FULL", ""), env.get("FIRED", "")
     run_id = env.get("RUN_ID", "")
     main = env.get("EVENT") == "push"
+    weights, used = {}, []
     if main:
         # Main's lanes are its own and its runs go one at a time: nothing else is in them. Every shard runs on main.
         others, full = [], "true"
+        try:
+            weights, used = history(api, time.monotonic() + READ_FOR, out)
+        except Exception as err:  # noqa: BLE001 - main's history unreadable: lay out by limits, as before
+            out(f"::warning::Could not read main's shard times ({type(err).__name__}); laying out by each shard's limit.")
     else:
         try:
             others = inflight(api, run_id, {e["shard"]: e["timeout"] for e in shards}, out, time.monotonic() + READ_FOR)
@@ -218,10 +262,14 @@ def run_pick(text, api, env, now, out, limits=None):
     ci_suite = not main and env.get("CI_ONLY") == "true" and full == "true"
     lanes, load = pick(shards, others, now, full, fired, pool=MAIN_POOL if main else POOL,
                        turn=0 if main else int(run_id) if run_id.isdigit() else 0,
-                       lanes_from=POOL - CI_LANES + 1 if ci_suite else 1)
+                       lanes_from=POOL - CI_LANES + 1 if ci_suite else 1, weights=weights)
     running = sorted(e["shard"] for e in shards if runs_here(e, full, fired))
     if ci_suite:
         out(f"A CI-only full suite: lanes {POOL - CI_LANES + 1} to {POOL} only, so product pull requests keep the rest.")
+    if main:
+        known = sum(1 for e in shards if weights.get(e["shard"]))
+        out(f"Main's layout: {known} of {len(shards)} shards by their median time over main's last {len(used)} full runs "
+            f"({', '.join(map(str, used)) or 'none read'}), the rest by half their limit.")
     out(("A main push: main's own lanes, empty when its run begins" if main else
          f"{len(others)} shard(s) of other pull requests wait or run in the lanes") + f"; this run's {len(running)} shard(s):")
     for s in running:
