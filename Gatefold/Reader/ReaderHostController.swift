@@ -91,6 +91,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard let model = weakModel, let named = navigator.currentLocation, shown.w > 0, shown.v > 0,
               generation == reflowGeneration else { return }
         let sameFile = ScreenPageGeometry.document(shown.doc, isChapter: named.href.string)
+        if LaunchOptions.isUITest, namedAtLiftProbe.isEmpty {
+            namedAtLiftProbe = sameFile ? String(format: "%.6f", named.locations.progression ?? -1) : "another file"
+        }
         // The same rule as every place taken from the screen (`ReaderModel.placeAsShown`), measured here by the page's
         // own script: the cover has lifted on a page laid out, and the scroll view can lag it.
         guard let at = ScreenPageGeometry.placeAsShown(named: named.locations.progression, inShownFile: sameFile,
@@ -102,6 +105,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             // In another file, the page's own place isn't known here: Readium's report is waited for alone.
             if sameFile { await model.reportPageAsShown(named, at: at) }
             guard let self else { return }
+            // UI tests (`-GatefoldLoseMoveReport`): the page's reports were held from Readium until now.
+            if LaunchOptions.loseMoveReport != nil { _ = try? await self.navigator.answer(ReaderJS.moveReportHeard) }
             _ = try? await self.navigator.answer(ReaderJS.reportScroll)
             try? await Task.sleep(for: .seconds(3))
             if let asked = self.askedAgainAt, ReaderModel.ms(since: asked) >= 3000 {
@@ -116,6 +121,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var askedAgainAt: ContinuousClock.Instant?
     /// UI tests (`reader.askedAgain`): whether the page was asked to report again, and that it was after the cover lifted.
     private var askedAgainProbe = ""
+    /// UI tests (`reader.namedAtLift`): the place Readium named as the first restore's cover lifted in this launch, its
+    /// progression in the file shown, or "another file"; empty before.
+    private var namedAtLiftProbe = ""
 
     /// Tests only (`-GatefoldSlowRestorePage`): when the slow reflow's page starts answering.
     private var slowRestoreDeadline: ContinuousClock.Instant?
@@ -4896,7 +4904,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// The page's own answer (`ReaderJS.visiblePicture`) comes from a script, so a look gives the last answer and asks
     /// again; it is asked only of a ready page with no words, so a page of words runs no script for it.
     /// UI tests: `reader.askedAgain`, "asked after the lift" once a restore's cover has lifted on a page Readium named
-    /// wrongly and the page was asked to report again (`askAgainIfReadiumNamesAnotherPage`), empty before.
+    /// wrongly and the page was asked to report again (`askAgainIfReadiumNamesAnotherPage`), empty before; and
+    /// `reader.namedAtLift`, the place Readium named as that first cover lifted.
     private func addAskedAgainProbe() {
         let marker = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
         marker.isAccessibilityElement = true
@@ -4904,6 +4913,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         marker.accessibilityIdentifier = "reader.askedAgain"
         marker.read = { [weak self] in self?.askedAgainProbe ?? "" }
         view.addSubview(marker)
+        let named = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        named.isAccessibilityElement = true
+        named.isUserInteractionEnabled = false
+        named.accessibilityIdentifier = "reader.namedAtLift"
+        named.read = { [weak self] in self?.namedAtLiftProbe ?? "" }
+        view.addSubview(named)
     }
 
     private func addPictureProbe() {
