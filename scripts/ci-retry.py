@@ -31,7 +31,8 @@ way. One whose launch failed after app code ran (SpringBoard crashed after 5 of 
 whose app log stream died twice, or wouldn't restart (`log_lost`, scripts/unfold-stream.sh): main's run 46657121020
 failed 0.83 "no unfold reached a spread" with the app at a spread, simctl's stream aborted. So is a place whose simulator fell over
 under it after unfolds began (`host_crashed`): a launch found it shut down, SimLaunchHost had crashed, and its crash list
-has no Gatefold or SpringBoard report; main's run 46847953337 failed 0.12 that way after 4 of 6 unfolds. Any other failure, an assertion above
+has no Gatefold or SpringBoard report; main's run 46847953337 failed 0.12 that way after 4 of 6 unfolds. So is one whose
+app was found gone after an unfold with SimLaunchHost crashed (main's run 46964257648, 0.66). Any other failure, an assertion above
 all, is not retried and keeps its gate red. A failed shard is retried once too when a "Launch bot.ouro.gatefold" made
 no app process (`launch_hung`): ci-within.py stops it 90 s on with "The app never launched", where xcodebuild would
 have waited for it until the step's limit, 37 and 47 min in App jobs 142073107496 and 141332681399 (the 7 days to
@@ -159,10 +160,20 @@ CRASH_COUNT = re.compile(r"^(?:\S+Z )?(\d+) crash reports since the job started$
 CRASH_REPORT = re.compile(r"^(?:\S+Z )?(\S+)\.(?:ips|crash|diag) \|", re.M)
 
 
+# Or the step found the app gone after an unfold, with SimLaunchHost's report and neither Gatefold's nor SpringBoard's
+# (scripts/unfold-verdicts.sh gone): main's run 46964257648 at d6ee738a, "Unfold at 0.66" (job 143775544471), whose
+# screenshot then hung 61 min. The place's crash list is still read (host_crashed) before it is retried.
+UNDER = re.compile(r"^the simulator's launch host \(SimLaunchHost\) crashed under the app after .+, so the unfolds after "
+                   r"it never ran \([1-9]\d* of \d+ begun\)$")
+
+
 def fell_over(annotations):
     """`annotations` of one failed place. True when its launch found the simulator shut down and nothing else named
-    (shut_down's words, never SpringBoard's), some unfolds had begun, and every other error is a step's exit code."""
+    (shut_down's words, never SpringBoard's), some unfolds had begun, and every other error is a step's exit code; or
+    when one error says SimLaunchHost crashed under the app after an unfold (UNDER) and every other is an exit code."""
     errors = [a.get("message", "") for a in annotations if a.get("annotation_level") == "failure"]
+    if sum(bool(UNDER.search(m)) for m in errors) == 1:
+        return all(UNDER.search(m) or FAULTS.EXIT_CODE.search(m) for m in errors)
     return (sum(bool(SHUT_DOWN.search(m)) for m in errors) == 1 and any(BEGUN_SOME.search(m) for m in errors)
             and all(SHUT_DOWN.search(m) or BEGUN_SOME.search(m) or FAULTS.EXIT_CODE.search(m) for m in errors))
 
