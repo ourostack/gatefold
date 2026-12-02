@@ -73,6 +73,11 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
         return Self.replaceAfter
     }
 
+    /// `due(_:ms:)`, told how long main was held between two of these ms (`MainHolds.heldMs`).
+    public mutating func due(_ id: ID, ms: Int, heldMs: (_ fromMs: Int, _ toMs: Int, _ also: [MainHolds.Span]) -> Int) -> Due? {
+        due(id, ms: ms)
+    }
+
     /// The wait on load `id` ran out at `ms`, with the load still standing still: what is due. Nil for a load no
     /// longer waited on.
     public mutating func due(_ id: ID, ms: Int) -> Due? {
