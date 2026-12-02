@@ -4114,6 +4114,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// A jump to another chapter is watched until its page shows (`watchPlacement`).
     private var placementWatching = false
     private var placementGeneration = 0
+    /// Whether the watch on now reloads a chapter that never places (`watchPlacement`'s `reloads`), so a watch handed
+    /// over and back (`replaceStalled`) comes back as it was.
+    private var placementReloads = false
 
     /// Watches the page until the jump's chapter is shown. One that loads but never places its page (`NeverPlaced`)
     /// is reloaded once, in a new navigator at the jump's place; one the reload doesn't bring either is shown where it
@@ -4126,6 +4129,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         placementGeneration += 1
         let generation = placementGeneration
         placementWatching = true
+        placementReloads = reloads
         reloadJumping = false
         watchedFile = Self.fileName(target.href.string)
         watchedTarget = target
@@ -5082,22 +5086,55 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let file = load.webView.url?.lastPathComponent
         readerLog.notice("chapter load: load \(id, privacy: .public) stood still \(StalledLoads<Int>.replaceAfter.components.seconds, privacy: .public) s after its document request reached the server\(inView ? ", in view" : ", beside the page", privacy: .public), \(committed, privacy: .public); a fresh page for the place loads behind it (gatefold#858, #880)")
         markForTest("reader.stalledLoad", "replaced 1, waiting")
-        // A jump's chapter its placement watch is on is the watch's to recover (`reloadNeverPlaced`, the last resort),
-        // which needs the slot: a fresh page here took it, and landed him on the chapter's start, not his anchor.
-        guard !reloadJumping, !neverPlacedReloading, !tryingAgain, !placementWatching else {
+        // A jump's reload, a chapter that never placed being reloaded, or Try again holds the slot: each is that
+        // chapter's recovery already.
+        guard !reloadJumping, !neverPlacedReloading, !tryingAgain else {
             readerLog.notice("chapter load: load \(id, privacy: .public)'s fresh page waits: the standby slot is a jump's or Try again's")
             return
+        }
+        // A jump on its way, its placement watch still waiting for it to place: its chapter's load stood still, and
+        // the watch never acts on a chapter that doesn't load, so the page said it didn't load at 13 s (main's iPad, run
+        // 46805826419, a Catch up jump answered and never committed). The fresh page is the jump's reload instead, one
+        // owner: at his anchor, not the chapter's start, its resends its own (`jumpStarts`), and once swapped in watched
+        // to its place as a jump's reload is (`jumpByReload`).
+        let jump = newestJump
+        let jumpTarget = placementWatching ? watchedTarget : nil, jumpReloads = placementReloads
+        var jumpGeneration: Int?
+        if let jumpTarget {
+            placementWatch?.cancel()
+            placementWatch = nil
+            placementGeneration += 1
+            jumpGeneration = placementGeneration
+            reloadJumping = true
+            readerLog.notice("chapter load: load \(id, privacy: .public) is the jump's to \(Self.fileName(jumpTarget.href.string), privacy: .public), on its way; its fresh page is the jump's reload, at his anchor")
         }
         if inView, arrival.isWatching || arrival.awaitsMove {
             arrivalRecovering()
             arrival.recovered(.loadStandby)
         }
-        let watched = navigator, jump = newestJump
+        let watched = navigator
+        // Still his: the same jump (resent, it is a new value), or with none on its way, no newer jump.
+        let stillHis = { [weak self] () -> Bool in
+            guard let self else { return false }
+            return jumpTarget.map { Self.sameJump(self.newestJump, $0) } ?? (self.newestJump == jump)
+        }
+        /// The jump's fresh page ended unswapped (its chapter loaded first, or the page couldn't be made or was
+        /// dropped): the jump goes back to a placement watch on the page in front, as it was, unless a newer jump or a
+        /// move took over, which has its own.
+        func jumpEnded() {
+            guard let jumpTarget, let jumpGeneration, placementGeneration == jumpGeneration else { return }
+            guard stillHis() else {
+                reloadJumping = false
+                placementWatching = false
+                return
+            }
+            watchPlacement(toward: jumpTarget, reloads: jumpReloads)
+        }
         Task { @MainActor [weak self] in
             guard let self else { return }
-            // His place: the page in view's, or for a page in view not yet placed, its chapter's start.
-            var target = self.navigator.currentLocation
-            if inView, let file, target.map({ Self.fileName($0.href.string) != file }) ?? true,
+            // His place: the jump's, or the page in view's, or for a page in view not yet placed, its chapter's start.
+            var target = jumpTarget ?? self.navigator.currentLocation
+            if jumpTarget == nil, inView, let file, target.map({ Self.fileName($0.href.string) != file }) ?? true,
                let link = self.publication.readingOrder.first(where: { Self.fileName($0.href) == file }) {
                 nonisolated(unsafe) let publication = self.publication
                 target = await publication.locate(link)
@@ -5106,17 +5143,19 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 guard let self else { return false }
                 // A turn into the chapter waits on its spinner under the curl (`renderedSnapshot`): the swap lands it, as a
                 // jump's reload lands under its veil.
-                return !self.closed && self.navigator === watched && self.newestJump == jump
+                return !self.closed && self.navigator === watched && stillHis()
                     && self.stallStandby?.id == id && !(watched.spreadLoads.first { $0.id == id }?.isLoaded ?? true)
             }
-            guard let target, !self.closed, self.navigator === watched, self.newestJump == jump,
+            guard let target, !self.closed, self.navigator === watched, stillHis(),
                   !(watched.spreadLoads.first { $0.id == id }?.isLoaded ?? true) else {
                 readerLog.notice("chapter load: load \(id, privacy: .public)'s fresh page wasn't made: it loaded, or he moved on, first")
+                jumpEnded()
                 return
             }
             self.prepareStandby(at: target)
             guard self.standby?.locator == target else {
                 readerLog.notice("chapter load: load \(id, privacy: .public)'s fresh page couldn't be made")
+                jumpEnded()
                 return
             }
             self.stallStandby = (id, target)
@@ -5133,9 +5172,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     self.stallStandby = nil
                     readerLog.notice("chapter load: load \(id, privacy: .public)'s fresh page was dropped unswapped (\(String(describing: promotion), privacy: .public))")
                 }
+                jumpEnded()
                 return
             }
             self.liftPictureOverPage()
+            if let jumpGeneration, self.placementGeneration == jumpGeneration {
+                self.watchPlacement(toward: target, reloads: false)
+            }
         }
     }
 
