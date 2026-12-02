@@ -63,21 +63,22 @@ final class JumpStalledLoadUITests: XCTestCase {
         }
         XCTAssertTrue(app.buttons["reader.contents"].exists, "the controls came up")
         app.buttons["reader.contents"].tap()
-        // Entry 1, "PRIDE. and PREJUDICE": an anchor in h-0, the first chapter past the cover, which the stall holds.
-        // The list opens on his chapter, mid-book, and builds only the rows near it. Drags inside the list pull it back
-        // towards its top; entry 1 is tapped at its middle once that is inside the list and has held still a read.
-        // Not `ContentsRow.tap`: it waits for the row to be wholly shown, and entry 1, the list's second row, never was
-        // (run 46883792333); its next pull at the list's top closed the sheet. Nor drags across the window: twelve never
-        // brought it into view (run 46879544758).
+        // Entry 0, "Chapter I": an anchor in h-0, the first chapter past the cover, which the stall holds. The list
+        // starts at chapter one (`ContentsCleaner`), so entry 1 is Chapter II, in h-1, which nothing holds: run
+        // 46887595230 jumped there and it loaded in 1.4 s. The list opens on his chapter, mid-book, and builds only the
+        // rows near it. Drags inside the list pull it back towards its top; entry 0 is tapped at its middle once that is
+        // inside the list and has held still a read. Not `ContentsRow.tap`: it waits for the row to be wholly shown, and
+        // a row near the top never was (run 46883792333); its next pull at the list's top closed the sheet. Nor drags
+        // across the window: twelve never brought it into view (run 46879544758).
         let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'contents.entry.'"))
         XCTAssertTrue(readsUntil(reads: 60) { rows.firstMatch.exists }, "Contents opened")
-        let list = app.collectionViews.firstMatch, row = app.buttons["contents.entry.1"]
+        let list = app.collectionViews.firstMatch, row = app.buttons["contents.entry.0"]
         var tapped = false, drags = 0, last = CGRect.null
         for _ in 0..<60 where !tapped && list.exists {
             let frame = row.exists ? row.frame : .null
             if !frame.isNull, !frame.isEmpty, list.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) {
                 if frame == last {
-                    print("JUMPSTALL \(what): jumping to contents.entry.1 after \(drags) drags")
+                    print("JUMPSTALL \(what): jumping to contents.entry.0 after \(drags) drags")
                     app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: frame.midY)).tap()
                     tapped = true
                 } else {
@@ -93,7 +94,7 @@ final class JumpStalledLoadUITests: XCTestCase {
                        withVelocity: .slow, thenHoldForDuration: 0.3)
             drags += 1
         }
-        XCTAssertTrue(tapped, "entry 1 brought into the list and tapped (contents.entry.1), \(drags) drags, list up \(list.exists)")
+        XCTAssertTrue(tapped, "entry 0 brought into the list and tapped (contents.entry.0), \(drags) drags, list up \(list.exists)")
 
         // The fresh page is made 3 s after the stall and loads at once; 300 reads (30 s or more) is well past that, and
         // past the 13 s message a deferred replacement ends in.
