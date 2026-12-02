@@ -786,23 +786,45 @@ final class ReaderModel {
             // with no progression in its file can't be checked, so it is sent once and not called landed.
             let target = locator.locations.totalProgression ?? goTo
             let landed: Bool
+            // Landed by the screen while Readium's report still names another page, and past the cap.
+            var byScreen = false, capped = false
+            let capAt = ContinuousClock.now + landingCap
             if let inFile = locator.locations.progression {
+                let aim = ReadingAnchor(href: locator.href.string, progression: inFile, text: nil)
                 landed = await JumpLanding.land(
-                    target: ReadingAnchor(href: locator.href.string, progression: inFile, text: nil),
+                    target: aim,
                     go: { [weak self] in await self?.page?.go(to: locator) == true },
                     visible: { [weak self] in await self?.page?.pageRange() },
+                    // Where the page is: Readium's report, or the scroll view when it shows the jump's page and Readium's
+                    // report hasn't caught up (main run 46790996619, duo-position-rest: the page at 4660 of 32154 pt for
+                    // 15 s while Readium stayed on the cover's file, and the jump never ended). The screen is what he sees.
                     reported: { [weak self] in
-                        self?.page?.currentLocation.map { ReadingAnchor(href: $0.href.string, progression: $0.locations.progression ?? 0, text: nil) }
+                        guard let self else { return nil }
+                        let readium = self.page?.currentLocation.map {
+                            ReadingAnchor(href: $0.href.string, progression: $0.locations.progression ?? 0, text: nil)
+                        }
+                        if readium?.href != aim.href || readium.map({ abs($0.progression - inFile) > 0.0001 }) == true,
+                           self.screenShows(locator) {
+                            byScreen = true
+                            return aim
+                        }
+                        byScreen = false
+                        return readium
                     },
                     // A turn of his ends it: a page forced into view while the jump still reads as loading
                     // takes his tap, and a resend then put the page back over his turn (CI's Duo at c57dfcd).
-                    stillWanted: { [weak self] in self.map { $0.moves == jumpMove && !$0.isClosed } ?? false },
+                    // So does the cap: past it the landing is finished from the screen.
+                    stillWanted: { [weak self] in
+                        guard let self, self.moves == jumpMove, !self.isClosed else { return false }
+                        if ContinuousClock.now >= capAt { capped = true; return false }
+                        return true
+                    },
                     beat: jumpBeat)
             } else {
                 await page?.go(to: locator)
                 landed = false
             }
-            readerLog.notice("open: the launch jump to \(target, privacy: .public) \(landed ? "landed" : locator.locations.progression == nil ? "was sent once (no place in its file to check)" : "ran out of reads", privacy: .public) at \(self.page?.currentLocation?.locations.totalProgression ?? -1, privacy: .public)")
+            readerLog.notice("open: the launch jump to \(target, privacy: .public) \(landed ? byScreen ? "landed on the screen (Readium's report not caught up)" : "landed" : capped ? "wasn't judged done by its \(self.landingCap) cap" : locator.locations.progression == nil ? "was sent once (no place in its file to check)" : "ran out of reads", privacy: .public) at \(self.page?.currentLocation?.locations.totalProgression ?? -1, privacy: .public)")
             launchJumpInFlight = false
             // The jump is one move, kept where it ended: Readium's reports on the way (its file's first page)
             // were not places, and a report can't be counted on after it (gatefold#83).
@@ -811,12 +833,17 @@ final class ReaderModel {
             if moves != jumpMove {
                 // He moved while the jump was on its way (its reports were dropped): his page is the place.
                 if let here = page?.currentLocation { await locationDidChange(here) }
-            } else if landed {
+            } else if landed, !byScreen {
                 if let here = page?.currentLocation { await locationDidChange(here) }
+            } else if capped, let shown = placeAsShown(naming: locator) {
+                // Not judged done by the cap, and the screen shows another page: that page is his, as he sees it, and the
+                // cover lifts on it.
+                readerLog.notice("open: the launch jump finished from the screen at its cap: the scroll view shows \(Self.placeTag(shown), privacy: .public), not the jump's \(Self.placeTag(locator), privacy: .public)")
+                await locationDidChange(shown, placeOnly: true)
             } else {
-                // Not landed (the page never showed it, or Readium's own report never caught up): the place
-                // kept is where he was sent, never the file start it passed through. Only the place: the
-                // running head and the end check stay with what Readium names until it reports again.
+                // Not landed (the page never showed it, or Readium's own report never caught up), or landed on the screen
+                // ahead of Readium's report: the place kept is where he was sent, never the file start it passed through.
+                // Only the place: the running head and the end check stay with what Readium names until it reports again.
                 owedJumpTarget = (locator, jumpMove)
                 await locationDidChange(locator, placeOnly: true)
                 if !placeOwed { owedJumpTarget = nil }
@@ -978,6 +1005,14 @@ final class ReaderModel {
     /// Looks (one every 50 ms) the cover's forced reveal waits for a test's launch jump still on its way: 900,
     /// about 45 s. The jump ends itself in reads (`JumpLanding`); this only bounds one whose page never answers.
     static let launchJumpLooks = 900
+    /// Whether the web view's own scroll view shows `place`'s page now: false when it can't be read (a reflow or a load).
+    private func screenShows(_ place: Locator) -> Bool {
+        guard keeper.reflowing == nil, let screen = page?.screenNow(), let progression = place.locations.progression,
+              ScreenPageGeometry.document(screen.path, isChapter: place.href.string) else { return false }
+        return ScreenPageGeometry.shows(progression: progression, scrollWidth: screen.scrollWidth,
+                                        scrollLeft: screen.scrollLeft, viewportWidth: screen.viewportWidth)
+    }
+
     /// How long a landing may take to be judged done before it is finished from the screen and says why: 15 s, as the
     /// reflow's cover waits for his words (gatefold#868). Past it the page shown stays shown, and the cover lifts.
     @ObservationIgnored var landingCap: Duration = .seconds(15)
@@ -1632,6 +1667,8 @@ final class ReaderModel {
                 watch.backOnLateLanding = target
                 return
             }
+            // The jump's page on the screen before its veil lifts (gatefold#793's path).
+            if let here, self.steps == jump, !self.isClosed { await self.jumpOnScreen(here, jump: jump) }
             self.landed(jump, at: here)
             // The newest jump, back after its veil let go, with no move of his since: its page is his
             // place, whatever a late report of an overtaken jump kept meanwhile (Readium can report a
@@ -1701,6 +1738,25 @@ final class ReaderModel {
         }
         return jump
     }
+
+    /// A jump ends on the screen (gatefold#793's path; the sweep after main runs 46762668411 and 46780060763): the page it
+    /// landed on, and the web view's own scroll view on that spread. Judged first off the scroll view alone, with no
+    /// script and no wait: a scroll view on Readium's place is the common case and costs nothing. Off it, the page's
+    /// script says which lags. The script on the scroll view's page: Readium's report is the stale one, and the screen is
+    /// right (#860's stand-in answers that). The script on Readium's: the scroll view lags, and is put there and waited for.
+    private func jumpOnScreen(_ here: Locator, jump: Int) async {
+        guard placeAsShown(naming: here) != nil, let page else { return }
+        let move = moves, his = hisSteps
+        guard let range = await page.pageRange(), range.href == here.href.string, moves == move, hisSteps == his,
+              steps == jump, !isClosed else { return }
+        let scripts = shownLocator(here, at: range.start)
+        guard placeAsShown(naming: scripts) != nil else {
+            readerLog.notice("jump \(jump, privacy: .public): the scroll view shows the page's own \(Self.placeTag(scripts), privacy: .public), off Readium's \(Self.placeTag(here), privacy: .public); the screen stands")
+            return
+        }
+        _ = await landingOnScreen(here, move: move, his: his)
+    }
+
     /// Sends the page to `place` under its own veil, for his move `move`, and keeps where it lands as his.
     private func putBack(to place: Locator, forMove move: Int) async {
         jumpsPutBack += 1
