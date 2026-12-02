@@ -211,7 +211,9 @@ final class PageResponderUITests: XCTestCase {
         // On screen, not under the cover or the old page: verify run 46824264394's screenshot, taken here, showed the
         // book's cover with the message in the view tree beneath it.
         let tryAgain = el("reader.loadTryAgain")
+        let shown = Date()
         XCTAssertTrue(readsUntil(reads: 100) { tryAgain.isHittable }, "Try again can be tapped where he can see it")
+        print("RESPONDER never answered: Try again on screen \(Int(Date().timeIntervalSince(shown) * 1000)) ms after the message was seen")
         // What he sees where the page was blank before: kept with the shard's logs for the pull request's picture
         // (a passing shard uploads no result bundle, so an attachment would be lost).
         if let dir = ProcessInfo.processInfo.environment["GATEFOLD_PROOF_SHOTS"] {
@@ -251,7 +253,12 @@ final class PageResponderUITests: XCTestCase {
         XCTAssertEqual(message.label, "This page didn't load.")
         XCTAssertTrue(button.exists, "the message offers Try again")
         // The turn under it lands first: Try again never runs under the curl.
+        let shown = Date()
         XCTAssertTrue(readsUntil(reads: 300) { !isTurning() }, "the turn landed")
+        // On screen, not under the cover or the old page (the never-answered test's verify run 46824264394 pictured
+        // the cover at this point).
+        XCTAssertTrue(readsUntil(reads: 100) { button.isHittable }, "Try again can be tapped where he can see it")
+        print("RESPONDER stalled load: Try again on screen \(Int(Date().timeIntervalSince(shown) * 1000)) ms after the message was seen")
         button.tap()
         let words = readsUntil(reads: 600) { !app.readerVisibleText.isEmpty }
         let after = el("reader.stalledLoad").value as? String ?? ""
