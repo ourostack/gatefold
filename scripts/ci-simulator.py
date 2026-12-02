@@ -27,8 +27,9 @@ runtime that fails to mount ("Malformed bundle") can vanish after the boot, and 
 check; if the runtime went, one fresh device erased the same way. It prints the UDID to test on.
 Every boot disables the first-boot jobs in .github/scripts/quiet-sim.labels (gatefold#404), and once a device passes
 its check, `wait` and `erase` remove any still loaded (gatefold#209) on the step's time left, so XCUITest does not
-launch the app inside the first boot's load. The disable at boot does not keep them off; the removal does, so it runs
-QUIET_PARALLEL at a time to finish on a loaded runner (see `quiet`).
+launch the app inside the first boot's load. The disable at boot does not keep them off; the removal does. One
+`launchctl bootout` removes every job whose plist is in the runtime, and the rest go one by one, QUIET_PARALLEL at a
+time, to finish on a loaded runner (see `bootout` and `quiet`).
 Offline test: bash scripts/test-ci-simulator.sh (a fake xcrun and boot-sim.sh; no simulator).
 
 Before it boots, `start` waits until the runtime's image has settled (`settle`), and every other job that boots a
@@ -56,6 +57,7 @@ import hashlib
 import json
 import os
 import platform
+import plistlib
 import signal
 import subprocess
 import sys
@@ -395,6 +397,9 @@ QUIET_LABELS = Path(__file__).resolve().parent.parent / ".github" / "scripts" / 
 # 42 removals at 3 to 9 s each, QUIET_PARALLEL at a time: about 40 to 100 s on a loaded runner, inside the limit.
 QUIET_LIMIT = setting("CI_SIMULATOR_QUIET_LIMIT", "300")
 QUIET_PARALLEL = int(setting("CI_SIMULATOR_QUIET_PARALLEL", "4"))
+# The one bootout's bound, and the bounds of the two short asks around it (the runtime root, launchd's list).
+QUIET_BATCH_CALL = setting("CI_SIMULATOR_QUIET_BATCH_CALL", "60")
+QUIET_ASK_CALL = setting("CI_SIMULATOR_QUIET_ASK_CALL", "20")
 # Each removal's own bound; a setting so the offline test can make one removal outlast it.
 QUIET_CALL = setting("CI_SIMULATOR_QUIET_CALL", "20")
 # A removal that got no answer in QUIET_CALL is tried once more, with this bound, after the others (see `quiet`).
@@ -430,11 +435,67 @@ ERASE_STEPS = [(("shutdown",), setting("CI_SIMULATOR_SHUTDOWN_TIMEOUT", "120")),
                (("boot", *(f"--disabledJob={n}" for n in quiet_labels())), 300), (("bootstatus", "-b"), 420)]
 
 
+def job_plists(root, names):
+    """{label: plist path} for the labels in `names` whose plist is in the runtime root's LaunchDaemons or
+    LaunchAgents. A file that isn't a readable plist is skipped."""
+    found = {}
+    for d in ("System/Library/LaunchDaemons", "System/Library/LaunchAgents"):
+        for f in sorted(Path(root, d).glob("*.plist")):
+            try:
+                label = plistlib.loads(f.read_bytes()).get("Label")
+            except Exception:
+                continue
+            if label in names and label not in found:
+                found[label] = str(f)
+    return found
+
+
+def bootout(udid, names, end):
+    """Remove every job in `names` that has a plist in the device's runtime with one `launchctl bootout`: one spawn,
+    where a `launchctl remove` each took 3 to 9 s on a loaded runner (probe run 46802288400: 71 of 72 jobs in 10.8 s at
+    load 522). Returns (the jobs it removed, the jobs still to remove one by one, in the file's order, a note for the
+    log). Any trouble (no runtime root, no plist, no answer, launchd's list unread) leaves the rest to the removals one
+    by one, as before; it never boots out with no paths, which would end every job in the domain."""
+    def ask(*args, bound):
+        bound = min(bound, end - time.time())
+        if bound < 1:
+            return None
+        try:
+            p = subprocess.run(["xcrun", "simctl", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                               timeout=bound)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return p if p.returncode == 0 else None
+
+    p = ask("getenv", udid, "IPHONE_SIMULATOR_ROOT", bound=QUIET_ASK_CALL)
+    root = p.stdout.strip() if p else ""
+    paths = job_plists(root, set(names)) if root else {}
+    if not paths:
+        return [], list(names), "no bootout: " + ("no plist found" if root else "no runtime root")
+    began = time.time()
+    done = ask("spawn", udid, "launchctl", "bootout", "system", *[paths[n] for n in names if n in paths],
+               bound=QUIET_BATCH_CALL)
+    took = int(time.time() - began)
+    listed = ask("spawn", udid, "launchctl", "list", bound=QUIET_ASK_CALL)
+    if listed is None:
+        if done is None:
+            return [], list(names), f"the bootout got no answer in {took} s and launchd's list was unread"
+        gone = [n for n in names if n in paths]
+        return gone, [n for n in names if n not in paths], f"bootout in {took} s; launchd's list unread"
+    loaded = {line.split("\t")[-1].strip() for line in listed.stdout.splitlines()[1:]}
+    gone = [n for n in names if n in paths and n not in loaded]
+    note = f"bootout in {took} s" if done is not None else f"the bootout got no answer in {took} s"
+    return gone, [n for n in names if n not in gone], note
+
+
 def quiet(udid, labels=QUIET_LABELS):
     """Remove the first-boot jobs in quiet-sim.labels from a device that has passed its check (gatefold#209), so its
     first-boot load ends in minutes, not about 15. Only after the check, and only on the step's time left: it never
     fails a device or takes the time a check or a retry needs. Each call bounded; QUIET_LIMIT in all. Logs to stderr
     (`erase` prints the UDID on stdout).
+
+    First one `launchctl bootout` for every job with a plist in the runtime (`bootout`), then a `launchctl remove` for
+    each job still loaded (PosterBoard, whose plist isn't there), or for every job if the bootout couldn't be used.
 
     `simctl boot --disabledJob` does not keep these jobs from running: the removal is what stops them. On a loaded
     runner each removal took 3 to 9 s, so one at a time the old 120 s limit stopped after 13 to 41 of the 42. A job it
@@ -453,9 +514,11 @@ def quiet(udid, labels=QUIET_LABELS):
         print(f"no {labels}; {udid} not quieted", file=sys.stderr)
         return
     end = time.time() + min(QUIET_LIMIT, left() - 5)
+    began, free_before = time.time(), free_memory()
+    batched, rest, batch_note = bootout(udid, names, end)
     lock = threading.Lock()
-    queue = [(name, QUIET_CALL) for name in names]
-    counts = {"removed": 0, "tried": 0, "stopped": False}
+    queue = [(name, QUIET_CALL) for name in rest]
+    counts = {"removed": len(batched), "tried": len(batched), "stopped": False}
     failed = {}  # why -> the jobs whose removal failed that way
     retried = []  # the jobs that got no answer once and were tried again
     again = []  # those of them the second try removed
@@ -502,7 +565,6 @@ def quiet(udid, labels=QUIET_LABELS):
                 else:
                     failed.setdefault(why, []).append(name)
 
-    began, free_before = time.time(), free_memory()
     threads = [threading.Thread(target=worker, daemon=True) for _ in range(max(1, QUIET_PARALLEL))]
     for t in threads:
         t.start()
@@ -514,7 +576,8 @@ def quiet(udid, labels=QUIET_LABELS):
     # The host's free memory either side, so a run's logs show what the removals gave back (probe 46210758525: about
     # 1.2 GB of the simulator's footprint, nearly all from the first four labels).
     memory = f"; free memory {free_before}% before, {free_after}% after" if None not in (free_before, free_after) else ""
-    print(f"quieted {udid}: removed {counts['removed']} of {len(names)} first-boot jobs in {took} s{memory} "
+    batch = f"; {len(batched)} of them in one bootout ({batch_note})" if batched else f"; {batch_note}"
+    print(f"quieted {udid}: removed {counts['removed']} of {len(names)} first-boot jobs in {took} s{batch}{memory} "
           "(gatefold#209)", file=sys.stderr)
     if retried:
         print(f"retried on {udid} after no answer: {len(retried)}, removed {len(again)} ({', '.join(retried)})"
