@@ -36,8 +36,10 @@ name: App
 # and each gate job (`iPad (...)`, `Duo (the reviewers' checks)`, `Build and unit-test the app`) reports success
 # (gatefold#42). The jobs run unless `changes` said "only Markdown", and a failed `build` turns them red at the wait
 # instead of letting them skip, which would count as a pass. A failed `changes` leaves `full` empty, which runs the full
-# lists. A pull request that edits the CI runs the full lists; one that edits a UI test class runs it in the smoke shard
-# of each device main runs it on (`edited-ipad`, `edited-duo`).
+# lists. A pull request that changes how a shard runs (ui-tests.yml's shard job or its inputs, or what this workflow
+# passes it) runs the full lists; any other CI change App's macOS jobs run takes the canary, one smoke shard per device
+# (`changes`, "canary"). One that edits a UI test class runs it in the smoke shard of each device main runs it on
+# (`edited-ipad`, `edited-duo`).
 
 on:
   pull_request:
@@ -140,8 +142,8 @@ jobs:
       proof: ${{ steps.proof.outputs.proof }}
       shards: ${{ steps.shards.outputs.shards || steps.verify.outputs.skip }}
       subset: ${{ steps.verify.outputs.subset }}
-      release: ${{ steps.verify.outputs.release }}
-      unit: ${{ steps.verify.outputs.unit }}
+      release: ${{ steps.verify.outputs.release || steps.diff.outputs.release }}
+      unit: ${{ steps.verify.outputs.unit || steps.diff.outputs.unit }}
       lanes: ${{ steps.lanes.outputs.lanes }}
       timeouts: ${{ steps.timeouts.outputs.timeouts }}
     # Its own token scope: the proof reads which pull request was merged as this commit, and the lane pick reads the
@@ -226,10 +228,16 @@ jobs:
             # change: `CI scripts, offline` checks the lists here and the class runs in its shard on main
             # (gatefold#639: such pull requests ran every shard, 9,928 macOS min in one day). Anything but "no" (a
             # crash prints nothing) counts as a change: it fails closed.
-            # "canary": the change reaches App's macOS jobs only through their helpers (scripts and actions they run or
-            # load), and nothing else it touches reaches the app's build. Then one canary shard per device runs, each
-            # device's smoke shard with its pull-request list (`fired` smoke, `full` false, below), with Build for
-            # testing, the unit tests and the Release build: the helper runs on Macs before main, without every shard.
+            # "canary": the change reaches App's macOS jobs, but not how a shard runs (a helper they run or load, a step
+            # of one of their jobs that isn't a shard, a workflow they call other than ui-tests.yml), and nothing else
+            # it touches reaches the app's build. Then one canary shard per device runs, each device's smoke shard with
+            # its pull-request list (`fired` smoke, `full` false, below), with Build for testing, and the unit tests and
+            # the Release build only when the change reaches them (`ci-orchestration.py reaches`; `unit`, `release`):
+            # the change runs on Macs before main, without every shard, and main's full run is its full test. On
+            # 2026-12-01 16 CI pull-request runs ran every shard, 1,072 Mac min each against a canary's 58, and #792
+            # and #840's unit tests waited ahead of product pull requests' in the unit lanes. "shards": the change
+            # alters how a shard runs (ui-tests.yml's shard job or its inputs, or what app.yml passes it), so it can
+            # break every shard, and a red main holds back every TestFlight build: the full suite runs here first.
             # The proof job skips on a run that isn't full, so main still runs the full suite on that tree. A helper can
             # change what a shard the canary never runs would run (scripts/ci-shards.py expands every list), so every
             # shard's list is expanded with this change's scripts and with the base's (`ci-orchestration.py lists`):
@@ -244,10 +252,22 @@ jobs:
                 if [ "$moved" = same ]; then
                   echo "::notice::Only helpers of App's macOS jobs changed, and every shard's list is as it was: one canary shard per device runs on this pull request, not every shard."
                   canary=true
+                  # The unit tests and the Release build: only when the change reaches them. Fail closed: they run.
+                  for part in "unit unit,unit-retry,build" "release release"; do
+                    # shellcheck disable=SC2086 # the job's output name, then the jobs it judges by
+                    set -- $part
+                    if [ "$(python3 -I scripts/ci-orchestration.py reaches compile.txt --base "$BASE" --head "$HEAD" --jobs "$2" || echo yes)" = no ]; then
+                      echo "::notice::Nothing here reaches the $1 job: it runs on main, not on this pull request."
+                      echo "$1=false" >> "$GITHUB_OUTPUT"
+                    fi
+                  done
                 else
                   echo "::notice::Only helpers of App's macOS jobs changed, but they move what the shards run: the full suite runs. $(echo "$moved" | tail -n +2 | head -5 | tr '\n' ' ')"
                   lists_moved=true
                 fi
+                echo "native=true" >> "$GITHUB_OUTPUT"
+              elif [ "$orchestration" = shards ]; then
+                echo "::notice::This change alters how a shard runs (ui-tests.yml's shard job or its inputs, or what app.yml passes it): the full suite runs on this pull request."
                 echo "native=true" >> "$GITHUB_OUTPUT"
               elif [ "$orchestration" != no ]; then
                 echo "::notice::This change edits what App's macOS jobs run: they run on this pull request."
@@ -2224,6 +2244,11 @@ jobs:
             [ "$RUN_RELEASE" = true ] || RELEASE=success
             [ "$RUN_UNIT" = true ] || UNIT=success
             echo "Verify run: Release build ${RUN_RELEASE:-false}, unit tests ${RUN_UNIT:-false} (the others weren't given to it)"
+          fi
+          # A canary pull request runs the Release build and the unit tests only when the change reaches them (`changes`).
+          if [ "$EVENT" = pull_request ] && [ "$SUBSET" != true ]; then
+            if [ "$RUN_RELEASE" = false ]; then echo "Nothing here reaches the Release build: it runs on main."; RELEASE=success; fi
+            if [ "$RUN_UNIT" = false ]; then echo "Nothing here reaches the unit tests: they run on main."; UNIT=success; fi
           fi
           if [ "$NATIVE" = false ]; then
             echo "The Release build runs on main after the merge, not on a pull request or in the merge queue."
