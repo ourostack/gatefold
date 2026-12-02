@@ -1014,6 +1014,18 @@ final class ReaderModel {
         return !(page?.currentLocation.map(screenShows) ?? false)
     }
 
+    /// The page the scroll view shows `target` on, with the screen's first words, read off the page at the moment it is
+    /// kept: its place is the read's own (the page's start, as Readium names a page once its report catches up), never
+    /// the entry's place inside the page. A place write carries the screen's words or doesn't write: #913's head on
+    /// ipad-place-rest (run 46848609081) kept CHAPTER XL at 0.779565, the entry's own place on the page starting 0.777778,
+    /// with no words, and the reopen restored a bare place off screen at the file's start. Nil when the words can't be
+    /// read on that page.
+    private func screensWords(_ target: Locator) async -> Locator? {
+        guard let words = await page?.wordsOnPage(), words.text.highlight?.isEmpty == false,
+              screenShows(words), screenShows(target) else { return nil }
+        return words
+    }
+
     /// Where the page is, for a jump's landing (`JumpLanding.land`'s `reported`): Readium's report, or `target` itself
     /// when the scroll view shows it and Readium's report is behind (`readiumBehindScreen`). The screen rule, one for
     /// every jump that waits on Readium's report: the launch jump, a contents jump inside its file and Back.
@@ -4227,6 +4239,8 @@ final class ReaderModel {
         var landed = false
         // Landed by the screen while Readium's report is behind it: the place kept is the page on screen.
         var byScreen: Locator?
+        // Landed by the screen, but its words couldn't be read there: nothing is written from it.
+        var byScreenUnread = false
         if let target, wanted(), let at = page?.currentLocation {
             let place = ReadingAnchor(href: at.href.string, progression: target, text: nil)
             let locator = at.copy(locations: { $0.fragments = []; $0.progression = target }, text: { $0 = Locator.Text() })
@@ -4243,7 +4257,8 @@ final class ReaderModel {
                 if readiumBehindScreen(locator) {
                     // On its page and on the screen, with Readium's report behind: landed, nothing sent, no wait.
                     onPage = true
-                    byScreen = shownLocator(locator, at: target)
+                    byScreen = await screensWords(locator)
+                    byScreenUnread = byScreen == nil
                     readerLog.notice("contents: the jump to \(fragment, privacy: .public) was on its page and the screen shows it; Readium's report (\(self.page?.currentLocation.map(Self.placeTag) ?? "none", privacy: .public)) is behind, so nothing is sent")
                 } else {
                     var reads = 0
@@ -4271,7 +4286,10 @@ final class ReaderModel {
                     stillWanted: wanted,
                     loading: loading,
                     beat: jumpBeat)
-                if landed, readiumBehindScreen(locator) { byScreen = shownLocator(locator, at: target) }
+                if landed, readiumBehindScreen(locator) {
+                    byScreen = await screensWords(locator)
+                    byScreenUnread = byScreen == nil
+                }
             }
         }
         if heTookOver(), moves == move {
@@ -4284,11 +4302,22 @@ final class ReaderModel {
         // One move, one place: kept where the jump ended. Overtaken (another move of his, or the close),
         // it writes nothing: reports were held only while this jump was the newest move, so the newer one
         // keeps its own place.
-        guard moves == move, !isClosed, let here = byScreen ?? page?.currentLocation else { return }
-        layoutOnly = false
+        guard moves == move, !isClosed else { return }
         // Left on its way (the app gone inactive), its target was written as he left: the landing is his
         // move all the same, never "already kept" by that write, and writes over it.
         let leftOnItsWay = contentsLeftMove == move
+        if byScreenUnread {
+            // A place write carries the screen's words or doesn't write: Readium's report (behind) isn't his page, and
+            // the page on screen with no words would reopen as a bare place. His next report or move writes it.
+            readerLog.notice("contents: the jump to \(fragment, privacy: .public) is on the screen, but its words couldn't be read there; no place written from it")
+            if leftOnItsWay {
+                if owedJumpTarget?.1 == move { owedJumpTarget = nil }
+                contentsLeftMove = nil
+            }
+            return
+        }
+        guard let here = byScreen ?? page?.currentLocation else { return }
+        layoutOnly = false
         if leftOnItsWay {
             if owedJumpTarget?.1 == move { owedJumpTarget = nil }
             // A landed page, checked on screen, still claims its write, as a report's would (#82): another
