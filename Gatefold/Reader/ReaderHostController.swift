@@ -478,6 +478,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// a still picture of the page takes its place, so the reader stays drawn as it leaves.
     func close() {
         closed = true
+        // A turn under way as the book closes isn't counted, and its watch stops here.
+        turnInput = nil
+        frames.stop(counting: false)
         GatefoldTelemetry.shared.capture(turnFrames.take(), sent: .closed)
         endArrival()
         endLoadsWatch()
@@ -6286,20 +6289,37 @@ extension HTMLDecorationTemplate {
 /// its longest frame (`TurnFrames`).
 @MainActor
 final class FrameWatch: NSObject {
+    /// The longest a watch runs: a turn that never ends (stopped by nothing) stops its watch here.
+    let cap: CFTimeInterval
     private var link: CADisplayLink?
+    /// Whether its display link is running: only from a turn's start until it ends.
+    var isRunning: Bool { link != nil }
+
+    init(cap: CFTimeInterval = 20) {
+        self.cap = cap
+    }
+
     private var last: CFTimeInterval = 0
+    private var began: CFTimeInterval = 0
     private var frames = 0, late = 0
     private var worst: CFTimeInterval = 0
 
     func start() {
         link?.invalidate()
         frames = 0; late = 0; worst = 0; last = 0
+        began = CACurrentMediaTime()
         let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
         link.add(to: .main, forMode: .common)
         self.link = link
     }
 
     @objc private func tick(_ link: CADisplayLink) {
+        if link.timestamp - began > cap {
+            link.invalidate()
+            self.link = nil
+            readerLog.notice("turn frames: no end after \(Int(self.cap), privacy: .public) s; the watch stopped, the turn not counted")
+            return
+        }
         defer { last = link.timestamp }
         guard last > 0 else { return }
         frames += 1
