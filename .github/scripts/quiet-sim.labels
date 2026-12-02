@@ -80,3 +80,36 @@ com.apple.navd
 # runtime's LaunchDaemons plist (com.apple.intelligencetasksd.plist, launch events only). Gatefold uses no Apple
 # Intelligence.
 com.apple.intelligencetasksd
+# Services that kept the simulator busy through the tests after the jobs above were removed (gatefold#404): across all
+# 56 shards of main run 46762668411, 1,295 load samples taken while the app ran, the simulator held 47 runnable threads a
+# sample, 36 of them in 183 services not listed here; none of the jobs above showed a runnable thread. These 27 held 40%
+# of all of them (median 29 to 16 a sample, p90 118 to 71). Left out: nsurlsessiond, akd, accountsd, appleaccountd and
+# dasd (networking, sign-in and scheduling), fileproviderd, splashboardd (launch snapshots), linkd (App Intents) and
+# axassetsd (accessibility). They go in one `launchctl bootout` with the rest (scripts/ci-simulator.py `bootout`).
+com.apple.parsecd
+com.apple.dataaccess.dataaccessd
+com.apple.mobileassetd
+com.apple.ClipServices.clipserviced
+com.apple.healthd
+com.apple.healthappd
+com.apple.amsaccountsd
+com.apple.GameController.gamecontrollerd
+com.apple.jetpackassetd
+com.apple.nanotimekitcompaniond
+com.apple.videosubscriptionsd
+com.apple.siriinferenced
+com.apple.telephonyutilities.callservicesd
+com.apple.appstored
+com.apple.Safari.passwordbreachd
+com.apple.ap.promotedcontentd
+com.apple.modelcatalogd
+com.apple.wcd
+com.apple.sirittsd
+com.apple.imautomatichistorydeletionagent
+com.apple.webprivacyd
+com.apple.avatarsd
+com.apple.fileindexerd
+com.apple.Safari.SafeBrowsing.Service
+com.apple.geoanalyticsd
+com.apple.generativeexperiencesd
+com.apple.voicebankingd
