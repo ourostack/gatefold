@@ -20,6 +20,27 @@ struct StalledLoadsTests {
         #expect(loads.answered(1, ms: 1_000) == nil)
     }
 
+    /// Main's iPad, run 46790996619: a jump's chapter load's document request reached the server 5.4 s in and was never
+    /// answered; the wait began only on an answer, so nothing replaced it and nothing said it didn't load, a blank page
+    /// for 3 minutes. The wait begins when the request reaches the server, and is replaced 3 s on, then says so 10 s later.
+    @Test func aRequestAtTheServerThatIsNeverAnsweredIsReplacedThenSaysSo() {
+        var loads = Loads()
+        #expect(loads.reached(4, ms: 5_409) == Loads.replaceAfter)
+        #expect(loads.due(4, ms: 8_409) == .init(step: .replace, next: Loads.replaceAfter + Loads.messageAfter))
+        #expect(loads.due(4, ms: 21_409) == .init(step: .message, next: nil))
+        #expect(loads.saysItDidntLoad(4))
+    }
+
+    /// The answer of a request already at the server is part of the same wait, not a new one: on CI the answer comes in
+    /// the same millisecond as the request (probe run 46557736500).
+    @Test func anAnswerAfterItsRequestReachedTheServerKeepsTheSameWait() {
+        var loads = Loads()
+        _ = loads.reached(1, ms: 1_000)
+        #expect(loads.answered(1, ms: 1_000) == nil)
+        #expect(loads.reached(1, ms: 2_000) == nil, "asked again by the same load: one wait")
+        #expect(loads.due(1, ms: 4_000)?.step == .replace)
+    }
+
     @Test func stillAtItsWaitItIsReplacedThenStillPastTheReplacementsItSaysSo() {
         var loads = Loads()
         _ = loads.answered(1, ms: 1_000)
