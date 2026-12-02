@@ -1909,13 +1909,41 @@ final class ReaderModel {
             await captureAnchor()
         }
         let anchored = Self.ms(since: started)
-        guard moves == move, hisSteps == hisAtStart, !isClosed, let here = page?.currentLocation else { return back }
+        guard moves == move, hisSteps == hisAtStart, !isClosed, let named = page?.currentLocation else { return back }
+        // Done when the screen is there (gatefold#793): the spread the web view's scroll view shows, not the script's.
+        let onScreen = await landingOnScreen(named, move: move, his: hisAtStart)
+        guard moves == move, hisSteps == hisAtStart, !isClosed else { return back }
+        let here = onScreen ?? named
         // Landed on the other device's page: that's the reader's place now.
         landed(step, at: here)
-        await recordLanding(here, target: target, cloud: cloud, wordsOnTop: wordsOnTop)
+        // The spread on screen when the scroll view never came: no words of its own to take again.
+        await recordLanding(here, target: target, cloud: cloud, retake: onScreen == nil, wordsOnTop: onScreen == nil ? wordsOnTop : nil)
         readerLog.notice("landing timing (standby \(ready, privacy: .public)): go \(went, privacy: .public) ms, settled \(settled, privacy: .public) ms, anchored \(anchored, privacy: .public) ms, recorded \(Self.ms(since: started), privacy: .public) ms")
         return back
     }
+
+    /// A landing is done when the screen is there (gatefold#793). A Cloud catch-up's settle put the words on the left page
+    /// of the spread at 8256 pt; the page's script, Readium and the landing's write all named it while the web view's own
+    /// scroll view stayed at 6880, a spread back, for as long as he stayed (main run 46709687455), and the reopen came
+    /// back a spread later than the page he left. Judged off the scroll view (`placeAsShown`): when it doesn't show
+    /// Readium's place, it is put there and waited for (`ReaderPage.bringScreen`). Nil when the screen shows the landing,
+    /// at once or once put there; the screen's own place when it never came, which is what he sees and what is kept.
+    private func landingOnScreen(_ named: Locator, move: Int, his: Int) async -> Locator? {
+        guard let lagging = placeAsShown(naming: named), let page else { return nil }
+        let started = ContinuousClock.now
+        let came = await page.bringScreen(to: named)
+        guard moves == move, hisSteps == his, !isClosed else { return nil }
+        landingScreenLags += 1
+        let shown = came ? nil : placeAsShown(naming: named)
+        readerLog.notice("landing_screen_lag \(self.landingScreenLags, privacy: .public): the scroll view showed \(Self.placeTag(lagging), privacy: .public), off the landing's \(Self.placeTag(named), privacy: .public); \(came ? "put there, it showed it" : "it never came", privacy: .public) after \(Self.ms(since: started), privacy: .public) ms\(shown.map { "; the screen's \(Self.placeTag($0)) is kept" } ?? "", privacy: .public)")
+        GatefoldTelemetry.shared.capture("gatefold_landing_screen_lag", properties: ["came": .bool(came)])
+        guard let shown else { return nil }
+        keeper.userSettled(on: ReadingAnchor(href: shown.href.string, progression: shown.locations.progression ?? 0, text: nil))
+        anchorLocator = nil
+        return shown
+    }
+    /// Landings whose scroll view didn't show the landing's place (gatefold#793), counted for tests and the log.
+    @ObservationIgnored private(set) var landingScreenLags = 0
 
     /// The settle put the landing's words at the top of the left page with a column break, so the page's first words
     /// begin with them now. A read that finds other words read the page as it was before that move: on a starved

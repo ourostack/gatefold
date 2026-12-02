@@ -631,6 +631,50 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                          viewportWidth: Double(scroll.bounds.width))
     }
 
+    /// Puts the scroll view on the spread `place` is on and waits on its own offset until it shows it (gatefold#793). A
+    /// Cloud catch-up's settle had put the words on the left page at 8256 pt, and the page's script and Readium named
+    /// that spread, while the scroll view stayed at 6880 for as long as he stayed (main run 46709687455). The script's
+    /// answer is the web content's; the scroll view's is the screen's. Watched on `contentOffset` (KVO), as a brush's
+    /// lay-back is (gatefold#855), with nothing polled. A move on a page he can see is held behind a picture of it.
+    func bringScreen(to place: Locator) async -> Bool {
+        guard let progression = place.locations.progression, let screen = screenNow(),
+              let scroll = Self.webViewOnScreen(in: navigator.view)?.scrollView else { return true }
+        guard ScreenPageGeometry.document(screen.path, isChapter: place.href.string) else { return false }
+        let shows: @MainActor () -> Bool = { [weak self] in
+            guard let self, let now = self.screenNow() else { return false }
+            return ScreenPageGeometry.shows(progression: progression, scrollWidth: now.scrollWidth,
+                                            scrollLeft: now.scrollLeft, viewportWidth: now.viewportWidth)
+        }
+        if shows() { return true }
+        let width = scroll.bounds.width, content = scroll.contentSize.width
+        guard width > 0, content > width else { return false }
+        let x = min(max(0, (progression * content / width).rounded() * width), content - width)
+        var picture: UIView?
+        let seen = !pageCovered && settlePicture == nil
+        if seen, holdSettlePicture() { picture = settlePicture }
+        if seen, picture == nil { noteVisibleMove("a landing's scroll view put on its spread") }
+        let once = AnswerOnce<Bool>()
+        let watch = scroll.observe(\.contentOffset, options: [.new]) { _, _ in
+            MainActor.assumeIsolated { if shows() { once.resume(true) } }
+        }
+        let deadline = Task { @MainActor in
+            try? await Task.sleep(for: Self.landingScreenWait)
+            once.resume(shows())
+        }
+        scroll.setContentOffset(CGPoint(x: x, y: scroll.contentOffset.y), animated: false)
+        if shows() { once.resume(true) }
+        let came = await withCheckedContinuation { once.wait($0) } ?? false
+        watch.invalidate()
+        deadline.cancel()
+        if let picture, settlePicture === picture {
+            if came { await releaseSettlePicture(current: { true }) } else { dropSettlePicture() }
+        }
+        return came
+    }
+
+    /// How long a landing's scroll view is given to reach its spread once put there.
+    private static let landingScreenWait: Duration = .seconds(2)
+
     func screenGeometry() async -> (href: String, geometry: ScreenPageGeometry)? {
         await Self.geometry(of: navigator, columns: columns)
     }
