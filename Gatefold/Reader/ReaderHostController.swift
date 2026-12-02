@@ -217,6 +217,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var turnFrames = TurnFrames()
     /// How long each chapter's request took to reach the server, counted for telemetry (gatefold#832).
     private var serverWaits = ServerWaits()
+    /// Page loads whose request stood still unanswered at the server, counted in `serverWaits` once each.
+    private var unansweredCounted = Set<Int>()
 
     private func noteTurnFrames(_ longestMs: Int?) {
         defer { turnInput = nil }
@@ -4900,7 +4902,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 state: .init(loading: web.isLoading, progress: web.estimatedProgress,
                              document: list.currentItem.map { ObjectIdentifier($0).hashValue },
                              documents: list.backList.count + (list.currentItem == nil ? 0 : 1),
-                             requested: spread.requestReached, answered: spread.responseFinished))
+                             requested: spread.requestReached, answered: spread.responseFinished,
+                             serve: spread.serve.map(Self.requestServe)))
         }
         let events = loads.look(looks, ms: ReaderModel.ms(since: loadsClock))
         if what == Self.pageLoads {
@@ -4908,9 +4911,27 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 let kind: ServerWaits.Kind = loads.isFirstDocument(event.id) == false ? .later : .first
                 if let batch = serverWaits.add(kind, ms: event.ms) { GatefoldTelemetry.shared.capture(batch, sent: .batch) }
             }
+            // A request at the server that stands still unanswered, counted once a load by how far the server got.
+            for event in events {
+                guard case .stoodStill = event.what, event.requested == true, event.answered == false,
+                      let serve = event.serve, unansweredCounted.insert(event.id).inserted else { continue }
+                serverWaits.unanswered(serve)
+            }
         }
         logLoads(events, as: what)
         return !laidOut.isEmpty
+    }
+
+    /// How far the navigator's server got with a spread's document request, as the reader keeps it (gatefold#94).
+    static func requestServe(_ serve: DocumentServe) -> RequestServe {
+        let stage: RequestServe.Stage = switch serve.stage {
+        case .started: .started
+        case .resourceReady: .resourceReady
+        case .lengthRead: .lengthRead
+        case .readDone: .readDone
+        case .responseSent: .responseSent
+        }
+        return RequestServe(stage: stage, cacheHit: serve.cacheHit, stopped: serve.stopped)
     }
 
     private func logLoads(_ events: [ChapterLoads<Int>.Event], as what: String = pageLoads) {
@@ -4926,7 +4947,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             case let .stoodStill(still, looks):
                 let request = said(event.requested, "at the server", "not at the server")
                 let answer = said(event.answered, "answered", "not answered")
-                readerLog.notice("\(what, privacy: .public): load \(id, privacy: .public) stood still \(still, privacy: .public) ms over \(looks, privacy: .public) looks, \(ms, privacy: .public) ms after it was first seen; its request \(request, privacy: .public), \(answer, privacy: .public) (gatefold#94)")
+                let serve = RequestServe.said(event.serve)
+                readerLog.notice("\(what, privacy: .public): load \(id, privacy: .public) stood still \(still, privacy: .public) ms over \(looks, privacy: .public) looks, \(ms, privacy: .public) ms after it was first seen; its request \(request, privacy: .public), \(answer, privacy: .public); \(serve, privacy: .public) (gatefold#94)")
                 guard LaunchOptions.isUITest, marks else { continue }
                 func mark(_ known: Bool?) -> String { known.map { $0 ? "1" : "0" } ?? "?" }
                 stillMarks.append("\(still):\(mark(event.requested)):\(mark(event.answered)):\(looks)")
