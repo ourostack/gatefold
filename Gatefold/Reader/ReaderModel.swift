@@ -126,6 +126,7 @@ final class ReaderModel {
         guard isWarming else { return }
         isWarming = false
         askedAt = Date()
+        OpenHoldWatch.asked()
         readerLog.notice("open: tapped a warm book; page ready \(self.pageReady, privacy: .public)")
         hostController?.becameTheOpenBook()
         if pageReady { readerLog.notice("first page ready after 0 s (opened ahead of the tap)") }
@@ -699,6 +700,7 @@ final class ReaderModel {
     func load() async {
         guard !loadStarted else { activate(); return }
         loadStarted = true
+        if !isWarming { OpenHoldWatch.asked() }
         // Every open has the same bound on its cover, the placeholder's or a reopen's picture (which
         // has no placeholder behind it): a page that hasn't shown by then is forced, counted in looks.
         // Only looks while he has the book open count: a book warming behind the shelf has no cover he

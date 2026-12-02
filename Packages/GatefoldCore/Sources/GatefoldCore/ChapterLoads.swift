@@ -95,6 +95,8 @@ public struct ChapterLoads<ID: Hashable & Sendable>: Sendable {
 
     private struct Watched: Sendable {
         var seen: Int
+        /// Its web view had no document when it was first seen: this is its first.
+        var firstDocument: Bool
         var stillMs = 0
         /// The looks that found it unchanged since it last changed.
         var stillLooks = 0
@@ -137,7 +139,7 @@ public struct ChapterLoads<ID: Hashable & Sendable>: Sendable {
         for look in looks where !shown.contains(look.id) {
             here.insert(look.id)
             guard var load = watched[look.id] else {
-                if !look.loaded { watched[look.id] = Watched(seen: ms, state: look.state) }
+                if !look.loaded { watched[look.id] = Watched(seen: ms, firstDocument: look.state.documents == 0, state: look.state) }
                 continue
             }
             if look.loaded {
@@ -171,6 +173,10 @@ public struct ChapterLoads<ID: Hashable & Sendable>: Sendable {
         }
         return events
     }
+
+    /// Whether `id`'s load is its web view's first document, as it was when first seen (gatefold#832); nil when it
+    /// isn't watched.
+    public func isFirstDocument(_ id: ID) -> Bool? { watched[id]?.firstDocument }
 
     /// The app left the foreground at `ms`, or came back: its loads were throttled, not stalled.
     public mutating func restartStillTime(ms: Int) {

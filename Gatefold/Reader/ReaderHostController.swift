@@ -209,6 +209,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// The turns' longest frames since the book opened, sent every `TurnFrames.batch` turns, when the book closes and
     /// when he leaves the app.
     private var turnFrames = TurnFrames()
+    /// How long each chapter's request took to reach the server, counted for telemetry (gatefold#832).
+    private var serverWaits = ServerWaits()
 
     private func noteTurnFrames(_ longestMs: Int?) {
         defer { turnInput = nil }
@@ -506,6 +508,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         turnInput = nil
         frames.stop(counting: false)
         GatefoldTelemetry.shared.capture(turnFrames.take(), sent: .closed)
+        GatefoldTelemetry.shared.capture(serverWaits.take(), sent: .closed)
         endArrival()
         endLoadsWatch()
         stopCounting()
@@ -4716,6 +4719,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     self.endArrival()
                     // Kept, not sent: iOS may end the app before a send finishes. Sent at the next launch or return.
                     GatefoldTelemetry.shared.captureLater(self.turnFrames.take(), sent: .left)
+                    GatefoldTelemetry.shared.captureLater(self.serverWaits.take(), sent: .left)
                 }
             },
             center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -4747,7 +4751,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                              documents: list.backList.count + (list.currentItem == nil ? 0 : 1),
                              requested: spread.requestReached, answered: spread.responseFinished))
         }
-        logLoads(loads.look(looks, ms: ReaderModel.ms(since: loadsClock)), as: what)
+        let events = loads.look(looks, ms: ReaderModel.ms(since: loadsClock))
+        if what == Self.pageLoads {
+            for event in events where event.what == .requestReached {
+                let kind: ServerWaits.Kind = loads.isFirstDocument(event.id) == false ? .later : .first
+                if let batch = serverWaits.add(kind, ms: event.ms) { GatefoldTelemetry.shared.capture(batch, sent: .batch) }
+            }
+        }
+        logLoads(events, as: what)
         return !laidOut.isEmpty
     }
 
