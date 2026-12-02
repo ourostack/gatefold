@@ -211,6 +211,32 @@ struct ChapterArrivalTests {
         #expect(ChapterArrival.Recovered.reload.rawValue == "reload")
     }
 
+    /// A turn whose chapter stood still after its document was answered is replaced by a fresh page for the same place
+    /// (gatefold#858, #880): its arrival says so, and how long the fresh page took to load, so devices can tune the
+    /// waits (gatefold#861).
+    @Test func aChapterReplacedSaysSoAndHowLongItsFreshPageTook() {
+        var a = asked(.turn)
+        _ = a.moved(look(40, next, nil, documents: 0, words: false))
+        a.recovering(look(4_000, next, nextDocument, documents: 1, words: false))
+        a.recovered(.loadStandby)
+        #expect(a.look(look(6_000, next, nextDocument, documents: 1, words: false)) == nil,
+                "reported as slow while its fresh page was still on its way")
+        a.standbyLoaded(ms: 1_200)
+        #expect(a.look(look(6_500, next, nextDocument, documents: 1, words: true))
+                == .init(via: .turn, bucket: ">=5s", webView: .new, recovered: .loadStandby, standbyToLoaded: "<2s"))
+        #expect(ChapterArrival.Recovered.loadStandby.rawValue == "load_standby")
+    }
+
+    /// A fresh page's time is only a replaced chapter's: a chapter brought another way never says one.
+    @Test func aFreshPagesTimeIsKeptOnlyForAChapterReplaced() {
+        var a = asked(.jump)
+        _ = a.moved(look(40, next, nil, documents: 0, words: false))
+        a.recovering(look(3_000, next, nil, documents: 0, words: false))
+        a.recovered(.lastResort)
+        a.standbyLoaded(ms: 1_200)
+        #expect(a.end(ms: 20_000)?.standbyToLoaded == nil)
+    }
+
     /// He asked again before the recovered chapter's words were seen: the slow report still says how it was recovered.
     @Test func aRecoveredChapterEndedEarlySaysSoToo() {
         var a = asked(.jump)
