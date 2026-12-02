@@ -180,6 +180,11 @@ enum WebWarmup {
         case .quiet: await MainQuiet.wait()
         }
         readerLog.notice("launch: web warm-up's turn (\(when.rawValue, privacy: .public)) at \(LaunchClock.sinceLaunch, privacy: .public) s after launch")
+        // A unit test took the warm-up over (`forgetForTest`) before the launch's turn came: its runs are the test's.
+        if run != 0 {
+            readerLog.notice("launch: web warm-up skipped; a test runs it")
+            return
+        }
         if bookIsOpening {
             readerLog.notice("launch: web warm-up skipped; a book is already opening")
             return
@@ -197,13 +202,23 @@ enum WebWarmup {
         await startPieces()
     }
 
-    /// Tests: the warm-up forgets its web view, so it can run again.
+    /// Tests: the warm-up forgets its web view, so it can run again. The run on its way ends there: its pieces still to
+    /// come are never made, and its trip out of the window is called off. The host app's own launch warm-up took its
+    /// web view out of the window inside a test's run, 500 ms after its trip in, and the test read that piece as its
+    /// own (main run 46868503190, LaunchHoldHostTests:99).
     static func forgetForTest() {
+        run += 1
+        tripOut?.cancel()
+        tripOut = nil
         view?.removeFromSuperview()
         view = nil
     }
 
+    /// Each run of the warm-up: one forgotten (`forgetForTest`) makes no piece after it.
+    private static var run = 0
+
     private static func startPieces() async {
+        let mine = run
         let began = Date()
         defer { readerLog.notice("launch: web warm-up took \(Date().timeIntervalSince(began), privacy: .public) s, a frame between its pieces") }
         let web = OwnLaunchWork.measure("web warm-up: web view") { WKWebView(frame: CGRect(x: 0, y: 0, width: 10, height: 10)) }
@@ -211,14 +226,14 @@ enum WebWarmup {
         // A book that began to open meanwhile starts WebKit itself; the rest would only hold main and share the CPU
         // with its first chapter.
         await nextFrame()
-        if bookIsOpening { return }
+        if bookIsOpening || run != mine { return }
         // WebKit's network process, shared by every web view of the default store, the books' too: asked for its
         // records, it starts, off the main thread.
         OwnLaunchWork.measure("web warm-up: network") {
             web.configuration.websiteDataStore.fetchDataRecords(ofTypes: [WKWebsiteDataTypeCookies]) { _ in }
         }
         await nextFrame()
-        if bookIsOpening { return }
+        if bookIsOpening || run != mine { return }
         // A web view's first trip into a window loads WebKit's window-side services (Screen Time's page
         // controller among them) on the main thread; pay that here, not on the first open.
         OwnLaunchWork.measure("web warm-up: window") {
@@ -234,11 +249,13 @@ enum WebWarmup {
         // taps wait on those animations (one that never stopped held every tap after it 60 s).
         tripOut = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled, run == mine else { return }
             OwnLaunchWork.measure("web warm-up: out of the window") { web.removeFromSuperview() }
         }
     }
 
-    /// The web view's trip out of the window, 500 ms after its trip in.
+    /// The web view's trip out of the window, 500 ms after its trip in: its run's, called off when that run is
+    /// forgotten (`forgetForTest`).
     private static var tripOut: Task<Void, Never>?
     /// Tests: the newest warm-up's trip out of the window (`tripOut`).
     static var tripOutForTest: Task<Void, Never>? { tripOut }
