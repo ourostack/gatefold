@@ -30,7 +30,13 @@ launch found the simulator shut down, before any unfold began (`shut_down`): mai
 way. One whose launch failed after app code ran (SpringBoard crashed after 5 of 6 unfolds) stays red. So is a place
 whose app log stream died twice, or wouldn't restart (`log_lost`, scripts/unfold-stream.sh): main's run 46657121020
 failed 0.83 "no unfold reached a spread" with the app at a spread, simctl's stream aborted. Any other failure, an assertion above
-all, is not retried and keeps its gate red. A shard or place whose runner was lost ("The hosted runner lost
+all, is not retried and keeps its gate red. A failed shard is retried once too when a "Launch bot.ouro.gatefold" made
+no app process (`launch_hung`): ci-within.py stops it 90 s on with "The app never launched", where xcodebuild would
+have waited for it until the step's limit, 37 and 47 min in App jobs 142073107496 and 141332681399 (the 7 days to
+2026-12-01), or 6 min into a test step whose runner never started. Its other errors must be exit codes, the result
+bundle's "Testing was canceled" or a line saying no app code ran. A launch that hangs again on its retry is bad: one
+that repeats is the test's or the app's (probe run 46591457255's Duo dwt hung in each of its attempts). A shard or
+place whose runner was lost ("The hosted runner lost
 communication with the server", with no other error but exit codes) is retried like a cancelled one, once: main's
 Real unfold run 46419964540 failed 0.12 that way and nothing retried it. A runner starved of memory can drop, so `plan`
 prints how many jobs in the run lost their runner, retries and builds included. A cancelled or lost shard is not
@@ -100,6 +106,26 @@ def no_app_code(annotations):
             and all(NO_APP_CODE.search(m) or FAULTS.EXIT_CODE.search(m) or STEP_TIMED_OUT.search(m)
                     or FAULTS.fault(m, FAULTS.NEVER_STARTED) for m in errors)
             and not any(FAULTS.TEST_FAILED.search(m) for m in errors))
+
+
+# ci-within.py's line for a launch that made no app process (its LAUNCH_TITLE), and the result bundle's word for the
+# test run it then stopped (scripts/ci-failures.py prints it under the test's name).
+LAUNCH_HUNG_TITLE = "The app never launched"
+NO_PROCESS = re.compile(r"made no app process in \d+ s|started no test runner or app process in \d+ s")
+CANCELED = re.compile(r"^Testing was canceled$")
+
+
+def launch_hung(annotations):
+    """`annotations` of one failed job. True when ci-within.py stopped a "Launch bot.ouro.gatefold" that made no app
+    process, or a test step that started no test runner, and every other error is a step's exit code, the result
+    bundle's "Testing was canceled" or a line saying no app code ran: an assertion, a failed test case, a crash or a job
+    out of time beside it keeps it failed. Its retry is a new job (app.yml's `retry-*`), so a fresh runner and a new
+    simulator: never the one whose launch hung."""
+    errors = [a for a in annotations if a.get("annotation_level") == "failure"]
+    hung = lambda a: a.get("title") == LAUNCH_HUNG_TITLE and NO_PROCESS.search(a.get("message", ""))
+    # Beside a step that never started its runner, ui-tests.yml's own "No test started ... No app code ran" may stand.
+    beside = lambda m: FAULTS.EXIT_CODE.search(m) or CANCELED.search(m) or NO_APP_CODE.search(m)
+    return any(hung(a) for a in errors) and all(hung(a) or beside(a.get("message", "")) for a in errors)
 
 
 # A Real unfold place whose first launch found the simulator shut down, before any unfold began: no app code ran, so it
@@ -202,11 +228,12 @@ def real_places(text):
 
 
 def classify(jobs, prefixes, group=None):
-    """`jobs`: [{name, conclusion, starved?, no_app_code?, shut_down?, log_lost?, lost_runner?, failed_test?}] of one run
-    (`starved`, `no_app_code`, `shut_down`, `log_lost`, `lost_runner`: a failed job's annotations pass that test; `failed_test`: a
-    cancelled job's or a lost one's log passes `failed_test`, and such a shard counts as failed). Returns ({job id: "ok" |
-    "bad"}, [shards to retry]): a cancelled shard or place, one whose runner was lost, a failed shard that is starved or
-    ran no app code, or a failed place whose simulator had shut down before any unfold or whose log stream died for good; with
+    """`jobs`: [{name, conclusion, starved?, no_app_code?, launch_hung?, shut_down?, log_lost?, lost_runner?, failed_test?}]
+    of one run (`starved`, `no_app_code`, `launch_hung`, `shut_down`, `log_lost`, `lost_runner`: a failed job's
+    annotations pass that test; `failed_test`: a cancelled job's or a lost one's log passes `failed_test`, and such a
+    shard counts as failed). Returns ({job id: "ok" | "bad"}, [shards to retry]): a cancelled shard or place, one whose
+    runner was lost, a failed shard that is starved, ran no app code or whose launch hung, or a failed place whose
+    simulator had shut down before any unfold or whose log stream died for good; with
     `group` (a job id of `prefixes`), only that group's shards are listed to retry."""
     first, retried = {}, {}
     for j in jobs:
@@ -218,8 +245,9 @@ def classify(jobs, prefixes, group=None):
                 first[m["shard"]] = (m["prefix"], "failure")
                 continue
             again = cancelled or lost or (j["conclusion"] == "failure" and (j.get("starved") is True or j.get("no_app_code") is True
-                                                                            or (m["inner"] == "Place" and (j.get("shut_down") is True
-                                                                                                           or j.get("log_lost") is True))))
+                                                                          or j.get("launch_hung") is True
+                                                                          or (m["inner"] == "Place" and (j.get("shut_down") is True
+                                                                                                         or j.get("log_lost") is True))))
             first[m["shard"]] = (m["prefix"], "retry" if again else j["conclusion"])
             continue
         m = RETRY.match(j["name"])
@@ -447,7 +475,7 @@ def gh_lines(path, jq):
 
 def gh_jobs(run_id):
     """The run's latest jobs; every failed job gets `lost_runner`, and a shard's first try that failed also gets
-    `starved` and `no_app_code`, from its annotations (needs checks: read). A lost shard or place gets `failed_test`
+    `starved`, `no_app_code` and `launch_hung`, from its annotations (needs checks: read). A lost shard or place gets `failed_test`
     from its log."""
     jobs = gh_lines(f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/jobs?filter=latest", ".jobs[]|{id, name, conclusion}|tojson")
     for j in jobs:
@@ -460,6 +488,7 @@ def gh_jobs(run_id):
             if m and m["inner"] == "Tests":
                 j["starved"] = starved(annotations)
                 j["no_app_code"] = no_app_code(annotations)
+                j["launch_hung"] = launch_hung(annotations)
             if place:
                 j["shut_down"] = shut_down(annotations)
                 j["log_lost"] = log_lost(annotations)
@@ -510,6 +539,7 @@ def main(mode):
             if m and m["shard"] in again:
                 why[m["shard"]] = ("cancelled" if j["conclusion"] == "cancelled" else "its runner was lost"
                                    if j.get("lost_runner") else "no app code ran" if j.get("no_app_code")
+                                   else "its launch made no app process" if j.get("launch_hung")
                                    else "the simulator had shut down before any unfold" if j.get("shut_down")
                                    else "its app log stream died for good" if j.get("log_lost")
                                    else "a starved runner failed it")
@@ -660,6 +690,65 @@ def selftest():
     check(r[0]["duo"] == "bad", "one whose retry failed too is bad, and its retry is never retried")
     r = classify([n("Duo", "a", False), j("Retry (a) / Tests", "success")], prefixes, "duo")
     check(r[0]["duo"] == "bad" and r[1] == [], "a failed shard that ran the app is never retried or excused")
+    # A launch that made no app process, which ci-within.py now stops at 90 s: probe run 46591457255's Duo (dwt) job
+    # 142470485551 kept these but for its 33-min stop, which the launch line and exit 125 replace.
+    never = [
+        {"annotation_level": "warning", "title": "", "message": "Node.js 20 is deprecated. The following actions ..."},
+        {"annotation_level": "failure", "title": "WarmPageArmsUITests/testFirstChapterAfterATap()", "message": "Testing was canceled"},
+        {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 125."},
+        {"annotation_level": "failure", "title": "The app never launched", "message": "XCUITest's \"Launch "
+         "bot.ouro.gatefold\" made no app process in 90 s, so xcodebuild would have waited for it until the step's "
+         "limit. Stopped; the shard runs once more (scripts/ci-within.py)"},
+    ]
+    check(launch_hung(never), "a launch that never made an app process, stopped by ci-within: retried")
+    check(launch_hung(never[1:]), "its warning is not an error")
+    check(not launch_hung(never[:3]), "the shard's own cancel without ci-within's line: not this")
+    stopped = {"annotation_level": "failure", "title": "", "message": "Still running 33 min 13 s in: stopping it so "
+               "its results can be written and uploaded (gatefold#126)"}
+    check(not launch_hung(never[:3] + [stopped]), "the same job as it ran, stopped at its limit: not this, a test may hang")
+    check(not launch_hung(never + [assertion]), "an assertion before the launch: a test failed, so not retried")
+    check(not launch_hung(never + [failed_case]), "a test case that failed before it: not retried")
+    check(not launch_hung(never + [crash]), "an app crash (ci-crashes.sh): it launched and crashed, so not retried")
+    check(not launch_hung(never + [late]), "a job out of time beside it: not retried")
+    other = {**never[1], "message": "Failed to launch app with identifier: bot.ouro.gatefold"}
+    check(not launch_hung(never + [other]), "a failure of its own from the result bundle: not retried")
+    check(not launch_hung(never[:3] + [{**never[3], "title": ""}]), "its words without ci-within's title: not this")
+    # A test step whose runner never started (the reader lane's run 46635577401, job 142625879189, stalled so for 24 min):
+    # ci-within.py stops it under the same title, and ui-tests.yml may add its own "No test started" line. Retried, as a
+    # new job on a fresh runner, never on that simulator.
+    unstarted = [never[2], {"annotation_level": "failure", "title": "The app never launched", "message": "The test step "
+                 "started no test runner or app process in 180 s, so xcodebuild would have waited until the step's limit. "
+                 "No app code ran. Stopped; the shard runs once more, on a fresh runner (scripts/ci-within.py)"}]
+    bootstrap = {"annotation_level": "failure", "title": "The runner, not the app", "message": "No test started: the "
+                 "test runner never launched. No app code ran; rerun it on a fresh runner (gatefold#135)."}
+    check(launch_hung(unstarted), "a test runner that never started, stopped by ci-within: retried")
+    check(launch_hung(unstarted + [bootstrap]), "...with ui-tests.yml's own no-test-started line beside it: retried")
+    check(launch_hung(unstarted + [never[1]]), "...with the result bundle's \"Testing was canceled\": retried")
+    check(not launch_hung(unstarted + [assertion]), "...but an assertion beside it: not retried")
+    check(not launch_hung([never[2], bootstrap]), "ui-tests.yml's line alone is no_app_code's, not this")
+    # Main's App run 46254509934, duo-justify (job 141332681399): SpringBoard crashed as the app launched, as the
+    # result bundle says. Not retried: a crash beside the launch is judged as a crash, not as a launch that hung.
+    board = {**never[1], "title": "JustifyPlaceUITests/testJustifyKeepsHisPageAtAnEighth()", "message": "com.apple.springboard crashed"}
+    check(not launch_hung(never + [board]), "SpringBoard crashed as it launched: not retried")
+    # gh_jobs marks a failed shard from its annotations.
+    real, answers = gh_lines, {"jobs": [{"id": 7, "name": "Duo shard (duo-justify) / Tests", "conclusion": "failure"}],
+                               "annotations": never}
+    globals()["gh_lines"] = lambda path, jq: answers["jobs" if "/jobs?" in path else "annotations"]
+    try:
+        got = gh_jobs(1)
+    finally:
+        globals()["gh_lines"] = real
+    check(got[0].get("launch_hung") is True, f"gh_jobs reads a hung launch from a failed shard's annotations: {got}")
+    h = lambda p, name, v: {**t(p, name, "failure"), "launch_hung": v}
+    r = classify([h("Duo", "duo-justify", True), t("Duo", "b", "success")], prefixes, "duo")
+    check(r == ({**{k: "ok" for k in prefixes}, "duo": "bad"}, ["duo-justify"]),
+          f"a shard whose launch hung is planned for retry, and is bad until it passes: {r}")
+    r = classify([h("Duo", "duo-justify", True), j("Retry (duo-justify) / Tests", "success")], prefixes)
+    check(r == ({k: "ok" for k in prefixes}, ["duo-justify"]), f"one that passed its retry is ok: {r}")
+    r = classify([h("Duo", "duo-justify", True), j("Retry (duo-justify) / Tests", "failure")], prefixes)
+    check(r[0]["duo"] == "bad", "one whose launch hung again on its retry is bad: a hang that repeats is the app's")
+    r = classify([h("Duo", "duo-justify", False), j("Retry (duo-justify) / Tests", "success")], prefixes, "duo")
+    check(r[0]["duo"] == "bad" and r[1] == [], "a failed shard whose launch didn't hang is never retried for it")
     # A shard cancelled after a test had failed (main's run 46354781409 at 30d4fa79, ipad-rotate-midturn, job
     # 141637903358): RotationMidTransitionUITests.swift:462 failed at 05:16, then GitHub cancelled the job from outside
     # at 05:23:54, 18 min into its 97-min step. Its annotations kept only "The operation was canceled.", and it was

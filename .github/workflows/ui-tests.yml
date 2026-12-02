@@ -326,8 +326,11 @@ jobs:
           echo "$(date -u +%T) running: ${only[*]}"
           # Each test's result prints as it finishes: a job cut off at its limit still names the slow test
           # (run 42393941976's reviewer leg printed nothing, since this read the log only at the end).
+          # --launch-watch: a "Launch bot.ouro.gatefold" that makes no app process in 90 s is stopped then, not at
+          # this step's limit (exit 125; scripts/ci-within.py), and so is a step whose test runner hasn't started
+          # 6 min in. ci-retry.py runs the shard once more, as a new job on a fresh runner and simulator.
           run_tests() {
-            python3 -I scripts/ci-within.py --until "$STEP_UNTIL" -- xcodebuild test-without-building -xctestrun "$XCTESTRUN" \
+            python3 -I scripts/ci-within.py --until "$STEP_UNTIL" --launch-watch "$RUNNER_TEMP/ui.log" "$UDID" -- xcodebuild test-without-building -xctestrun "$XCTESTRUN" \
               -destination "$DESTINATION" "${only[@]}" \
               -resultBundlePath "$RUNNER_TEMP/ui.xcresult" 2>&1 | tee "$RUNNER_TEMP/ui.log" \
               | grep --line-buffered -E "Test Case .*(started|passed|failed|skipped)|FEEL:|TEST (SUCCEEDED|FAILED)|REPRO (setup|jump|round|SUMMARY|visibleSettleMove)|MIDTURN|BRUSH|TURNZONE|TAPRATE|PLACEHOLDER|REVIEWER|OLDPAGEHELD|TURNWAIT|RESPONDER|FIRSTLAYOUT|WINDOWFIT|REOPEN round [0-9]+:|probe says|probe timing|\.swift:[0-9]+: error|::error::" \
