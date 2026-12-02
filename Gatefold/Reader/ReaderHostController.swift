@@ -2801,9 +2801,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         _ = try await navigator.answer(ReaderJS.install)
         guard let location = navigator.currentLocation else { return nil }
         let anchors = weakModel?.contents.fragments(in: location.href.string) ?? []
-        let json = try await navigator.answer(ReaderJS.anchor(column: 0, contentsAnchors: anchors)) as? String
+        let json = try await navigator.answer(ReaderJS.anchorWithGeometry(column: 0, contentsAnchors: anchors)) as? String
         struct Found: Decodable { var highlight: String; var before: String?; var heading: String?; var contents: String? }
-        let found = json.flatMap { $0.data(using: .utf8) }.flatMap { try? JSONDecoder().decode(Found.self, from: $0) }
+        struct Geometry: Decodable { var w: Double; var l: Double; var v: Double; var doc: String? }
+        struct Read: Decodable { var a: Found?; var g: Geometry? }
+        let read = json.flatMap { $0.data(using: .utf8) }.flatMap { try? JSONDecoder().decode(Read.self, from: $0) }
+        let found = read?.a
         if publish {
             weakModel?.heading = found?.heading.map(ReaderJS.tidyHeading)
             weakModel?.contentsFragment = found?.contents
@@ -2816,12 +2819,25 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             let at = (try? await navigator.answer(ReaderJS.whereThePageStands) as? String) ?? "unread"
             readerLog.notice("anchor numbers: [scrollWidth, scrollX, innerWidth, virtual column] \(at, privacy: .public); Readium progression \(location.locations.progression ?? -1, privacy: .public)")
         }
+        // The words' place is the read's own: Readium's report only when it names the spread the words were read on. A
+        // report from before the page last moved named the spread before while the script read the words on the next
+        // (main run 46762668411, Words3 round 3: Readium 0.16667, the script at 8256 pt), and the two were kept as one.
+        var place = location
+        if let g = read?.g, g.w > 0, g.v > 0, found != nil {
+            let sameFile = g.doc.map { ScreenPageGeometry.document($0, isChapter: location.href.string) } ?? true
+            if sameFile, let at = ScreenPageGeometry.placeAsShown(named: location.locations.progression, inShownFile: true,
+                                                                  scrollWidth: g.w, scrollLeft: g.l, viewportWidth: g.v) {
+                readerLog.notice("anchor: Readium names @\(location.locations.progression ?? -1, privacy: .public), off the spread the words were read on at \(at, privacy: .public); the read's place is theirs")
+                place = weakModel?.shownLocator(location, at: at)
+                    ?? location.copy(locations: { $0.progression = at; $0.position = nil })
+            }
+        }
         let anchor = ReadingAnchor(
-            href: location.href.string,
-            progression: location.locations.progression ?? 0,
+            href: place.href.string,
+            progression: place.locations.progression ?? 0,
             text: found.map { ReaderJS.normalize($0.highlight) }
         )
-        let locator = location.copy(text: {
+        let locator = place.copy(text: {
             $0 = Locator.Text(after: nil, before: found?.before, highlight: found?.highlight)
         })
         return (anchor, locator)
