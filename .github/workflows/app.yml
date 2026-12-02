@@ -101,8 +101,6 @@ concurrency:
 # Pull requests' pool, 22 lanes, shared by every open pull request:
 #   - UI test shards: 16 lanes. `changes` picks each shard's lane when the run begins: the one with the fewest minutes
 #     of other pull requests' shards ahead of it, longest shard first, and records its picks for the runs after it.
-#     A CI-only pull request's full suite picks from the last 4 only (CI_LANES there), so product pull requests keep 12
-#     to themselves.
 #     Fixed lanes made shards queue behind a busy lane while others sat empty (11-27 to 11-28: 40,082 job-minutes of
 #     waiting with 10 or more Macs free). If the pick fails, a shard waits in its matrix `lane`, 1 to 16, balanced by
 #     limit: no lane's shard limits (derived from scripts/ci-shards/) may sum past LANE_SHARE of the mean
@@ -443,7 +441,9 @@ jobs:
       # A pull request's shards share 16 lanes ("macOS lanes" above): pick each one that runs the lane with the fewest
       # minutes ahead of it now, from the other pull requests' shards still waiting or running, and record the picks
       # (annotation "Lanes picked") for the runs after this one. A main push lays its shards over main's own 19 lanes,
-      # longest first, reading no other run. If it can't, the callers fall back to `matrix.lane`.
+      # longest first, reading no other run. If it can't, the callers fall back to `matrix.lane`. A CI-only pull
+      # request's full suite (`ci-only`) picks from the pool's last 4 lanes only (CI_LANES there), so product pull
+      # requests and canaries, which pick from them all, always have 12 lanes no CI-only full suite waits in.
       - id: lanes
         name: Pick each shard's lane from the ones free now
         if: (github.event_name == 'pull_request' || github.event_name == 'push') && steps.diff.outputs.native != 'false' && steps.diff.outputs.app != 'false'
