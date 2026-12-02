@@ -32,6 +32,14 @@ final class AppModel {
     weak var activeReader: ReaderModel?
     /// A book is on screen over the shelf (the root's reader is up), as against one only asked for.
     var readerShowing = false
+    /// The covers the shelf shows now, most of each in view, by book: a book can show twice (Reading Now and All
+    /// Books). A reader opened for one of them zooms from it; any other comes up without the zoom, which with no
+    /// cover in view grew out of the middle of the shelf. Not observed: only an open reads it.
+    @ObservationIgnored private var coversInView: [String: Int] = [:]
+    /// A cover on the shelf came into view (most of it) or went out of it.
+    func coverInView(_ id: String, _ shown: Bool) {}
+    /// Whether a reader opened now for this book zooms from its cover.
+    func zoomsFromCover(_ id: String) -> Bool { coversInView[id, default: 0] > 0 }
     @ObservationIgnored private var lastForegroundRefresh = Date.distantPast
     var preferences: PreferencesStore {
         didSet { savePreferences() }
