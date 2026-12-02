@@ -596,7 +596,9 @@ enum ReaderJS {
     /// swapped report reached Readium 236 ms after the cover lifted, and the test had no stale place to catch (App run
     /// 46868503190, ipad-place-rest). Never with the report lost ("YES"), and never past the first lift.
     static func staleReportStillOnItsWay(stale: Double?, named: Double?, firstLift: Bool) -> Bool {
-        false
+        guard let stale, firstLift else { return false }
+        guard let named else { return true }
+        return abs(named - stale) >= 0.01
     }
     /// UI tests only: the page's reports reach Readium as they are again (`loseMoveReport`), sent as the page is asked to
     /// report again.

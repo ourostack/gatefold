@@ -2193,6 +2193,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             weakModel?.reflowShown(shownNumber)
             return
         }
+        await letTheStaleReportReachReadium(generation: generation)
+        guard generation == reflowGeneration, !Task.isCancelled else { return }
         reflowStage("cover lifts", generation: generation)
         let shownAtLift = await notePageAgainstReport("restore's cover lifts")
         unfolding = false
@@ -2204,6 +2206,27 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         cover?.removeFromSuperview()
         weakModel?.reflowShown(shownNumber)
         if let shownAtLift { askAgainIfReadiumNamesAnotherPage(shownAtLift, generation: generation) }
+    }
+
+    /// UI tests only (`-GatefoldLoseMoveReport <progression>`): the restore's first cover lifts once Readium names the
+    /// stale place the hook reports, so the test has its premise whatever the runner's speed
+    /// (`ReaderJS.staleReportStillOnItsWay`). The page is asked to report, which the hook turns into the stale place, and
+    /// Readium is read every 0.1 s, for 3 s at most; past that the cover lifts and the test says its premise didn't hold.
+    /// Never in the app, never with the report lost, and never past the first lift.
+    private func letTheStaleReportReachReadium(generation: Int) async {
+        let stale = LaunchOptions.loseMoveReport.flatMap(Double.init)
+        func onItsWay() -> Bool {
+            ReaderJS.staleReportStillOnItsWay(stale: stale, named: navigator.currentLocation?.locations.progression,
+                                              firstLift: namedAtLiftProbe.isEmpty)
+        }
+        guard onItsWay() else { return }
+        let started = ContinuousClock.now
+        _ = try? await navigator.answer(ReaderJS.reportScroll)
+        while onItsWay(), ReaderModel.ms(since: started) < 3000, generation == reflowGeneration, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        let named = navigator.currentLocation?.locations.progression ?? -1
+        readerLog.notice("UI test: the restore's cover waited \(ReaderModel.ms(since: started), privacy: .public) ms for the stale report; Readium names @\(named, privacy: .public) (GatefoldLoseMoveReport)")
     }
 
     /// Whether the page was still laid out in other columns than the reader's when the restore judged it. If so,
