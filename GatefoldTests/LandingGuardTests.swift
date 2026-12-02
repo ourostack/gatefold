@@ -64,7 +64,32 @@ final class SlipPage: ReaderPage {
 
     func progression(of quote: String) async -> Double? { currentLocation?.locations.progression }
 
+    /// Set: the next read of the page's words waits for `releaseAnchorRead()`, so a test can move the page while a report
+    /// is reading them.
+    var holdNextAnchorRead = false
+    private var heldAnchorRead: CheckedContinuation<Void, Never>?
+    private var anchorReadWaiter: CheckedContinuation<Void, Never>?
+
+    /// Returns once a held read of the words is waiting.
+    func anchorReadIsHeld() async {
+        guard heldAnchorRead == nil else { return }
+        await withCheckedContinuation { anchorReadWaiter = $0 }
+    }
+
+    func releaseAnchorRead() {
+        heldAnchorRead?.resume()
+        heldAnchorRead = nil
+    }
+
     func currentAnchor() async -> (ReadingAnchor, Locator)? {
+        if holdNextAnchorRead {
+            holdNextAnchorRead = false
+            await withCheckedContinuation { read in
+                heldAnchorRead = read
+                anchorReadWaiter?.resume()
+                anchorReadWaiter = nil
+            }
+        }
         guard let here = range(), let at = currentLocation else { return nil }
         let text = here.text ?? ""
         return (ReadingAnchor(href: here.href, progression: here.start, text: ReaderJS.normalize(text)),
@@ -450,6 +475,48 @@ final class SlipPage: ReaderPage {
         o.page.onGo = { [page = o.page] in page.screenAt = nil }
         await o.model.guardLanding()
         #expect(o.page.sent.count == 1, "the slipped page was not put back")
+        #expect(o.model.keeper.anchor?.text == hisWords, "his anchor after the reopen is not his spread's words")
+        let kept = o.app?.library.book(ReaderSyncTests.frankenstein.fastHash)?.locatorJSON.flatMap { try? Locator(jsonString: $0) }
+        let keptAt = try #require(kept?.locations.progression, "no place kept")
+        #expect(abs(keptAt - his) < spread, "the place kept is off his spread")
+        #expect(kept?.text.highlight.map(ReaderJS.normalize) != slippedWords, "the place kept carries the file start's words")
+    }
+
+    /// The same slip through Readium's own report (main's App run 46882017676's fix, PR #929's proof run 46904087176,
+    /// round 3): Readium's late report of the slipped page found no anchor, and its read of the words ran on after the
+    /// guard's put-back began, before the guard's look. Words read then are the slipped page's, never his.
+    @Test(.timeLimit(.minutes(1))) func readiumsLateReportOfAPageSlippedOffTheGuardedPlaceTakesNothingFromIt() async throws {
+        let o = try await open(at: 0.20968)
+        o.model.reflowReportWindow = 600
+        o.model.reflowDidBegin()
+        o.model.reflowDidFinish(visible: await o.page.visibleRange())
+        // The page slipped to its file's start, and Readium names it there.
+        o.page.slip(toProgression: 0)
+        o.page.screenAt = 0
+        let spread = 1.0 / 31
+        let slippedWords = ReaderJS.normalize("words at 0.0")
+        let his = try #require(o.saved.locations.progression)
+        let hisWords = ReaderJS.normalize("words at \((his / spread).rounded(.down) * spread)")
+        let slipped = try #require(o.page.currentLocation)
+        // Readium's report reaches its read of the words with no anchor held, and waits there. Armed in the report's own
+        // task: the reflow's end reads the words too (for the running head), in a task queued before this one.
+        var takenByTheReport: String?? = nil
+        let report = Task { @MainActor in
+            o.page.holdNextAnchorRead = true
+            await o.model.locationDidChange(slipped)
+            takenByTheReport = .some(o.model.keeper.anchor?.text)
+            // The put-back lands once the report is done: the guard's look finds his place.
+            o.page.screenAt = nil
+        }
+        await o.page.anchorReadIsHeld()
+        #expect(o.model.keeper.anchor == nil, "an anchor was held before the report read the words")
+        // The guard's put-back begins; the report's read goes on while the screen still shows the slipped page.
+        o.page.onGo = { [page = o.page] in page.releaseAnchorRead() }
+        await o.model.guardLanding()
+        await report.value
+        let taken = try #require(takenByTheReport, "the report never finished")
+        #expect(taken != slippedWords, "Readium's late report took the slipped page's words as his anchor")
+        #expect(o.page.sent.count == 1, "the page was sent \(o.page.sent.count) times, not put back once")
         #expect(o.model.keeper.anchor?.text == hisWords, "his anchor after the reopen is not his spread's words")
         let kept = o.app?.library.book(ReaderSyncTests.frankenstein.fastHash)?.locatorJSON.flatMap { try? Locator(jsonString: $0) }
         let keptAt = try #require(kept?.locations.progression, "no place kept")
