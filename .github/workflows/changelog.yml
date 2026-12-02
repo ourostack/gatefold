@@ -20,9 +20,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # deployments: read finds the published builds for the What to Test preview (scripts/ci-testflight-builds.py).
+    # pull-requests: read reads the pull request's labels as they are now (scripts/changelog.py `pr_labels`).
     permissions:
       contents: read
       deployments: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,7 +38,12 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
           LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
-        run: python3 -I scripts/changelog.py check --base "$BASE" --head "$HEAD" --labels "$LABELS"
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        # The labels the pull request has now, so a rerun of an older run sees a `no-changelog` added since (#887);
+        # the event's LABELS only if the API doesn't answer.
+        run: python3 -I scripts/changelog.py check --base "$BASE" --head "$HEAD" --labels "$LABELS" --pr "$PR"
       # GITHUB_SHA is the pull request's merge commit, whose first parent is main: main's tales count too.
       - name: What to Test, if this merged now (since the last TestFlight build)
         env:

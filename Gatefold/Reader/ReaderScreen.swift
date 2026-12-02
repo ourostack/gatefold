@@ -544,6 +544,13 @@ struct ReaderScreen: View {
                 .accessibilityIdentifier("reader.turning")
                 .accessibilityValue(model.turningProbe ? "1" : "0")
                 .allowsHitTesting(false)
+            // Whether a bookmark marks the page shown, with the controls down (gatefold#855).
+            Text("bookmarked")
+                .font(.system(size: 1))
+                .opacity(0.01)
+                .accessibilityIdentifier("reader.bookmarked")
+                .accessibilityValue(model.isBookmarked ? "1" : "0")
+                .allowsHitTesting(false)
             #if DEBUG
             if LaunchOptions.animationCensus { AnimationCensusProbe().frame(width: 1, height: 1).allowsHitTesting(false) }
             #endif

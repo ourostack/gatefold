@@ -125,6 +125,18 @@ MAIN_LANED = {"app.yml", "ui-tests.yml", "real-unfold-place.yml"}
 # reads a red range of commits (ourostack/.github tools/red-main). Real unfold is part of App's run (its `unfold`), so
 # a main commit's every required check comes from one run; see scripts/ci-green-gate.py's one_run_per_commit.
 PER_COMMIT = {"app.yml": "app-"}
+
+
+def _gate():
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ci-green-gate.py")
+    spec = importlib.util.spec_from_file_location("ci_green_gate", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+GATE = _gate()
 # A main push's lane: this job's own name, one lane; the shards' and places' are a pool of main's own (MAIN_POOLS).
 # Never a pull request's lane.
 MAIN_LANE = re.compile(r"'gatefold-macos-main-lane-(?P<a>[a-z0-9-]+)'")
@@ -310,11 +322,22 @@ def check(files, limits, totals=None):
         text = files.get(fname)
         if text is None:
             continue
-        top = re.search(r"^concurrency:\n  group: >-\n((?:    .*\n)+)", text, re.M)
-        group = " ".join(l.strip() for l in top.group(1).splitlines()) if top else ""
-        if f"{prefix}${{{{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && 'main' ||" not in group:
+        # The group as GitHub evaluates it (scripts/ci-green-gate.py's evaluator): a main push's first attempt waits
+        # in '<prefix>main' and a pull request in its ref's group; a main push's rerun waits in a group of its own run,
+        # so a newer push can't replace it before it starts (2026-12-01, c402c9b5's rerun).
+        try:
+            ctx = {"github.ref": "refs/pull/7/merge", "github.sha": "abc123", "github.run_id": "42"}
+            group = lambda event, attempt: GATE.run_group(text, {**ctx, "github.event_name": event, "github.run_attempt": attempt})
+            shared = group("push", "1") == f"{prefix}main" and group("pull_request", "1") == f"{prefix}refs/pull/7/merge"
+            rerun = group("push", "2") not in (f"{prefix}main", None)
+        except Exception:  # noqa: BLE001 - a group the evaluator can't read is no group
+            shared = rerun = False
+        if not shared:
             errors.append(f"{fname}: the run's group must have main's pushes share one group, 'main', so one runs, "
                           "one waits and a newer push replaces the waiting one")
+        elif not rerun:
+            errors.append(f"{fname}: a rerun of a main push must wait in a group of its own run, or a newer push "
+                          "replaces it before it starts")
         cancel = re.search(r"^  cancel-in-progress: (.+)$", text, re.M)
         if not cancel or cancel.group(1).strip() != "${{ github.event_name == 'pull_request' }}":
             errors.append(f"{fname}: cancel-in-progress must be ${{{{ github.event_name == 'pull_request' }}}}, so a "
@@ -426,6 +449,7 @@ def read():
 def top(prefix):
     """A run-level group that main's pushes share, never cancelling the one in progress."""
     return (f"concurrency:\n  group: >-\n    {prefix}${{{{ github.event_name == 'pull_request' && github.ref\n"
+            "    || github.event_name == 'push' && github.run_attempt != '1' && format('main-rerun-{0}', github.run_id)\n"
             "    || github.event_name == 'push' && 'main' || github.sha }}\n"
             "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n")
 
@@ -629,6 +653,7 @@ def selftest():
         "place workflow": ({**good, "app.yml": places(GOOD_PLACES), "real-unfold-place.yml": GOOD_PLACE}, None),
         # 2026-11-27: one run per main commit queued 13 App runs of about 430 Mac minutes each, and TestFlight, which
         # publishes the newest green commit, waited from build 67 on 2026-11-23.
+        "a rerun waits in main's group": ({**good, "app.yml": good["app.yml"].replace("format('main-rerun-{0}', github.run_id)", "'main'")}, "a rerun of a main push must wait in a group of its own run"),
         "main gets a run per commit": ({**good, "app.yml": good["app.yml"].replace("&& 'main' ||", "&& format('main-{0}', github.sha) ||")}, "share one group, 'main'"),
         "main cancels in progress": ({**good, "app.yml": good["app.yml"].replace("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", "cancel-in-progress: true")}, "never cancels main's run in progress"),
         "main skips the lanes": ({**good, "app.yml": good["app.yml"].replace(unit_push, "")}, "must wait in a main lane too"),

@@ -98,6 +98,62 @@ final class MarginTapUITests: XCTestCase {
         XCTAssertEqual(r.place(), before.place, "the place is on his page once the leaf has laid back, though Readium never reported it")
     }
 
+    /// Main's iPad (run 46643836298, gatefold#855): a brush's leaf laid back on his page and Readium reported it, but the
+    /// page's words were read while WebKit's scroll view still showed the page beneath, and the scroll view came back
+    /// 650 ms later with no report after it. The words stayed the next page's, and a bookmark on the next page marked
+    /// his. Here the laid-back page reads as the page beneath for 1.5 s every time (`LaunchOptions.holdLayBackScroll`),
+    /// and once the page is back its words and its bookmark are the page he sees.
+    func testABrushWhoseScrollComesBackLateLeavesThePagesWordsAndBookmark() throws {
+        let r = try open(.portrait, posture: "single", extra: ["-GatefoldHoldLayBackScroll", "1.5"])
+        let marked = { (r.el("reader.bookmarked").value as? String) == "1" }
+        func turn(_ x: CGFloat, _ what: String) {
+            let before = r.landed()
+            r.at(x, 0.5).tap()
+            XCTAssertTrue(readsUntil(reads: Self.reads, what) { r.landed() > before }.ok, what)
+            _ = readsUntil(reads: Self.reads, "the page stands still after \(what)") { (r.el("reader.turning").value as? String) == "0" }
+        }
+        func controls(_ up: Bool, _ what: String) {
+            r.at(0.5, 0.5).tap()
+            XCTAssertTrue(readsUntil(reads: Self.reads, what) { r.close.exists == up }.ok, what)
+        }
+        // A bookmark on the next page.
+        turn(0.97, "the turn to the next page")
+        _ = ReaderReads.settle(r.app, "the next page") { print("BRUSHMARK \($0)") }
+        controls(true, "the controls come up on the next page")
+        let bookmark = r.app.buttons["reader.bookmark"]
+        bookmark.tap()
+        XCTAssertTrue(readsUntil(reads: Self.reads, "the next page is bookmarked") { (bookmark.value as? String) == "Bookmarked" }.ok,
+                      "the next page is bookmarked")
+        controls(false, "the controls go on the next page")
+        turn(0.03, "the turn back to his page")
+        let shown = ReaderReads.settle(r.app, "his page before the brush") { print("BRUSHMARK \($0)") }.words
+        XCTAssertTrue(readsUntil(reads: Self.reads, "his page is not bookmarked") { !marked() }.ok, "his page, before the next, is not bookmarked")
+
+        let before = r.landed()
+        r.at(0.5, 0.5).press(forDuration: 0.05, thenDragTo: r.at(0.5, 0.5).withOffset(CGVector(dx: -20, dy: 0)),
+                             withVelocity: Self.brushSpeed, thenHoldForDuration: 0)
+        let lifted = readsUntil(reads: Self.brushReads, "the brush lifts the leaf") { (r.el("reader.turning").value as? String) == "1" }
+        _ = readsUntil(reads: Self.reads, "the leaf lays back") { (r.el("reader.turning").value as? String) == "0" }
+        // The fix reads the page again once its scroll view is back. Read while the hold still had the page as the
+        // page beneath, it would read that page's words and nothing would read again (main run 46736408045): the hold
+        // is then what failed, and this says so by name rather than as a words mismatch.
+        let reread = r.el("reader.layBackReread")
+        _ = readsUntil(reads: Self.brushReads, "the laid-back page is read again") { reread.exists }
+        let when = (reread.value as? String) ?? "never"
+        print("BRUSHMARK the laid-back page was read again \(when)")
+        XCTAssertEqual(when, "after the hold", "the fix's watch read the laid-back page again \(when), not once the hold let its scroll view come back")
+        // Given the reads a brush gets, the words come back to his page and the bookmark goes, with no move of his.
+        let words = readsUntil(reads: Self.brushReads, "his page's words after the brush") {
+            Self.opening(r.app.readerVisibleText) == Self.opening(shown)
+        }
+        let unmarked = readsUntil(reads: Self.brushReads, "his page unmarked after the brush") { !marked() }
+        let after = r.app.readerVisibleText
+        print("BRUSHMARK lifted \(lifted.ok) landed \(before)->\(r.landed()) words back \(words.ok) after \(words.reads) reads, unmarked \(unmarked.ok) after \(unmarked.reads) reads; opening words before \(Self.wordsHash(Self.opening(shown))) after \(Self.wordsHash(Self.opening(after)))")
+        XCTAssertEqual(r.landed(), before, "the brush turns no page")
+        XCTAssertEqual(Self.opening(after), Self.opening(shown), "the page's words are his page's once the leaf has laid back (opening words \(Self.wordsHash(Self.opening(shown))) became \(Self.wordsHash(Self.opening(after))))")
+        XCTAssertFalse(marked(), "the next page's bookmark does not mark his page once the leaf has laid back")
+    }
+
     /// The same run's taps at 3% and 97% of the window's width did nothing at all in portrait. The window's width,
     /// not the page's: the portrait page is inset to a book's measure, and those taps land in the margin beside it.
     func testAnEdgeTapAlwaysTurnsInPortrait() throws { try edgeTaps(.portrait, posture: "single") }

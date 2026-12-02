@@ -119,7 +119,13 @@ final class PostureLeafUITests: XCTestCase {
     }
 
     private var leaves: Int { Int((el("reader.postureLeaves").value as? String) ?? "") ?? -1 }
-    private var anchor: String { el("reader.anchorCheck").label }
+    /// The anchor check's verdict, or "" until the reader shows it. `.label` on an element that isn't there throws
+    /// rather than reading false, and on a starved launch the first read came before the book had begun to open
+    /// (PR #842's run 46641531795, job 142622286736: "No matches found" for `reader.anchorCheck` at 24 s).
+    private var anchor: String {
+        let check = el("reader.anchorCheck")
+        return check.exists ? check.label : ""
+    }
 
     /// The posture's reflow has settled: the anchor check reads a verdict for a newer reflow than `after`, the same
     /// five reads running.
