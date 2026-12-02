@@ -64,15 +64,18 @@ final class JumpStalledLoadUITests: XCTestCase {
         XCTAssertTrue(app.buttons["reader.contents"].exists, "the controls came up")
         app.buttons["reader.contents"].tap()
         // Entry 1, "PRIDE. and PREJUDICE": an anchor in h-0, the first chapter past the cover, which the stall holds.
-        let row = app.descendants(matching: .any).matching(identifier: "contents.entry.1").firstMatch
+        // The list opens on his chapter, mid-book, and makes only the rows near it: entry 1 exists once scrolled to.
+        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'contents.entry.'"))
+        let row = rows.matching(identifier: "contents.entry.1").firstMatch
         let window = app.windows.firstMatch
-        XCTAssertTrue(readsUntil(reads: 60) { row.exists }, "Contents opened")
-        for _ in 0..<8 where !(row.isHittable && window.frame.insetBy(dx: 0, dy: 120).contains(row.frame)) {
+        XCTAssertTrue(readsUntil(reads: 60) { rows.firstMatch.exists }, "Contents opened")
+        for _ in 0..<12 where !(row.exists && row.isHittable && window.frame.insetBy(dx: 0, dy: 120).contains(row.frame)) {
             // A slow drag down the list's middle, so it scrolls up by about half a screen and no row is tapped.
             let from = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
             from.press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)))
             _ = readsUntil(reads: 5) { false }
         }
+        XCTAssertTrue(row.exists && row.isHittable, "entry 1 in view (contents.entry.1)")
         print("JUMPSTALL \(what): jumping to contents.entry.1")
         row.tap()
 
