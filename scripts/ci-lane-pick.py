@@ -252,10 +252,13 @@ def selftest():
     check(picks_of([{"title": "x", "message": "{}"}, {"title": TITLE, "message": '{"a":3}'}]) == {"a": 3}, "a run's picks are read back")
     check(picks_of([{"title": TITLE, "message": "not json"}]) is None, "a garbled annotation counts as no picks")
 
-    def fake(runs, jobs, notes):
+    def fake(runs, jobs, notes, attempts=None):
         def api(path, key):
             if path.startswith("actions/workflows/app.yml/runs"):
                 return runs if "status=queued" in path else []
+            m = re.match(r"actions/runs/(\d+)/attempts/(\d+)/jobs", path)
+            if m:
+                return (attempts or {})[(int(m.group(1)), int(m.group(2)))]
             m = re.match(r"actions/runs/(\d+)/jobs", path)
             if m:
                 return jobs[int(m.group(1))]
@@ -281,6 +284,19 @@ def selftest():
     got = inflight(fake([{"id": 4}], jobs, {41: [{"title": TITLE, "message": '{"a":7,"b":8}'}]}), 9, {})
     check(sorted((j["shard"], j["lane"], j["status"]) for j in got) == [("a", 7, "pending"), ("b", 8, "pending")],
           f"a run that picked before its shard jobs exist counts all its picks as waiting: {got}")
+
+    # A rerun's latest attempt carries a copy of `changes` with a new id and no annotations: run 46802792614's attempt 3
+    # ran duo-reviewer-reopen in lane 16 while the picker counted nothing there, and #919's run 46877150526 picked lane
+    # 16 as the emptiest (2026-12-02 12:03). Its picks are read from the attempt that recorded them.
+    rerun = {5: [{"id": 51, "name": CHANGES, "status": "completed", "run_attempt": 3},
+                 {"id": 54, "name": "Duo shard (r) / Tests", "status": "in_progress", "started_at": "2026-11-28T17:50:00Z"}]}
+    earlier = {(5, 2): [{"id": 52, "name": CHANGES, "status": "completed", "run_attempt": 2}],
+               (5, 1): [{"id": 53, "name": CHANGES, "status": "completed", "run_attempt": 1}]}
+    got = inflight(fake([{"id": 5}], rerun, {53: [{"title": TITLE, "message": '{"r":16}'}]}, earlier), 9, {"r": 60})
+    check([(j["shard"], j["lane"], j["status"]) for j in got] == [("r", 16, "in_progress")],
+          f"a rerun's shards count in the lanes its first attempt picked: {got}")
+    got = inflight(fake([{"id": 5}], rerun, {}, earlier), 9, {})
+    check(got == [], f"a rerun no attempt of which recorded picks counts as nothing: {got}")
 
     def flaky(path, key):
         if path.startswith("check-runs/21/"):
