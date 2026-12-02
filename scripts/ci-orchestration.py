@@ -323,6 +323,21 @@ def app_change(before, after, read_base, read_head):
     return kind
 
 
+def undescribed(lines):
+    """A workflow's keys without comments or its inputs' `description:` (and a folded one's lines): they document."""
+    out, at = [], None
+    for line in code("\n".join(lines)).splitlines():
+        indent = len(line) - len(line.lstrip())
+        if at is not None and (not line.strip() or indent > at):
+            continue
+        at = None
+        if re.match(r"\s+description:", line):
+            at = indent
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
 def shards_change(before, after):
     """How ui-tests.yml changed: "same" (comments), "canary" (a job that doesn't run the shard, or the lane group the
     shard job waits in) or "shards" (its inputs or the shard job, the one on a Mac; unreadable: "shards")."""
@@ -330,7 +345,7 @@ def shards_change(before, after):
         return "shards"
     top_b, jobs_b = workflow_parts(before)
     top_a, jobs_a = workflow_parts(after)
-    if code("\n".join(top_b)) != code("\n".join(top_a)):
+    if undescribed(top_b) != undescribed(top_a):
         return "shards"
     kind = "same"
     for name in sorted(set(jobs_b) | set(jobs_a)):
