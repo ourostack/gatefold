@@ -7,10 +7,10 @@ import Testing
 struct StalledLoadsTests {
     typealias Loads = StalledLoads<Int>
 
-    @Test func theWaitsAreThreeSecondsThenTenMoreAndOneMayRunOutASecondLate() {
+    @Test func theWaitsAreThreeSecondsThenTenMoreAndMainMayBeHeldASecondInOne() {
         #expect(Loads.replaceAfter == .seconds(3))
         #expect(Loads.messageAfter == .seconds(10))
-        #expect(Loads.lateMs == 1_000)
+        #expect(Loads.heldMs == 1_000)
     }
 
     @Test func anAnsweredLoadIsWaitedOnForThreeSeconds() {
@@ -109,7 +109,7 @@ struct StalledLoadsTests {
         #expect(loads.end() == [.init(id: 2, end: .gone, msAfterReplacement: nil, messageShown: false)])
         #expect(loads.due(1, ms: 4_000) == nil)
     }
-    /// A wait that runs out more than `lateMs` late ran out on a main thread that was held: the load's own events were
+    /// A wait that runs out more than `heldMs` late ran out on a main thread that was held: the load's own events were
     /// held with it, so its stillness wasn't watched. It waits again before it is replaced. In #880's unit runs the
     /// main thread was held about 6 s with a chapter's load just answered; the wait ran out the moment it was let go,
     /// and the load, whose finish was waiting behind it, was loaded again 67 ms before it would have loaded anyway.
@@ -139,7 +139,7 @@ struct StalledLoadsTests {
         #expect(loads.ended(1, .loaded, ms: 29_000) == .init(id: 1, end: .loaded, msAfterReplacement: 25_000, messageShown: true))
     }
 
-    /// Up to `lateMs` late, a wait is a wait.
+    /// Up to `heldMs` late, a wait is a wait.
     @Test func aWaitThatRunsOutASecondLateStillCounts() {
         var loads = Loads()
         _ = loads.answered(1, ms: 1_000)
@@ -149,7 +149,7 @@ struct StalledLoadsTests {
 
     /// Main held 2.3 s inside a wait that still ran out on time: the load's own events were held behind it for most of
     /// its wait, so its stillness wasn't watched, and it waits again before it is replaced. The wait ran out only a
-    /// moment late, so the late rule (`lateMs`) never saw the hold; only main's frames did (`MainHolds`).
+    /// moment late, so the late rule never saw the hold; only main's frames did (`MainHolds`).
     @Test func aWaitWithMainHeldInsideItWaitsAgainThoughItRunsOutOnTime() {
         var loads = Loads()
         var holds = MainHolds()

@@ -52,5 +52,15 @@ final class HeldMain: NSObject {
         return Double(holds.heldMs(fromMs: Self.ms(from), toMs: Self.ms(to))) / 1_000
     }
 
+    /// `heldSeconds` asked on another clock, in ms, whose `nowMs` is now; `also`, spans on that clock known held too.
+    /// A stalled load's wait asks so (`StalledLoads.due`).
+    func heldMs(fromMs: Int, toMs: Int, also: [MainHolds.Span], nowMs: Int) -> Int {
+        let now = CACurrentMediaTime()
+        if let last = lastFrame { held(from: last, to: now) }
+        let shift = Self.ms(now) - nowMs
+        let alsoHere = also.map { MainHolds.Span(fromMs: $0.fromMs + shift, toMs: $0.toMs + shift) }
+        return holds.heldMs(fromMs: fromMs + shift, toMs: toMs + shift, also: alsoHere)
+    }
+
     private static func ms(_ time: CFTimeInterval) -> Int { Int((time * 1_000).rounded()) }
 }
