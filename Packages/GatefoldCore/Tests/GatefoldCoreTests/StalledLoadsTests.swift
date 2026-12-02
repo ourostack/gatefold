@@ -48,6 +48,18 @@ struct StalledLoadsTests {
         #expect(loads.due(1, ms: 17_000) == nil, "the message wait of a reload that loaded does nothing")
     }
 
+    /// The first load finished just after its reload began, before the reload committed (gatefold#880): its page
+    /// stays and the reload is stopped. That is the first load loading, so its time is the first load's, not the
+    /// reload's, and no reload is counted as having loaded.
+    @Test func aFirstLoadThatWinsItsReloadSaysSo() {
+        var loads = Loads()
+        _ = loads.answered(1, ms: 1_000)
+        _ = loads.due(1, ms: 4_000)
+        #expect(loads.ended(1, .firstLoadWon, ms: 4_251) == .init(id: 1, end: .firstLoadWon, msAfterReload: nil, messageShown: false))
+        #expect(StalledLoads<Int>.End.firstLoadWon.rawValue == "first load won")
+        #expect(loads.due(1, ms: 17_000) == nil, "its message wait does nothing")
+    }
+
     @Test func aReloadThatLoadsAfterItsMessageSaysSoToo() {
         var loads = Loads()
         _ = loads.answered(1, ms: 1_000)
