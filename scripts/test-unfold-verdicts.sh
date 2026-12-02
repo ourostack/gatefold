@@ -176,5 +176,46 @@ verdicts streamlost 6 0 0 0
 expect streamlost "the app's failure is the cause" "$(says streamlost "::error::a posture change lost the reader's words")" 1
 expect streamlost "not called the stream's" "$(says streamlost "log stream died")" 0
 
+# 14. A press DeviceHub can't make (.github/scripts/duo/devicehub.swift's exits: 1 no DeviceHub process, 2 no such
+# control, 3 not trusted for accessibility) is a broken DeviceHub: red, with the cause by name. Until now the press only
+# warned ("press Closed answered status 2") and the place went on to fail for something else, or for nothing named.
+press() {  # press NAME STATUS CONTROL: the press's answer classified for that place, output in out, code in code
+  mkdir -p "$work/$1"
+  bash "$here/unfold-verdicts.sh" press "$2" "$3" "$work/$1" > "$work/$1/out" 2>&1
+  echo $? > "$work/$1/code"
+}
+press pressed 0 Closed
+expect pressed "a press that answered: no fault" "$(cat "$work/pressed/code")$(says pressed "::")" 00
+expect pressed "no fault file" "$([ -e "$work/pressed/press.fault" ] && echo yes || echo no)" no
+press refused 4 Open
+expect refused "a press DeviceHub refused: a warning, as before" "$(cat "$work/refused/code")$(says refused "::warning::press Open answered status 4")" 01
+for case in "1 nohub Closed DeviceHub wasn't running" "2 nocontrol Closed DeviceHub has no \"Closed\" control" \
+            "3 untrusted Open this runner can't drive DeviceHub (not trusted for accessibility)"; do
+  set -- $case; status="$1" name="$2" control="$3"; shift 3; want="$*"
+  press "$name" "$status" "$control"
+  expect "$name" "status $status fails the press" "$(cat "$work/$name/code")" 1
+  expect "$name" "names the cause as an error" "$(says "$name" "::error::press $control: $want")" 1
+  expect "$name" "and writes it for the verdict" "$(head -1 "$work/$name/press.fault" 2>/dev/null)" "press $control: $want"
+done
+# The verdict names it, with the unfolds begun, ahead of anything the cut-short log would otherwise say.
+MARKS=$'one\n' place nocontrol < /dev/null
+verdicts nocontrol 6 0 0 0
+expect nocontrol "exit code" "$(cat "$work/nocontrol/code")" 1
+expect nocontrol "the verdict is the press's cause" "$(says nocontrol "::error::press Closed: DeviceHub has no \"Closed\" control, so the unfolds after it never ran (1 of 6 begun)")" 1
+expect nocontrol "one error" "$(says nocontrol "::error::")" 1
+
+# 15. The DeviceHub step: no place compiles the helper when its cache has it, no fixed sleeps, and a wait on the
+# control the unfolds press first, capped at the 20 s it replaces. Main's runs 46831022123 to 46847953337: the step took
+# 88 to 216 s, on every place's critical path (the build had landed: its wait took 2 to 7 s).
+wf="$here/../.github/workflows/real-unfold-place.yml"
+step="$(awk '/- name: Open DeviceHub/ { on = 1; next } on && /^      - / { exit } on' "$wf")"
+expect devicehub "no fixed sleep before or after the open" "$(printf '%s\n' "$step" | grep -cE '^ *sleep (20|30)$' | tr -d ' ')" 0
+expect devicehub "waits for the Closed control, capped at 20 s" "$(printf '%s\n' "$step" | grep -c 'has Closed' | tr -d ' ')$(printf '%s\n' "$step" | grep -c 'wait_s=20' | tr -d ' ')" 11
+expect devicehub "one bootstatus at most" "$(printf '%s\n' "$step" | grep -c 'simctl bootstatus' | tr -d ' ')" 1
+expect devicehub "the helper's cache is keyed on its source" "$(grep -c "hashFiles('.github/scripts/duo/devicehub.swift')" "$wf" | tr -d ' ')" 1
+expect devicehub "compiled only on a cache miss" "$(grep -cE "if: steps.hubcache.outputs.cache-hit != 'true'" "$wf" | tr -d ' ')" 2
+expect devicehub "the unfold step's presses go through the classifier" "$(grep -c 'unfold-verdicts.sh press "$status" "$1" "$out"' "$wf" | tr -d ' ')" 1
+expect devicehub "devicehub.swift answers has" "$(grep -c 'case "has":' "$here/../.github/scripts/duo/devicehub.swift" | tr -d ' ')" 1
+
 echo "$fails failed"
 [ "$fails" = 0 ]
