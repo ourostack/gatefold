@@ -2664,6 +2664,12 @@ final class ReaderModel {
     /// The restore found his words in a layout that wasn't yet the reader's (its new columns landed after): they are
     /// looked for again in the page as it is now, placed the way the restore would have, and what's on screen is
     /// recorded from it (gatefold#482).
+    /// How long a late look keeps putting his words back on screen before the reflow's cover lifts anyway (gatefold#868's
+    /// cap): main run 46780060763's iPad lifted its cover on the spread before his.
+    @ObservationIgnored var wordsOnScreenCap: Duration = .seconds(15)
+    /// Why the last late look let the cover lift without his words on screen; empty when they were.
+    @ObservationIgnored private(set) var wordsOnScreenGaveUp = ""
+
     func lookAgainInNewColumns() async {
         guard let anchor = keeper.anchor, anchor.text != nil, !isClosed, keeper.reflowing == nil else { return }
         let movesNow = moves
