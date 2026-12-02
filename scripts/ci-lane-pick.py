@@ -311,6 +311,30 @@ def selftest():
     check(worst <= 1.3 * mean, f"a lone full run's busiest lane is near the mean ({worst:.0f} against {mean:.0f} min)")
     check(all(1 <= e["lane"] <= POOL for e in shards), "every matrix lane (the fallback) is within the pull requests' pool")
 
+    # A CI-only pull request's full suite waits in CI_LANES of the pool, the last ones, never the rest: on 2026-12-02 at
+    # 12:03 five CI pull requests' full suites held 89 of the 95 shard jobs in the 16 lanes, 204 to 311 min ahead in
+    # each, and product pull requests queued behind them. Product pull requests and canaries still pick from all 16.
+    ci = [s(f"c{i}", 60) for i in range(10)]
+    lanes, load = pick(ci, [], now, "true", "", lanes_from=POOL - CI_LANES + 1)
+    check(set(lanes.values()) == set(range(POOL - CI_LANES + 1, POOL + 1)),
+          f"a CI-only full suite spreads over its {CI_LANES} lanes and no others: {sorted(set(lanes.values()))}")
+    check(CI_LANES == 4 and POOL - CI_LANES >= 8, f"CI-only full suites get {CI_LANES} of {POOL} lanes")
+    product, _ = pick(ci, [{"shard": "o", "lane": n, "status": "pending", "started_at": None, "timeout": 60}
+                           for n in range(1, POOL - CI_LANES + 1)], now, "true", "")
+    check(set(product.values()) <= set(range(1, POOL + 1)) and len(set(product.values())) > CI_LANES,
+          f"a product pull request still picks from every lane: {sorted(set(product.values()))}")
+    texts = []
+    picked = json.loads(run_pick(text, lambda *_: [], {"EVENT": "pull_request", "FULL": "true", "CI_ONLY": "true", "RUN_ID": "8"},
+                                 now, texts.append))
+    check(set(picked.values()) == set(range(POOL - CI_LANES + 1, POOL + 1)),
+          f"run_pick keeps a CI-only full suite in its lanes: {sorted(set(picked.values()))}")
+    check(any(f"CI-only full suite: lanes {POOL - CI_LANES + 1} to {POOL}" in t for t in texts), "and says so")
+    picked = json.loads(run_pick(text, lambda *_: [], {"EVENT": "pull_request", "FULL": "true", "RUN_ID": "8"}, now, texts.append))
+    check(len(set(picked.values())) == POOL, "a product pull request's full suite uses all the lanes")
+    picked = json.loads(run_pick(text, lambda *_: [], {"EVENT": "pull_request", "FULL": "false", "FIRED": "smoke", "CI_ONLY": "true",
+                                                       "RUN_ID": "8"}, now, texts.append))
+    check(all(n <= POOL for n in picked.values()), "a CI canary picks as a product pull request does")
+
     # A main push reads no other run, puts every shard in main's own pool, and fills it longest first.
     def no_reads(*_):
         raise AssertionError("a main push read another run")
