@@ -212,10 +212,21 @@ step="$(awk '/- name: Open DeviceHub/ { on = 1; next } on && /^      - / { exit 
 expect devicehub "no fixed sleep before or after the open" "$(printf '%s\n' "$step" | grep -cE '^ *sleep (20|30)$' | tr -d ' ')" 0
 expect devicehub "waits for the Closed control, capped at 20 s" "$(printf '%s\n' "$step" | grep -c 'has Closed' | tr -d ' ')$(printf '%s\n' "$step" | grep -c 'wait_s=20' | tr -d ' ')" 11
 expect devicehub "one bootstatus at most" "$(printf '%s\n' "$step" | grep -c 'simctl bootstatus' | tr -d ' ')" 1
-expect devicehub "the helper's cache is keyed on its source" "$(grep -c "hashFiles('.github/scripts/duo/devicehub.swift')" "$wf" | tr -d ' ')" 1
-expect devicehub "compiled only on a cache miss" "$(grep -cE "if: steps.hubcache.outputs.cache-hit != 'true'" "$wf" | tr -d ' ')" 2
+# The helper is compiled in Build for testing, on a Mac with nothing else running, and kept in the cache there; a place
+# only restores it, so no place compiles it, the first run on a new source included. A place that still misses compiles
+# it as a fallback, and its marks say so, so a miss shows instead of hiding.
+app="$here/../.github/workflows/app.yml"
+build="$(awk '/^  build:$/ { on = 1; next } on && /^  [a-z-]+:$/ { exit } on' "$app")"
+key="$(grep -E "^ +key: devicehub-" "$wf")"
+expect devicehub "the helper's cache is keyed on its source and Xcode" "$(printf '%s\n' "$key" | grep -c "hashFiles('.github/scripts/duo/devicehub.swift')" | tr -d ' ')$(printf '%s\n' "$key" | grep -c 'env.GATEFOLD_XCODE_ID' | tr -d ' ')" 11
+expect devicehub "the build restores it with the place's key" "$(printf '%s\n' "$build" | grep -cxF -- "$key" | tr -d ' ')" 1
+expect devicehub "the build compiles it on a miss" "$(printf '%s\n' "$build" | grep -c 'swiftc -Onone .github/scripts/duo/devicehub.swift' | tr -d ' ')$(printf '%s\n' "$build" | grep -cE "if: .*steps.hubcache.outputs.cache-hit != 'true'" | tr -d ' ')" 12
+expect devicehub "and saves it there" "$(printf '%s\n' "$build" | grep -c 'uses: actions/cache/save@v4' | tr -d ' ')" 1
+expect devicehub "a place only restores it" "$(grep -c 'uses: actions/cache/restore@v4' "$wf" | tr -d ' ')$(grep -c 'actions/cache/save' "$wf" | tr -d ' ')" 10
+expect devicehub "a place compiles only on a miss" "$(grep -cE "if: steps.hubcache.outputs.cache-hit != 'true'" "$wf" | tr -d ' ')" 1
+expect devicehub "and its marks say so" "$(grep -c 'helper=", helper compiled here"' "$wf" | tr -d ' ')" 1
 expect devicehub "the unfold step's presses go through the classifier" "$(grep -c 'unfold-verdicts.sh press "$status" "$1" "$out"' "$wf" | tr -d ' ')" 1
-expect devicehub "each mark carries the kernel's memory pressure" "$(grep -c 'sysctl -n kern.memorystatus_vm_pressure_level' "$wf" | tr -d ' ')$(grep -c 'pressure ${pressure:-unread})"' "$wf" | tr -d ' ')" 11
+expect devicehub "each mark carries the kernel's memory pressure" "$(grep -c 'sysctl -n kern.memorystatus_vm_pressure_level' "$wf" | tr -d ' ')$(grep -c 'pressure ${pressure:-unread}' "$wf" | tr -d ' ')" 11
 expect devicehub "devicehub.swift answers has" "$(grep -c 'case "has":' "$here/../.github/scripts/duo/devicehub.swift" | tr -d ' ')" 1
 
 echo "$fails failed"
