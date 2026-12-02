@@ -153,11 +153,15 @@ final class SlipPage: ReaderPage {
     /// Probe run 46475584623, round 3: the slipped page's first words were taken as his anchor as the cover lifted
     /// ("location after reflow; no anchor to keep, his words taken" at @0.00000). The put-back landed on his place, then
     /// the next report kept that anchor, and its landing check put the page back on those words, at the file's start.
-    /// Words read off his place are not his: from the put-back on, his anchor is his saved place.
+    /// Words read off his place are not his: from the put-back on, his anchor is his saved place. Since PR #930 they aren't
+    /// taken while the guard holds his place either; words that were (any door still open) are dropped at the put-back.
     @Test func wordsTakenFromTheSlippedPageAreNotKeptThroughThePutBack() async throws {
         let o = try await open(at: 0.20968)
         o.page.slip(toProgression: 0)
-        let slipped = try #require(await o.model.captureAnchor(), "no anchor read from the slipped page")
+        #expect(await o.model.captureAnchor() == nil, "words were taken from the slipped page while the guard holds his place")
+        #expect(o.model.keeper.anchor == nil)
+        let (slipped, _) = try #require(await o.page.currentAnchor(), "no words on the slipped page")
+        o.model.keeper.userSettled(on: slipped)
         #expect(o.model.keeper.anchor == slipped)
         var anchorAtPutBack: ReadingAnchor?
         o.page.onGo = { [model = o.model] in anchorAtPutBack = model.keeper.anchor }
