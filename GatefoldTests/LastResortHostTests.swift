@@ -173,23 +173,6 @@ import WebKit
         return try? await anchor(id, in: web)
     }
 
-    // MARK: The deadline clock
-
-    /// The never-placed verdict runs on the host's deadline clock (`DeadlineClock`): skipped past
-    /// `NeverPlaced.blankLimit` once the page is hidden and bare, the chapter is judged at once, as the reader's would
-    /// be 3 s on. The tests below skip that wait, in which nothing happens, rather than sit it out.
-    @Test(.timeLimit(.minutes(4)), .noPageCount) func aSkipPastTheBlankLimitHasTheChapterJudgedAtOnce() async throws {
-        let rig = try await Self.rig("skip-blank-limit")
-        defer { rig.model.close(); rig.window.isHidden = true }
-        let host = rig.host
-        let bare = try await Self.jump(rig, until: { host.screenForTest.page == .bare }, seconds: 30)
-        try #require(bare.done && host.neverPlacedAt == nil, "Chapter XXXVII's page went bare, not yet judged; screen \(host.screenForTest)")
-        let judged = await Self.skipPastBlankLimit(host)
-        print("LASTRESORT skipped past the blank limit: judged \(judged.map { "\($0)" } ?? "never") after the first skip")
-        let took = try #require(judged, "the chapter was judged within 10 s of the first skip")
-        #expect(took < .milliseconds(1_500), "judged \(took) after the clock was skipped past its 3 s limit, not at once")
-    }
-
     // MARK: Bar 1: never blank
 
     /// The reload brings the chapter: from the tap until its words show, the veil holds with the loading sign over it
@@ -369,8 +352,15 @@ import WebKit
         let place = chapter.copy(locations: { $0.fragments = []; $0.progression = 0.8; $0.totalProgression = nil; $0.position = nil },
                                  text: { $0 = Locator.Text() })
         host.holdReloadForTest = true
-        let first = try await Self.jump(rig, until: { host.neverPlacedAt != nil }, seconds: 90, skipsBlankLimit: true)
-        try #require(first.done, "the judge called Chapter XXXVII within 90 s, its reload held")
+        // The never-placed verdict runs on the host's deadline clock (`DeadlineClock`): skipped past its 3 s once the
+        // page is bare, the chapter is judged at once, as the reader's would be 3 s on. The other tests skip that wait,
+        // in which nothing happens, on the strength of this.
+        let bare = try await Self.jump(rig, until: { host.screenForTest.page == .bare }, seconds: 30)
+        try #require(bare.done && host.neverPlacedAt == nil, "Chapter XXXVII's page went bare, not yet judged; screen \(host.screenForTest)")
+        let judged = await Self.skipPastBlankLimit(host)
+        print("LASTRESORT skipped past the blank limit: judged \(judged.map { "\($0)" } ?? "never") after the first skip")
+        let took = try #require(judged, "the judge called Chapter XXXVII within 10 s of the first skip, its reload held")
+        #expect(took < .milliseconds(1_500), "judged \(took) after the clock was skipped past its 3 s limit, not at once")
         let before = host.jumpsStartedForTest
         Task { await rig.model.go(to: place, rememberBack: true) }
         try #require(await Self.waitFor(10) { host.jumpsStartedForTest > before }, "the jump to 0.8 into h-9 began")
