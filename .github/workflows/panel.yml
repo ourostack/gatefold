@@ -40,8 +40,8 @@ jobs:
       - uses: ./.github/actions/select-xcode
         with:
           xcode: "27.2"
-      - name: Keep the runner's agent ahead of the simulator's boot (gatefold#404)
-        run: nohup python3 -I scripts/ci-runner-priority.py 1500 > /dev/null 2>&1 &
+      - name: Keep the runner's agent ahead of the simulator for the whole job (gatefold#404)
+        run: nohup python3 -I scripts/ci-runner-priority.py > /dev/null 2>&1 &
       - name: Start the ${{ matrix.device }} booting
         run: python3 -I scripts/ci-simulator.py start "${{ matrix.sim }}" "${{ matrix.device }}"
       - name: Install the Metal toolchain (the page curl is a Metal shader)

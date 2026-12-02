@@ -3,6 +3,7 @@
     python3 -I scripts/ci-shards.py check [--list] [--expect]
     python3 -I scripts/ci-shards.py write [--fold]
     python3 -I scripts/ci-shards.py timeouts [--edited DEVICE "CLASS ..."]...
+    python3 -I scripts/ci-shards.py lists
     python3 -I scripts/ci-shards.py --selftest
 
 Each shard job in app.yml (one that calls ui-tests.yml) lists `tests`, `skip` and `pr_tests` per matrix entry, under
@@ -30,6 +31,16 @@ never conflict (gatefold#639, #660, #664 and #667 each conflicted on the one-fil
 conflict restarted hours of tests). A file has a line `tier|device` for each tier and device a shard runs the test in
 (`write` writes these), then `device<TAB>seconds` for its slowest pass on that device, then any notes. Its README.md
 says where the seconds come from.
+A line may name the shard too, `tier|device|shard`: the test then joins that shard's lists, `tests` on main and
+`pr_tests` on pr (shards, merge), so a pull request adds a test to a shard with its own file and never edits app.yml,
+whose lists two such pull requests conflicted on. Each shard's lists are app.yml's merged with these, wherever they are
+read: this check, `timeouts`, `lists` (printed as one line of JSON, {shard: {tests, skip, pr_tests}}, which `changes`
+passes on to each shard job), the retry plan and the lane pick. The store and app.yml disagree only when they put one
+test in two shards on one device and tier, and check fails on that by name; a test only the store places is no
+mismatch. app.yml's inline lists are deprecated: a pull request made before this still adds to them and still counts,
+and a later `write --fold` moves them into the store. Until then `write` writes `tier|device` for a test app.yml's
+lists run and `tier|device|shard` for one only the store places, keeps each line in the form it had, and, where
+app.yml's lists moved a test the store named a shard for, follows app.yml.
 `write --fold` retired them on 2026-11-29; until then, and again if a late pull request adds lines to them, the
 one-file lists the store replaced are an overlay: scripts/ci-shards.expect
 (`tier|device|Class/test`) and scripts/ci-shards.times (`device|Class/test<TAB>seconds`), with each shard's `timeout:`
@@ -70,6 +81,8 @@ TIERS = ("pr", "main")
 UNRUN_NAME = "scripts/ci-shards.unrun"
 UNRUN = os.path.join(ROOT, UNRUN_NAME)
 WRITE = "python3 -I scripts/ci-shards.py write"
+SHARD_NAME = re.compile(r"[A-Za-z0-9_.-]+")
+LIST_KEYS = ("tests", "skip", "pr_tests")
 
 
 # Since Xcode 26, an issue recorded with continueAfterFailure off, in an async test or a class with an async setUp or
@@ -141,8 +154,9 @@ def unrun_problems(tests, runs, unrun):
         for t in tests[cls]:
             name = f"{cls}/{t}"
             if name not in on_main and cls not in unrun and name not in unrun:
-                out.append(f"GatefoldUITests has {name}, but no shard runs it on main: add it to a shard's `tests` in "
-                           f"app.yml, or, if CI must not run it, a line `{name}<TAB><why>` (or its class) in {UNRUN_NAME}")
+                out.append(f"GatefoldUITests has {name}, but no shard runs it on main: add the line "
+                           f"`main|<device>|<shard>` to {STORE_NAME}/{name} (and its slowest pass there), or, if CI "
+                           f"must not run it, a line `{name}<TAB><why>` (or its class) in {UNRUN_NAME}")
     for name in sorted(unrun):
         cls, _, method = name.partition("/")
         if cls not in tests or (method and method not in tests[cls]):
@@ -199,8 +213,18 @@ def scalar(value):
     return value
 
 
-def shards(text):
-    """[(job, device, entry)] for every matrix entry of a job that calls ui-tests.yml."""
+def shards(text, placed=None, problems=None):
+    """[(job, device, entry)] for every matrix entry of a job that calls ui-tests.yml, its lists (`tests`, `skip`,
+    `pr_tests`) merged with the tests the store places in its shard (`placed`, read_placed's; the store's when None):
+    see merge. Every reader of the lists (plan, the timeouts, `lists` for the shard jobs, the retry plan, the lane
+    pick) reads them here. `problems`, when given, gets each placement its shard can't take."""
+    if placed is None:
+        placed = read_placed()
+    # A placement of a test GatefoldUITests no longer has stays in the lists on purpose: plan names it (existing),
+    # so `check` fails on it, rather than the test dropping out of the lists without a word.
+    by_shard = {}
+    for (tier, device, test), name in sorted(placed.items()):
+        by_shard.setdefault(name, []).append((tier, device, test))
     found = []
     for job, lines in jobs(text).items():
         body = "\n".join(lines)
@@ -208,8 +232,84 @@ def shards(text):
             device = re.search(r"^\s+device:\s*(.+)$", body, re.M)
             device = scalar(device.group(1)) if device else "?"
             for entry in matrix_entries(lines):
-                found.append((job, device, entry))
+                got = merge(entry, device, by_shard.get(entry.get("shard"), []))
+                found.append((job, device, got[0]))
+                if problems is not None:
+                    problems += [f"{job} shard {entry.get('shard', '?')}: {p}" for p in got[1]]
     return found
+
+
+def covers(names, test):
+    """Does a list of names (classes, or Class/test) name `test`?"""
+    words = names.split()
+    return test in words or test.split("/", 1)[0] in words
+
+
+def merge(entry, device, places):
+    """(entry with each test the store places in its shard added to its lists, problems). `places`: [(tier, device,
+    Class/test)] placed in this shard. A test on `main` joins `tests`; on `pr`, `pr_tests` (in place of `none`). A test
+    the lists already run there changes nothing, so the store naming each test's shard (as `write` records it) gives
+    the lists app.yml has. One on another device is placement_problems'. Named, and left out: a test the shard skips,
+    and one placed on `pr` alone in a shard whose PR list is its main list (no `pr_tests`)."""
+    out, problems = dict(entry), []
+    for tier in TIERS[::-1]:  # main first: on a shard with no `pr_tests`, a test placed on main runs on pr too
+        for t, d, test in places:
+            if t != tier or d != device:
+                continue
+            on_main = covers(out.get("tests", ""), test) and not covers(out.get("skip", ""), test)
+            pr = out.get("pr_tests", "").strip()
+            if tier == "main":
+                if on_main:
+                    continue
+                if covers(out.get("skip", ""), test):
+                    problems.append(f"{STORE_NAME}/{test} places it in this shard on main, but the shard skips it in "
+                                    "app.yml: drop it from `skip`, or place it in the shard that runs it")
+                    continue
+                out["tests"] = f"{out.get('tests', '').strip()} {test}".strip()
+            elif not pr:
+                if not on_main:
+                    problems.append(f"{STORE_NAME}/{test} places it in this shard on pr alone, but the shard runs its "
+                                    f"main list on a pull request (no `pr_tests`): place it on main too (`main|{device}"
+                                    f"|{entry.get('shard', '?')}`)")
+            elif pr == "none":
+                out["pr_tests"] = test
+            elif not covers(pr, test):
+                out["pr_tests"] = f"{pr} {test}"
+    return out, problems
+
+
+def placement_problems(text, placed):
+    """A test the store places in a shard app.yml doesn't have, or in one on another device."""
+    devices = {e.get("shard"): d for _, d, e in shards(text, {})}
+    out = []
+    for (tier, device, test), name in sorted(placed.items()):
+        if name not in devices:
+            out.append(f"{STORE_NAME}/{test} places it in {name} on {tier}, but app.yml has no shard {name}: name one "
+                       f"that runs on the {device}")
+        elif devices[name] != device:
+            out.append(f"{STORE_NAME}/{test} places it in {name} on the {device}, but {name} runs on the "
+                       f"{devices[name]}: name a {device} shard")
+    return out
+
+
+def merged_lists(text, placed=None):
+    """{shard: {tests, skip, pr_tests}}: each shard's lists as it runs them, app.yml's merged with the store's (shards).
+    `changes` prints them (step `lists`), and each shard job passes its shard's to ui-tests.yml (MERGED)."""
+    return {e.get("shard", "?"): {k: e.get(k, "") for k in LIST_KEYS} for _, _, e in shards(text, placed)}
+
+
+def print_lists():
+    """`lists`: print merged_lists as one line of JSON, and on stderr each test the store adds to a shard."""
+    with open(WORKFLOW, encoding="utf-8") as f:
+        text = f.read()
+    got = merged_lists(text)
+    inline = merged_lists(text, {})
+    for name in sorted(got):
+        for k in LIST_KEYS:
+            if got[name][k] != inline[name][k]:
+                print(f"{name} {k}: {inline[name][k] or '(none)'} -> {got[name][k]} (from {STORE_NAME}/)", file=sys.stderr)
+    print(json.dumps(got, separators=(",", ":"), sort_keys=True))
+    return 0
 
 
 def matrix_entries(lines):
@@ -259,11 +359,13 @@ def expand(entries, tests, problems, where):
     return names
 
 
-def plan(text, tests, lists=None):
-    """(problems, {(tier, device, test): [shard, ...]}). Given a list, `lists` also gets each shard's
-    (job, device, entry, {tier: tests})."""
+def plan(text, tests, lists=None, placed=None):
+    """(problems, {(tier, device, test): [shard, ...]}) for the shards' lists, app.yml's merged with the store's
+    placements (`placed`, read_placed's; the store's when None; see shards). Given a list, `lists` also gets each
+    shard's (job, device, entry, {tier: tests})."""
     problems, runs, seen, skips = [], {}, set(), []
-    for job, device, s in shards(text):
+    known = existing(read_placed() if placed is None else placed, tests, problems)
+    for job, device, s in shards(text, known, problems):
         name = s.get("shard", "?")
         where = f"{job} shard {name}"
         if name in seen:
@@ -303,8 +405,26 @@ def plan(text, tests, lists=None):
             problems.append(f"{where}: skips {t}, which no other shard runs on the {device} on main")
     for (tier, device, t), names in sorted(runs.items()):
         if len(names) > 1:
-            problems.append(f"{tier}: {t} runs on the {device} in {len(names)} shards: {', '.join(names)}")
+            # The store and app.yml's lists disagree when each puts the test in its own shard.
+            also = (f" ({STORE_NAME}/{t} places it in {known[(tier, device, t)]}, and app.yml's lists put it in "
+                    f"{', '.join(n for n in names if n != known[(tier, device, t)])}: keep one)"
+                    if (tier, device, t) in known else "")
+            problems.append(f"{tier}: {t} runs on the {device} in {len(names)} shards: {', '.join(names)}{also}")
     return problems, runs
+
+
+def existing(placed, tests, problems=None):
+    """`placed` less any test GatefoldUITests doesn't have, which `problems` (when given) gets once by name."""
+    out, named = {}, set()
+    for (tier, device, test), name in sorted(placed.items()):
+        cls, _, method = test.partition("/")
+        if cls in tests and method in tests[cls]:
+            out[(tier, device, test)] = name
+        elif problems is not None and test not in named:
+            named.add(test)
+            problems.append(f"{STORE_NAME}/{test} places {test} in {name}, but it names no test in GatefoldUITests: "
+                            "delete its file, or rename it with its test")
+    return out
 
 
 def boot_of(shard_text):
@@ -352,7 +472,7 @@ def read_store(store=STORE):
     files = store_files(store)
     for test, path in files:
         with open(path, encoding="utf-8") as f:
-            t, r, p = read_test_text(test, f.read())
+            t, r, p, _ = read_test_text(test, f.read())
         if not t and not r and not p:
             p = [f"{STORE_NAME}/{test} {EMPTY}: delete it (`write` does)"]
         times.update(t)
@@ -363,9 +483,10 @@ def read_store(store=STORE):
 
 
 def read_test_text(test, text):
-    """({"device|test": seconds}, {"tier|device|test"}, problems) from one test's file: `tier|device` for each place CI
-    runs it, `device<TAB>seconds` (then notes) for its slowest pass there; blank lines and # lines ignored."""
-    times, runs, problems = {}, set(), []
+    """({"device|test": seconds}, {"tier|device|test"}, problems, {(tier, device, test): shard}) from one test's file:
+    `tier|device|shard` (or, from before the shard was recorded, `tier|device`) for each place CI runs it,
+    `device<TAB>seconds` (then notes) for its slowest pass there; blank lines and # lines ignored."""
+    times, runs, problems, placed = {}, set(), [], {}
     for n, line in enumerate(text.splitlines(), 1):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
@@ -380,15 +501,29 @@ def read_test_text(test, text):
                 problems.append(f"{where}: {device}'s slowest pass is listed twice")
             times[f"{device}|{test}"] = int(cols[1])
             continue
-        tier, _, device = line.strip().partition("|")
-        if tier not in TIERS or not device or "|" in device:
-            problems.append(f"{where} should read `tier|device`, a tier being {' or '.join(TIERS)}, or "
-                            f"`device<TAB>seconds`: {line.strip()}")
+        parts = line.strip().split("|")
+        if len(parts) not in (2, 3) or parts[0] not in TIERS or not all(parts) \
+                or (len(parts) == 3 and not SHARD_NAME.fullmatch(parts[2])):
+            problems.append(f"{where} should read `tier|device` (or `tier|device|shard`), a tier being "
+                            f"{' or '.join(TIERS)}, or `device<TAB>seconds`: {line.strip()}")
             continue
+        tier, device = parts[0], parts[1]
         if f"{tier}|{device}|{test}" in runs:
             problems.append(f"{where}: {tier}|{device} is listed twice")
         runs.add(f"{tier}|{device}|{test}")
-    return times, runs, problems
+        if len(parts) == 3:
+            placed[(tier, device, test)] = parts[2]
+    return times, runs, problems, placed
+
+
+def read_placed(store=STORE):
+    """{(tier, device, Class/test): shard} for each `tier|device|shard` line in the store: where each test's file places
+    it. A two-field line, `tier|device`, places nothing: app.yml's lists say where that test runs."""
+    placed = {}
+    for test, path in store_files(store):
+        with open(path, encoding="utf-8") as f:
+            placed.update(read_test_text(test, f.read())[3])
+    return placed
 
 
 def read_overlay(root=ROOT):
@@ -442,7 +577,8 @@ def read_data(store=STORE, root=ROOT):
         return times, runs, problems
     o_times, o_runs, bad = over
     problems += bad
-    named = overlay_names(over)
+    # A test whose file places it in a shard came in through the store, not before it: the overlay doesn't drop it.
+    named = overlay_names(over) | {t for _, _, t in read_placed(store)}
     times = {k: v for k, v in times.items() if k.split("|", 1)[1] in named}
     runs = {r for r in runs if r.split("|", 2)[2] in named}
     for k, (seconds, _) in sorted(o_times.items()):
@@ -575,6 +711,11 @@ TIMEOUTS = "python3 -I scripts/ci-shards.py timeouts"
 # The annotation `changes` records them in, which the stuck-run watchdog reads for each run (scripts/ci-stuck.py).
 LIMITS_TITLE = "Shard limits"
 DERIVED = "fromJSON(needs.changes.outputs.timeouts)[matrix.shard]"
+# What `changes` runs on every event, and what each first-try shard job passes ui-tests.yml as each list: its shard's
+# merged lists (merged_lists), else the matrix's own, which are the same unless the store adds to them. A retry job
+# passes its plan's, which scripts/ci-retry.py reads through shards(), merged the same way.
+LISTS = "python3 -I scripts/ci-shards.py lists"
+MERGED = "fromJSON(needs.changes.outputs.lists || '{{}}')[matrix.shard].{key} || matrix.{key}"
 
 
 def caller_problems(text):
@@ -592,10 +733,24 @@ def caller_problems(text):
     elif f"::notice title={LIMITS_TITLE}::" not in step.group(1):
         out.append(f"changes' step `timeouts` must record the limits as the annotation `{LIMITS_TITLE}`: the stuck-run "
                    "watchdog reads each run's limits there (scripts/ci-stuck.py)")
+    if not re.search(r"^      lists: \$\{\{ steps\.lists\.outputs\.lists \}\}\s*$", changes, re.M):
+        out.append("changes must output the shards' merged lists: `lists: ${{ steps.lists.outputs.lists }}`")
+    step = re.search(r"^      - id: lists\n((?:        .*\n)+)", changes, re.M)
+    if not step or LISTS not in step.group(1):
+        out.append(f"changes must merge the shards' lists with the store's in a step `lists` that runs `{LISTS}`")
+    elif re.search(r"^        if:", step.group(1), re.M):
+        out.append("changes' step `lists` must run on every event (no `if:`): every shard job runs its merged lists")
     for job, lines in found.items():
         body = "\n".join(lines)
         if "uses: ./.github/workflows/ui-tests.yml" not in body:
             continue
+        if not re.search(r"^      matrix: \$\{\{ fromJSON\(needs\.retry-plan-", body, re.M):
+            for key in LIST_KEYS:
+                want = "${{ " + MERGED.format(key=key) + " }}"
+                given = re.search(rf"^      {key}: (.*?)\s*$", body, re.M)
+                if not given or given.group(1) != want:
+                    out.append(f"{job} must pass `{key}: {want}` to ui-tests.yml, its shard's lists merged with the "
+                               f"tests scripts/ci-shards/ places in it: it reads `{given.group(1) if given else '(none)'}`")
         given = re.search(r"^      timeout: (.*?)\s*$", body, re.M)
         given = given.group(1) if given else ""
         if given != "${{ " + DERIVED + " }}":
@@ -613,7 +768,7 @@ def timeouts(workflow=WORKFLOW, shard=SHARD, sources=SOURCES, store=STORE, edite
     if boot is None:
         raise SystemExit("ui-tests.yml gives the time-left action no `boot`, so no shard's limit can be derived")
     lists, tests = [], read_tests(sources)
-    plan(text, tests, lists)
+    plan(text, tests, lists, read_placed(store))
     return limits_of(lists, boot, read_data(store, os.path.dirname(os.path.dirname(store)))[0], tests, edited)
 
 
@@ -645,7 +800,9 @@ def check(args):
         text = f.read()
     lists = []
     tests = read_tests(SOURCES)
-    problems, runs = plan(text, tests, lists)
+    placed = read_placed()
+    problems, runs = plan(text, tests, lists, placed)
+    problems += placement_problems(text, placed)
     problems += async_problems(SOURCES)
     times, recorded, bad = read_data()
     problems += bad + case_problems({t for _, _, t in runs}, f"their {STORE_NAME}/ files would be")
@@ -696,7 +853,23 @@ def write(store=STORE, workflow=WORKFLOW, sources=SOURCES, root=ROOT, fold=False
     before the store removed or renamed it). Then the overlay is rewritten to agree (`write_overlay`), or, with
     `fold`, deleted, with each shard's `timeout:` line in app.yml."""
     with open(workflow, encoding="utf-8") as f:
-        problems, runs = plan(f.read(), read_tests(sources))
+        text = f.read()
+    tests = read_tests(sources)
+    # A placement of a test the sources no longer have is dropped (its file keeps its slowest passes, which check
+    # then names); one in a shard app.yml doesn't have stops write, rather than lose the line. Where app.yml's lists
+    # run a test on a device and tier, they say where (a pull request that moved it there, made before the store named
+    # shards): its placement on that device and tier follows them. The store places only what those lists don't run,
+    # so a placement on the other tier (the lists run the test on main only, the store on pull requests too) stays.
+    placed, moved_to, inline = existing(read_placed(store), tests), {}, plan(text, tests, placed={})[1]
+    for (tier, device, t), names in inline.items():
+        moved_to.setdefault((tier, device, t), set()).update(names)
+    for (tier, device, t), name in sorted(placed.items()):
+        if (tier, device, t) in moved_to and name not in moved_to[(tier, device, t)]:
+            print(f"{t} on the {device} ({tier}): app.yml's lists run it in "
+                  f"{', '.join(sorted(moved_to[(tier, device, t)]))}, {STORE_NAME}/{t} said {name}; it follows app.yml")
+            del placed[(tier, device, t)]
+    problems, runs = plan(text, tests, placed=placed)
+    problems += placement_problems(text, placed)
     if problems:
         # A broken entry drops its tests from the set, so writing now would quietly drop them from the store too.
         for p in problems:
@@ -704,8 +877,8 @@ def write(store=STORE, workflow=WORKFLOW, sources=SOURCES, root=ROOT, fold=False
         print(f"Fix the shards first; {STORE_NAME}/ is unchanged.")
         return 1
     places = {}
-    for tier, device, t in runs:
-        places.setdefault(t, set()).add(f"{tier}|{device}")
+    for (tier, device, t), names in runs.items():
+        places.setdefault(t, set()).add(f"{tier}|{device}|{names[0]}")
     bad = [p for p in read_store(store)[2] if EMPTY not in p and "missing" not in p]
     if bad:
         # Lines check rejects would be dropped from their files, losing what they held.
@@ -720,7 +893,7 @@ def write(store=STORE, workflow=WORKFLOW, sources=SOURCES, root=ROOT, fold=False
         print(f"Fix those lines first; {STORE_NAME}/ is unchanged.")
         return 1
     named = overlay_names(over) if over is not None else None
-    kept, stale = {}, 0
+    kept, legacy, named_shard, stale = {}, {}, {}, 0
     for test, path in store_files(store):
         if named is not None and test not in named and test not in places:
             os.remove(path)
@@ -729,7 +902,10 @@ def write(store=STORE, workflow=WORKFLOW, sources=SOURCES, root=ROOT, fold=False
                 os.rmdir(os.path.dirname(path))
             continue
         with open(path, encoding="utf-8") as f:
-            kept[test] = [l for l in f.read().splitlines() if "\t" in l or l.lstrip().startswith("#")]
+            lines = f.read().splitlines()
+        kept[test] = [l for l in lines if "\t" in l or l.lstrip().startswith("#")]
+        legacy[test] = {l.strip() for l in lines if l.strip().count("|") == 1 and "\t" not in l}
+        named_shard[test] = {l.strip().rsplit("|", 1)[0] for l in lines if l.strip().count("|") == 2 and "\t" not in l}
     moved = 0
     old = os.path.join(root, LEGACY[0])
     if os.path.exists(old):
@@ -757,7 +933,7 @@ def write(store=STORE, workflow=WORKFLOW, sources=SOURCES, root=ROOT, fold=False
     gone = 0
     for test in sorted(set(places) | set(kept)):
         path = test_file(test, store)
-        lines = sorted(places.get(test, ())) + kept.get(test, [])
+        lines = sorted(place_line(p, test, legacy, named_shard, inline) for p in places.get(test, ())) + kept.get(test, [])
         if not any(not l.lstrip().startswith("#") for l in lines):  # nothing but notes: check rejects it
             os.remove(path)
             gone += 1
@@ -788,6 +964,20 @@ def write(store=STORE, workflow=WORKFLOW, sources=SOURCES, root=ROOT, fold=False
             f.write(folded)
         print(f"dropped {n} shards' `timeout:` lines from {os.path.relpath(workflow, root)}: each limit is derived")
     return 0
+
+
+def place_line(place, test, legacy, named_shard, inline):
+    """The line `write` writes for `place` ("tier|device|shard"): `tier|device|shard` where the store places the test
+    (it named a shard there, or app.yml's lists don't run it there), else `tier|device`, as before the store named
+    shards. A line stays in the form it had, so write rewrites no file whose test hasn't moved and a pull request that
+    edits such a file still merges; the later fold, which moves app.yml's lists into the store, names every shard."""
+    tier, device, _ = place.split("|", 2)
+    key = f"{tier}|{device}"
+    if key in legacy.get(test, ()):
+        return key
+    if key in named_shard.get(test, ()) or (tier, device, test) not in inline:
+        return place
+    return key
 
 
 def write_overlay(store, root, runs):
@@ -909,6 +1099,7 @@ jobs:
             pr_tests: ""
             timeout: 30
             cold: false""")
+    failed = placement_selftest(wf, tests, ok)
     found = shards(ok)
     assert [(j, d, s["shard"]) for j, d, s in found] == [
         ("one", "iPad Pro 13-inch", "s1"), ("one", "iPad Pro 13-inch", "s2"), ("one", "iPad Pro 13-inch", "s3")], found
@@ -1079,12 +1270,17 @@ jobs:
     assert lists[0][3]["main"] == {"AUITests/testOne"}, lists
     # The callers: each shard job passes the limit `changes` derived (a smoke shard may put its own first), and
     # `changes` derives them on every event.
-    callers = wf("", app="      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}\n").replace(
+    merged = "".join(f"      {k}: ${{{{ fromJSON(needs.changes.outputs.lists || '{{}}')[matrix.shard].{k} || matrix.{k} }}}}\n"
+                     for k in ("tests", "skip", "pr_tests"))
+    callers = wf("", app=merged + "      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}\n").replace(
         "  changes:\n    runs-on: ubuntu-latest\n", "  changes:\n    runs-on: ubuntu-latest\n    outputs:\n"
-        "      timeouts: ${{ steps.timeouts.outputs.timeouts }}\n    steps:\n      - id: timeouts\n"
+        "      timeouts: ${{ steps.timeouts.outputs.timeouts }}\n      lists: ${{ steps.lists.outputs.lists }}\n"
+        "    steps:\n      - id: timeouts\n"
         "        run: |\n          t=$(python3 -I scripts/ci-shards.py timeouts)\n"
         "          echo \"timeouts=$t\" >> \"$GITHUB_OUTPUT\"\n"
-        "          echo \"::notice title=Shard limits::$t\"\n")
+        "          echo \"::notice title=Shard limits::$t\"\n"
+        "      - id: lists\n        run: |\n          l=$(python3 -I scripts/ci-shards.py lists)\n"
+        "          echo \"lists=$l\" >> \"$GITHUB_OUTPUT\"\n")
     assert caller_problems(callers) == [], caller_problems(callers)
     # The smoke shard's limit with the classes a pull request edits is in the derived limits too (`--edited`), so
     # no caller picks its own: the watchdog reads the one limit each shard had, from the run's annotation.
@@ -1162,8 +1358,283 @@ jobs:
         with open(os.path.join(d, "Sub", "Deep.swift"), "w", encoding="utf-8") as f:
             f.write("final class DeepUITests: XCTestCase {\n    func testDeep() {}\n}\n")
         assert read_tests(d) == {"DeepUITests": ["testDeep"]}, read_tests(d)
+    if failed:
+        print(f"ci-shards selftest: {failed} failed")
+        return 1
     print("ci-shards selftest: ok")
     return 0
+
+
+def placement_selftest(wf, tests, ok):
+    """A test's file in the store may name its shard, `tier|device|shard`: the test joins that shard's lists, so a pull
+    request adds a test to a shard with its own file and never edits app.yml. Each case runs on its own and a failure is
+    counted, not raised. Returns the number that failed."""
+    import contextlib
+    import io
+    import tempfile
+    ipad, new = "iPad Pro 13-inch", "NUITests/testNew"
+    more = dict(tests, NUITests=["testNew"])
+    # p1 has a PR list and a group; ok's s1 runs its main list on a pull request; s2 runs nothing there.
+    grouped = wf("""          - shard: p1
+            tests: AUITests
+            pr_tests: AUITests/testOne
+            pr_when: smoke
+          - shard: p2
+            tests: BUITests""")
+    failed = 0
+
+    def case(what, run):
+        nonlocal failed
+        try:
+            run()
+        except Exception as err:  # noqa: BLE001 - every case is counted, whatever it raises
+            failed += 1
+            line = err.__traceback__.tb_next.tb_lineno if err.__traceback__.tb_next else "?"
+            print(f"FAIL: {what} (line {line}): {type(err).__name__}: {err}")
+
+    def entry(text, name, placed):
+        return next(e for _, _, e in shards(text, placed) if e["shard"] == name)
+
+    def store_only_main():
+        placed = {("main", ipad, new): "s2"}
+        problems, runs = plan(ok, more, placed=placed)
+        assert problems == [], problems
+        assert runs[("main", ipad, new)] == ["s2"], runs
+        assert ("pr", ipad, new) not in runs, "s2 runs nothing on a pull request (pr_tests: none)"
+        assert entry(ok, "s2", placed)["tests"].split() == ["AUITests", new], entry(ok, "s2", placed)
+        assert entry(ok, "s2", placed)["pr_tests"] == "none", entry(ok, "s2", placed)
+    case("a test the store alone places joins its shard's main list", store_only_main)
+
+    def store_only_pr():
+        placed = {("main", ipad, new): "p1", ("pr", ipad, new): "p1"}
+        problems, runs = plan(grouped, more, placed=placed)
+        assert problems == [], problems
+        assert runs[("main", ipad, new)] == ["p1"] and runs[("pr", ipad, new)] == ["p1"], runs
+        got = entry(grouped, "p1", placed)
+        assert got["tests"] == f"AUITests {new}" and got["pr_tests"] == f"AUITests/testOne {new}", got
+        # On main alone, it stays off the PR list.
+        problems, runs = plan(grouped, more, placed={("main", ipad, new): "p1"})
+        assert problems == [] and ("pr", ipad, new) not in runs, (problems, runs)
+        # A shard whose PR list is its main list (s1, no pr_tests) runs it on both tiers from the one main line.
+        problems, runs = plan(ok, more, placed={("main", ipad, new): "s1", ("pr", ipad, new): "s1"})
+        assert problems == [] and runs[("pr", ipad, new)] == ["s1"], (problems, runs)
+    case("a test the store places on pr joins its shard's PR list", store_only_pr)
+
+    def disagree():
+        problems = plan(ok, tests, placed={("main", ipad, "AUITests/testTwo"): "s1"})[0]
+        hit = [p for p in problems if "AUITests/testTwo runs on the iPad Pro 13-inch in 2 shards" in p]
+        assert len(hit) == 1 and f"{STORE_NAME}/AUITests/testTwo" in hit[0] and "s1" in hit[0], problems
+    case("app.yml's lists and the store placing a test in two shards fails check", disagree)
+
+    def agree():
+        # The store naming the shard app.yml already runs a test in changes nothing: no problem, the same lists.
+        placed = {("main", ipad, "AUITests/testOne"): "s1", ("pr", ipad, "AUITests/testOne"): "s1",
+                  ("main", ipad, "AUITests/testTwo"): "s2", ("main", ipad, "BUITests/testThree"): "s3",
+                  ("pr", ipad, "BUITests/testThree"): "s3"}
+        assert plan(ok, tests, placed=placed) == plan(ok, tests, placed={})
+        assert [e for _, _, e in shards(ok, placed)] == [e for _, _, e in shards(ok, {})]
+        # A test only the store has is no mismatch: what the store records is what runs.
+        problems, runs = plan(ok, more, placed={("main", ipad, new): "s2"})
+        assert problems == [], problems
+        recorded = {f"{t}|{d}|{x}" for t, d, x in runs}
+        assert f"main|{ipad}|{new}" in recorded and expect_problems(recorded, recorded) == []
+    case("the store agreeing with app.yml, or alone, is no mismatch", agree)
+
+    def legacy():
+        got = read_test_text("A/t", "main|iPad\npr|iPad|s1\niPad\t60\n")
+        assert got[:3] == ({"iPad|A/t": 60}, {"main|iPad|A/t", "pr|iPad|A/t"}, []), got
+        assert got[3] == {("pr", "iPad", "A/t"): "s1"}, got
+        with tempfile.TemporaryDirectory() as store:
+            os.makedirs(os.path.join(store, "AUITests"))
+            with open(os.path.join(store, "AUITests", "testTwo"), "w") as f:
+                f.write(f"main|{ipad}\n{ipad}\t228\n")
+            assert read_placed(store) == {}, read_placed(store)
+            assert plan(ok, tests, placed=read_placed(store)) == plan(ok, tests, placed={})
+        assert any("should read" in p for p in read_test_text("A/t", "main|iPad|\n")[2])
+        assert any("listed twice" in p for p in read_test_text("A/t", "main|iPad|s1\nmain|iPad|s2\n")[2])
+    case("a two-field line (tier|device) still reads, and places nothing", legacy)
+
+    def lists_json():
+        got = merged_lists(ok, {("main", ipad, new): "s2"})
+        assert got["s2"] == {"tests": f"AUITests {new}", "skip": "AUITests/testOne", "pr_tests": "none"}, got
+        assert got["s1"] == {"tests": "AUITests/testOne", "skip": "", "pr_tests": ""}, got
+        assert json.loads(json.dumps(got)) == got and set(got) == {"s1", "s2", "s3"}, got
+    case("`lists` prints each shard's merged lists", lists_json)
+
+    def wrong_place():
+        bad = placement_problems(ok, {("main", ipad, new): "nowhere", ("main", "iPhone Duo", new): "s2"})
+        assert any("nowhere" in p and f"{STORE_NAME}/{new}" in p for p in bad), bad
+        assert any("iPhone Duo" in p and "s2" in p for p in bad), bad
+        # A placement no shard takes runs nowhere: --expect names it too.
+        problems, runs = plan(ok, more, placed={("main", ipad, new): "nowhere"})
+        recorded = {f"{t}|{d}|{x}" for t, d, x in runs} | {f"main|{ipad}|{new}"}
+        assert any(new in p and "no shard runs it" in p for p in expect_problems(recorded, {f"{t}|{d}|{x}" for t, d, x in runs}))
+        assert placement_problems(ok, {("main", ipad, new): "s2"}) == []
+    case("a placement in a shard app.yml doesn't have, or on another device, fails check", wrong_place)
+
+    def cannot_place():
+        skipped = plan(ok, tests, placed={("main", ipad, "AUITests/testOne"): "s2"})[0]
+        assert any("s2" in p and "skip" in p and f"{STORE_NAME}/AUITests/testOne" in p for p in skipped), skipped
+        alone = plan(ok, more, placed={("pr", ipad, new): "s1"})[0]
+        assert any("s1" in p and f"{STORE_NAME}/{new}" in p and "main" in p for p in alone), alone
+        gone = plan(ok, tests, placed={("main", ipad, "AUITests/testGone"): "s2"})[0]
+        assert any(f"{STORE_NAME}/AUITests/testGone" in p and "names no test" in p for p in gone), gone
+    case("a placement its shard can't take is named", cannot_place)
+
+    def writes_shard():
+        with tempfile.TemporaryDirectory() as root:
+            sources, store = os.path.join(root, "GatefoldUITests"), os.path.join(root, "scripts", "ci-shards")
+            os.makedirs(sources)
+            os.makedirs(os.path.join(store, "NUITests"))
+            with open(os.path.join(sources, "A.swift"), "w") as f:
+                f.write("final class AUITests: XCTestCase {\n    func testOne() {}\n    func testTwo() {}\n}\n"
+                        "final class BUITests: XCTestCase {\n    func testThree() {}\n}\n"
+                        "final class NUITests: XCTestCase {\n    func testNew() {}\n}\n")
+            with open(os.path.join(root, "app.yml"), "w") as f:
+                f.write(ok)
+            with open(os.path.join(store, "NUITests", "testNew"), "w") as f:
+                f.write(f"main|{ipad}|s2\n{ipad}\t60\t# an estimate\n")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                assert write(store, os.path.join(root, "app.yml"), sources, root) == 0, out.getvalue()
+            with open(os.path.join(store, "NUITests", "testNew")) as f:
+                assert f.read() == f"main|{ipad}|s2\n{ipad}\t60\t# an estimate\n", "a store-only test's file, unchanged"
+            # A test app.yml's lists run gets `tier|device`, as before: the lists say where it runs.
+            with open(os.path.join(store, "AUITests", "testOne")) as f:
+                assert f.read() == f"main|{ipad}\npr|{ipad}\n", "a test app.yml's lists run"
+            with open(os.path.join(store, "AUITests", "testTwo")) as f:
+                assert f.read() == f"main|{ipad}\n", "a catch-all's test"
+            # A file from before the store named shards keeps its `tier|device` lines while its test stays put.
+            with open(os.path.join(store, "BUITests", "testThree"), "w") as f:
+                f.write(f"main|{ipad}\npr|{ipad}\n{ipad}\t300\n")
+            before = {t: open(p).read() for t, p in store_files(store)}
+            with contextlib.redirect_stdout(io.StringIO()):
+                assert write(store, os.path.join(root, "app.yml"), sources, root) == 0
+            assert {t: open(p).read() for t, p in store_files(store)} == before, "write twice writes the same"
+            with open(os.path.join(store, "BUITests", "testThree")) as f:
+                assert f.read() == f"main|{ipad}\npr|{ipad}\n{ipad}\t300\n", "a two-field file, as it was"
+            # The store names testOne's shard too; then app.yml moves it: check fails (two shards), and write follows
+            # app.yml, keeping the shard named.
+            with open(os.path.join(store, "AUITests", "testOne"), "w") as f:
+                f.write(f"main|{ipad}|s1\npr|{ipad}|s1\n")
+            with open(os.path.join(root, "app.yml"), "w") as f:
+                f.write(ok.replace("tests: >-\n              AUITests/testOne\n", "tests: >-\n              BUITests/testThree\n")
+                        .replace("tests: >-\n              BUITests\n", "tests: >-\n              AUITests/testOne\n"))
+            with open(os.path.join(root, "app.yml")) as f:
+                moved = f.read()
+            assert any("AUITests/testOne runs on the" in p for p in plan(moved, more, placed=read_placed(store))[0])
+            with contextlib.redirect_stdout(io.StringIO()):
+                assert write(store, os.path.join(root, "app.yml"), sources, root) == 0
+            with open(os.path.join(store, "AUITests", "testOne")) as f:
+                assert f.read() == f"main|{ipad}|s3\npr|{ipad}|s3\n", "the store follows the move"
+            assert plan(moved, more, placed=read_placed(store))[0] == []
+            # A placement in a shard app.yml doesn't have stops write, rather than lose the line.
+            with open(os.path.join(store, "NUITests", "testNew"), "w") as f:
+                f.write(f"main|{ipad}|nowhere\n{ipad}\t60\n")
+            with contextlib.redirect_stdout(io.StringIO()):
+                assert write(store, os.path.join(root, "app.yml"), sources, root) == 1
+            with open(os.path.join(store, "NUITests", "testNew")) as f:
+                assert "nowhere" in f.read()
+    case("write keeps the store's shard field in step, and a store-only test's file as it is", writes_shard)
+
+    # write follows app.yml only on the tier its lists run a test on: a placement on the other tier is the store's own.
+    def keeps_other_tier(app, path, lines):
+        with tempfile.TemporaryDirectory() as root:
+            sources, store = os.path.join(root, "GatefoldUITests"), os.path.join(root, "scripts", "ci-shards")
+            os.makedirs(sources)
+            with open(os.path.join(sources, "A.swift"), "w") as f:
+                f.write("final class AUITests: XCTestCase {\n    func testOne() {}\n    func testTwo() {}\n}\n"
+                        "final class BUITests: XCTestCase {\n    func testThree() {}\n}\n")
+            with open(os.path.join(root, "app.yml"), "w") as f:
+                f.write(app)
+            os.makedirs(os.path.dirname(os.path.join(store, path)))
+            with open(os.path.join(store, path), "w") as f:
+                f.write(lines)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                assert write(store, os.path.join(root, "app.yml"), sources, root) == 0, out.getvalue()
+            with open(os.path.join(store, path)) as f:
+                kept = f.read()
+            assert all(l in kept.splitlines() for l in lines.splitlines() if "|" in l.split("\t")[0] and l.count("|") == 2), \
+                f"write dropped the store's placement on the other tier: {kept!r}; {out.getvalue()}"
+            assert "follows app.yml" not in out.getvalue(), out.getvalue()
+    # app.yml runs AUITests/testTwo on main only (s2, pr_tests none); the store also runs it on pull requests, in s3,
+    # whose pull-request list is its own.
+    pr_list = ok.replace("""              BUITests
+            skip: ""
+            pr_tests: ""
+""", """              BUITests
+            skip: ""
+            pr_tests: >-
+              BUITests/testThree
+            pr_when: g
+""")
+    assert "pr_when: g" in pr_list
+    case("write keeps a pull-request placement where app.yml runs the test on main only",
+         lambda: keeps_other_tier(pr_list, "AUITests/testTwo", f"main|{ipad}\npr|{ipad}|s3\n"))
+    # app.yml runs AUITests/testTwo on pull requests only (s3's pr_tests); the store runs it on main, in s1,
+    # whose pull-request list is none.
+    pr_only = ok.replace("""              BUITests
+            skip: ""
+            pr_tests: ""
+""", """              BUITests
+            skip: ""
+            pr_tests: >-
+              AUITests/testTwo
+            pr_when: g
+""").replace("""          - shard: s2
+            tests: >-
+              AUITests
+            skip: >-
+              AUITests/testOne
+            pr_tests: >-
+              none
+            timeout: 30
+            cold: false
+""", "").replace("""            timeout: 30 # with a comment
+            skip: ""
+            pr_tests: ""
+""", """            timeout: 30 # with a comment
+            skip: ""
+            pr_tests: >-
+              none
+""")
+    assert "shard: s2" not in pr_only and "pr_when: g" in pr_only and pr_only.count("none") == 1
+    case("write keeps a main placement where app.yml runs the test on pull requests only",
+         lambda: keeps_other_tier(pr_only, "AUITests/testTwo", f"pr|{ipad}\nmain|{ipad}|s1\n"))
+
+    def callers():
+        lists = "".join(f"      {k}: ${{{{ {MERGED.format(key=k)} }}}}\n" for k in ("tests", "skip", "pr_tests"))
+        good = wf("", app=lists + "      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}\n").replace(
+            "  changes:\n    runs-on: ubuntu-latest\n", "  changes:\n    runs-on: ubuntu-latest\n    outputs:\n"
+            "      timeouts: ${{ steps.timeouts.outputs.timeouts }}\n      lists: ${{ steps.lists.outputs.lists }}\n"
+            "    steps:\n      - id: timeouts\n        run: |\n          t=$(python3 -I scripts/ci-shards.py timeouts)\n"
+            "          echo \"timeouts=$t\" >> \"$GITHUB_OUTPUT\"\n          echo \"::notice title=Shard limits::$t\"\n"
+            "      - id: lists\n        run: |\n          l=$(python3 -I scripts/ci-shards.py lists)\n"
+            "          echo \"lists=$l\" >> \"$GITHUB_OUTPUT\"\n")
+        assert MERGED.format(key="tests") == "fromJSON(needs.changes.outputs.lists || '{}')[matrix.shard].tests || matrix.tests"
+        assert caller_problems(good) == [], caller_problems(good)
+        for what, edit, want in (
+                ("the inline list", ("tests: ${{ " + MERGED.format(key="tests") + " }}", "tests: ${{ matrix.tests }}"),
+                 "one must pass `tests:"),
+                ("no skip", ("      skip: ${{ " + MERGED.format(key="skip") + " }}\n", ""), "one must pass `skip:"),
+                ("no output", ("      lists: ${{ steps.lists.outputs.lists }}\n", ""), "output"),
+                ("no step", ("- id: lists", "- id: other"), "step `lists`"),
+                ("only sometimes", ("      - id: lists\n", "      - id: lists\n        if: x\n"), "every event")):
+            got = caller_problems(good.replace(*edit))
+            assert any(want in p for p in got), (what, got)
+    case("each shard job passes the merged lists `changes` printed", callers)
+
+    def sized():
+        lists = []
+        problems = plan(ok, more, lists, placed={("main", ipad, new): "s3", ("pr", ipad, new): "s3"})[0]
+        assert problems == [], problems
+        times = {f"{ipad}|AUITests/testOne": 60, f"{ipad}|AUITests/testTwo": 60, f"{ipad}|BUITests/testThree": 300,
+                 f"{ipad}|{new}": 120}
+        assert limits_of(lists, 30, times)["s3"][3] == 420, limits_of(lists, 30, times)
+    case("a shard's limit counts the tests the store places in it", sized)
+
+    return failed
 
 
 def store_selftest(wf, tests):
@@ -1365,5 +1836,7 @@ if __name__ == "__main__":
         sys.exit(write(fold=args[1:] == ["--fold"]))
     if args[:1] == ["timeouts"]:
         sys.exit(print_timeouts(args[1:]))
+    if args == ["lists"]:
+        sys.exit(print_lists())
     print(__doc__, file=sys.stderr)
     sys.exit(2)

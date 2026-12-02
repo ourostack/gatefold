@@ -1,0 +1,97 @@
+import Foundation
+import GatefoldCore
+import ReadiumShared
+import Testing
+@testable import Gatefold
+
+/// Main run 46790996619 at 8bff0e19, duo-position-rest, `PositionUITests.swift:211`: a test's launch jump showed its page
+/// (the scroll view at 4660 of 32154 pt, the page's script on its words) while Readium's report stayed on the book's
+/// first file. `JumpLanding` called it landed only once Readium's report named the page too, so it never ended: the
+/// page was never ready, the opening cover stayed under the page and took both of the test's taps as the controls'
+/// (up, then down), and the bookmark never showed. A landing the screen shows is done, and one that can't be judged
+/// done by its cap is finished from the screen and says why, so the page is always ready and taps reach it.
+@MainActor @Suite(.serialized) struct LaunchJumpOnScreenTests {
+    private struct Opened {
+        let model: ReaderModel
+        let page: ScriptedPage
+        let app: AppModel
+        let opening: Locator
+        let target: Locator
+        let load: Task<Void, Never>
+    }
+
+    /// A launch jump to a place well inside a later file, with Readium's report staying on the book's first page.
+    private func open(screenStaysPut: Bool, cap: Duration = .seconds(15)) async throws -> Opened {
+        let publication = try await ReaderSyncTests.publication()
+        var goTo = 0.0
+        var target: Locator?
+        for candidate in [0.31, 0.33, 0.47, 0.6] {
+            if let found = await ReaderSyncTests.locate(publication, candidate), (found.locations.progression ?? 0) > 0.2 {
+                goTo = candidate
+                target = found
+                break
+            }
+        }
+        let place = try #require(target, "no launch place well inside its file")
+        let sync = StubSync()
+        await sync.setLibrary(.success([ReaderSyncTests.frankenstein]))
+        await sync.setRemote(nil)
+        let app = AppModel(sync: sync, libraryRoot: URL.temporaryDirectory.appending(path: "launch-jump-screen-\(UUID().uuidString)"))
+        await app.library.refresh()
+        let book = try #require(app.library.book(ReaderSyncTests.frankenstein.fastHash))
+        let opening = Locator(href: try #require(AnyURL(string: publication.readingOrder[0].url().string)), mediaType: .xhtml,
+                              locations: .init(progression: 0, totalProgression: 0))
+        let page = ScriptedPage(at: opening)
+        page.readiumStaysPut = true
+        page.screenStaysPut = screenStaysPut
+        page.screen = page.screenShowing(opening)
+        // A beat as a device's: 200 ms. Its reads run out only after 30 s.
+        let model = ReaderModel(book: book, publication: publication, app: app, page: page, goTo: goTo,
+                                jumpBeat: { try? await Task.sleep(for: .milliseconds(200)) })
+        model.landingCap = cap
+        page.model = model
+        let load = Task { await model.load() }
+        return Opened(model: model, page: page, app: app, opening: opening, target: place, load: load)
+    }
+
+    /// Waits up to `seconds` on the clock for the page to be ready.
+    private func readyWithin(_ seconds: Double, _ model: ReaderModel) async throws -> Bool {
+        let until = ContinuousClock.now + .seconds(seconds)
+        while !model.pageReady, ContinuousClock.now < until { try await Task.sleep(for: .milliseconds(50)) }
+        return model.pageReady
+    }
+
+    private func saved(_ o: Opened) -> Locator? {
+        o.app.library.book(ReaderSyncTests.frankenstein.fastHash)?.locatorJSON.flatMap { try? Locator(jsonString: $0) }
+    }
+
+    @Test func aLaunchJumpTheScreenShowsIsDoneThoughReadiumStaysOnTheBooksStart() async throws {
+        let o = try await open(screenStaysPut: false)
+        // The page is ready, so the opening cover (which answers a tap with the controls while the page isn't) is gone
+        // and his taps reach the page's own host.
+        #expect(try await readyWithin(4, o.model), "the page is still not ready 4 s after a launch jump the screen shows")
+        #expect(!o.page.jumps.isEmpty, "the launch jump was never sent")
+        let screen = try #require(o.page.screen)
+        #expect(ScriptedPage.shows(o.target, on: screen), "the scroll view never showed the launch jump's page")
+        for _ in 0..<60 where saved(o)?.href.string != o.target.href.string { try await Task.sleep(for: .milliseconds(50)) }
+        let kept = try #require(saved(o), "the launch jump kept no place")
+        #expect(kept.href.string == o.target.href.string && ScriptedPage.shows(kept, on: screen),
+                "kept \(ReaderModel.placeTag(kept)), not the jump's page the screen shows, \(ReaderModel.placeTag(o.target))")
+        o.model.close()
+        await o.load.value
+    }
+
+    @Test func aLaunchJumpNotJudgedDoneByItsCapFinishesFromTheScreen() async throws {
+        let o = try await open(screenStaysPut: true, cap: .seconds(1))
+        #expect(try await readyWithin(4, o.model), "the page is still not ready 4 s after a launch jump with a 1 s cap")
+        let screen = try #require(o.page.screen)
+        try await Task.sleep(for: .milliseconds(600))
+        // Finished from the screen: the place kept, if any, is the page he sees, never the jump's page it never showed.
+        if let kept = saved(o) {
+            #expect(ScriptedPage.shows(kept, on: screen),
+                    "kept \(ReaderModel.placeTag(kept)); the screen shows \(screen.path) at \(screen.scrollLeft) of \(screen.scrollWidth) pt")
+        }
+        o.model.close()
+        await o.load.value
+    }
+}

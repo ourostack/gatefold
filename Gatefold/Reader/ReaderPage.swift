@@ -26,6 +26,10 @@ protocol ReaderPage: AnyObject {
     /// place all named the settle's spread while the scroll view stayed a spread back). True once it does, at once when it
     /// already did; false at its deadline.
     func bringScreen(to place: Locator) async -> Bool
+    /// An open's cover has lifted with no restore under it, the open having put the page on its place itself: Readium's
+    /// place is checked against the page as shown, and the page stands in and is asked to report again when Readium names
+    /// another (#860's stand-in, as at a restore's lift).
+    func checkReadiumAtOpenLift() async
     /// What's on screen now: the resource, its progression range and the visible text.
     func visibleRange() async -> VisibleRange?
     /// The page on screen, start and end from one live read, in the document it names (a jump's landing).
@@ -59,6 +63,11 @@ protocol ReaderPage: AnyObject {
     /// restore placed his words in has only now landed, so the look may do the restore's placing (a column break at
     /// his words) the way a reopen at this size would. Returns the page on screen after a move, nil when nothing moved.
     func keepWordsOnPage(_ anchor: ReadingAnchor, placing: Bool, stillWanted: @escaping @MainActor () -> Bool) async -> VisibleRange?
+    /// After moves judged from the page's script: `anchor`'s words on the spread the web view's scroll view shows. Put
+    /// back in the page as it is laid out now when the script finds them gone, then the scroll view brought to them
+    /// (`bringScreen`), at once when it already shows them. The page as read then: it holds his words, or the put-back
+    /// failed and the caller decides how long to try again. Nil from a page with no screen of its own to bring.
+    func wordsOnScreen(_ anchor: ReadingAnchor, stillWanted: @escaping @MainActor () -> Bool) async -> VisibleRange?
     /// A jump's landing put on the spread a restore of its place would show (`SpreadSettler`, `.restore`). True when
     /// its moves put the words at the top of the left page (a column break at them), so the page's first words begin
     /// with them from then on (gatefold#562).
@@ -83,6 +92,7 @@ extension ReaderPage {
     @discardableResult func go(correcting locator: Locator) async -> Bool { await go(to: locator) }
     func keepKeys() {}
     func keepWordsOnPage(_ anchor: ReadingAnchor, placing: Bool, stillWanted: @escaping @MainActor () -> Bool) async -> VisibleRange? { nil }
+    func wordsOnScreen(_ anchor: ReadingAnchor, stillWanted: @escaping @MainActor () -> Bool) async -> VisibleRange? { nil }
     func settleLanding(_ anchor: ReadingAnchor, stillWanted: @escaping @MainActor () -> Bool) async -> Bool { false }
     var isLoadingChapter: Bool { false }
     var isTurning: Bool { false }
@@ -94,6 +104,7 @@ extension ReaderPage {
     func screenGeometry() async -> (href: String, geometry: ScreenPageGeometry)? { nil }
     func screenNow() -> ScreenNow? { nil }
     func bringScreen(to place: Locator) async -> Bool { true }
+    func checkReadiumAtOpenLift() async {}
     func pageRange() async -> VisibleRange? { await visibleRange() }
     func progression(ofFragment id: String) async -> Double? { nil }
     func countPages(_ hrefs: [String], record: @escaping @MainActor (String, Int) -> Void, finished: @escaping @MainActor () -> Void) {}

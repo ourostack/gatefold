@@ -8,10 +8,10 @@ workflow by its file's stem, so the dispatch passes the failed jobs' names, one 
     "verifyInput": { "app": { "input": "verify_jobs", "unrun": "^Full suite passed on tree ", "same": "\\(([a-z0-9-]+)\\) / Tests$" } }
 
 `unrun` is the proof job, which a verify run of some jobs never runs, so red-main never asks for it or judges by it;
-`same` makes a shard's retry and its first try one job. Real unfold isn't named, so its verify run stays the full
-workflow. Before this, every verify run was the full suite: on 2026-11-30 one failed shard's verify run (46358714309)
-ran 59 macOS jobs, 934 runner-minutes, and held up to 35 of the enterprise's 50 macOS runners while main's own retry of
-that shard waited 30 min for one.
+`same` makes a shard's retry and its first try one job. Real unfold isn't named, so red-main's verify run starts all
+of its places, as it always has. Before this, every verify run was the full suite: on 2026-11-30 one failed shard's
+verify run (46358714309) ran 59 macOS jobs, 934 runner-minutes, and held up to 35 of the enterprise's 50 macOS runners
+while main's own retry of that shard waited 30 min for one.
 
     VERIFY_JOBS=<names> TIMEOUTS=<{"shard": limit, ...}> python3 -I scripts/ci-verify-jobs.py
     python3 -I scripts/ci-verify-jobs.py --selftest
@@ -22,15 +22,28 @@ It writes to $GITHUB_OUTPUT:
   - `skip`: every other shard, space-separated with a space on each side. The shard jobs take it as `passed`
     (ui-tests.yml), so each of them reports "Not in this verify run" instead of running.
   - `release`, `unit`: true when this run runs the Release build or the unit tests.
+  - `unfold`: false when Real unfold's places don't start: a person's dispatch whose list names none of Real unfold's
+    jobs. #847's redispatched probes (runs 46654529417 and 46654536135) named one Duo shard and each still started
+    Real unfold's five places, 12 Macs for 2 probes. True in red-main's verify runs and for the full suite.
 
 A name it reads:
   - `<...> shard (<shard>) / Tests` or `Retry (<shard>) / Tests`: that shard, if it is one of TIMEOUTS' shards.
   - `Release build for devices`; `Unit tests (iPhone Duo)` or its `, once more`: that job.
   - The jobs every run runs anyway (What this change touches, Build for testing, CI scripts, offline, GatefoldCore tests)
     and the jobs that only judge others (the gates, the retry plans and verdicts, the proof): nothing more to run.
-Anything else, a shard it doesn't know, or a list that names no job to run (only judges) runs the full suite, so a
-name this script doesn't know can't turn a verify run green: it fails closed.
+  - In a person's dispatch, Real unfold's jobs (`Unfold at <place> / Place`, `Retry (<place>) / Place`, the places'
+    plan and judge, and the check `Real unfold`): Real unfold's places, and no shard. red-main's list maps none of them.
+Anything else, a shard it doesn't know, or a list that names no job to run (only judges) runs the full suite in
+red-main's verify runs (on `auto-revert/verify-<sha>`), so a name this script doesn't know can't turn a verify run green:
+it fails closed. Its list can name jobs this doesn't map, Real unfold's places among them. A dispatch by anyone else (a
+probe, by hand) fails instead, in `changes`, with an error naming each such name and the closest job name it maps, and
+app.yml then cancels the run before any macOS job starts: #847's probes (runs 46653747024 and 46653752728) passed
+"Duo shard (duo-contents)" without " / Tests", and about 12 iPad and Duo jobs held Macs some 10 min until cancelled.
 """
+import contextlib
+import difflib
+import importlib.util
+import io
 import json
 import os
 import re
@@ -42,14 +55,27 @@ JOBS = {
     "Unit tests (iPhone Duo)": "unit",
     "Unit tests (iPhone Duo), once more": "unit",
 }
+# Real unfold's jobs, which a person's list may name: a place (`Unfold at <place> / Place`, or its retry), the places'
+# retry plan and judge, and the required check. Naming any starts its five places; a list that names none starts none.
+PLACES = ("0.12", "0.31", "0.47", "0.66", "0.83")  # app.yml's `unfold` matrix; unfold_wiring_problems checks they agree
+UNFOLD_PLACE = re.compile(r"^(?:Unfold at ([\d.]+)|Retry \(([\d.]+)\)) / Place$")
+UNFOLD_JUDGES = ("Real unfold", "Which places were cancelled", "Judge the places after their retries")
+RED_MAIN_REF = "auto-revert/verify-"  # red-main's verify branches: auto-revert/verify-<sha>
 ALWAYS = {"What this change touches", "Build for testing", "CI scripts, offline", "GatefoldCore tests"}
 JUDGES = re.compile(
     r"^(?:(?:iPad|Duo) \(.+\)|Build and unit-test the app|Full suite passed on tree \S*"
     r"|Which [a-z-]+ shards to retry|Judge the [a-z-]+ shards after their retries)$")
 
 
-def select(names, shards):
-    """(only, skip, notice): `only` is the list this run runs, None for the full suite."""
+def unfolds(name):
+    """Whether `name` is one of Real unfold's jobs: one of its places or their retry, plan or judge, or its check."""
+    m = UNFOLD_PLACE.match(name.strip())
+    return bool(m and (m[1] or m[2]) in PLACES) or name.strip() in UNFOLD_JUDGES
+
+
+def select(names, shards, places=False):
+    """(only, skip, notice): `only` is the list this run runs, None for the full suite. With `places` (a person's
+    dispatch), Real unfold's jobs map too: they start its places (`unfolds`) and add no shard."""
     names = [n.strip() for n in names.splitlines() if n.strip()]
     if not names:
         return None, [], ""
@@ -62,7 +88,7 @@ def select(names, shards):
         elif n in JOBS:
             picked.append(JOBS[n])
             runs = True
-        elif n in ALWAYS:
+        elif n in ALWAYS or places and unfolds(n):
             runs = True
         elif not JUDGES.match(n):
             return None, [], f"The verify run was given a job it can't map ({n}): the full suite runs."
@@ -73,16 +99,135 @@ def select(names, shards):
     return only, skip, f"Verify run: only {' '.join(only) or 'the jobs every run runs'} (red-main's failed jobs); {len(skip)} shards don't run."
 
 
-def write(only, skip):
+def closest(name, shards):
+    """The job name this maps that is closest to `name`, or None: a shard job's in its own words (`<...> shard (<shard>)
+    / Tests`) when `name` reads as one, else any job it maps."""
+    name = name.strip()
+    m = re.match(r"^(.+ shard|Retry) \(([^)]*)\)", name)
+    if m:
+        near = difflib.get_close_matches(m[2], list(shards), n=1, cutoff=0.6)
+        if near:
+            return f"{m[1]} ({near[0]}) / Tests"
+    names = (list(JOBS) + sorted(ALWAYS) + [f"Retry ({s}) / Tests" for s in sorted(shards)]
+             + [f"Unfold at {p} / Place" for p in PLACES] + list(UNFOLD_JUDGES))
+    near = difflib.get_close_matches(name, names, n=1, cutoff=0.5)
+    return near[0] if near else None
+
+
+def unmapped(name, shards):
+    """Whether a person's dispatch can't map `name` (Real unfold's jobs map there; see `select`)."""
+    m = SHARD.match(name)
+    return (not (m and m[1] in shards) and name not in JOBS and name not in ALWAYS and not JUDGES.match(name)
+            and not unfolds(name))
+
+
+def problem(names, shards):
+    """Why a person's dispatch can't run as a verify run of `names` (None when it can): a name this can't map, with the
+    closest it can, or a list of only judges. Either way the full suite would run instead."""
+    listed = [n.strip() for n in names.splitlines() if n.strip()]
+    if not listed or select(names, shards, places=True)[0] is not None:
+        return None
+    bad = [n for n in listed if unmapped(n, shards)]
+    if bad:
+        said = []
+        for n in bad:
+            near = closest(n, shards)
+            said.append(f'"{n}" (did you mean "{near}"?)' if near else f'"{n}" (no job name is close)')
+        return f"verify_jobs names a job this can't map: {'; '.join(said)}."
+    return ("verify_jobs names only jobs that judge others (gates, retry plans and verdicts, the proof): name the jobs "
+            "that ran the tests, such as `<...> shard (<shard>) / Tests`.")
+
+
+def write(only, skip, unfold=True):
     out = os.environ.get("GITHUB_OUTPUT")
     subset = only is not None
     lines = [f"subset={'true' if subset else 'false'}", f"only={' '.join(only or [])}", f"skip= {' '.join(skip)} " if skip else "skip=",
              f"release={'true' if not subset or 'release' in only else 'false'}",
-             f"unit={'true' if not subset or 'unit' in only else 'false'}"]
+             f"unit={'true' if not subset or 'unit' in only else 'false'}",
+             f"unfold={'true' if unfold else 'false'}"]
     if out:
         with open(out, "a") as f:
             f.write("\n".join(lines) + "\n")
     print("\n".join(lines))
+
+
+VERIFY_REF = "${{ github.event.inputs.sha }}"
+
+
+def unpinned(text):
+    """The 1-based lines of each `actions/checkout` step in a workflow that doesn't check out the verify run's commit
+    (`ref: ${{ github.event.inputs.sha }}`), which empty is the run's own commit."""
+    lines = text.splitlines()
+    out = []
+    for i, line in enumerate(lines):
+        m = re.match(r"(\s*)- uses: actions/checkout@", line)
+        if not m:
+            continue
+        step = []
+        for nxt in lines[i + 1:]:
+            if not nxt.startswith(m.group(1) + "  ") or nxt.lstrip().startswith("- "):
+                break
+            step.append(nxt.strip())
+        if f"ref: {VERIFY_REF}" not in step:
+            out.append(i + 1)
+    return out
+
+
+CANCEL_IF = "if: failure() && steps.verify.outcome == 'failure'"
+CANCEL_RUN = 'run: gh api -X POST "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/cancel"'
+
+
+def wiring_problems(text):
+    """What app.yml's `changes` lacks to stop a run whose verify step failed: [] when it holds. A failed `changes` alone
+    doesn't: every macOS job's `if:` has `!cancelled()`, so they would all start and run the full suite."""
+    m = re.search(r"^  changes:\n((?:    .*\n|\s*\n)+)", text, re.M)
+    job = m.group(1) if m else ""
+    bad = []
+    if not re.search(r"^    permissions:\n(?:      [\w-]+: \w+\n)*      actions: write$", job, re.M):
+        bad.append("`changes` needs `actions: write` to cancel its run")
+    verify = job.find("      - id: verify\n")
+    step = job.find(f"        {CANCEL_IF}\n")
+    if verify < 0 or step < verify:
+        bad.append(f"a step after `verify` with `{CANCEL_IF}`")
+    elif CANCEL_RUN not in job[step:step + 400] or "GH_TOKEN: ${{ github.token }}" not in job[step:step + 400]:
+        bad.append(f"that step must `{CANCEL_RUN}` with GH_TOKEN")
+    return bad
+
+
+UNFOLD_JOBS = ("unfold", "retry-plan-unfold", "retry-verdict-unfold")
+
+
+def unfold_wiring_problems(text):
+    """What app.yml lacks for a verify run that names no Real unfold job to start no place: [] when it holds. Judged by
+    ci-retry.py's reading of the jobs' `if:` and of the gate's script, as GitHub would run them."""
+    spec = importlib.util.spec_from_file_location("ci_retry", os.path.join(os.path.dirname(os.path.abspath(__file__)), "ci-retry.py"))
+    retry = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(retry)
+    bad = []
+    m = re.search(r"^  changes:\n((?:    .*\n|\s*\n)+)", text, re.M)
+    job = m.group(1) if m else ""
+    if not re.search(r"^      unfold: \$\{\{ steps\.verify\.outputs\.unfold \}\}$", job, re.M):
+        bad.append("`changes` needs the output `unfold: ${{ steps.verify.outputs.unfold }}`")
+    ok = {j: "success" for j in ("changes", "build", "unfold", "retry-plan-unfold", "retry-unfold")}
+    # `unfold` is empty when no verify step ran, or when `changes` failed: the places start, failing closed.
+    for unfold, reader, want in (("false", "true", False), ("", "true", True), ("true", "true", True), ("", "", True),
+                                 ("true", "false", False)):
+        for j in UNFOLD_JOBS:
+            if retry.job_runs(text, j, ok, {"reader": reader, "unfold": unfold}, "workflow_dispatch") != want:
+                bad.append(f"`{j}` {'runs' if not want else 'skips'} on a dispatch whose `unfold` is {unfold!r}, `reader` {reader!r}")
+    if not retry.job_runs(text, "build", ok, {"reader": "true", "unfold": "false", "app": "true", "native": "true"}, "workflow_dispatch"):
+        bad.append("`build` skips on a verify run that unfolds nothing; its shards need it")
+    skipped = {**ok, "unfold": "skipped", "retry-verdict-unfold": "skipped"}
+    code, said, _ = retry.app_gate(text, skipped, {"reader": "true", "unfold": "false"}, "workflow_dispatch", job="real-unfold")
+    if code != 0 or "verify" not in said:
+        bad.append(f"the gate Real unfold, on a verify run that names none of its jobs, says it wasn't asked for: exit {code}, {said.strip()!r}")
+    code, said, _ = retry.app_gate(text, skipped, {"reader": "false"}, "push", job="real-unfold")
+    if code != 0 or "doesn't touch the reader" not in said:
+        bad.append(f"the gate on a push that doesn't touch the reader still says so: exit {code}, {said.strip()!r}")
+    places = re.findall(r'^          - place: "([\d.]+)"$', "\n".join(retry._shards().jobs(text).get("unfold", [])), re.M)
+    if tuple(places) != PLACES:
+        bad.append(f"PLACES {PLACES} isn't app.yml's `unfold` places {tuple(places)}")
+    return bad
 
 
 def selftest():
@@ -113,7 +258,121 @@ def selftest():
     check("iPad place shard (ipad-gone) / Tests", None, [], "a shard it doesn't know: the full suite")
     check("Real unfold", None, [], "a job it can't map: the full suite")
     check("iPad place shard (ipad-rotate-midturn) / Tests\nSomething new", None, [], "one unknown among known: the full suite")
+
+    def expect(good, note):
+        nonlocal ok
+        print(f"{'ok' if good else 'FAIL'}: {note}")
+        ok &= bool(good)
+
+    # A person's dispatch (a probe, by hand) that names a job this can't map fails at once, naming the closest job it
+    # can, rather than running the full suite: #847's probes (runs 46653747024 and 46653752728) passed "Duo shard
+    # (duo-contents)", without " / Tests", and about 12 iPad and Duo jobs held Macs some 10 min until they were cancelled.
+    # red-main's own verify runs (ref auto-revert/verify-<sha>) keep the full suite: its list can name jobs this doesn't
+    # map, Real unfold's places among them, and the full suite is how it fails closed.
+    shards = {**shards, "duo-contents": 1}
+    try:
+        expect(closest("Duo shard (duo-contents)", shards) == "Duo shard (duo-contents) / Tests",
+               f"#847's name: the closest is it with ' / Tests': {closest('Duo shard (duo-contents)', shards)!r}")
+        expect(closest("iPad place shard (ipad-place-countng) / Tests", shards) == "iPad place shard (ipad-place-counting) / Tests",
+               "a shard's name misspelt: the closest shard, in the job's own words")
+        expect(closest("Release build", shards) == "Release build for devices", "a job's name cut short: the whole name")
+        expect(closest("zzz", shards) is None, "nothing close: no name offered")
+        bad = problem("Duo shard (duo-contents)", shards)
+        expect(bad and "Duo shard (duo-contents) / Tests" in bad and "Duo shard (duo-contents)" in bad,
+               f"a person's dispatch with #847's name fails, naming the job and the closest: {bad!r}")
+        expect(problem("iPad (place)", shards), "a person's dispatch naming only a gate fails: it would run the full suite")
+        expect(problem("Duo shard (duo-contents) / Tests\nUnit tests (iPhone Duo)", shards) is None,
+               "a person's dispatch the script can map passes")
+        out = io.StringIO()
+        for ref, want in (("probe/reload-anchor-red", 1), ("auto-revert/verify-30d4fa792870", 0)):
+            env = {"VERIFY_JOBS": "Duo shard (duo-contents)", "TIMEOUTS": json.dumps(shards), "GITHUB_REF_NAME": ref,
+                   "GITHUB_OUTPUT": ""}
+            with contextlib.redirect_stdout(out), _env(env):
+                code = main(["ci-verify-jobs.py"])
+            expect(code == want, f"{ref}: exits {code}, wants {want}")
+        said = out.getvalue()
+        expect("::error title=verify_jobs::" in said and "Duo shard (duo-contents) / Tests" in said,
+               f"the person's dispatch says why, as an error: {said!r}")
+        expect("subset=false" in said, "red-main's dispatch still runs the full suite")
+        # The workflow stops the run there: a failed `changes` alone starts every macOS job anyway (their `if:` has
+        # `!cancelled()`), so the step after it cancels the run before they are created.
+        text = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".github", "workflows", "app.yml")).read()
+        expect(wiring_problems(text) == [], f"app.yml cancels such a dispatch in `changes`: {wiring_problems(text)}")
+    except NameError as err:
+        expect(False, f"a person's unmappable verify_jobs fails: {err}")
+
+    # A person's dispatch that names only test jobs doesn't start Real unfold: #847's redispatched probes (runs
+    # 46654529417 and 46654536135) mapped to the one Duo shard and still started Real unfold's five places each, 12 Macs
+    # for 2 probes. red-main's verify runs keep Real unfold, and so does a list that names one of its jobs.
+    def run(names, ref, timeouts=None):
+        out = io.StringIO()
+        env = {"VERIFY_JOBS": names, "TIMEOUTS": json.dumps(shards) if timeouts is None else timeouts,
+               "GITHUB_REF_NAME": ref, "GITHUB_OUTPUT": ""}
+        with contextlib.redirect_stdout(out), _env(env):
+            code = main(["ci-verify-jobs.py"])
+        said = out.getvalue()
+        unfold = re.search(r"^unfold=(\w*)$", said, re.M)
+        only = re.search(r"^only=(.*)$", said, re.M)
+        subset = re.search(r"^subset=(\w*)$", said, re.M)
+        return code, unfold and unfold[1], only and (only[1] if subset[1] == "true" else "the full suite")
+
+    probe, red_main = "probe/duo-contents-red", "auto-revert/verify-30d4fa792870"
+    duo = "Duo shard (duo-contents) / Tests"
+    for names, ref, want, note in (
+        (duo, probe, (0, "false", "duo-contents"), "#847's probe, one Duo shard: no Real unfold"),
+        (f"{duo}\nUnit tests (iPhone Duo)\nDuo (contents)", probe, (0, "false", "duo-contents unit"),
+         "shards, the unit tests and a gate: no Real unfold"),
+        (duo, red_main, (0, "true", "duo-contents"), "red-main's verify run of one shard: Real unfold runs"),
+        ("Real unfold", red_main, (0, "true", "the full suite"), "red-main's list naming Real unfold: the full suite, as before"),
+        (f"{duo}\nUnfold at 0.12 / Place", probe, (0, "true", "duo-contents"), "a person's list naming a place: it unfolds"),
+        ("Retry (0.31) / Place", probe, (0, "true", ""), "a place's retry: it unfolds, and no shard runs"),
+        (f"{duo}\nJudge the places after their retries", probe, (0, "true", "duo-contents"), "the places' judge: it unfolds"),
+        ("Real unfold", probe, (0, "true", ""), "the required check Real unfold: it unfolds"),
+        ("Which places were cancelled", probe, (0, "true", ""), "the places' retry plan: it unfolds"),
+        ("Unfold at 0.12", probe, (1, None, None), "a place's name cut short still fails, as any unmappable name"),
+    ):
+        got = run(names, ref)
+        expect(got == want, f"{note}: (exit, unfold, only) {got}, wants {want}")
+    expect(run(duo, probe, timeouts="") == (0, "true", "the full suite"),
+           f"a shard list it can't read: the full suite, places and all: {run(duo, probe, timeouts='')}")
+    expect('"Unfold at 0.12 / Place"' in (problem("Unfold at 0.12", shards) or ""),
+           f"a place's name cut short: the closest is the place's job: {problem('Unfold at 0.12', shards)!r}")
+    # app.yml: the unfold jobs read `changes`' `reader`, which a verify run that names no Real unfold job turns false.
+    text = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".github", "workflows", "app.yml")).read()
+    try:
+        bad = unfold_wiring_problems(text)
+    except NameError as err:
+        bad = [str(err)]
+    expect(bad == [], f"app.yml starts no place when the verify run names none: {bad}")
+
+    # A verify run is dispatched on main with the red commit in the input `sha` (ourostack/.github#540: a branch at an
+    # older commit whose workflow files differ from main's is refused with 403), so every job App runs checks that
+    # commit out: App's own, its shards' and Real unfold's places.
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".github", "workflows")
+    for name in ("app.yml", "ui-tests.yml", "real-unfold-place.yml"):
+        with open(os.path.join(root, name)) as fh:
+            text = fh.read()
+        left = unpinned(text)
+        expect(not left, f"{name}: every checkout takes the verify run's commit ({len(left)} don't: {left[:3]})")
+        expect("\n      sha:" in text if name == "app.yml" else True, f"{name}: a manual run takes the commit to test as `sha`")
+    expect(unpinned("    steps:\n      - uses: actions/checkout@v4\n      - run: x\n") == [2], "a bare checkout is caught")
+    expect(unpinned("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n") == [1], "one with other inputs too")
+    expect(unpinned(f"      - uses: actions/checkout@v4\n        with:\n          ref: {VERIFY_REF}\n") == [], "a pinned one passes")
     return ok
+
+
+@contextlib.contextmanager
+def _env(values):
+    saved = {k: os.environ.get(k) for k in values}
+    os.environ.update(values)
+    try:
+        yield
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 
 def main(argv):
@@ -128,10 +387,23 @@ def main(argv):
         print("::notice::The shard list couldn't be read: the full suite runs.")
         write(None, [])
         return 0
-    only, skip, notice = select(names, shards)
+    # A person's dispatch (a probe, by hand) fails here rather than run the full suite on a name it can't map; red-main's
+    # verify runs (on auto-revert/verify-<sha>) keep the full suite, since their lists can name jobs this doesn't map.
+    if not os.environ.get("GITHUB_REF_NAME", "").startswith(RED_MAIN_REF):
+        bad = problem(names, shards)
+        if bad:
+            print(f"::error title=verify_jobs::{bad} Nothing runs: a dispatch by hand fails rather than run the full "
+                  "suite (scripts/ci-verify-jobs.py). Dispatch again with the names as the run's jobs show them.")
+            return 1
+    # Real unfold runs in red-main's verify runs, as it always has, and in a person's when the list names one of its jobs.
+    red_main = os.environ.get("GITHUB_REF_NAME", "").startswith(RED_MAIN_REF)
+    only, skip, notice = select(names, shards, places=not red_main)
+    unfold = red_main or any(unfolds(n) for n in names.splitlines())
+    if only is not None and not unfold:
+        notice += " Real unfold doesn't run: the list names none of its jobs."
     if notice:
         print(f"::notice::{notice}")
-    write(only, skip)
+    write(only, skip, unfold)
     return 0
 
 

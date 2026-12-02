@@ -1,0 +1,64 @@
+/// How long each chapter's document request took to reach the reader's server after its load was first seen, for
+/// counts-only telemetry (gatefold#832): counted by bucket, apart for a web view's first document, which waits on a
+/// page process to start, and a later one. On CI a web view's first waited 3.5 to 7.9 s, a later one 0.1 to 1.9 s,
+/// and the server answered in milliseconds (gatefold probe run 46811706867). Only devices can say whether he waits
+/// there, and so whether a page process kept ready would help. Nothing about the book or the chapter.
+///
+/// The app adds each request as it reaches the server, from the book's open until it closes. Every `batch` loads `add`
+/// hands back a summary to send and starts the next; on closing the book or leaving the app, `take` hands back the rest.
+public struct ServerWaits: Sendable, Equatable {
+    /// Loads in one summary.
+    public static let batch = 50
+
+    /// The web view's first document, or a later one.
+    public enum Kind: String, CaseIterable, Sendable { case first, later }
+
+    /// The wait's range: <250, 250-500, 500-1000, 1000-2000, 2000-4000, 4000-8000 or >=8000 ms.
+    public enum Bucket: String, CaseIterable, Sendable {
+        case under250 = "lt250", to500 = "250_500", to1000 = "500_1000", to2000 = "1000_2000", to4000 = "2000_4000"
+        case to8000 = "4000_8000", over8000 = "ge8000"
+    }
+
+    /// One summary's counts.
+    public struct Counts: Sendable, Equatable {
+        public private(set) var counts: [Kind: [Bucket: Int]] = [:]
+        public private(set) var loads = 0
+        public init() {}
+        public func count(_ kind: Kind, _ bucket: Bucket) -> Int { counts[kind]?[bucket] ?? 0 }
+        mutating func add(_ kind: Kind, _ bucket: Bucket) {
+            counts[kind, default: [:]][bucket, default: 0] += 1
+            loads += 1
+        }
+    }
+
+    public static func bucket(ms: Int) -> Bucket {
+        switch ms {
+        case ..<250: .under250
+        case ..<500: .to500
+        case ..<1000: .to1000
+        case ..<2000: .to2000
+        case ..<4000: .to4000
+        case ..<8000: .to8000
+        default: .over8000
+        }
+    }
+
+    private var counts = Counts()
+
+    public init() {}
+
+    /// A request reached the server `ms` after its load was first seen. Returns the summary to send once it holds
+    /// `batch` loads.
+    @discardableResult
+    public mutating func add(_ kind: Kind, ms: Int) -> Counts? {
+        counts.add(kind, Self.bucket(ms: ms))
+        guard counts.loads >= Self.batch else { return nil }
+        return take()
+    }
+
+    /// What is counted and not yet sent, and a fresh start. Empty (`loads` 0) when there is nothing to send.
+    public mutating func take() -> Counts {
+        defer { counts = Counts() }
+        return counts
+    }
+}

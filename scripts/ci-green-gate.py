@@ -193,6 +193,14 @@ def evaluate(expr, ctx):
             return tok[1:-1].replace("''", "'")
         if tok.isdigit():
             return tok
+        if tok in ("endsWith", "startsWith"):
+            take("(")
+            whole = either()
+            take(",")
+            part = either()
+            take(")")
+            whole, part = text(whole), text(part)
+            return whole.endswith(part) if tok == "endsWith" else whole.startswith(part)
         if tok == "format":
             take("(")
             args = [either()]
@@ -284,8 +292,17 @@ def selftest():
     assert group("push", "3") == "app-main-rerun-46580762257", group("push", "3")
     assert group("pull_request", "1") == group("pull_request", "2") == "app-refs/pull/7/merge", group("pull_request", "2")
     assert group("merge_group", "1") == group("workflow_dispatch", "2") == "app-abc123", group("workflow_dispatch", "2")
+    # A verify run: dispatched on main with the red commit as `sha` (ourostack/.github#540). Each commit's verify run waits
+    # in a group of its own, so a second red commit's verify run can't replace the first one's while it waits.
+    verify = lambda sha: run_group(app, {**base, "github.event_name": "workflow_dispatch", "github.run_attempt": "1",
+                                         "github.event.inputs.sha": sha})
+    assert verify("7875d29c91b3") == "app-verify-7875d29c91b3", verify("7875d29c91b3")
+    assert verify("") == "app-abc123", verify("")
     assert evaluate("github.a == 'X' && 'y' || format('z-{0}', github.b)", {"github.a": "x", "github.b": 5}) == "y"
     assert evaluate("!(github.a != '1') && 'one' || 'other'", {"github.a": "2"}) == "other"
+    assert evaluate("endsWith(format('{0}', github.n), '3') && 'odd' || 'even'", {"github.n": 873}) == "odd"
+    assert evaluate("endsWith(format('{0}', github.n), '3') && 'odd' || 'even'", {"github.n": 872}) == "even"
+    assert evaluate("startsWith(github.ref, 'refs/PULL') && 'pr' || 'no'", {"github.ref": "refs/pull/7"}) == "pr"
     names = required_names()
     assert "Build and unit-test the app" in names and "Real unfold" in names, names
     # The real case (2026-11-29): main's App run 46288899312 passed every App check on 32ca994a, but Real unfold's run
@@ -316,7 +333,7 @@ def selftest():
            "real-unfold.yml": split["real-unfold.yml"].replace("  push:\n    branches: [main]\n", "")}
     assert not one_run_per_commit(one, ["A", "B"]), one_run_per_commit(one, ["A", "B"])
     assert one_run_per_commit({"app.yml": split["app.yml"]}, ["A", "B"]), "a required check no main push reports is caught"
-    print(f"ci-green-gate selftest: {len(cases) + 10} cases pass; {len(names)} required checks listed")
+    print(f"ci-green-gate selftest: {len(cases) + 12} cases pass; {len(names)} required checks listed")
 
 
 def main(argv):
