@@ -2664,6 +2664,43 @@ final class ReaderModel {
     /// The restore found his words in a layout that wasn't yet the reader's (its new columns landed after): they are
     /// looked for again in the page as it is now, placed the way the restore would have, and what's on screen is
     /// recorded from it (gatefold#482).
+    /// How long a late look keeps putting his words back on screen before the reflow's cover lifts anyway (gatefold#868's
+    /// cap): main run 46780060763's iPad lifted its cover on the spread before his.
+    @ObservationIgnored var wordsOnScreenCap: Duration = .seconds(15)
+    /// Why the last late look let the cover lift without his words on screen; empty when they were.
+    @ObservationIgnored private(set) var wordsOnScreenGaveUp = ""
+
+    /// The late look's end, judged on the screen (gatefold#793's path): his words on the spread the scroll view shows.
+    /// The page is asked once, which costs nothing when the screen already shows them, and again while they're off it,
+    /// up to `wordsOnScreenCap`; the reflow's cover waits meanwhile, then lifts and the log says why.
+    private func wordsOnScreen(_ anchor: ReadingAnchor, after moved: VisibleRange?,
+                               stillWanted: @escaping @MainActor () -> Bool) async -> VisibleRange? {
+        wordsOnScreenGaveUp = ""
+        guard let page else { return moved }
+        let began = ContinuousClock.now
+        var shown = await page.wordsOnScreen(anchor, stillWanted: stillWanted)
+        // A page with no screen of its own to bring (a test's): the page as the look left it.
+        guard shown != nil else {
+            if let moved { return moved }
+            return stillWanted() ? await page.visibleRange() : nil
+        }
+        var asks = 1
+        while stillWanted(), shown?.text != nil, shown?.contains(anchor) != true, ContinuousClock.now - began < wordsOnScreenCap {
+            try? await Task.sleep(for: .milliseconds(250))
+            guard stillWanted() else { return shown }
+            shown = await page.wordsOnScreen(anchor, stillWanted: stillWanted)
+            asks += 1
+        }
+        guard stillWanted() else { return shown }
+        if let shown, shown.text != nil, !shown.contains(anchor) {
+            wordsOnScreenGaveUp = "his words off the screen after \(asks) put-backs in \(Self.ms(since: began)) ms"
+            readerLog.notice("late look: \(self.wordsOnScreenGaveUp, privacy: .public); the cover lifts at its cap (Readium's report \(shown.start, privacy: .public), his place \(anchor.progression, privacy: .public))")
+        } else if asks > 1 {
+            readerLog.notice("late look: his words on screen after \(asks, privacy: .public) put-backs in \(Self.ms(since: began), privacy: .public) ms")
+        }
+        return shown ?? moved
+    }
+
     func lookAgainInNewColumns() async {
         guard let anchor = keeper.anchor, anchor.text != nil, !isClosed, keeper.reflowing == nil else { return }
         let movesNow = moves
@@ -2675,8 +2712,7 @@ final class ReaderModel {
         }
         let moved = await page?.keepWordsOnPage(anchor, placing: true, stillWanted: stillWanted)
         guard stillWanted() else { return }
-        let shown: VisibleRange?
-        if let moved { shown = moved } else { shown = await page?.visibleRange() }
+        let shown = await wordsOnScreen(anchor, after: moved, stillWanted: stillWanted)
         guard stillWanted() else { return }
         rejudgeReflow(shown, reflow: reflow)
         refreshBookmarkState(shown)
@@ -2696,8 +2732,11 @@ final class ReaderModel {
                 && !self.touchedSinceLocation && self.keeper.reflowing == nil && self.keeper.anchor == anchor
         }
         Task { [weak self] in
-            guard let after = await self?.page?.keepWordsOnPage(anchor, placing: afterRestore, stillWanted: stillWanted),
+            guard let moved = await self?.page?.keepWordsOnPage(anchor, placing: afterRestore, stillWanted: stillWanted),
                   let self, stillWanted() else { return }
+            // A put-back that moved the page ends on the screen too (gatefold#793's path), once: no cover waits here.
+            let after = await self.page?.wordsOnScreen(anchor, stillWanted: stillWanted) ?? moved
+            guard stillWanted() else { return }
             // The page as the look left it: its last move (a verso put in or taken out) may bring no report, and the
             // bookmark and what's on screen stayed the page from before it (gatefold#482, probe 44389433156).
             self.refreshBookmarkState(after)
