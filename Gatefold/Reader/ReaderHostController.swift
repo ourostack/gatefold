@@ -6217,6 +6217,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         while attempt < attempts {
             if afterChange || attempt > 0 || loadingLooks > 0 { try? await Task.sleep(for: .milliseconds(attempt == 0 && loadingLooks == 0 ? 60 : 50)) }
             guard stillWanted() else { break }
+            // The page beneath says it didn't load (`showLoadMessageIfDue`): there is no picture of it to wait for, and the
+            // turn waiting on one held his old page over the message, 8.4 s on verify run 46840788101.
+            if afterChange, loadMessage?.superview != nil {
+                readerLog.notice("snapshot: the page beneath says it didn't load; pictured as it is")
+                break
+            }
             if attempt == 0, loadingLooks == 0, heldLoadLooks == 0, readiumSpinner != nil {
                 readerLog.notice("snapshot: Readium's spinner is up \(afterChange ? "on the page beneath" : "on the page in view", privacy: .public): \(self.spinnerReport(), privacy: .public)")
             }
