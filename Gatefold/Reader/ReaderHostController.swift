@@ -299,7 +299,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if LaunchOptions.holdOpeningLoadUntilCatchUp { heldUntilCatchUp = true; holdLoadForTest(looks: 0) }
         if LaunchOptions.isUITest { addLoadingProbe(); addPictureProbe(); addAskedAgainProbe(); addStallProbe(); addJumpVeiledProbe() }
         #if DEBUG
-        if LaunchOptions.isUITest { markResignedActiveForTest() }
+        if LaunchOptions.isUITest { markResignedActiveForTest(); markSearchCloseForTest() }
         #endif
         view.clipsToBounds = true
         // A book opened ahead of the tap waits behind the shelf, out of accessibility's reach until it is tapped.
@@ -4625,6 +4625,17 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// reader, so a test reads it after Contents has closed as well as before. A swipe iOS takes for its own (a pull from
     /// the screen's top edge) makes the app resign active, whether or not Contents also closed (App run 46762668411).
     /// Kept current by observing the count, not by reading it on a timer.
+    /// UI tests: `reader.searchClose`, whether the search sheet's newest close found its field still editing
+    /// (`SearchClose.probe`), on the reader, which stays up after the sheet has gone.
+    private func markSearchCloseForTest() {
+        let marker = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        marker.isAccessibilityElement = true
+        marker.isUserInteractionEnabled = false
+        marker.accessibilityIdentifier = "reader.searchClose"
+        marker.read = { SearchClose.probe }
+        view.addSubview(marker)
+    }
+
     private func markResignedActiveForTest() {
         withObservationTracking {
             markForTest("reader.resignedActive", String(TouchCount.shared.resignedActive))
