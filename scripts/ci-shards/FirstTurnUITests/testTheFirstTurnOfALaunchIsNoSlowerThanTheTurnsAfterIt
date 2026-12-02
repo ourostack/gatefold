@@ -1,0 +1,4 @@
+main|iPad Pro 13-inch
+main|iPhone Duo
+iPad Pro 13-inch	480	# an estimate: three cold launches, each 130 to 159 s on CI's iPad (probe run 46796136828)
+iPhone Duo	480	# an estimate until CI has timed it: three cold launches, as the iPad's
