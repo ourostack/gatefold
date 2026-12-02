@@ -1,5 +1,5 @@
 import Foundation
-import os
+import Synchronization
 
 /// The time the reader's deadlines run on: the real clock, which a test can move on past a deadline (`skip`). In the app
 /// nothing skips, so it is the real clock. A test whose rig waits out a deadline in which nothing happens (a chapter
@@ -21,7 +21,7 @@ public final class DeadlineClock: Sendable {
         var sleepers: [UUID: Sleeper] = [:]
     }
 
-    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let state = Mutex(State())
 
     public init() {}
 
