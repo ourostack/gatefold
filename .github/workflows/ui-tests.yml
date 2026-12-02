@@ -75,7 +75,7 @@ on:
         description: >-
           The lane this shard waits in, 1 to 16 on a pull request and 1 to 19 on a main push: the one `changes` picked
           (scripts/ci-lane-pick.py), or its matrix lane, 1 to 15; a pull request's retry waits in lane 16, the
-          retries' own (gatefold#286; see "macOS lanes" in app.yml)
+          retries' own, and so does a shard rerun by hand (gatefold#286; see "macOS lanes" in app.yml)
         type: number
         required: true
       try:

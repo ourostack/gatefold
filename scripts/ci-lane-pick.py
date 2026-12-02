@@ -191,7 +191,7 @@ def inflight(api, run_id, timeouts, warn=print, deadline=None):
 
 
 def run_picks(api, run, jobs):
-    """The picks `run`'s `changes` recorded, or None. A rerun's latest attempt carries a copy of `changes` with a new id
+    """The picks `run`'s `changes` recorded (or None), and the attempt that recorded them. A rerun's latest attempt carries a copy of `changes` with a new id
     and no annotations, so they are read back from each earlier attempt, newest first: uncounted, a rerun's shards made
     their lanes look empty (run 46802792614's attempt 3 ran duo-reviewer-reopen in lane 16 while #919's run 46877150526
     picked lane 16 as the emptiest, 2026-12-02)."""
@@ -203,12 +203,12 @@ def run_picks(api, run, jobs):
         earlier = api(f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=100", "jobs")
         changes = next((j for j in earlier if j["name"] == CHANGES), None)
         picks = picks_of(api(f"check-runs/{changes['id']}/annotations?per_page=100", None)) if changes else None
-    return picks
+    return picks, attempt
 
 
 def run_jobs(api, run, timeouts):
     jobs = api(f"actions/runs/{run}/jobs?filter=latest&per_page=100", "jobs")
-    picks = run_picks(api, run, jobs)
+    picks, picked = run_picks(api, run, jobs)
     if not picks:
         return []
     shard_jobs = [(SHARD_JOB.match(j["name"]), j) for j in jobs]
@@ -216,8 +216,11 @@ def run_jobs(api, run, timeouts):
     if not shard_jobs:
         # Picked, but its shard jobs don't exist yet (they appear a few seconds after `changes` ends): all waiting.
         shard_jobs = [(s, {"status": "pending"}) for s in picks]
-    # A retry waits in RETRY_LANE, not the lane its first try was picked.
-    return [{"shard": s, "lane": RETRY_LANE if j.get("name", "").startswith("Retry (") else picks[s],
+    # A retry waits in RETRY_LANE, not the lane its first try was picked; so does a shard rerun by hand in a later
+    # attempt than the one that picked (app.yml's shard callers, `changes` output `attempt`).
+    def retried(j):
+        return j.get("name", "").startswith("Retry (") or (j.get("run_attempt") or 0) > picked
+    return [{"shard": s, "lane": RETRY_LANE if retried(j) else picks[s],
              "status": j["status"], "started_at": j.get("started_at"),
              "timeout": timeouts.get(s, 60)} for s, j in shard_jobs if j["status"] != "completed" and s in picks]
 
