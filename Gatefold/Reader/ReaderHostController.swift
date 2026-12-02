@@ -94,8 +94,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if LaunchOptions.isUITest, namedAtLiftProbe.isEmpty {
             namedAtLiftProbe = sameFile ? String(format: "%.6f", named.locations.progression ?? -1) : "another file"
         }
-        // The same rule as every place taken from the screen (`ReaderModel.placeAsShown`), measured here by the page's
-        // own script: the cover has lifted on a page laid out, and the scroll view can lag it.
+        // The same rule as every place taken from the screen (`ReaderModel.placeAsShown`), measured by the caller: the
+        // scroll view at an open's lift, the page's script at a restore's.
         guard let at = ScreenPageGeometry.placeAsShown(named: named.locations.progression, inShownFile: sameFile,
                                                       scrollWidth: shown.w, scrollLeft: shown.l, viewportWidth: shown.v) else { return }
         readerLog.notice("place: Readium names \(Self.fileName(named.href.string), privacy: .public) @\(named.locations.progression ?? -1, privacy: .public)\(sameFile ? "" : " (another file)", privacy: .public), off the page at \(at, privacy: .public); the page as shown stands in, and Readium is asked again")
@@ -115,12 +115,22 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             }
         }
     }
-    /// An open's cover has lifted with no restore under it (`ReaderModel.showPage`): the page's script measures the page
-    /// shown, as at a restore's lift, and the same stand-in follows. Not while the page has already been asked again.
+    /// An open's cover has lifted with no restore under it (`ReaderModel.showPage`): the page shown is measured off the
+    /// web view's own scroll view (`screenNow`), what he sees, not the page's script, and the same stand-in follows. Read
+    /// at once with no script or wait; the script's measure only when the scroll view can't be read (a load under way).
+    /// Not while the page has already been asked again.
     func checkReadiumAtOpenLift() async {
         guard askedAgainAt == nil else { return }
         let generation = reflowGeneration
-        guard let shown = await notePageAgainstReport("open's cover lifts"), askedAgainAt == nil else { return }
+        if let now = screenNow() {
+            let named = navigator.currentLocation
+            readerLog.notice("place check (open's cover lifts): the scroll view is at \(String(format: "%.5f..%.5f of %.0f pt", now.scrollLeft / now.scrollWidth, min(1, (now.scrollLeft + now.viewportWidth) / now.scrollWidth), now.scrollWidth), privacy: .public); Readium names \(named.map { Self.fileName($0.href.string) } ?? "none", privacy: .public) @\(named?.locations.progression ?? -1, privacy: .public)")
+            askAgainIfReadiumNamesAnotherPage(ShownScreen(w: now.scrollWidth, l: now.scrollLeft, v: now.viewportWidth, doc: now.path),
+                                              generation: generation)
+            return
+        }
+        guard let shown = await notePageAgainstReport("open's cover lifts (scroll view unread; the page's script)"),
+              askedAgainAt == nil else { return }
         askAgainIfReadiumNamesAnotherPage(shown, generation: generation)
     }
     /// UI tests (`-GatefoldLoseTurnReport`): the page's reports have been stopped.
