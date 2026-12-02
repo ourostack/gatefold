@@ -197,6 +197,18 @@ final class PageResponderUITests: XCTestCase {
     /// never answered; the wait began only on an answer, so the page was blank for 3 minutes with nothing said
     /// (run 46790996619). Here the chapter is held at the server for good (`-GatefoldHoldNextChapterSeconds 600`), its
     /// fresh page's request too.
+    /// The message is not left under the turn that went to its page: that turn holds the old page over it until it
+    /// lands. Verify run 46840788101: the turn into the page went on looking for a usable picture of it for 6.7 s after
+    /// the message showed, and his old page (the book's cover) stayed over the message 8.4 s; Try again was "hittable"
+    /// all along, since the curl's overlay takes no touches, so only the time under the turn says what he saw.
+    private func messageNotUnderTheTurn(_ what: String) {
+        let covered = el("reader.loadMessageCovered")
+        XCTAssertTrue(readsUntil(reads: 300) { covered.exists }, "\(what): the message's time under the turn was marked")
+        let ms = Int((covered.value as? String) ?? "") ?? Int.max
+        print("RESPONDER \(what): the message was under the turn \(ms) ms")
+        XCTAssertLessThan(ms, 2000, "\(what): the old page stayed over the message \(ms) ms")
+    }
+
     func testAChapterTheServerNeverAnswersIsReplacedThenSaysSo() {
         openBook(["-GatefoldHoldNextChapterSeconds", "600", "-GatefoldCounters", "0"], pastTheCover: false)
         // Not `keyTurns`: its turn would wait out the held chapter.
@@ -208,12 +220,7 @@ final class PageResponderUITests: XCTestCase {
         XCTAssertTrue(said.hasPrefix("replaced 1, still"), "the chapter was replaced once, and its fresh page stood still: \(said)")
         XCTAssertEqual(message.label, "This page didn't load.")
         XCTAssertTrue(el("reader.loadTryAgain").exists, "the message offers Try again")
-        // On screen, not under the cover or the old page: verify run 46824264394's screenshot, taken here, showed the
-        // book's cover with the message in the view tree beneath it.
-        let tryAgain = el("reader.loadTryAgain")
-        let shown = Date()
-        XCTAssertTrue(readsUntil(reads: 100) { tryAgain.isHittable }, "Try again can be tapped where he can see it")
-        print("RESPONDER never answered: Try again on screen \(Int(Date().timeIntervalSince(shown) * 1000)) ms after the message was seen")
+        messageNotUnderTheTurn("never answered")
         // What he sees where the page was blank before: kept with the shard's logs for the pull request's picture
         // (a passing shard uploads no result bundle, so an attachment would be lost).
         if let dir = ProcessInfo.processInfo.environment["GATEFOLD_PROOF_SHOTS"] {
@@ -252,13 +259,9 @@ final class PageResponderUITests: XCTestCase {
         XCTAssertTrue(said.hasPrefix("replaced 1, still"), "the chapter was replaced once, and its fresh page stood still: \(said)")
         XCTAssertEqual(message.label, "This page didn't load.")
         XCTAssertTrue(button.exists, "the message offers Try again")
-        // The turn under it lands first: Try again never runs under the curl.
-        let shown = Date()
+        messageNotUnderTheTurn("stalled load")
+        // The turn under it has landed: Try again never runs under the curl.
         XCTAssertTrue(readsUntil(reads: 300) { !isTurning() }, "the turn landed")
-        // On screen, not under the cover or the old page (the never-answered test's verify run 46824264394 pictured
-        // the cover at this point).
-        XCTAssertTrue(readsUntil(reads: 100) { button.isHittable }, "Try again can be tapped where he can see it")
-        print("RESPONDER stalled load: Try again on screen \(Int(Date().timeIntervalSince(shown) * 1000)) ms after the message was seen")
         button.tap()
         let words = readsUntil(reads: 600) { !app.readerVisibleText.isEmpty }
         let after = el("reader.stalledLoad").value as? String ?? ""

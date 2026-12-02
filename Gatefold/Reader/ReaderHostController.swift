@@ -177,6 +177,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 // A test waits on the turn itself, not a count of reads: one into another chapter waits for that
                 // chapter's page beneath, which on CI's busy iPad took up to 58 s (gatefold#492).
                 weakModel?.turningProbe = isTurning
+                if !isTurning, let since = loadMessageUnderTurnSince {
+                    loadMessageUnderTurnSince = nil
+                    let ms = ReaderModel.ms(since: since)
+                    markForTest("reader.loadMessageCovered", "\(ms)")
+                    readerLog.notice("UI test: the didn't-load message was under the turn \(ms, privacy: .public) ms")
+                }
             }
             // A chapter still loading behind the page shares its web process with the turn: stop the count
             // for the turn (what's counted is kept) and take it up again once turns go quiet.
@@ -4860,6 +4866,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var loadMessage: UIView?
     private var loadMessageFor: Int?
     private var loadMessageCoverSaid: String?
+    /// UI tests: when the load message came up under a turn still under way (`reader.loadMessageCovered`).
+    private var loadMessageUnderTurnSince: ContinuousClock.Instant?
     /// Try again is loading the chapter in a new page.
     private var tryingAgain = false
     /// A chapter that never placed is being reloaded (`reloadNeverPlaced`): the standby slot is its jump's.
@@ -5099,6 +5107,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         message.frame = CGRect(x: frame.midX - width / 2, y: frame.midY - size.height / 2, width: width, height: size.height)
         if message.superview == nil {
             view.insertSubview(message, belowSubview: curlHost.view)
+            if LaunchOptions.isUITest {
+                // A turn to this page holds the old page over the message until it lands: how long, for the tests.
+                if isTurning { loadMessageUnderTurnSince = .now } else { markForTest("reader.loadMessageCovered", "0") }
+            }
             UIAccessibility.post(notification: .layoutChanged, argument: message.subviews.first)
             readerLog.notice("chapter load: the page in view says it didn't load (load \(due.id, privacy: .public), gatefold#858)")
         }
