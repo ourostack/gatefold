@@ -64,20 +64,14 @@ final class JumpStalledLoadUITests: XCTestCase {
         XCTAssertTrue(app.buttons["reader.contents"].exists, "the controls came up")
         app.buttons["reader.contents"].tap()
         // Entry 1, "PRIDE. and PREJUDICE": an anchor in h-0, the first chapter past the cover, which the stall holds.
-        // The list opens on his chapter, mid-book, and makes only the rows near it: entry 1 exists once scrolled to.
+        // The list opens on his chapter, mid-book, and builds only the rows near it: `ContentsRow` drags inside the list
+        // back towards its top until entry 1 is wholly shown and still, then taps it. (Twelve drags across the window
+        // never brought it into view, run 46879544758.)
         let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'contents.entry.'"))
-        let row = rows.matching(identifier: "contents.entry.1").firstMatch
-        let window = app.windows.firstMatch
         XCTAssertTrue(readsUntil(reads: 60) { rows.firstMatch.exists }, "Contents opened")
-        for _ in 0..<12 where !(row.exists && row.isHittable && window.frame.insetBy(dx: 0, dy: 120).contains(row.frame)) {
-            // A slow drag down the list's middle, so it scrolls up by about half a screen and no row is tapped.
-            let from = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
-            from.press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)))
-            _ = readsUntil(reads: 5) { false }
-        }
-        XCTAssertTrue(row.exists && row.isHittable, "entry 1 in view (contents.entry.1)")
         print("JUMPSTALL \(what): jumping to contents.entry.1")
-        row.tap()
+        let tapped = ContentsRow.tap(app.buttons["contents.entry.1"], in: app, later: false, drags: 30)
+        XCTAssertTrue(tapped.ok, "entry 1 brought into view and tapped (contents.entry.1), \(tapped.drags) drags")
 
         // The fresh page is made 3 s after the stall and loads at once; 300 reads (30 s or more) is well past that, and
         // past the 13 s message a deferred replacement ends in.
