@@ -95,30 +95,27 @@ jobs:
           # The boot only disables the first-boot jobs, which doesn't keep them off; removing them does (gatefold#209).
           # Bounded, and never fails the job: a device it couldn't quiet is tested as before.
           python3 -I scripts/ci-simulator.py quiet "$udid" || true
-      # The DeviceHub helper, compiled once per source and Xcode and kept in the Actions cache, so a place compiles it
-      # only on a miss: each place used to compile it, with up to three tries 10 s apart, while its simulator booted.
-      - name: The DeviceHub helper, from the cache
+      # The DeviceHub helper, from the Actions cache: App's Build for testing compiles it on a miss, on a Mac with
+      # nothing else running, and saves it there, long before a place's simulator has booted. Each place used to compile
+      # it, with up to three tries 10 s apart, at load5 about 280. A place that still misses (the build's save not in
+      # yet, or failed) compiles it here, and its marks say "helper compiled here", so a miss shows.
+      - name: The DeviceHub helper, from the cache (Build for testing compiled it)
         id: hubcache
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/unfold/devicehub
           key: devicehub-${{ runner.os }}-${{ runner.arch }}-${{ env.GATEFOLD_XCODE_ID }}-${{ hashFiles('.github/scripts/duo/devicehub.swift') }}
-      - name: Compile the DeviceHub helper (not in the cache)
+      - name: Compile the DeviceHub helper here (not in the cache)
         if: steps.hubcache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
+          echo "::warning::the DeviceHub helper wasn't in the cache, so this place compiled it"
+          touch "$RUNNER_TEMP/unfold/.helper-compiled-here"
           for attempt in 1 2 3; do
             swiftc -Onone .github/scripts/duo/devicehub.swift -o "$RUNNER_TEMP/unfold/devicehub" && break
             [ "$attempt" = 3 ] && exit 1
             sleep 10
           done
-      - name: Keep the DeviceHub helper in the cache
-        if: steps.hubcache.outputs.cache-hit != 'true'
-        continue-on-error: true # places that compiled it at once race to save it; one wins, and a miss only compiles
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ runner.temp }}/unfold/devicehub
-          key: ${{ steps.hubcache.outputs.cache-primary-key }}
       # Before the build lands: DeviceHub drives the simulator's hinge, not the app. No fixed sleeps: the 30 s before
       # the open stood in for a booted device, which one bounded bootstatus asks for (boot-sim.sh has waited for it
       # already, so it answers at once); the 20 s after stood in for DeviceHub's controls being there, which the step
@@ -225,7 +222,7 @@ jobs:
           # The kernel's memory pressure too (1 normal, 2 warn, 4 critical): free pages stayed under 1 GB at every place
           # on 20 main runs while free and inactive never did, so free alone can't say the host was short.
           host() {
-            local load free pressure
+            local load free pressure helper
             load="$(perl -e 'alarm shift; exec @ARGV' 5 sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | xargs || true)"
             pressure="$(perl -e 'alarm shift; exec @ARGV' 5 sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null || true)"
             free="$(perl -e 'alarm shift; exec @ARGV' 5 vm_stat 2>/dev/null | awk '
@@ -233,7 +230,9 @@ jobs:
               /^Pages free:/ { gsub(/\./, "", $3); free = $3 }
               /^Pages inactive:/ { gsub(/\./, "", $3); inactive = $3 }
               END { if (size && free != "") printf "%d MB, inactive %d MB", free * size / 1048576, inactive * size / 1048576 }' || true)"
-            echo "(at $(date -u +%T), load ${load:-unread}, free ${free:-unread}, pressure ${pressure:-unread})"
+            helper=""
+            [ ! -e "$out/.helper-compiled-here" ] || helper=", helper compiled here"
+            echo "(at $(date -u +%T), load ${load:-unread}, free ${free:-unread}, pressure ${pressure:-unread}$helper)"
           }
           # Each press has 120 s and one retry (gatefold#149): a stall names its press and the app's latest main-thread
           # hold, never spends the job in silence. A press that answers late is named too.
