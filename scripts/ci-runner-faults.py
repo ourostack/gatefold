@@ -61,6 +61,15 @@ MORE = [
 
 FAULTS = XCODEBUILD + MARKS + MORE
 
+# What GitHub's artifact actions say when the runner can't reach GitHub at all: Node's network error code, before any
+# HTTP answer (ENOTFOUND is a failed DNS lookup). Main's App run 46831022123 at daaffe45, duo-pagenumber (job
+# 143287943571): both tries to download the build said "Unable to make request: ENOTFOUND", so no test ran. Not in
+# FAULTS: an upload after a failed test can say the same, so only scripts/ci-retry.py reads it, from a job whose every
+# error is one of these.
+UNREACHABLE = [
+    ("the runner couldn't reach GitHub", re.compile(r"Unable to make request: E[A-Z]+\b")),
+]
+
 # What XCUITest says when a test fails on a starved runner with no assertion (gatefold#363): main's App run
 # 46191591093 failed ipad-place-loading (job 141138175635) on these two alone, at load 354 to 406, while the app's own
 # log showed it healthy throughout. They are not runner faults above, so no rerun or requeue reads them:
@@ -207,7 +216,21 @@ def selftest():
         if fault(text, never) != want:
             bad += 1
             print(f"FAIL: NEVER_STARTED on {text[:70]!r}: got {fault(text, never)!r}, want {want!r}")
-    total = len(cases) + len(unstarted) + len(tests) + len(names) + len(starving) + len(exits)
+    offline = [
+        ("Unable to download artifact(s): Failed to ListArtifacts: Unable to make request: ENOTFOUND",
+         "the runner couldn't reach GitHub"),
+        ("Failed to CreateArtifact: Unable to make request: ENOTFOUND", "the runner couldn't reach GitHub"),
+        ("Unable to download artifact(s): Artifact not found for name: gatefold-tests-abc", None),
+        ("Failed to CreateArtifact: Received non-retryable error: Failed request: (409) Conflict", None),
+    ]
+    for text, want in offline:
+        if fault(text, UNREACHABLE) != want:
+            bad += 1
+            print(f"FAIL: UNREACHABLE on {text[:70]!r}: got {fault(text, UNREACHABLE)!r}, want {want!r}")
+        if fault(text) is not None:
+            bad += 1
+            print(f"FAIL: {text[:70]!r} is in FAULTS, whose readers can't tell it from an upload after a failed test")
+    total = len(cases) + len(unstarted) + len(tests) + len(names) + len(starving) + len(exits) + 2 * len(offline)
     print(f"{total - bad} of {total} passed")
     return 1 if bad else 0
 

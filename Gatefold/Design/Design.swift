@@ -118,6 +118,10 @@ enum LaunchOptions {
     /// Tests only: an element listing every animation running in the app's windows (`app.animations`), on the shelf
     /// and in the reader, read as the test reads it.
     static var animationCensus: Bool { isUITest && defaults.bool(forKey: "GatefoldAnimationCensus") }
+    /// UI tests only: a second after the test's first touch the app strands XCTest's count of open UIKit animations as UIKit did in the Search
+    /// sheet in main runs 46643836298 and 46676547102: one block animation started twice, stopped once, and its layer
+    /// freed (`ViewAnimationLedger.strandOne`, gatefold#856).
+    static var strandAnIdleCount: Bool { isUITest && defaults.bool(forKey: "GatefoldStrandAnIdleCount") }
     /// UI tests only: the Cloud's covers never arrive, so every cloud book on the shelf shows its pending cover.
     static var holdCovers: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldCovers") }
     /// UI tests only: the shelf's sync line says it is checking the Cloud for as long as the app runs.
@@ -256,6 +260,13 @@ enum LaunchOptions {
         guard isUITest, defaults.object(forKey: "GatefoldHoldNextChapterSeconds") != nil else { return nil }
         return defaults.double(forKey: "GatefoldHoldNextChapterSeconds")
     }
+    /// UI tests only, with `holdNextChapterSeconds`: only this many of the held chapter's requests are held, the first
+    /// ones; the ones after are served at once, so a fresh page made for a request that was never answered loads.
+    /// Absent, every request for it is held.
+    static var holdNextChapterLoads: Int? {
+        guard isUITest, defaults.object(forKey: "GatefoldHoldNextChapterLoads") != nil else { return nil }
+        return defaults.integer(forKey: "GatefoldHoldNextChapterLoads")
+    }
     /// UI tests only: each book's second chapter in its reading order (the first past the cover) needs a picture the
     /// server holds for good, so its load stands still after its document was answered, as load 14 did for 15 minutes on
     /// main's iPad (run 46657121020, gatefold#858). This many of its loads are held: 1, its own, and its fresh page
@@ -389,6 +400,10 @@ enum LaunchOptions {
     /// as it does on a slow device or a stuck load (#94), and a test can tap through it (#104).
     /// Tests only: seconds after the open a standby page comes up under the page (`-GatefoldStandbyAfter 2`).
     static var standbyAfter: Double? { defaults.object(forKey: "GatefoldStandbyAfter") == nil ? nil : defaults.double(forKey: "GatefoldStandbyAfter") }
+    /// UI tests only: a standby page put on its anchor has its scroll view back at its file's head straight after, as
+    /// main's Duo had it (job 143287943078): the page's script said the anchor, 0.3828, while the scroll view stayed at 0
+    /// until 755 ms after the put, and the swap 58 ms after the put showed the file's head (gatefold#847).
+    static var standbyScrollAtHead: Bool { isUITest && defaults.bool(forKey: "GatefoldStandbyScrollAtHead") }
     /// Tests only: a standby page, once loaded, goes and comes back under the page, appearing again.
     static var standbyReappears: Bool { defaults.bool(forKey: "GatefoldStandbyReappears") }
     static var holdOpeningLoadLooks: Int? { defaults.object(forKey: "GatefoldHoldOpeningLoad") == nil ? nil : defaults.integer(forKey: "GatefoldHoldOpeningLoad") }

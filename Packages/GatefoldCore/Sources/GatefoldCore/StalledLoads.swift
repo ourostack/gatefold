@@ -1,8 +1,9 @@
-/// Chapter loads that stand still after their document was answered, and what the reader does about each (gatefold#858).
+/// Chapter loads that stand still once their document request reached the server, answered or not, and what the reader
+/// does about each (gatefold#858).
 /// On main's iPad a turn went into a chapter whose document was answered 2 s in, and then its load stood still for the
 /// rest of the run, 15 minutes, the page a spinner with no end (run 46657121020). Nothing loaded it again.
 ///
-/// The host tells this each load's answer (`answered`), waits the time it gives back, and asks what is due then (`due`):
+/// The host tells this each load's request at the server (`reached`, or `answered` for one not seen there), waits the time it gives back, and asks what is due then (`due`):
 /// first the load is replaced, once, by a fresh page for the same place, loaded in new web views behind it and swapped
 /// in once it has loaded; then, if neither has loaded in as long and a further `messageAfter`, the page says it didn't
 /// load. Not loaded again in its own web view: a reload issued before the first load's navigation committed was never
@@ -68,7 +69,14 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
 
     public init() {}
 
-    /// Load `id`'s document was answered at `ms`: the wait before it is replaced, or nil when it is already waited on.
+    /// Load `id`'s document request reached the server at `ms`: the wait before it is replaced, or nil when it is already
+    /// waited on. The wait begins here, not at the answer: a request the server never answered left main's iPad on a
+    /// blank page for 3 minutes, nothing replacing it nor saying so (run 46790996619). On CI the answer comes in the same
+    /// millisecond as the request (probe run 46557736500), so a wait from here is as long as one from the answer.
+    public mutating func reached(_ id: ID, ms: Int) -> Duration? { answered(id, ms: ms) }
+
+    /// Load `id`'s document was answered at `ms`, its request not seen to reach the server: the wait before it is
+    /// replaced, or nil when it is already waited on.
     public mutating func answered(_ id: ID, ms: Int) -> Duration? {
         guard loads[id] == nil else { return nil }
         loads[id] = .answered(fromMs: ms, dueMs: ms + Self.replaceAfter.ms)

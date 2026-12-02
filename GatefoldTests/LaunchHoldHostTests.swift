@@ -1,4 +1,5 @@
 import GatefoldCore
+import UIKit
 import XCTest
 @testable import Gatefold
 
@@ -99,5 +100,35 @@ final class LaunchHoldHostTests: XCTestCase {
         XCTAssertEqual(names, ["web warm-up: web view", "web warm-up: network", "web warm-up: window", "web warm-up: out of the window"])
         let over = work.overBar.filter { !Self.webKitsStart.contains($0.name) }
         XCTAssertTrue(over.isEmpty, "the warm-up held main over the bar in \(over.map(\.name)): \(work.text)")
+    }
+
+    /// A warm-up forgotten on its way measures no piece after, and its trip out of the window is called off, not left
+    /// to fire: main run 46868503190 (b16f4f4a, Unit tests on the Duo) saw the host app's own launch warm-up take its web
+    /// view out of the window inside the test above, 500 ms after its trip in, and the test read ["web view", "out of
+    /// the window", "network", "window", "out of the window"]. Here the first warm-up stands in for the launch's,
+    /// forgotten 50 ms in, after its trip into the window.
+    func testAWarmUpForgottenOnItsWayMeasuresNoPieceInTheNextOne() async throws {
+        WebWarmup.forgetForTest()
+        let opening = WebWarmup.bookIsOpening
+        WebWarmup.bookIsOpening = false
+        defer { WebWarmup.bookIsOpening = opening }
+        await WebWarmup.start()
+        let firstsTripOut = WebWarmup.tripOutForTest
+        XCTAssertNotNil(firstsTripOut, "the first run's trip out of the window waits its 500 ms")
+        try? await Task.sleep(for: .milliseconds(50))
+        WebWarmup.forgetForTest()
+        XCTAssertTrue(firstsTripOut?.isCancelled ?? false, "the forgotten run's trip out of the window is called off")
+        var names: [String] = []
+        OwnLaunchWork.observe = { name, _, _, _, _ in
+            if name.hasPrefix("web warm-up") { names.append(name) }
+        }
+        await WebWarmup.start()
+        let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        XCTAssertTrue(WebWarmup.view?.window === window, "the second run's web view is in the window")
+        await firstsTripOut?.value
+        XCTAssertTrue(WebWarmup.view?.window === window, "the forgotten run's trip out left the second run's web view in the window")
+        try? await Task.sleep(for: .milliseconds(800))
+        OwnLaunchWork.observe = nil
+        XCTAssertEqual(names, ["web warm-up: web view", "web warm-up: network", "web warm-up: window", "web warm-up: out of the window"])
     }
 }

@@ -151,6 +151,28 @@ def write(only, skip, unfold=True):
     print("\n".join(lines))
 
 
+VERIFY_REF = "${{ github.event.inputs.sha }}"
+
+
+def unpinned(text):
+    """The 1-based lines of each `actions/checkout` step in a workflow that doesn't check out the verify run's commit
+    (`ref: ${{ github.event.inputs.sha }}`), which empty is the run's own commit."""
+    lines = text.splitlines()
+    out = []
+    for i, line in enumerate(lines):
+        m = re.match(r"(\s*)- uses: actions/checkout@", line)
+        if not m:
+            continue
+        step = []
+        for nxt in lines[i + 1:]:
+            if not nxt.startswith(m.group(1) + "  ") or nxt.lstrip().startswith("- "):
+                break
+            step.append(nxt.strip())
+        if f"ref: {VERIFY_REF}" not in step:
+            out.append(i + 1)
+    return out
+
+
 CANCEL_IF = "if: failure() && steps.verify.outcome == 'failure'"
 CANCEL_RUN = 'run: gh api -X POST "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/cancel"'
 
@@ -322,6 +344,20 @@ def selftest():
     except NameError as err:
         bad = [str(err)]
     expect(bad == [], f"app.yml starts no place when the verify run names none: {bad}")
+
+    # A verify run is dispatched on main with the red commit in the input `sha` (ourostack/.github#540: a branch at an
+    # older commit whose workflow files differ from main's is refused with 403), so every job App runs checks that
+    # commit out: App's own, its shards' and Real unfold's places.
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".github", "workflows")
+    for name in ("app.yml", "ui-tests.yml", "real-unfold-place.yml"):
+        with open(os.path.join(root, name)) as fh:
+            text = fh.read()
+        left = unpinned(text)
+        expect(not left, f"{name}: every checkout takes the verify run's commit ({len(left)} don't: {left[:3]})")
+        expect("\n      sha:" in text if name == "app.yml" else True, f"{name}: a manual run takes the commit to test as `sha`")
+    expect(unpinned("    steps:\n      - uses: actions/checkout@v4\n      - run: x\n") == [2], "a bare checkout is caught")
+    expect(unpinned("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n") == [1], "one with other inputs too")
+    expect(unpinned(f"      - uses: actions/checkout@v4\n        with:\n          ref: {VERIFY_REF}\n") == [], "a pinned one passes")
     return ok
 
 

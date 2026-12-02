@@ -84,6 +84,7 @@ final class SlipPage: ReaderPage {
         let model: ReaderModel
         let saved: Locator
         let page: SlipPage
+        var app: AppModel? = nil
     }
 
     /// Opens the book on a saved place at `progression` (no words unless `words`), the page on it.
@@ -106,7 +107,7 @@ final class SlipPage: ReaderPage {
         model.landingGuardLooks = 4
         model.landingGuardBeat = .milliseconds(10)
         model.landingGuardCap = .seconds(2)
-        return Opened(model: model, saved: saved, page: page)
+        return Opened(model: model, saved: saved, page: page, app: app)
     }
 
     @Test func aPageThatSlippedToItsFileStartIsPutBackOnHisPlaceOnce() async throws {
@@ -423,5 +424,36 @@ final class SlipPage: ReaderPage {
         await o.model.guardLanding()
         #expect(o.page.sent.isEmpty)
         #expect(o.model.landingGuardGaveUp == "the page never answered", "the guard ended without saying why")
+    }
+
+    /// Main's App run 46882017676 at edb9cb46 (ipad-rotate-stalled, RotationRepro:329, round 1): a reopen on a place
+    /// with no words, the restore put the page on his spread, and the page slipped to its file's start. At the cover's
+    /// lift Readium already named his spread (@0.193548) while the screen showed the file's start, so the page as shown
+    /// stood in for Readium's report: "location after reflow; no anchor to keep, his words taken", the file start's
+    /// first words. The landing guard put the page back, and the spread then put those words back, at the file's start.
+    /// A page shown off the open's place the guard holds is the guard's to put back: no stand-in, no words taken from
+    /// it, and the place kept carries his spread's words, never the slipped page's.
+    @Test func aStandInForAPageSlippedOffTheGuardedPlaceTakesNothingFromIt() async throws {
+        let o = try await open(at: 0.20968)
+        o.model.reflowReportWindow = 600
+        o.model.reflowDidBegin()
+        o.model.reflowDidFinish(visible: await o.page.visibleRange())
+        // Readium names his place; the screen slipped to the file's start, unreported.
+        o.page.screenAt = 0
+        let spread = 1.0 / 31
+        let slippedWords = ReaderJS.normalize("words at 0.0")
+        let his = try #require(o.saved.locations.progression)
+        let hisWords = ReaderJS.normalize("words at \((his / spread).rounded(.down) * spread)")
+        await o.model.reportPageAsShown(o.saved, at: 0)
+        #expect(o.model.keeper.anchor?.text != slippedWords, "the slipped page's words were taken as his anchor by the stand-in")
+        // The guard puts the page back on his place; the screen is on it from then on.
+        o.page.onGo = { [page = o.page] in page.screenAt = nil }
+        await o.model.guardLanding()
+        #expect(o.page.sent.count == 1, "the slipped page was not put back")
+        #expect(o.model.keeper.anchor?.text == hisWords, "his anchor after the reopen is not his spread's words")
+        let kept = o.app?.library.book(ReaderSyncTests.frankenstein.fastHash)?.locatorJSON.flatMap { try? Locator(jsonString: $0) }
+        let keptAt = try #require(kept?.locations.progression, "no place kept")
+        #expect(abs(keptAt - his) < spread, "the place kept is off his spread")
+        #expect(kept?.text.highlight.map(ReaderJS.normalize) != slippedWords, "the place kept carries the file start's words")
     }
 }

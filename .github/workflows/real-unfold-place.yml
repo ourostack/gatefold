@@ -69,6 +69,8 @@ jobs:
       # The unfolds stop in time for their verdicts and the upload, counted from here (gatefold#391).
       - run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       # The runner's load and whose threads make it, every 20 s for the whole job, as App's shards sample theirs
       # (scripts/ci-load-sample.sh; gatefold#39). Real unfold's Macs stayed at load 417 to 990 from the first unfold to
       # the last (run 46354351047's marks), where App's shards fall from their simulator's first-boot peak within 20

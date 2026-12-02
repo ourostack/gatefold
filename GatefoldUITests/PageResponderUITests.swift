@@ -163,7 +163,10 @@ final class PageResponderUITests: XCTestCase {
     /// nothing saying where it was stuck (gatefold#94). One key turns to it; nothing beside the page is laid out before
     /// a turn. At 15 s still its load says its request reached the server and has no answer. The reader looks at a
     /// load when it moves and when its next still mark is due, not every second (gatefold#859): a load held still
-    /// takes a few looks to its 15 s mark, where a look each second took fifteen.
+    /// takes a few looks to its 15 s mark, where a look each second took fourteen or fifteen. From 3 s a fresh page for
+    /// the place loads behind it (a request at the server with no answer is replaced, gatefold#896); its moves are
+    /// looked at on that page alone. While each looked at the held load too, it took 10 looks (verify run 46803140197)
+    /// against 7 on main (run 46799234013).
     func testAStalledChapterSaysWhereItStands() {
         openBook(["-GatefoldHoldNextChapterSeconds", "600", "-GatefoldCounters", "0"], pastTheCover: false)
         // Not `keyTurns`: its turn would wait out the held chapter.
@@ -186,7 +189,45 @@ final class PageResponderUITests: XCTestCase {
         XCTAssertTrue((15_000 ... 17_000).contains(still), "the load said so at 15 s still: \(still)")
         XCTAssertEqual(first[1], "1", "its request reached the server")
         XCTAssertEqual(first[2], "0", "and was never answered")
-        XCTAssertLessThan(looks, 10, "looked at when it moved and when its mark was due, not every second")
+        XCTAssertLessThan(looks, 10, "looked at when it moved and when its mark was due, not every second nor on its fresh page's moves")
+    }
+
+    /// A chapter whose document request reached the server and is never answered is replaced 3 s on, like one answered
+    /// and still, and says it didn't load 10 s later. On main's iPad a jump's chapter request reached the server and was
+    /// never answered; the wait began only on an answer, so the page was blank for 3 minutes with nothing said
+    /// (run 46790996619). Here the chapter is held at the server for good (`-GatefoldHoldNextChapterSeconds 600`), its
+    /// fresh page's request too.
+    /// The message is not left under the turn that went to its page: that turn holds the old page over it until it
+    /// lands. Verify run 46840788101: the turn into the page went on looking for a usable picture of it for 6.7 s after
+    /// the message showed, and his old page (the book's cover) stayed over the message 8.4 s; Try again was "hittable"
+    /// all along, since the curl's overlay takes no touches, so only the time under the turn says what he saw.
+    private func messageNotUnderTheTurn(_ what: String) {
+        let covered = el("reader.loadMessageCovered")
+        XCTAssertTrue(readsUntil(reads: 300) { covered.exists }, "\(what): the message's time under the turn was marked")
+        let ms = Int((covered.value as? String) ?? "") ?? Int.max
+        print("RESPONDER \(what): the message was under the turn \(ms) ms")
+        XCTAssertLessThan(ms, 2000, "\(what): the old page stayed over the message \(ms) ms")
+    }
+
+    func testAChapterTheServerNeverAnswersIsReplacedThenSaysSo() {
+        openBook(["-GatefoldHoldNextChapterSeconds", "600", "-GatefoldCounters", "0"], pastTheCover: false)
+        // Not `keyTurns`: its turn would wait out the held chapter.
+        app.typeKey(.rightArrow, modifierFlags: [])
+        let message = el("reader.loadMessage")
+        XCTAssertTrue(readsUntil(reads: 900) { message.exists }, "a message showed")
+        let said = el("reader.stalledLoad").exists ? (el("reader.stalledLoad").value as? String ?? "") : "nothing"
+        print("RESPONDER never answered: \(said); message \(message.label)")
+        XCTAssertTrue(said.hasPrefix("replaced 1, still"), "the chapter was replaced once, and its fresh page stood still: \(said)")
+        XCTAssertEqual(message.label, "This page didn't load.")
+        XCTAssertTrue(el("reader.loadTryAgain").exists, "the message offers Try again")
+        messageNotUnderTheTurn("never answered")
+        // What he sees where the page was blank before: kept with the shard's logs for the pull request's picture
+        // (a passing shard uploads no result bundle, so an attachment would be lost).
+        if let dir = ProcessInfo.processInfo.environment["GATEFOLD_PROOF_SHOTS"] {
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            try? XCUIScreen.main.screenshot().pngRepresentation
+                .write(to: URL(fileURLWithPath: dir).appendingPathComponent("never-answered-message.png"))
+        }
     }
 
     /// A chapter whose load stands still after its document was answered is replaced, once, 3 s after the answer
@@ -218,7 +259,8 @@ final class PageResponderUITests: XCTestCase {
         XCTAssertTrue(said.hasPrefix("replaced 1, still"), "the chapter was replaced once, and its fresh page stood still: \(said)")
         XCTAssertEqual(message.label, "This page didn't load.")
         XCTAssertTrue(button.exists, "the message offers Try again")
-        // The turn under it lands first: Try again never runs under the curl.
+        messageNotUnderTheTurn("stalled load")
+        // The turn under it has landed: Try again never runs under the curl.
         XCTAssertTrue(readsUntil(reads: 300) { !isTurning() }, "the turn landed")
         button.tap()
         let words = readsUntil(reads: 600) { !app.readerVisibleText.isEmpty }
