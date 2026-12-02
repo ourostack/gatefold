@@ -154,12 +154,21 @@ final class ContentsCloseUITests: XCTestCase {
         let resigned = el("contents.resignedActive")
         func inactives() -> Int { Int((resigned.value as? String) ?? "") ?? -1 }
         let wasInactive = inactives()
+        // From the header's blank strip left of the tabs, at the tabs' height. Not its top padding: begun at 0.15 of the
+        // header on the Duo, the swipe was iOS's pull-down from the screen's top edge, and the app went inactive (App run
+        // 46762668411, duo-contents). Not the tabs: begun at the header's middle, the swipe was the segmented picker's,
+        // and the sheet never moved (App run 46882517544, duo-contents).
+        let tabs = header.segmentedControls.firstMatch
+        XCTAssertTrue(tabs.exists, "Contents' tabs, in its header")
+        let blank = tabs.frame.minX - header.frame.minX
+        guard blank >= 12 else {
+            return XCTFail("the header has no blank strip left of its tabs to swipe from (\(Int(blank)) pt)")
+        }
+        let start = CGVector(dx: blank / 2, dy: tabs.frame.midY - header.frame.minY)
         var swipes = 0
         while true {
             let counted = begun()
-            // From the header's middle, clear of the screen's top edge: begun at 0.15 of the header on the Duo, the swipe
-            // was iOS's pull-down from the top edge, and the app went inactive (App run 46762668411, duo-contents).
-            let from = header.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+            let from = header.coordinate(withNormalizedOffset: .zero).withOffset(start)
             from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 220)), withVelocity: swipe, thenHoldForDuration: 0)
             swipes += 1
             let gone = readsUntil(reads: 30) { !contentsRows.firstMatch.exists && !list.exists }
