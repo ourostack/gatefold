@@ -240,4 +240,21 @@ struct ChapterLoadsTests {
         _ = loads.look([look(2)], ms: 2_000)
         #expect(loads.isWatching)
     }
+
+    /// gatefold#832: whether a load is its web view's first document, as it was when first seen, so the wait before
+    /// the server can be counted apart for a web view's first document (a page process to start) and a later one.
+    @Test func aLoadKnowsWhetherItIsItsWebViewsFirstDocument() {
+        var loads = Loads()
+        let reused = Loads.State(loading: true, progress: 0.1, document: 7, documents: 1, requested: false, answered: nil)
+        let fresh = Loads.State(loading: true, progress: 0.1, document: nil, documents: 0, requested: false, answered: nil)
+        _ = loads.look([look(1, fresh), look(2, reused)], ms: 0)
+        var later = fresh
+        later.documents = 1
+        later.requested = true
+        let events = loads.look([look(1, later), look(2, reused)], ms: 500)
+        #expect(events.map(\.what) == [.requestReached])
+        #expect(loads.isFirstDocument(1) == true, "first seen with no document: its first, though it has one now")
+        #expect(loads.isFirstDocument(2) == false)
+        #expect(loads.isFirstDocument(3) == nil, "not watched")
+    }
 }

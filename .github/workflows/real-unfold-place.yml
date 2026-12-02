@@ -21,7 +21,7 @@ on:
         type: string
         default: "3"
       lane:
-        description: The pull-request lane, 1 to 2, that this place waits in (gatefold#286; see "macOS lanes" in app.yml)
+        description: The pull-request lane, 1, that this place waits in (gatefold#286; see "macOS lanes" in app.yml)
         type: number
         required: true
       main_lane:
@@ -48,7 +48,7 @@ jobs:
   place:
     name: Place
     runs-on: xcode-27
-    # Lane (gatefold#286): on a pull request one of 2 lanes every open pull request shares (`lane`), and on a main push
+    # Lane (gatefold#286): on a pull request the 1 lane every open pull request shares (`lane`), and on a main push
     # one of main's 3 (`main_lane`); see "macOS lanes" in app.yml. Never cancel-in-progress.
     concurrency:
       group: >-

@@ -488,6 +488,22 @@ enum ReaderJS {
         return "window.gatefold ? window.gatefold.screenWords(\(dx), \(ids)) : null"
     }
 
+    /// True once the page's own script sees itself scrolled to `x` (within half a point), false if it doesn't within
+    /// `ms`: watched on the page's scroll events, nothing polls. A function body for `callAsyncJavaScript`. WebKit's
+    /// scroll view can come back before the page hears of it: on main's iPad (run 46805826419) a laid-back page's scroll
+    /// view was back at 900 pt and the page, asked then, still answered 1800, the page beneath.
+    static let scrollComesBack = """
+    const near = () => Math.abs(window.scrollX - x) <= 0.5;
+    if (near()) return true;
+    return await new Promise((done) => {
+      let timer = null;
+      const end = (back) => { removeEventListener('scroll', look); clearTimeout(timer); done(back); };
+      const look = () => { if (near()) end(true); };
+      timer = setTimeout(() => end(near()), ms);
+      addEventListener('scroll', look, { passive: true });
+    });
+    """
+
     /// What a tap on the page must reach (`TurnZoneTaps`): each box on screen of a link or anything Readium counts as
     /// interactive (its `findNearestInteractiveElement`), and of each highlight (Readium's decoration groups), as
     /// [left, top, right, bottom, inBook] in the web view's own coordinates, where inBook is 1 for a link to a place in

@@ -151,9 +151,13 @@ final class GatefoldTelemetry: @unchecked Sendable {
     /// Keeps a place report to send at the next launch or return to the app: for a moment when nothing
     /// can be sent (iOS ending the background time). Keeps the latest `deferredLimit`.
     func captureLater(_ report: PlaceReport, phase: String = "background") {
+        keep(Deferred(event: Self.eventName(of: report), properties: Self.properties(of: report, phase: phase)))
+    }
+
+    private func keep(_ event: Deferred) {
         guard configuration != nil else { return }
         var kept = (defaults.data(forKey: Self.deferredKey)).flatMap { try? JSONDecoder().decode([Deferred].self, from: $0) } ?? []
-        kept.append(Deferred(event: Self.eventName(of: report), properties: Self.properties(of: report, phase: phase)))
+        kept.append(event)
         if kept.count > Self.deferredLimit { kept.removeFirst(kept.count - Self.deferredLimit) }
         defaults.set(try? JSONEncoder().encode(kept), forKey: Self.deferredKey)
     }
@@ -274,6 +278,68 @@ final class GatefoldTelemetry: @unchecked Sendable {
     /// in the buckets `LaunchHold.bucket(ms:)` names, and whether the launch was cold or warm. Nothing about the shelf.
     static func launchHoldProperties(ms: Int, kind: LaunchHold.Kind) -> [String: Value] {
         ["longest_hold": .string(LaunchHold.bucket(ms: ms)), "launch": .string(kind.rawValue)]
+    }
+
+    /// An open's holds (`OpenHolds`): in the 30 s after he asked for the book, how many gaps between frames fell in each
+    /// bucket from 100 ms, the longest gap's bucket, and whether it was the first open since launch. Counts only,
+    /// nothing about the book.
+    static func openHoldsProperties(_ report: OpenHolds.Report, firstSinceLaunch: Bool) -> [String: Value] {
+        var p: [String: Value] = [
+            "holds": .int(report.holds),
+            "longest_hold": .string(OpenHolds.bucket(ms: report.longestMs)?.rawValue ?? "lt100"),
+            "first_since_launch": .bool(firstSinceLaunch),
+        ]
+        for bucket in OpenHolds.Bucket.allCases { p["holds_\(bucket.rawValue)"] = .int(report.count(bucket)) }
+        return p
+    }
+
+    /// The waits before the reader's server (`ServerWaits`): for a web view's first document and a later one, how many
+    /// chapter requests reached the server in each bucket after their load was first seen; the loads in all; and why it
+    /// was sent. Counts only, nothing about the book.
+    static func serverWaitsProperties(_ counts: ServerWaits.Counts, sent: TurnFrames.Sent) -> [String: Value] {
+        var p: [String: Value] = ["loads": .int(counts.loads), "sent": .string(sent.rawValue)]
+        for kind in ServerWaits.Kind.allCases {
+            for bucket in ServerWaits.Bucket.allCases {
+                p["\(kind.rawValue)_\(bucket.rawValue)"] = .int(counts.count(kind, bucket))
+            }
+        }
+        return p
+    }
+
+    /// The waits before the server, sent now (`serverWaitsProperties`). Nothing when no load is counted.
+    func capture(_ counts: ServerWaits.Counts, sent: TurnFrames.Sent) {
+        guard counts.loads > 0 else { return }
+        capture("gatefold_server_waits", properties: Self.serverWaitsProperties(counts, sent: sent))
+    }
+
+    /// The waits before the server, kept for the next launch or return: he left the app, and iOS may end it first.
+    func captureLater(_ counts: ServerWaits.Counts, sent: TurnFrames.Sent) {
+        guard counts.loads > 0 else { return }
+        keep(Deferred(event: "gatefold_server_waits", properties: Self.serverWaitsProperties(counts, sent: sent)))
+    }
+
+    /// Turns' longest frames, counted (`TurnFrames`): for each kind (the first after the open, a tap's, a swipe's) and
+    /// bucket of longest frame, how many turns; the turns in all; and why it was sent. Counts only, nothing about the book.
+    static func turnFramesProperties(_ counts: TurnFrames.Counts, sent: TurnFrames.Sent) -> [String: Value] {
+        var p: [String: Value] = ["turns": .int(counts.turns), "sent": .string(sent.rawValue)]
+        for kind in TurnFrames.Kind.allCases {
+            for bucket in TurnFrames.Bucket.allCases {
+                p["\(kind.rawValue)_\(bucket.rawValue)"] = .int(counts.count(kind, bucket))
+            }
+        }
+        return p
+    }
+
+    /// Turns' longest frames, sent now (`turnFramesProperties`). Nothing when no turn is counted.
+    func capture(_ counts: TurnFrames.Counts, sent: TurnFrames.Sent) {
+        guard counts.turns > 0 else { return }
+        capture("gatefold_turn_frames", properties: Self.turnFramesProperties(counts, sent: sent))
+    }
+
+    /// Turns' longest frames, kept for the next launch or return: he left the app, and iOS may end it before a send.
+    func captureLater(_ counts: TurnFrames.Counts, sent: TurnFrames.Sent) {
+        guard counts.turns > 0 else { return }
+        keep(Deferred(event: "gatefold_turn_frames", properties: Self.turnFramesProperties(counts, sent: sent)))
     }
 
     /// A book's first page as he saw it: how long from his tap (or, behind the shelf, from the open) until it
