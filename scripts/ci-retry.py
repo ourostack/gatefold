@@ -29,7 +29,9 @@ boot-sim.sh exited 97), nothing retried it, and main went red with no test run. 
 launch found the simulator shut down, before any unfold began (`shut_down`): main's run 46371783539 failed 0.12 that
 way. One whose launch failed after app code ran (SpringBoard crashed after 5 of 6 unfolds) stays red. So is a place
 whose app log stream died twice, or wouldn't restart (`log_lost`, scripts/unfold-stream.sh): main's run 46657121020
-failed 0.83 "no unfold reached a spread" with the app at a spread, simctl's stream aborted. Any other failure, an assertion above
+failed 0.83 "no unfold reached a spread" with the app at a spread, simctl's stream aborted. So is a place whose simulator fell over
+under it after unfolds began (`host_crashed`): a launch found it shut down, SimLaunchHost had crashed, and its crash list
+has no Gatefold or SpringBoard report; main's run 46847953337 failed 0.12 that way after 4 of 6 unfolds. Any other failure, an assertion above
 all, is not retried and keeps its gate red. A failed shard is retried once too when a "Launch bot.ouro.gatefold" made
 no app process (`launch_hung`): ci-within.py stops it 90 s on with "The app never launched", where xcodebuild would
 have waited for it until the step's limit, 37 and 47 min in App jobs 142073107496 and 141332681399 (the 7 days to
@@ -147,6 +149,33 @@ def shut_down(annotations):
             and all(SHUT_DOWN.search(m) or NONE_BEGUN.search(m) or FAULTS.EXIT_CODE.search(m) for m in errors))
 
 
+# A Real unfold place whose simulator fell over under it after unfolds began: a launch found it shut down, the
+# simulator's own launch host (SimLaunchHost) had crashed, and neither Gatefold nor SpringBoard left a crash report. The
+# host's fault, not the app's, so it is retried once. Main's run 46847953337 at 0c8349bf failed "Unfold at 0.12" (job
+# 143377265258) that way: 4 of 6 begun, a 5-minute load of 244 and 103 MB free. A SpringBoard crash (0.31 at 6954efb7)
+# or any Gatefold crash report keeps it red. The crash list is the place's own (real-unfold-place.yml's last step).
+BEGUN_SOME = re.compile(r"^a launch failed, so the unfolds after it never ran \(([1-9]\d*) of \d+ begun\)$")
+CRASH_COUNT = re.compile(r"^(?:\S+Z )?(\d+) crash reports since the job started$", re.M)
+CRASH_REPORT = re.compile(r"^(?:\S+Z )?(\S+)\.(?:ips|crash|diag) \|", re.M)
+
+
+def fell_over(annotations):
+    """`annotations` of one failed place. True when its launch found the simulator shut down and nothing else named
+    (shut_down's words, never SpringBoard's), some unfolds had begun, and every other error is a step's exit code."""
+    errors = [a.get("message", "") for a in annotations if a.get("annotation_level") == "failure"]
+    return (sum(bool(SHUT_DOWN.search(m)) for m in errors) == 1 and any(BEGUN_SOME.search(m) for m in errors)
+            and all(SHUT_DOWN.search(m) or BEGUN_SOME.search(m) or FAULTS.EXIT_CODE.search(m) for m in errors))
+
+
+def host_crashed(log):
+    """True when a place's job log (None: unread) lists every crash report since the job started, one of them
+    SimLaunchHost's and none Gatefold's or SpringBoard's. A list cut short, or no list, keeps it red."""
+    count = CRASH_COUNT.search(log or "")
+    names = [n.split("-")[0] for n in CRASH_REPORT.findall(log or "")]
+    return (bool(count) and int(count.group(1)) == len(names) and any(n.startswith("SimLaunchHost") for n in names)
+            and not any(n.startswith(("Gatefold", "SpringBoard")) for n in names))
+
+
 # A Real unfold place whose app log stream died twice, or wouldn't restart (scripts/unfold-stream.sh): its unfolds
 # can't be judged, so it is the runner's fault, retried once. Main's run 46657121020 at 141f5565 failed "Unfold at 0.83"
 # (job 142687060666) "no unfold reached a spread (5 of 5 begun)" with the app at a spread: simctl's log stream aborted
@@ -243,12 +272,13 @@ def real_places(text):
 
 
 def classify(jobs, prefixes, group=None):
-    """`jobs`: [{name, conclusion, starved?, no_app_code?, launch_hung?, shut_down?, log_lost?, lost_runner?, failed_test?}]
+    """`jobs`: [{name, conclusion, starved?, no_app_code?, launch_hung?, shut_down?, log_lost?, host_crashed?, lost_runner?, failed_test?}]
     of one run (`starved`, `no_app_code`, `launch_hung`, `shut_down`, `log_lost`, `lost_runner`: a failed job's
     annotations pass that test; `failed_test`: a cancelled job's or a lost one's log passes `failed_test`, and such a
     shard counts as failed). Returns ({job id: "ok" | "bad"}, [shards to retry]): a cancelled shard or place, one whose
     runner was lost, a failed shard that is starved, ran no app code or whose launch hung, or a failed place whose
-    simulator had shut down before any unfold or whose log stream died for good; with
+    simulator had shut down before any unfold, whose log stream died for good, or whose simulator's launch host
+    crashed under it after unfolds began (`host_crashed`, from its annotations and its log); with
     `group` (a job id of `prefixes`), only that group's shards are listed to retry."""
     first, retried = {}, {}
     for j in jobs:
@@ -262,7 +292,8 @@ def classify(jobs, prefixes, group=None):
             again = cancelled or lost or (j["conclusion"] == "failure" and (j.get("starved") is True or j.get("no_app_code") is True
                                                                           or j.get("launch_hung") is True
                                                                           or (m["inner"] == "Place" and (j.get("shut_down") is True
-                                                                                                         or j.get("log_lost") is True))))
+                                                                                                         or j.get("log_lost") is True
+                                                                                                         or j.get("host_crashed") is True))))
             first[m["shard"]] = (m["prefix"], "retry" if again else j["conclusion"])
             continue
         m = RETRY.match(j["name"])
@@ -545,6 +576,7 @@ def gh_jobs(run_id):
             if place:
                 j["shut_down"] = shut_down(annotations)
                 j["log_lost"] = log_lost(annotations)
+                j["host_crashed"] = fell_over(annotations) and host_crashed(gh_log(j["id"]))
             if j["lost_runner"] and ((m and m["inner"] == "Tests") or place):
                 j["failed_test"] = failed_test(gh_log(j["id"]))
         if j["conclusion"] == "cancelled" and m and m["inner"] == "Tests":
@@ -596,6 +628,7 @@ def main(mode):
                                    else "its launch made no app process" if j.get("launch_hung")
                                    else "the simulator had shut down before any unfold" if j.get("shut_down")
                                    else "its app log stream died for good" if j.get("log_lost")
+                                   else "the simulator's launch host crashed under it" if j.get("host_crashed")
                                    else "a starved runner failed it")
         print(f"Shards to retry{f' in {group}' if group else ''}: "
               f"{', '.join(f'{s} ({why.get(s)})' for s in again) or 'none'}")
