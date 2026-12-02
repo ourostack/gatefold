@@ -65,7 +65,8 @@ public struct ChapterLoads<ID: Hashable & Sendable>: Sendable {
     public struct Event: Equatable, Sendable {
         public enum What: Equatable, Sendable {
             case requestReached, responseFinished
-            case stoodStill(stillMs: Int)
+            /// Still `stillMs`, over `looks` looks since it last changed.
+            case stoodStill(stillMs: Int, looks: Int)
             /// A load that stood still ended.
             case ended(Outcome)
         }
@@ -109,6 +110,9 @@ public struct ChapterLoads<ID: Hashable & Sendable>: Sendable {
     /// Look again: a spread was made a moment ago, or a load is still under way.
     public var isWatching: Bool { made > 0 || !watched.isEmpty }
 
+    /// When the next still mark of any load watched comes due: not yet told.
+    public var nextDueMs: Int? { nil }
+
     /// The spreads laid out at `ms`: what to log about them.
     public mutating func look(_ looks: [Look], ms: Int) -> [Event] {
         var events: [Event] = []
@@ -143,7 +147,7 @@ public struct ChapterLoads<ID: Hashable & Sendable>: Sendable {
                 load.stillMs += added
                 if load.told < Self.stillMarksMs.count, load.stillMs >= Self.stillMarksMs[load.told] {
                     load.told += 1
-                    events.append(event(look.id, .stoodStill(stillMs: load.stillMs), load, load.state))
+                    events.append(event(look.id, .stoodStill(stillMs: load.stillMs, looks: 0), load, load.state))
                 }
             }
             watched[look.id] = load
