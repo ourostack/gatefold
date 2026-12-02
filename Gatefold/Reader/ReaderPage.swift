@@ -62,7 +62,7 @@ protocol ReaderPage: AnyObject {
     /// After moves judged from the page's script: `anchor`'s words on the spread the web view's scroll view shows. Put
     /// back in the page as it is laid out now when the script finds them gone, then the scroll view brought to them
     /// (`bringScreen`), at once when it already shows them. The page as read then: it holds his words, or the put-back
-    /// failed and the caller decides how long to try again.
+    /// failed and the caller decides how long to try again. Nil from a page with no screen of its own to bring.
     func wordsOnScreen(_ anchor: ReadingAnchor, stillWanted: @escaping @MainActor () -> Bool) async -> VisibleRange?
     /// A jump's landing put on the spread a restore of its place would show (`SpreadSettler`, `.restore`). True when
     /// its moves put the words at the top of the left page (a column break at them), so the page's first words begin
@@ -88,7 +88,7 @@ extension ReaderPage {
     @discardableResult func go(correcting locator: Locator) async -> Bool { await go(to: locator) }
     func keepKeys() {}
     func keepWordsOnPage(_ anchor: ReadingAnchor, placing: Bool, stillWanted: @escaping @MainActor () -> Bool) async -> VisibleRange? { nil }
-    func wordsOnScreen(_ anchor: ReadingAnchor, stillWanted: @escaping @MainActor () -> Bool) async -> VisibleRange? { await visibleRange() }
+    func wordsOnScreen(_ anchor: ReadingAnchor, stillWanted: @escaping @MainActor () -> Bool) async -> VisibleRange? { nil }
     func settleLanding(_ anchor: ReadingAnchor, stillWanted: @escaping @MainActor () -> Bool) async -> Bool { false }
     var isLoadingChapter: Bool { false }
     var isTurning: Bool { false }

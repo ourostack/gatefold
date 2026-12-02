@@ -2223,6 +2223,52 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return landing.range
     }
 
+    /// After moves judged from the page's script, his words on the spread the scroll view shows (gatefold#793's one
+    /// path). Main run 46780060763's iPad: the late look put his words "on the left page" by the script's measure, the
+    /// check a millisecond later read the spread before his, and the cover lifted on it. Read once: words on the page
+    /// as the script has it and the scroll view on that spread is the common case, and returns at once with no wait.
+    /// Words gone are put back in the page as it is laid out now (the restore's own jump to them); then the scroll view
+    /// is brought to their spread and waited for (`bringScreen`).
+    func wordsOnScreen(_ anchor: ReadingAnchor, stillWanted: @escaping @MainActor () -> Bool) async -> VisibleRange? {
+        guard let text = anchor.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+              let saved = weakModel?.locator(for: anchor) else { return await liveVisibleRange() }
+        var visible = await liveVisibleRange()
+        guard stillWanted() else { return visible }
+        if let shown = visible, shown.text != nil, !shown.contains(anchor) {
+            let words = await progression(of: text) ?? saved.locations.progression
+            guard stillWanted() else { return visible }
+            var picture: UIView?
+            if !pageCovered, settlePicture == nil {
+                if holdSettlePicture() { picture = settlePicture } else { noteVisibleMove("late look, words put on screen") }
+            }
+            let landing = await RestoreLanding.land(
+                go: { _ = await self.navigator.go(to: saved.copy(locations: { $0.progression = words }), options: .init(animated: false)) },
+                read: { await self.liveVisibleRange() },
+                beat: { try? await Task.sleep(for: .milliseconds(160)) },
+                arrived: { $0.contains(anchor) },
+                current: { stillWanted() && !Task.isCancelled })
+            if let picture, settlePicture === picture {
+                if stillWanted() { await releaseSettlePicture(current: stillWanted) } else { dropSettlePicture() }
+            }
+            visible = landing.range
+            readerLog.notice("late look: his words were off the page as the script read it; put back with \(landing.jumps, privacy: .public) jumps, his words \(landing.range?.contains(anchor) == true, privacy: .public)")
+        }
+        guard stillWanted(), let shown = visible, shown.contains(anchor) else { return visible }
+        let at = await progression(of: text) ?? shown.start
+        guard stillWanted() else { return visible }
+        let place = saved.copy(locations: { $0.progression = at })
+        if let now = screenNow(), ScreenPageGeometry.document(now.path, isChapter: place.href.string),
+           ScreenPageGeometry.shows(progression: at, scrollWidth: now.scrollWidth, scrollLeft: now.scrollLeft, viewportWidth: now.viewportWidth) {
+            readerLog.notice("late look: the scroll view shows his words' spread at once")
+            return visible
+        }
+        let started = ContinuousClock.now
+        let came = await bringScreen(to: place)
+        readerLog.notice("late look: the scroll view was off his words' spread; \(came ? "brought there" : "it never came", privacy: .public) after \(ReaderModel.ms(since: started), privacy: .public) ms")
+        guard stillWanted() else { return visible }
+        return came ? await liveVisibleRange() ?? visible : visible
+    }
+
     /// A jump to a place with words (the Cloud's, his own offered back) lands where Readium puts its
     /// progression, which can leave the words mid-column or on the right page; a reopen of the place it
     /// keeps restores them to the top of a left page. Settled here the way that restore will, so the
