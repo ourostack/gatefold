@@ -138,6 +138,51 @@ def problem(names, shards):
             "that ran the tests, such as `<...> shard (<shard>) / Tests`.")
 
 
+UI_TEST = re.compile(r"^GatefoldUITests/[^/]+\.swift$")
+TEST_CLASS = re.compile(r"\bclass ([A-Za-z0-9_]+): XCTestCase\b")
+
+
+def edited_shards(changed, read, listed):
+    """(shards, problems) for a branch's changed files: every shard main's lists (`ci-shards.py check --list`, `listed`)
+    run a test of each UI test class a changed file in GatefoldUITests/ holds, on every device. `read(path)` is a file's
+    text, None when the branch deleted it (nothing to run). It fails closed: a changed class in no shard's list, or a
+    changed file with no test class (a helper, which may change every test), is a problem, and the dispatch fails."""
+    where = {}
+    for line in listed.splitlines():
+        head, _, shard = line.partition("\t")
+        parts = head.split("|")
+        if len(parts) == 3 and parts[0] == "main" and shard.strip():
+            where.setdefault(parts[2].split("/")[0], set()).add(shard.strip())
+    shards, problems = set(), []
+    for path in changed:
+        if not UI_TEST.match(path):
+            continue
+        text = read(path)
+        if text is None:
+            continue
+        classes = TEST_CLASS.findall(text)
+        if not classes:
+            problems.append(f"{path} changed and has no test class, so it may change every test: dispatch with empty "
+                            "verify_jobs to run the full suite")
+        for c in classes:
+            if c in where:
+                shards |= where[c]
+            else:
+                problems.append(f"{c} ({path}) changed and is in no shard's list on main: place it (ci-shards.py), "
+                                "or dispatch with empty verify_jobs to run the full suite")
+    return sorted(shards), problems
+
+
+def read_source(path):
+    """A file's text from the repository's root, None when it isn't there."""
+    full = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", path)
+    try:
+        with open(full, errors="replace") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
 def write(only, skip, unfold=True):
     out = os.environ.get("GITHUB_OUTPUT")
     subset = only is not None
@@ -406,8 +451,12 @@ def selftest():
         out = io.StringIO()
         env = {"VERIFY_JOBS": names, "TIMEOUTS": json.dumps(wide), "GITHUB_REF_NAME": ref, "GITHUB_OUTPUT": "",
                "CHANGED": changed, "LISTED": listed_path}
-        with contextlib.redirect_stdout(out), _env(env):
-            code = main(["ci-verify-jobs.py"])
+        real, globals()["read_source"] = globals().get("read_source"), lambda path: sources.get(path)
+        try:
+            with contextlib.redirect_stdout(out), _env(env):
+                code = main(["ci-verify-jobs.py"])
+        finally:
+            globals()["read_source"] = real
         said = out.getvalue()
         only = re.search(r"^only=(.*)$", said, re.M)
         return code, only and only[1], said
@@ -467,6 +516,34 @@ def main(argv):
     # Real unfold runs in red-main's verify runs, as it always has, and in a person's when the list names one of its jobs.
     red_main = os.environ.get("GITHUB_REF_NAME", "").startswith(RED_MAIN_REF)
     only, skip, notice = select(names, shards, places=not red_main)
+    # A person's verify run of a branch also runs every shard that lists a UI test class the branch changes (CHANGED,
+    # against main; LISTED, `ci-shards.py check --list`): #921's run named duo-contents only, and main went red on
+    # ipad-reviewer-contents, which runs the same class. It fails closed on a changed class no shard lists.
+    changed = [c for c in os.environ.get("CHANGED", "").split() if UI_TEST.match(c)]
+    if not red_main and only is not None and changed:
+        try:
+            with open(os.environ.get("LISTED") or "") as f:
+                listed = f.read()
+        except OSError:
+            listed = ""
+        added, bad = edited_shards(changed, read_source, listed)
+        if not listed:
+            bad = bad or ["the shards' lists couldn't be read (LISTED)"]
+        if bad:
+            print(f"::error title=verify_jobs::This branch changes UI tests a verify run of these jobs wouldn't run: "
+                  f"{'; '.join(bad)}. Nothing runs (scripts/ci-verify-jobs.py).")
+            return 1
+        unknown = [a for a in added if a not in shards]
+        if unknown:
+            print(f"::error title=verify_jobs::This branch changes UI tests in shards App doesn't run ({' '.join(unknown)}). "
+                  "Nothing runs (scripts/ci-verify-jobs.py).")
+            return 1
+        more = [a for a in added if a not in only]
+        if more:
+            only = sorted(set(only) | set(more))
+            skip = [s for s in skip if s not in more]
+            notice = (f"Verify run: only {' '.join(only)}: the jobs named, and every shard that runs a UI test class this "
+                      f"branch changes ({' '.join(more)} added); {len(skip)} shards don't run.")
     unfold = red_main or any(unfolds(n) for n in names.splitlines())
     if only is not None and not unfold:
         notice += " Real unfold doesn't run: the list names none of its jobs."
