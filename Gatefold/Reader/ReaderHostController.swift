@@ -3429,6 +3429,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 let x = Self.webViewOnScreen(in: navigator.view)?.scrollView.contentOffset.x ?? held.x
                 heldBeneath?.x = x
                 heldBeneath?.until = .now + .seconds(hold)
+                heldBeneath?.pageUntil = .now + .seconds(hold + (LaunchOptions.holdLayBackPage ?? 0))
                 readerLog.notice("UI test: the laid-back page reads as the page beneath for \(hold, privacy: .public) s (GatefoldHoldLayBackScroll): the page beneath at \(Double(x), privacy: .public) pt (\(Double(held.x), privacy: .public) as the turn moved), lifted from \(self.liftedScrollX.map { "\(Double($0))" } ?? "unknown", privacy: .public)")
             }
             var laidBack = false
@@ -3478,9 +3479,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // UI tests: whether this read came while the hold still had the page read as the page beneath, which would
         // read the page beneath's words (`LaunchOptions.holdLayBackScroll`). The test fails on it, by name.
         if LaunchOptions.holdLayBackScroll != nil {
-            let during = heldBeneath?.until.map { ContinuousClock.now < $0 } ?? false
+            let now = ContinuousClock.now
+            let during = heldBeneath?.until.map { now < $0 } ?? false
+            let duringPage = !during && (heldBeneath?.pageUntil.map { now < $0 } ?? false)
             if during { readerLog.notice("UI test: the laid-back page was read again while the hold still had it as the page beneath") }
-            markForTest("reader.layBackReread", during ? "during the hold" : "after the hold")
+            if duringPage { readerLog.notice("UI test: the laid-back page was read again while its script still saw itself on the page beneath") }
+            markForTest("reader.layBackReread", during ? "during the hold" : duringPage ? "during the page's hold" : "after the hold")
         }
         await model.remeasureShownPage()
     }
@@ -3541,10 +3545,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// UI tests only (`LaunchOptions.holdLayBackScroll`): the page beneath's words and scroll offset, read as the turn
     /// moved beneath, and until when a laid-back page still reads as that page.
     private var heldBeneath: HeldBeneath?
-    private struct HeldBeneath { var words: String?; var x: CGFloat; var until: ContinuousClock.Instant? }
+    /// `until`: the scroll view's hold; `pageUntil`: the page's own, as long or longer (`LaunchOptions.holdLayBackPage`).
+    private struct HeldBeneath { var words: String?; var x: CGFloat; var until: ContinuousClock.Instant?; var pageUntil: ContinuousClock.Instant? }
     /// UI tests only: the page beneath's words while a laid-back page is held reading as that page.
     private func heldBeneathWords() -> String?? {
-        guard let held = heldBeneath, let until = held.until, ContinuousClock.now < until else { return nil }
+        guard let held = heldBeneath, let until = held.pageUntil ?? held.until, ContinuousClock.now < until else { return nil }
         readerLog.notice("UI test: the page's words read as the page beneath's (GatefoldHoldLayBackScroll)")
         return .some(held.words)
     }
