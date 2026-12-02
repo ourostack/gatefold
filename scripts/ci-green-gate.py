@@ -193,6 +193,14 @@ def evaluate(expr, ctx):
             return tok[1:-1].replace("''", "'")
         if tok.isdigit():
             return tok
+        if tok in ("endsWith", "startsWith"):
+            take("(")
+            whole = either()
+            take(",")
+            part = either()
+            take(")")
+            whole, part = text(whole), text(part)
+            return whole.endswith(part) if tok == "endsWith" else whole.startswith(part)
         if tok == "format":
             take("(")
             args = [either()]
@@ -286,6 +294,9 @@ def selftest():
     assert group("merge_group", "1") == group("workflow_dispatch", "2") == "app-abc123", group("workflow_dispatch", "2")
     assert evaluate("github.a == 'X' && 'y' || format('z-{0}', github.b)", {"github.a": "x", "github.b": 5}) == "y"
     assert evaluate("!(github.a != '1') && 'one' || 'other'", {"github.a": "2"}) == "other"
+    assert evaluate("endsWith(format('{0}', github.n), '3') && 'odd' || 'even'", {"github.n": 873}) == "odd"
+    assert evaluate("endsWith(format('{0}', github.n), '3') && 'odd' || 'even'", {"github.n": 872}) == "even"
+    assert evaluate("startsWith(github.ref, 'refs/PULL') && 'pr' || 'no'", {"github.ref": "refs/pull/7"}) == "pr"
     names = required_names()
     assert "Build and unit-test the app" in names and "Real unfold" in names, names
     # The real case (2026-11-29): main's App run 46288899312 passed every App check on 32ca994a, but Real unfold's run
