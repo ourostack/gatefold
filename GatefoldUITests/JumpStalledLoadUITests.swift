@@ -4,10 +4,10 @@ import XCTest
 /// message. On main's iPad (run 46805826419, ReopenAfterControlsUITests) a Catch up jump's chapter was answered and its
 /// navigation never committed. The stall's fresh page stepped aside for the jump's placement watch ("the standby slot
 /// is a jump's"), and that watch never acts on a chapter that never commits while the old page is up. The page said
-/// it didn't load at 13 s, and the chapter came only after Try again, 20 minutes on. Here a Contents jump goes into the
-/// first chapter past the cover, `h-0`, whose load stands still in one of the two ways CI has shown, and only that
-/// first load: the fresh page's loads at once. The jump must land on the chapter's words by way of the fresh page,
-/// and no message shows.
+/// it didn't load at 13 s, and the chapter came only after Try again, 20 minutes on. Here a Contents jump from `h-1`
+/// goes into the first chapter past the cover, `h-0`, whose load stands still in one of the two ways CI has shown, and
+/// only that first load: the fresh page's loads at once. The jump must land on the chapter's words by way of the fresh
+/// page, and no message shows.
 @MainActor
 final class JumpStalledLoadUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -50,7 +50,7 @@ final class JumpStalledLoadUITests: XCTestCase {
         app.launchArguments = [
             "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldReset", "YES", "-GatefoldSkipWelcome", "YES",
             "-GatefoldSignedIn", "YES", "-GatefoldDownloadAll", "YES", "-GatefoldCounters", "0",
-            "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.52", "-GatefoldForcePosture", "single",
+            "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.085", "-GatefoldForcePosture", "single",
         ] + stall
         app.launch()
         XCTAssertTrue(readsUntil(reads: 600) { el("reader.pageReady").exists && (el("reader.pageReady").value as? String) == "1" },
@@ -82,16 +82,18 @@ final class JumpStalledLoadUITests: XCTestCase {
         app.buttons["reader.contents"].tap()
         // The row is the one the reader names as going into the stalled file, not one picked by its place: the list
         // starts at chapter one (`ContentsCleaner`), so entry 1 was Chapter II, in a file nothing holds, and run
-        // 46887595230 jumped there and loaded in 1.4 s. The list opens on his chapter, mid-book, and builds only the
-        // rows near it. Drags inside the list pull it back towards its top; the row is tapped at its middle once that
-        // is inside the list and has held still a read. Not `ContentsRow.tap`: it waits for the row to be wholly shown,
-        // and a row near the top never was (run 46883792333); its next pull at the list's top closed the sheet. Nor
-        // drags across the window: twelve never brought it into view (run 46879544758).
+        // 46887595230 jumped there and loaded in 1.4 s. He reads in h-1, the file after the stalled one (0.085 of the
+        // book), so the list, which opens with his chapter centred, opens at its top with the stalled file's row in
+        // view: drags near the top pull the sheet down, and in run 46891862142 one closed it and another lost the row
+        // between finding it and reading its frame. A drag is left only as the way back from a list that opens lower.
+        // The row is tapped at its middle once that is inside the list and has held still a read. Not
+        // `ContentsRow.tap`: it waits for the row to be wholly shown, and a row near the top never was (run 46883792333).
         let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'contents.entry.'"))
         XCTAssertTrue(readsUntil(reads: 60) { rows.firstMatch.exists }, "Contents opened")
         let list = app.collectionViews.firstMatch, row = app.buttons["contents.entry.\(armed.entry)"]
         var tapped = false, drags = 0, last = CGRect.null
-        for _ in 0..<60 where !tapped && list.exists {
+        for _ in 0..<60 where !tapped {
+            guard list.exists else { break }
             let frame = row.exists ? row.frame : .null
             if !frame.isNull, !frame.isEmpty, list.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) {
                 if frame == last {
