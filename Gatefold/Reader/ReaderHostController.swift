@@ -298,6 +298,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         if LaunchOptions.holdOpeningLoadUntilCatchUp { heldUntilCatchUp = true; holdLoadForTest(looks: 0) }
         if LaunchOptions.isUITest { addLoadingProbe(); addPictureProbe(); addAskedAgainProbe(); addStallProbe() }
+        #if DEBUG
+        if LaunchOptions.isUITest { markResignedActiveForTest() }
+        #endif
         view.clipsToBounds = true
         // A book opened ahead of the tap waits behind the shelf, out of accessibility's reach until it is tapped.
         if weakModel?.isWarming == true { Self.sealed(view, true) }
@@ -4610,6 +4613,20 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         marker.accessibilityValue = value
     }
     private var testMarkers: [String: UIView] = [:]
+
+    #if DEBUG
+    /// UI tests: the times the app stopped being active (`TouchCount.resignedActive`), on a marker that stays up with the
+    /// reader, so a test reads it after Contents has closed as well as before. A swipe iOS takes for its own (a pull from
+    /// the screen's top edge) makes the app resign active, whether or not Contents also closed (App run 46762668411).
+    /// Kept current by observing the count, not by reading it on a timer.
+    private func markResignedActiveForTest() {
+        withObservationTracking {
+            markForTest("reader.resignedActive", String(TouchCount.shared.resignedActive))
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.markResignedActiveForTest() }
+        }
+    }
+    #endif
 
     /// UI tests (`-GatefoldHoldBackSends`): Back's sends still to be taken at their chapter's start, the
     /// load held meanwhile; armed by the first.
