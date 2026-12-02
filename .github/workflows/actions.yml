@@ -17,8 +17,8 @@ permissions:
 
 jobs:
   # Linux only, and outside app.yml: a change to scripts/gh-* alone runs no macOS job (scripts/ci-orchestration.py
-  # counts only what App's macOS jobs run, and nothing here reaches the app's build). scripts/unfold-verdicts.sh runs
-  # in Real unfold's places, so a change to it runs them.
+  # counts only what App's macOS jobs run, and nothing here reaches the app's build). scripts/unfold-verdicts.sh and
+  # scripts/unfold-stream.sh run in Real unfold's places, so a change to either unfolds on main (app.yml's `reader`).
   agent-tools:
     name: Scripts outside app.yml, offline
     runs-on: ubuntu-latest
@@ -29,6 +29,8 @@ jobs:
         run: bash scripts/test-gh-watch-run.sh
       - name: A Real unfold place says why it ended, and names the device's state (a fake xcrun; no simulator)
         run: bash scripts/test-unfold-verdicts.sh
+      - name: A Real unfold place whose log stream dies redoes the unfolds it lost, and a second death is the runner's (a fake xcrun)
+        run: bash scripts/test-unfold-stream.sh
 
   ouro-actions:
     name: Ouro actions and X-ray

@@ -105,6 +105,9 @@ TELEMETRY_EVENTS = {
     # A reopened page that slipped off his saved place and was put back on it, once: whether it landed there, and which
     # of the guard's looks found it off (#780). The app's own behaviour, not his: other diagnostic data.
     "gatefold_landing_guard": {"NSPrivacyCollectedDataTypeOtherDiagnosticData"},
+    # A Cloud catch-up's landing whose web view hadn't yet scrolled to the place written: whether the screen came there
+    # (#793). The app's own behaviour, not his: other diagnostic data.
+    "gatefold_landing_screen_lag": {"NSPrivacyCollectedDataTypeOtherDiagnosticData"},
 }
 TELEMETRY_DATA = set().union(*TELEMETRY_EVENTS.values())
 DEVICE_ID = "NSPrivacyCollectedDataTypeDeviceID"
