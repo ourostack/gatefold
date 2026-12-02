@@ -12,6 +12,8 @@ final class RelaidPage: ReaderPage {
     var words: String
     /// The scroll view's width now (`screenNow`).
     var width: Double = 50912
+    /// The scroll view's offset now (`screenNow`).
+    var offset: Double = 8256
     /// Each look that put his words back (`keepWordsOnPage`): whether it may place them as a restore would.
     private(set) var putBacks: [Bool] = []
     /// What a put-back leaves on screen, and where.
@@ -27,7 +29,7 @@ final class RelaidPage: ReaderPage {
 
     func screenNow() -> ScreenNow? {
         guard let here = currentLocation else { return nil }
-        return ScreenNow(path: here.href.string, scrollLeft: 8256, scrollWidth: width, viewportWidth: 1376)
+        return ScreenNow(path: here.href.string, scrollLeft: offset, scrollWidth: width, viewportWidth: 1376)
     }
 
     func visibleRange() async -> VisibleRange? {
@@ -96,6 +98,49 @@ final class RelaidPage: ReaderPage {
         for _ in 0..<200 where page.putBacks.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(model.keeper.anchor?.text == anchor.text, "his anchor was read again from the page laid out anew: \(model.keeper.anchor?.text ?? "none")")
         #expect(page.putBacks == [true], "his words were put back \(page.putBacks.count) times (placing: \(page.putBacks)), not once as a restore places them")
+        model.close()
+    }
+
+    /// The other way a page is laid out again: #911's head on ipad-rotate-midturn (run 46840992142, job 143329392014,
+    /// `testATurnBackIntoAChapterWhoseParagraphsComeLateLandsOnItsLastSpread` at :462). A turn back into a chapter whose
+    /// paragraphs came late read his words on the page the chapter's half-laid end left on screen (19264 of 36464 pt);
+    /// the chapter grew, and Readium's end hold took the page on to the chapter's real end (35776 of 37152 pt). The
+    /// late-layout rule put the half-laid end's words back and left him mid-chapter. A page Readium moved is not the
+    /// layout moving the page under his words: there the words are read again from the page (gatefold#143).
+    @Test func aPageReadiumMovesToAGrownChaptersEndTakesItsWords() async throws {
+        let sync = StubSync()
+        await sync.setLibrary(.success([ReaderSyncTests.frankenstein]))
+        await sync.setRemote(nil)
+        let app = AppModel(sync: sync, libraryRoot: URL.temporaryDirectory.appending(path: "relaid-end-\(UUID().uuidString)"))
+        await app.library.refresh()
+        let publication = try await ReaderSyncTests.publication()
+        let book = try #require(app.library.book(ReaderSyncTests.frankenstein.fastHash))
+        let href = try #require(AnyURL(string: publication.readingOrder[10].url().string))
+        let start = Locator(href: href, mediaType: .xhtml, locations: .init(progression: 0.05, totalProgression: 0.29))
+        let halfEnd = Locator(href: href, mediaType: .xhtml, locations: .init(progression: 0.933333, totalProgression: 0.30))
+        let end = Locator(href: href, mediaType: .xhtml, locations: .init(progression: 0.962963, totalProgression: 0.302))
+        let page = RelaidPage(at: start, words: "the words at the start of the chapter")
+        let model = ReaderModel(book: book, publication: publication, app: app, page: page)
+        await model.load()
+        await model.locationDidChange(start)
+        // His turn lands on the end the chapter has so far.
+        page.width = 36464
+        page.offset = 19264
+        page.words = Self.hisWords
+        page.currentLocation = halfEnd
+        model.noteInteraction()
+        await model.locationDidChange(halfEnd)
+        try #require(model.keeper.anchor?.text == ReaderJS.normalize(Self.hisWords), "his words were read on the half-laid end")
+        // The chapter grows, and Readium takes the page on to its real end.
+        page.width = 37152
+        page.offset = 35776
+        page.words = Self.nextWords
+        page.currentLocation = end
+        page.putBackLeaves = (Self.hisWords, halfEnd)
+        await model.locationDidChange(end)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(page.putBacks.isEmpty, "the page Readium moved to the chapter's end was put back \(page.putBacks.count) times to words from its half-laid end")
+        #expect(model.keeper.anchor?.text == ReaderJS.normalize(Self.nextWords), "his words stayed those read on the half-laid end: \(model.keeper.anchor?.text ?? "none")")
         model.close()
     }
 }
