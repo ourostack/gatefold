@@ -9,12 +9,15 @@ import XCTest
 /// install leaves it, then lets the opened page sit as he reads it before turning. Judged by `FirstTurnBar`, against
 /// the same launch's later turns, since a simulator's frame times don't carry over to a device. Frames come from the
 /// app's own log (`FrameLog`, as the hitch census reads them, `HitchUITests`), and a `FIRSTTURN` line gives the figures.
+/// Three cold launches, judged by their medians: one launch alone failed 1 in 3 on CI's iPad with the curl drawn ahead
+/// and without it (probe run 46796136828), a stray frame either way.
 @MainActor
 final class FirstTurnUITests: XCTestCase {
     private var app: XCUIApplication!
     private let clock = FrameClock()
     private static let book = "gutenberg-pride-and-prejudice"
     private static let laterTurns = 3
+    private static let launches = 3
 
     override func setUp() {
         continueAfterFailure = false
@@ -27,6 +30,21 @@ final class FirstTurnUITests: XCTestCase {
     }
 
     func testTheFirstTurnOfALaunchIsNoSlowerThanTheTurnsAfterIt() {
+        var launches: [FirstTurnBar.Launch] = []
+        for n in 1...Self.launches {
+            guard let launch = coldLaunch(n) else { return }
+            launches.append(launch)
+            print("FIRSTTURN \(device) | launch \(n) | \(FirstTurnBar(first: launch.first, later: launch.later).summary)")
+        }
+        let bar = FirstTurnBar(launches: launches)
+        print("FIRSTTURN \(device) | \(bar.summary)")
+        XCTAssertTrue(bar.passes, "the first turn after launch is no slower than the turns after it: \(bar.summary)")
+    }
+
+    /// A launch with the shader cache cleared, as an install leaves it: the opened page read, then the first turn and
+    /// the later ones.
+    private func coldLaunch(_ n: Int) -> FirstTurnBar.Launch? {
+        app?.terminate()
         app = XCUIApplication()
         app.launchArguments = ["-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES",
                                "-GatefoldSignedIn", "YES", "-GatefoldNoLatency", "YES", "-GatefoldReset", "YES",
@@ -34,20 +52,21 @@ final class FirstTurnUITests: XCTestCase {
                                "-GatefoldOpenBook", Self.book, "-GatefoldGoTo", "0.31"]
         app.launchEnvironment.merge(clock.environment()) { $1 }
         app.launch()
-        guard ReaderReads.opened(app, "the book", say: say) != nil else { return XCTFail("the book opened") }
+        guard ReaderReads.opened(app, "the book (launch \(n))", say: say) != nil else {
+            XCTFail("launch \(n): the book opened")
+            return nil
+        }
         // Counted first: the page count runs on the main thread after the open, and would land in the first turn.
         _ = ReaderReads.counted(app, "the book", say: say)
         settle("opened")
         reads()
-        guard let first = turn("the first turn") else { return }
+        guard let first = turn("launch \(n): the first turn") else { return nil }
         var later: [FrameHitches] = []
-        for n in 1...Self.laterTurns {
-            guard let h = turn("later turn \(n)") else { return }
+        for t in 1...Self.laterTurns {
+            guard let h = turn("launch \(n): later turn \(t)") else { return nil }
             later.append(h)
         }
-        let bar = FirstTurnBar(first: first, later: later)
-        print("FIRSTTURN \(device) | \(bar.summary)")
-        XCTAssertTrue(bar.passes, "the first turn after launch is no slower than the turns after it: \(bar.summary)")
+        return FirstTurnBar.Launch(first: first, later: later)
     }
 
     /// A tap at the right edge, its frames logged through the turn and 2.5 s past it, then the page settled.
