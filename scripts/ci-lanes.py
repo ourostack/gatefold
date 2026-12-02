@@ -16,7 +16,8 @@ that never share one. See "macOS lanes" at the top of app.yml. This fails when
   - App's run-level group doesn't have main's pushes share one group that never cancels its run in progress,
   - two jobs share a lane name, so one would wait on the other's lanes, unless SHARED lists them (they count once),
   - a pull request's shard doesn't wait in the one shared pool of SHARD_POOL lanes, or its caller doesn't pass the
-    lane `changes` picked (PICKED, scripts/ci-lane-pick.py, falling back to `matrix.lane`), or the picker's POOL differs,
+    lane `changes` picked (PICKED, scripts/ci-lane-pick.py, falling back to `matrix.lane`), or a retry caller doesn't
+    pass the retries' lane on a pull request (RETRY_PICKED), or the picker's POOL or RETRY_LANE differs,
   - a shard has no `lane` between 1 and SHARD_LANES (its fallback, and what balances the lanes when nothing is busy),
   - one shard lane's limits (scripts/ci-shards.py `timeouts`, from the store) add up to more than LANE_SHARE times
     the mean lane's,
@@ -32,17 +33,26 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKFLOWS = os.path.join(ROOT, ".github", "workflows")
-# The matrix lanes, each shard's fallback when the picker writes nothing: within the pull requests' pool.
-SHARD_LANES = 16
+# The matrix lanes, each shard's fallback when the picker writes nothing, and the lanes the picker gives out
+# (scripts/ci-lane-pick.py, POOL): within the pull requests' pool.
+SHARD_LANES = 15
+# The pool's last lane is its retries': a pull request's shard retry waits there, behind other retries only
+# (scripts/ci-lane-pick.py, RETRY_LANE). #632's run 46579994536 retried duo-place-finetune (job 142473294616) in its
+# first try's lane 3, where it waited from 07:27 behind every shard other pull requests had queued there since 06:55.
+RETRY_LANE = 16
 # Pull requests' shards share one pool of lanes, and `changes` picks each shard's lane from the ones free now
 # (scripts/ci-lane-pick.py, POOL). Until 2026-11-28 odd and even pull requests each had 18 fixed lanes: on 11-28 about
 # 35 shards waited in lane 2 of each set while the other 34 lanes, and about 40 Macs, sat idle.
-SHARD_POOL = 16
+SHARD_POOL = SHARD_LANES + 1  # and RETRY_LANE
 # Main pushes' shards: main's own lanes, `changes` laying them out longest first (scripts/ci-lane-pick.py, MAIN_POOL).
 MAIN_SHARD_POOL = 19
 # What every shard caller passes as `lane`: the lane `changes` picked for it, or its matrix lane (1 to SHARD_LANES)
 # when the picker wrote nothing (a main push, dispatch, the merge queue, or a picker that failed).
 PICKED = "${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}"
+# What a retry caller (retry-<group>) passes: RETRY_LANE on a pull request; on a main push the lane its first try was
+# laid out in, which no other run uses; elsewhere a group of its own.
+RETRY_PICKED = ("${{ github.event_name == 'pull_request' && " + str(RETRY_LANE)
+                + " || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}")
 PICKER = os.path.join(ROOT, "scripts", "ci-lane-pick.py")
 
 
@@ -65,9 +75,9 @@ MAIN_PLACE_LANES = 3
 # never takes a Mac back, so from 2026-11-27 17:30 to 11-28 18:02 main's shards waited a median of 32 min for one,
 # behind pull-request shards that held them, while pull requests' 51 lanes alone could fill all 50 and main's (one per
 # job) were uncapped. Main's App run is in flight 95% of the day, so a fixed split costs little: main's pool is
-# MAIN_POOL lanes (19 shards, Release build, Unit tests, Real unfold's 3), the pull requests' PR_POOL (16 shards, 3 Unit
-# tests: 2 by number and 1 for CI-only pull requests, Release build, the shared misc lane, Real unfold's 1), and
-# HEADROOM is for what isn't laned: Builds for testing
+# MAIN_POOL lanes (19 shards, Release build, Unit tests, Real unfold's 3), the pull requests' PR_POOL (16 shards, 1 of
+# them retries', 3 Unit tests: 2 by number and 1 for CI-only pull requests, Release build, the shared misc lane, Real
+# unfold's 1), and HEADROOM is for what isn't laned: Builds for testing
 # (EXEMPT; one per run being pushed), main's warm-sim and App Intents jobs, merge-queue and dispatch runs, and the
 # other ourostack repos (a median of 5 Macs that day). If spoonjoy rejoins the enterprise, shrink PR_POOL first.
 SLOTS = 50
@@ -438,8 +448,9 @@ def check_shards(app, ui, limits):
     for job, block in jobs(app):
         if "uses: ./.github/workflows/ui-tests.yml" not in block:
             continue
-        if not re.search(r"^      lane: " + re.escape(PICKED) + r"\s*$", block, re.M):
-            errors.append(f"app.yml: {job} must pass `lane: {PICKED}` to ui-tests.yml")
+        want = RETRY_PICKED if job.startswith("retry") else PICKED
+        if not re.search(r"^      lane: " + re.escape(want) + r"\s*$", block, re.M):
+            errors.append(f"app.yml: {job} must pass `lane: {want}` to ui-tests.yml")
         needs = re.search(r"^    needs: (\[.*\]|\S+)\s*$", block, re.M)
         if not needs or "changes" not in re.split(r"[\[\],\s]+", needs.group(1)):
             errors.append(f"app.yml: {job} must need `changes`, which picks its lanes")
@@ -605,6 +616,16 @@ GOOD_CALLER = """
       shard: ${{ matrix.shard }}
       lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
 """
+# A shard's retry in the same run (app.yml's retry-<group>): its matrix is the retry plan's.
+RETRY_CALLER = """
+  retry-duo:
+    needs: [changes, retry-plan-duo]
+    strategy:
+      matrix: ${{ fromJSON(needs.retry-plan-duo.outputs.matrix) }}
+    uses: ./.github/workflows/ui-tests.yml
+    with:
+      shard: ${{ matrix.shard }}
+      lane: """ + RETRY_PICKED + "\n"
 
 
 def spread():
@@ -638,6 +659,15 @@ def selftest():
         # 2026-11-28: lanes fixed in the matrix queued about 35 shards in lane 2 while 34 lanes sat empty.
         "caller ignores the pick": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace(f"      lane: {PICKED}\n", "      lane: ${{ matrix.lane }}\n")},
                                     "must pass"),
+        # Pull request #632's run 46579994536: duo-place-finetune's retry (job 142473294616) waited from 07:27 in its
+        # first try's lane 3, behind every shard other pull requests had queued there since 06:55.
+        "a pull request's retry waits in the retries' lane": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER + RETRY_CALLER}, None),
+        "a retry waits in its first try's lane": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER + RETRY_CALLER.replace(RETRY_PICKED, PICKED)},
+                                                  "retry-duo must pass"),
+        "a first try waits in the retries' lane": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace(PICKED, RETRY_PICKED)},
+                                                   "duo must pass"),
+        "a matrix lane is the retries'": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("lane: 3\n", f"lane: {RETRY_LANE}\n")},
+                                          "needs `lane:`"),
         "caller doesn't need changes": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("    needs: changes\n", "")},
                                         "must need `changes`"),
         "nothing picks": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("python3 -I scripts/ci-lane-pick.py pick", "true")},
@@ -762,10 +792,11 @@ def main(argv):
         totals = {}
         errors = check(read(), {s: v[0] for s, v in _shards().timeouts().items()}, totals)
         picker = open(PICKER, encoding="utf-8").read()
-        for key, want in (("POOL", SHARD_POOL), ("MAIN_POOL", MAIN_SHARD_POOL)):
+        for key, want in (("POOL", SHARD_LANES), ("RETRY_LANE", RETRY_LANE), ("MAIN_POOL", MAIN_SHARD_POOL)):
             pool = re.search(rf"^{key} = (\d+)$", picker, re.M)
             if not pool or int(pool.group(1)) != want:
-                errors.append(f"scripts/ci-lane-pick.py's {key} must be {want}, the shard lanes ui-tests.yml's group can name")
+                errors.append(f"scripts/ci-lane-pick.py's {key} must be {want}, as here: the picked shard lanes, "
+                              "the retries' lane after them, and main's shard lanes")
         if '\nCHANGES = "What this change touches"\n' not in picker:
             errors.append("scripts/ci-lane-pick.py's CHANGES must be app.yml's changes job name, 'What this change touches'")
         for e in errors:

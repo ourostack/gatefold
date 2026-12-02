@@ -29,7 +29,9 @@ boot-sim.sh exited 97), nothing retried it, and main went red with no test run. 
 launch found the simulator shut down, before any unfold began (`shut_down`): main's run 46371783539 failed 0.12 that
 way. One whose launch failed after app code ran (SpringBoard crashed after 5 of 6 unfolds) stays red. So is a place
 whose app log stream died twice, or wouldn't restart (`log_lost`, scripts/unfold-stream.sh): main's run 46657121020
-failed 0.83 "no unfold reached a spread" with the app at a spread, simctl's stream aborted. So is a shard whose app log
+failed 0.83 "no unfold reached a spread" with the app at a spread, simctl's stream aborted. So is a place whose simulator fell over
+under it after unfolds began (`host_crashed`): a launch found it shut down, SimLaunchHost had crashed, and its crash list
+has no Gatefold or SpringBoard report; main's run 46847953337 failed 0.12 that way after 4 of 6 unfolds. So is a shard whose app log
 stream gave nothing while its tests ran (`log_empty`, scripts/ci-app-log.sh --check): run 46871562341's ipad-place-rest
 passed 9 tests with every log empty. Any other failure, an assertion above
 all, is not retried and keeps its gate red. A failed shard is retried once too when a "Launch bot.ouro.gatefold" made
@@ -40,7 +42,9 @@ bundle's "Testing was canceled" or a line saying no app code ran. A launch that 
 that repeats is the test's or the app's (probe run 46591457255's Duo dwt hung in each of its attempts). A shard or
 place whose runner was lost ("The hosted runner lost
 communication with the server", with no other error but exit codes) is retried like a cancelled one, once: main's
-Real unfold run 46419964540 failed 0.12 that way and nothing retried it. A runner starved of memory can drop, so `plan`
+Real unfold run 46419964540 failed 0.12 that way and nothing retried it. So is one whose runner couldn't reach GitHub
+(`unreachable`: every error is an artifact action's "Unable to make request: ENOTFOUND" or another network code, and
+no step of ours failed): main's run 46831022123 failed duo-pagenumber that way, both downloads of the build, no test run. A runner starved of memory can drop, so `plan`
 prints how many jobs in the run lost their runner, retries and builds included. A cancelled or lost shard is not
 retried either when its log already shows a test case that failed (`failed_test`):
 main's run 46354781409 at 30d4fa79 failed RotationMidTransitionUITests.swift:462 in ipad-rotate-midturn, GitHub then
@@ -147,6 +151,33 @@ def shut_down(annotations):
             and all(SHUT_DOWN.search(m) or NONE_BEGUN.search(m) or FAULTS.EXIT_CODE.search(m) for m in errors))
 
 
+# A Real unfold place whose simulator fell over under it after unfolds began: a launch found it shut down, the
+# simulator's own launch host (SimLaunchHost) had crashed, and neither Gatefold nor SpringBoard left a crash report. The
+# host's fault, not the app's, so it is retried once. Main's run 46847953337 at 0c8349bf failed "Unfold at 0.12" (job
+# 143377265258) that way: 4 of 6 begun, a 5-minute load of 244 and 103 MB free. A SpringBoard crash (0.31 at 6954efb7)
+# or any Gatefold crash report keeps it red. The crash list is the place's own (real-unfold-place.yml's last step).
+BEGUN_SOME = re.compile(r"^a launch failed, so the unfolds after it never ran \(([1-9]\d*) of \d+ begun\)$")
+CRASH_COUNT = re.compile(r"^(?:\S+Z )?(\d+) crash reports since the job started$", re.M)
+CRASH_REPORT = re.compile(r"^(?:\S+Z )?(\S+)\.(?:ips|crash|diag) \|", re.M)
+
+
+def fell_over(annotations):
+    """`annotations` of one failed place. True when its launch found the simulator shut down and nothing else named
+    (shut_down's words, never SpringBoard's), some unfolds had begun, and every other error is a step's exit code."""
+    errors = [a.get("message", "") for a in annotations if a.get("annotation_level") == "failure"]
+    return (sum(bool(SHUT_DOWN.search(m)) for m in errors) == 1 and any(BEGUN_SOME.search(m) for m in errors)
+            and all(SHUT_DOWN.search(m) or BEGUN_SOME.search(m) or FAULTS.EXIT_CODE.search(m) for m in errors))
+
+
+def host_crashed(log):
+    """True when a place's job log (None: unread) lists every crash report since the job started, one of them
+    SimLaunchHost's and none Gatefold's or SpringBoard's. A list cut short, or no list, keeps it red."""
+    count = CRASH_COUNT.search(log or "")
+    names = [n.split("-")[0] for n in CRASH_REPORT.findall(log or "")]
+    return (bool(count) and int(count.group(1)) == len(names) and any(n.startswith("SimLaunchHost") for n in names)
+            and not any(n.startswith(("Gatefold", "SpringBoard")) for n in names))
+
+
 # A Real unfold place whose app log stream died twice, or wouldn't restart (scripts/unfold-stream.sh): its unfolds
 # can't be judged, so it is the runner's fault, retried once. Main's run 46657121020 at 141f5565 failed "Unfold at 0.83"
 # (job 142687060666) "no unfold reached a spread (5 of 5 begun)" with the app at a spread: simctl's log stream aborted
@@ -185,6 +216,14 @@ def lost_runner(annotations):
     exit code: an assertion, a failed test case or a crash beside it means a test failed first, and keeps it failed."""
     errors = [a.get("message", "") for a in annotations if a.get("annotation_level") == "failure"]
     return any(LOST.search(m) for m in errors) and all(LOST.search(m) or FAULTS.EXIT_CODE.search(m) for m in errors)
+
+
+def unreachable(annotations):
+    """`annotations` of one failed job. True when every error is GitHub's artifact action failing to reach GitHub
+    (scripts/ci-runner-faults.py's UNREACHABLE): no step of ours failed, so no test can have. A step's exit code beside
+    it, an assertion or a failed test case keeps it failed."""
+    errors = [a.get("message", "") for a in annotations if a.get("annotation_level") == "failure"]
+    return bool(errors) and all(FAULTS.fault(m, FAULTS.UNREACHABLE) for m in errors)
 
 
 def lost_jobs(jobs):
@@ -249,20 +288,21 @@ def real_places(text):
 
 
 def classify(jobs, prefixes, group=None):
-    """`jobs`: [{name, conclusion, starved?, no_app_code?, launch_hung?, log_empty?, shut_down?, log_lost?, lost_runner?,
-    failed_test?}] of one run (`starved`, `no_app_code`, `launch_hung`, `log_empty`, `shut_down`, `log_lost`,
+    """`jobs`: [{name, conclusion, starved?, no_app_code?, launch_hung?, log_empty?, shut_down?, log_lost?, host_crashed?,
+    lost_runner?, failed_test?}] of one run (`starved`, `no_app_code`, `launch_hung`, `log_empty`, `shut_down`, `log_lost`,
     `lost_runner`: a failed job's annotations pass that test; `failed_test`: a cancelled job's or a lost one's log passes
     `failed_test`, and such a shard counts as failed). Returns ({job id: "ok" | "bad"}, [shards to retry]): a cancelled
     shard or place, one whose runner was lost, a failed shard that is starved, ran no app code, whose launch hung or
     whose app log stream gave nothing while its tests ran, or a failed place whose
-    simulator had shut down before any unfold or whose log stream died for good; with
+    simulator had shut down before any unfold, whose log stream died for good, or whose simulator's launch host
+    crashed under it after unfolds began (`host_crashed`, from its annotations and its log); with
     `group` (a job id of `prefixes`), only that group's shards are listed to retry."""
     first, retried = {}, {}
     for j in jobs:
         m = FIRST.match(j["name"]) or FIRST_PLACE.match(j["name"])
         if m and m["inner"] in ("Tests", "Place"):
             cancelled = j["conclusion"] == "cancelled"
-            lost = j["conclusion"] == "failure" and j.get("lost_runner") is True
+            lost = j["conclusion"] == "failure" and (j.get("lost_runner") is True or j.get("unreachable") is True)
             if (cancelled or lost) and j.get("failed_test") is True:
                 first[m["shard"]] = (m["prefix"], "failure")
                 continue
@@ -270,7 +310,8 @@ def classify(jobs, prefixes, group=None):
                                                                           or j.get("launch_hung") is True
                                                                           or (m["inner"] == "Tests" and j.get("log_empty") is True)
                                                                           or (m["inner"] == "Place" and (j.get("shut_down") is True
-                                                                                                         or j.get("log_lost") is True))))
+                                                                                                         or j.get("log_lost") is True
+                                                                                                         or j.get("host_crashed") is True))))
             first[m["shard"]] = (m["prefix"], "retry" if again else j["conclusion"])
             continue
         m = RETRY.match(j["name"])
@@ -545,6 +586,7 @@ def gh_jobs(run_id):
             # Every failed job's, so the plan can count the runners lost in the run (`lost_jobs`).
             annotations = gh_lines(f"repos/{{owner}}/{{repo}}/check-runs/{j['id']}/annotations", ".[]|tojson")
             j["lost_runner"] = lost_runner(annotations)
+            j["unreachable"] = unreachable(annotations)
             if m and m["inner"] == "Tests":
                 j["starved"] = starved(annotations)
                 j["no_app_code"] = no_app_code(annotations)
@@ -553,6 +595,7 @@ def gh_jobs(run_id):
             if place:
                 j["shut_down"] = shut_down(annotations)
                 j["log_lost"] = log_lost(annotations)
+                j["host_crashed"] = fell_over(annotations) and host_crashed(gh_log(j["id"]))
             if j["lost_runner"] and ((m and m["inner"] == "Tests") or place):
                 j["failed_test"] = failed_test(gh_log(j["id"]))
         if j["conclusion"] == "cancelled" and m and m["inner"] == "Tests":
@@ -599,11 +642,13 @@ def main(mode):
             m = FIRST.match(j["name"]) or FIRST_PLACE.match(j["name"])
             if m and m["shard"] in again:
                 why[m["shard"]] = ("cancelled" if j["conclusion"] == "cancelled" else "its runner was lost"
-                                   if j.get("lost_runner") else "no app code ran" if j.get("no_app_code")
+                                   if j.get("lost_runner") else "its runner couldn't reach GitHub" if j.get("unreachable")
+                                   else "no app code ran" if j.get("no_app_code")
                                    else "its launch made no app process" if j.get("launch_hung")
                                    else "the simulator had shut down before any unfold" if j.get("shut_down")
                                    else "its app log stream died for good" if j.get("log_lost")
                                    else "its app log stream gave nothing while its tests ran" if j.get("log_empty")
+                                   else "the simulator's launch host crashed under it" if j.get("host_crashed")
                                    else "a starved runner failed it")
         print(f"Shards to retry{f' in {group}' if group else ''}: "
               f"{', '.join(f'{s} ({why.get(s)})' for s in again) or 'none'}")
@@ -942,6 +987,56 @@ def selftest():
     check(r == ({"unfold": "bad"}, []), "a failed place whose app ran is never retried or excused")
     r = classify([{**t("Duo", "a", "failure"), "shut_down": True}], prefixes, "duo")
     check(r[1] == [], "the rule is a place's: a shard's failure isn't read for it")
+    # A place whose simulator fell over under it after unfolds began: the simulator's own launch host crashed and it
+    # shut down, with no Gatefold or SpringBoard crash report. Main's run 46847953337 at 0c8349bf, "Unfold at 0.12" (job
+    # 143377265258): 4 of 6 begun at a 5-minute load of 244 and 103 MB free, SimLaunchHost.arm64 crashed at 10:16:27,
+    # and the next launch found the device shut down. Its annotations and its log's crash list, as GitHub gave them.
+    fell = [exit1, err("a launch failed, so the unfolds after it never ran (4 of 6 begun)"),
+            err("the app's launch at 0.12 failed: device: Shutdown; no Gatefold in launchctl; the simulator had shut down")]
+    listed = lambda names: "\n".join(
+        [f"2026-12-02T10:21:58.1Z {len(names)} crash reports since the job started",
+         "2026-12-02T10:21:58.1Z == /Users/runner/Library/Logs/DiagnosticReports"]
+        + [f'2026-12-02T10:21:58.1Z {n} | {{"app_name":"{n.split("-2026")[0]}","timestamp":"2026-12-02 10:16:27.00 +0000"}}'
+           for n in names]
+        + ["2026-12-02T10:21:58.1Z == /Users/runner/Library/Developer/CoreSimulator/Devices/A3CB/data/Library/Logs/CrashReporter",
+           "2026-12-02T10:21:58.1Z (no folder)"]) + "\n"
+    seen = ["activitysharingd-2026-12-02-101628.000.ips", "AppIntentsLiveEntityService-2026-12-02-101247.ips",
+            "AppIntentsLiveEntityService-2026-12-02-101257.ips", "assistantd-2026-12-02-1012323.ips",
+            "chronod-2026-12-02-101232.0003.ips", "financed-2026-12-02-1012323.ips", "maild-2026-12-02-101233.ips",
+            "ScreenTimeSettingsAgent-2026-12-02-101628.ips", "SimLaunchHost.arm64-2026-12-02-101627.ips",
+            "siriknowledged-2026-12-02-1012323.ips"]
+    try:
+        check(fell_over(fell), "0.12 at 0c8349bf: shut down after 4 of 6 unfolds began, and nothing else named")
+        check(not fell_over(down), "0 of 6 begun is shut_down's, not this")
+        check(not fell_over(springboard), "SpringBoard crashed: stays red")
+        check(not fell_over([exit1, fell[1], err(fell[2]["message"] + "; the simulator's system shell (SpringBoard) crashed")]),
+              "shut down with SpringBoard crashed too: stays red")
+        check(not fell_over(fell + [assertion]) and not fell_over(fell + [err("press Open stalled twice")]),
+              "another error beside it: stays red")
+        check(not fell_over(fell[:2]), "no shutdown named: stays red")
+        check(host_crashed(listed(seen)), "its crash list: SimLaunchHost crashed and Gatefold didn't")
+        check(not host_crashed(listed(seen + ["Gatefold-2026-12-02-101630.ips"])), "a Gatefold crash report too: stays red")
+        check(not host_crashed(listed(seen + ["SpringBoard-2026-12-02-101630.ips"])), "a SpringBoard crash report too: stays red")
+        check(not host_crashed(listed([n for n in seen if not n.startswith("SimLaunchHost")])),
+              "no SimLaunchHost report: stays red, whatever else crashed")
+        cut = listed(seen).replace("10 crash reports", "70 crash reports")
+        check(not host_crashed(cut), "a list cut short (head -60) could hide a Gatefold report: stays red")
+        check(not host_crashed(None) and not host_crashed(""), "a log GitHub won't give: stays red")
+        h = lambda p, v: {**u(p, "failure"), "host_crashed": v}
+        r = classify([h("0.12", True), u("0.31", "success")], groups)
+        check(r == ({"unfold": "bad"}, ["0.12"]), f"a place whose launch host crashed is retried, bad until it passes: {r}")
+        r = classify([h("0.12", True), j("Retry (0.12) / Place", "success")], groups)
+        check(r == ({"unfold": "ok"}, ["0.12"]), f"one that passed its retry is ok: {r}")
+        r = classify([h("0.12", True), {**j("Retry (0.12) / Place", "failure"), "host_crashed": True}], groups)
+        check(r[0] == {"unfold": "bad"}, "a retry whose host crashed too is bad: one retry only")
+        r = classify([{**t("Duo", "a", "failure"), "host_crashed": True}], prefixes, "duo")
+        check(r[1] == [], "the rule is a place's: a shard's failure isn't read for it")
+        src = open(os.path.abspath(__file__)).read()
+        check('j["host_crashed"] = fell_over(annotations) and host_crashed(gh_log(j["id"]))' in src,
+              "gh_jobs reads a place's log only when its annotations show it fell over")
+        check("the simulator's launch host crashed under it" in src, "the plan says why it retries one")
+    except NameError as err_:
+        check(False, f"a place whose simulator's launch host crashed is retried: {err_}")
     r = classify([u("0.12", "cancelled"), j("Retry (0.12) / Place", "cancelled")], groups)
     check(r[0] == {"unfold": "bad"}, "a retry that was cancelled too is bad")
     r = classify([u("0.12", "success"), u("0.31", "success")], groups)
@@ -1031,6 +1126,43 @@ def selftest():
            {**j("Duo shard (d) / Tests", "failure"), "lost_runner": False}]
     check(lost_jobs(run) == ["Unfold at 0.12 / Place", "Retry (0.12) / Place", "Build for testing"],
           f"each job that lost its runner is counted, first tries, retries and builds: {lost_jobs(run)}")
+    # A shard whose runner couldn't reach GitHub's artifact service: main's App run 46831022123 at daaffe45,
+    # duo-pagenumber (job 143287943571). Both tries to download the build failed on a DNS lookup, so no test ran, and the
+    # plan said "Shards to retry in duo: none". Its annotations, as GitHub gave them.
+    hint = ("\nIf you are using self-hosted runners, please make sure your runner has access to all GitHub endpoints: "
+            "https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/"
+            "about-self-hosted-runners#communication-between-self-hosted-runners-and-github")
+    listing = {"annotation_level": "failure", "title": "",
+               "message": "Unable to download artifact(s): Failed to ListArtifacts: Unable to make request: ENOTFOUND" + hint}
+    offline = [{"annotation_level": "warning", "title": "", "message": "No files were found with the provided path: "
+                "/Users/runner/work/_temp/ui.xcresult. No artifacts will be uploaded."},
+               {"annotation_level": "failure", "title": "", "message": "Failed to CreateArtifact: Unable to make request: ENOTFOUND" + hint},
+               listing, listing]
+    exit65 = {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 65."}
+    try:
+        check(unreachable(offline), "duo-pagenumber's annotations: its runner couldn't reach GitHub")
+        check(not unreachable(offline + [exit65]), "a step of ours that failed beside it: a test may have failed, so not retried")
+        check(not unreachable(offline + [assertion]), "an assertion beside it: not retried")
+        check(not unreachable(offline + [failed_case]), "a failed test case beside it: not retried")
+        check(not unreachable(offline[:1]) and not unreachable([]), "no error at all: not this")
+        missing = {"annotation_level": "failure", "title": "",
+                   "message": "Unable to download artifact(s): Artifact not found for name: gatefold-tests-abc"}
+        check(not unreachable([missing]), "an artifact that isn't there: the build's, not the network's, so not retried")
+        check(not unreachable(dropped) and not unreachable(unbooted), "a lost runner or no app code: their own rules")
+        un = lambda name: {**j(name, "failure"), "unreachable": True}
+        r = classify([un("Duo shard (duo-pagenumber) / Tests"), t("Duo", "duo-contents", "success")], prefixes, "duo")
+        check(r[1] == ["duo-pagenumber"] and r[0]["duo"] == "bad", f"a shard that couldn't reach GitHub is retried, bad until it passes: {r}")
+        r = classify([un("Duo shard (duo-pagenumber) / Tests"), j("Retry (duo-pagenumber) / Tests", "success")], prefixes, "duo")
+        check(r == ({k: "ok" for k in prefixes}, ["duo-pagenumber"]), f"one that passed its retry is ok: {r}")
+        r = classify([un("Duo shard (duo-pagenumber) / Tests"), un("Retry (duo-pagenumber) / Tests")], prefixes, "duo")
+        check(r[0]["duo"] == "bad", "a retry that couldn't reach GitHub either is bad: one retry only")
+        r = classify([{**j("Unfold at 0.12 / Place", "failure"), "unreachable": True}], groups)
+        check(r == ({"unfold": "bad"}, ["0.12"]), f"so is a Real unfold place: {r}")
+        src = open(os.path.abspath(__file__)).read()
+        check('j["unreachable"] = unreachable(annotations)' in src, "gh_jobs reads it from every failed job's annotations")
+        check('"its runner couldn\'t reach GitHub"' in src, "the plan says why it retries one")
+    except NameError as err:
+        check(False, f"a shard whose runner couldn't reach GitHub is retried: {err}")
     # App's proof job: judged by its needs, the required checks, never by the shard jobs under them.
     green = {n: "success" for n in PROOF_NEEDS}
     r = classify([t("iPad place", "a", "cancelled"), j("Retry (a) / Tests", "success")], prefixes)[0]

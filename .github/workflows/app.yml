@@ -99,10 +99,12 @@ concurrency:
 #   - Release build and Unit tests: `gatefold-macos-main-lane-release` and `-unit`, 1 each (`unit-retry` shares `-unit`).
 #   - Real unfold's five places: `-unfold-<main_lane>`, 3 lanes (`unfold` below; real-unfold-place.yml).
 # Pull requests' pool, 22 lanes, shared by every open pull request:
-#   - UI test shards: 16 lanes. `changes` picks each shard's lane when the run begins: the one with the fewest minutes
-#     of other pull requests' shards ahead of it, longest shard first, and records its picks for the runs after it.
+#   - UI test shards: 16 lanes. `changes` picks each shard's lane from 15 of them when the run begins: the one with the
+#     fewest minutes of other pull requests' shards ahead of it, longest shard first, and records its picks for the
+#     runs after it. The 16th is for shard retries (`retry-<group>`), so a retry waits behind other retries only, not
+#     behind every shard queued in its first try's lane since (#632's run 46579994536 waited there from 07:27).
 #     Fixed lanes made shards queue behind a busy lane while others sat empty (11-27 to 11-28: 40,082 job-minutes of
-#     waiting with 10 or more Macs free). If the pick fails, a shard waits in its matrix `lane`, 1 to 16, balanced by
+#     waiting with 10 or more Macs free). If the pick fails, a shard waits in its matrix `lane`, 1 to 15, balanced by
 #     limit: no lane's shard limits (derived from scripts/ci-shards/) may sum past LANE_SHARE of the mean
 #     (scripts/ci-lanes.py); when a new shard trips it, move a shard to the lightest lane.
 #   - Unit tests: 3 lanes, which its one retry (`unit-retry`) shares. A product pull request waits in one of 2 by
@@ -441,7 +443,9 @@ jobs:
       # A pull request's shards share 16 lanes ("macOS lanes" above): pick each one that runs the lane with the fewest
       # minutes ahead of it now, from the other pull requests' shards still waiting or running, and record the picks
       # (annotation "Lanes picked") for the runs after this one. A main push lays its shards over main's own 19 lanes,
-      # longest first, reading no other run. If it can't, the callers fall back to `matrix.lane`.
+      # longest first, reading no other run. If it can't, the callers fall back to `matrix.lane`. A CI-only pull
+      # request's full suite (`ci-only`) picks from the pool's last 4 lanes only (CI_LANES there), so product pull
+      # requests and canaries, which pick from them all, always have 12 lanes no CI-only full suite waits in.
       - id: lanes
         name: Pick each shard's lane from the ones free now
         if: (github.event_name == 'pull_request' || github.event_name == 'push') && steps.diff.outputs.native != 'false' && steps.diff.outputs.app != 'false'
@@ -454,6 +458,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           FULL: ${{ steps.diff.outputs.full }}
           FIRED: ${{ steps.diff.outputs.fired }}
+          CI_ONLY: ${{ steps.diff.outputs.ci-only }}
           TIMEOUTS: ${{ steps.timeouts.outputs.timeouts }}
         run: python3 -I scripts/ci-lane-pick.py pick
 
@@ -620,6 +625,7 @@ jobs:
           python3 -I scripts/ci-lanes.py --selftest
           python3 -I scripts/ci-lanes.py check
           python3 -I scripts/ci-lane-pick.py --selftest
+          python3 -I scripts/ci-closed-pr.py --selftest
       - name: Every job that unpacks the downloaded build tests it whole first and downloads it again if not (gatefold#89)
         run: |
           python3 -I scripts/ci-downloads.py --selftest
@@ -719,7 +725,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: true
-            lane: 16
+            lane: 8
           - shard: ipad-place-portrait
             # 299 s median
             tests: >-
@@ -973,7 +979,7 @@ jobs:
               FineTuneTapUITests/testAQuickTouchChangesEverySwitchOnce FineTuneTapUITests/testATapOnTheRowsNameChangesItsSwitch FineTuneTapUITests/testEveryTapFlipsJustifyPortrait FineTuneTapUITests/testEveryTapFlipsPageNumbersPortrait FineTuneTapUITests/testEveryTapFlipsPositionLabelPortrait FineTuneTapUITests/testEveryTapFlipsPagesLeftPortrait FineTuneTapUITests/testEveryTapFlipsJustifyLandscape FineTuneTapUITests/testEveryTapFlipsPageNumbersLandscape FineTuneTapUITests/testEveryTapFlipsPositionLabelLandscape FineTuneTapUITests/testEveryTapFlipsPagesLeftLandscape
             pr_tests: none
             cold: false
-            lane: 16
+            lane: 7
           - shard: ipad-taps-edges
             # Main only: a 20-pt brush turns nothing and taps at 3% and 97% of the window turn, both ways up
             # (gatefold#536; estimates until CI has timed them), and a brush whose lay-back goes unreported keeps the
@@ -1137,7 +1143,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            lane: 16
+            lane: 4
     permissions:
       contents: read
       actions: write
@@ -1255,7 +1261,7 @@ jobs:
             # On a pull request: Duo smoke, on every app change: turns, a reopen keeps the numbers, a tap turns back (358 s).
             pr_when: smoke
             cold: false
-            lane: 16
+            lane: 5
           - shard: duo-turnback
             # The folded Duo's turn checks (#61): within 12 reads and 24 looks, a TURNWAIT line each: 120 + 99, about
             # 600 for the listing's page scene reading ready 0 on eight opens, a link and a highlight in a turn zone
@@ -1431,7 +1437,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
+      lane: ${{ github.event_name == 'pull_request' && 16 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-retry"
 
   retry-verdict-ipad-place:
@@ -1506,7 +1512,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
+      lane: ${{ github.event_name == 'pull_request' && 16 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-retry"
 
   retry-verdict-ipad-undo:
@@ -1581,7 +1587,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
+      lane: ${{ github.event_name == 'pull_request' && 16 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-retry"
 
   retry-verdict-ipad-taps:
@@ -1656,7 +1662,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
+      lane: ${{ github.event_name == 'pull_request' && 16 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-retry"
 
   retry-verdict-ipad-reviewer:
@@ -1731,7 +1737,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
+      lane: ${{ github.event_name == 'pull_request' && 16 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-retry"
 
   retry-verdict-duo:
