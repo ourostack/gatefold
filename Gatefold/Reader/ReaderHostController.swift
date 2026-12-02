@@ -868,6 +868,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     while !Task.isCancelled, let link = queue.next() {
                         // A chapter laid out mid-burst costs the next turn frames: wait for 1.5 s without a turn.
                         while let host = self, host.isTurning || host.lastTurnEnded.map({ ContinuousClock.now - $0 < .milliseconds(1500) }) == true, !Task.isCancelled {
+                            queue.waitedForTurns = true
                             try? await Task.sleep(for: .milliseconds(250))
                         }
                         guard !Task.isCancelled else { return }
@@ -902,7 +903,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             }
             let counted = queue.counted
             guard !Task.isCancelled else { return }
-            readerLog.notice("pages: counted \(counted, privacy: .public) of \(links.count, privacy: .public) chapters with \(made.count, privacy: .public) counters in \(ReaderModel.ms(since: started), privacy: .public) ms")
+            let ms = ReaderModel.ms(since: started)
+            readerLog.notice("pages: counted \(counted, privacy: .public) of \(links.count, privacy: .public) chapters with \(made.count, privacy: .public) counters in \(ms, privacy: .public) ms")
+            GatefoldTelemetry.shared.capture("gatefold_page_count", properties: GatefoldTelemetry.pageCountProperties(
+                ms: ms, chapters: links.count, counted: counted, counters: made.count, waitedForTurns: queue.waitedForTurns))
             if self?.counter?.counters === workers { self?.stopCounting() }
             #if DEBUG
             // Every UI test: the hung shards never asked for the census.
@@ -941,6 +945,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     @MainActor private final class CountQueue {
         private var links: ArraySlice<ReadiumShared.Link>
         var counted = 0
+        /// A counter waited for his turns to stop before taking a chapter.
+        var waitedForTurns = false
         init(_ links: [ReadiumShared.Link]) { self.links = links[...] }
         private var tries: [String: Int] = [:]
         private var unanswered: [String: Int] = [:]
@@ -956,8 +962,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
     }
 
-    /// How many chapters are counted at once.
-    private static let counters = 6
+    /// How many chapters are counted at once. With 6, a quiet simulator's main was held 100 ms or more after the page
+    /// was ready in 2 of 8 opens (the worst 938 ms: the counters' page processes took most of its cores); with 3, in
+    /// none, the count of 16 chapters taking 6.7 to 7.3 s against 4.5 to 5.7 (gatefold#832, `PageCountersTests`).
+    static let counters = 3
 
     /// How a chapter's count ended.
     private enum Counted { case counted, unsettled, unanswered }

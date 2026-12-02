@@ -119,6 +119,9 @@ TELEMETRY_EVENTS = {
     # view's first document and a later one, sent every 50 loads, on closing the book and on leaving the app (#832).
     # Performance data.
     "gatefold_server_waits": {"NSPrivacyCollectedDataTypePerformanceData"},
+    # How long the page count behind an open book took, in all and per chapter, in wide steps, with the book's chapters
+    # in wide steps, its counters, whether it finished and whether it waited for turns (#832). Performance data.
+    "gatefold_page_count": {"NSPrivacyCollectedDataTypePerformanceData"},
 }
 TELEMETRY_DATA = set().union(*TELEMETRY_EVENTS.values())
 DEVICE_ID = "NSPrivacyCollectedDataTypeDeviceID"
