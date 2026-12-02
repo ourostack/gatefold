@@ -5593,16 +5593,20 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         view.addSubview(named)
     }
 
-    /// UI tests: the chapter a hold or a freeze stands still and how many of its loads have stood still so far
-    /// (`BookOpener.stallForTest`), as "N held of <href>", or nothing when no stall was asked for.
+    /// UI tests: the chapter a hold or a freeze stands still, how many of its loads have stood still so far
+    /// (`BookOpener.stallForTest`) and the first Contents entry into it, as "N held of <href>; contents entry <id>",
+    /// or nothing when no stall was asked for. A test taps that entry's row (`contents.entry.<id>`), so the rows
+    /// themselves carry nothing VoiceOver would read.
     private func addStallProbe() {
         let marker = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
         marker.isAccessibilityElement = true
         marker.isUserInteractionEnabled = false
         marker.accessibilityIdentifier = "reader.stall"
-        marker.read = {
+        marker.read = { [weak self] in
             let stall = BookOpener.stallForTest.withLock { $0 }
-            return stall.href.map { "\(stall.held) held of \($0)" } ?? ""
+            guard let href = stall.href else { return "" }
+            let entry = self?.weakModel?.toc.first { $0.link.url().removingFragment().normalized.string == href }
+            return "\(stall.held) held of \(href); contents entry \(entry.map { String($0.id) } ?? "none")"
         }
         view.addSubview(marker)
     }

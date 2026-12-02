@@ -88,8 +88,6 @@ struct ContentsSheet: View {
                         .listRowBackground(Color.clear)
                         .accessibilityAddTraits(current ? .isSelected : [])
                         .accessibilityIdentifier(current ? "contents.current" : "contents.entry.\(entry.id)")
-                        // UI tests: the entry's file, so a test picks a row by the chapter it goes to, not by its place.
-                        .accessibilityValue(LaunchOptions.isUITest ? entry.link.url().removingFragment().normalized.string : "")
                         .id(entry.id)
                     }
                 } else if tab == 2 {
