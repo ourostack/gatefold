@@ -142,17 +142,89 @@ UI_TEST = re.compile(r"^GatefoldUITests/[^/]+\.swift$")
 TEST_CLASS = re.compile(r"\bclass ([A-Za-z0-9_]+): XCTestCase\b")
 
 
-def edited_shards(changed, read, listed):
+TOKENS = re.compile(
+    r"\b(?P<kind>extension|class|struct|enum|actor|protocol)\s+(?P<type>[A-Za-z_][\w.]*)[^{};]*\{"
+    r"|\btypealias\s+(?P<alias>[A-Za-z_]\w*)"
+    r"|\bfunc\s+(?P<func>[A-Za-z_]\w*)"
+    r"|\b(?:var|let)\s+(?P<prop>[A-Za-z_]\w*)"
+    r"|(?P<open>\{)|(?P<close>\})")
+PRIVATE = re.compile(r"\b(?:private|fileprivate)\s+(?:(?:static|final|class|override|@\w+(?:\([^)]*\))?)\s+)*$")
+QUIET = re.compile(r'//[^\n]*|"(?:\\.|[^"\\\n])*"')
+COMMON = {"init", "deinit", "setUp", "tearDown", "setUpWithError", "tearDownWithError", "body", "description", "main",
+          "run", "app"}
+
+
+def defined(text):
+    """The names a Swift file defines that other files reach it by: its types, and the functions and properties at its
+    top level or directly in an extension (an extension of XCUIElement adds methods its callers name). A type's own
+    members aren't counted: a caller reaches them through the type's name, or through a helper that names it (`users`
+    follows those). Not private or fileprivate ones, nor names every file has (COMMON) or too short to mean one thing."""
+    text = QUIET.sub(lambda m: " " * len(m[0]), text)
+    names, stack = set(), []
+    for m in TOKENS.finditer(text):
+        line = text[text.rfind("\n", 0, m.start()) + 1:m.start()]
+        private = bool(PRIVATE.search(line))
+        if m["kind"]:
+            stack.append("ext" if m["kind"] == "extension" else "type")
+            if m["kind"] != "extension" and not private:
+                names.add(m["type"].split(".")[-1])
+        elif m["open"]:
+            stack.append("block")
+        elif m["close"]:
+            if stack:
+                stack.pop()
+        else:
+            name = m["alias"] or m["func"] or m["prop"]
+            if m["alias"] and not private:
+                names.add(name)
+            elif (not stack or stack[-1] == "ext") and not private:
+                names.add(name)
+    return {n for n in names if n not in COMMON and len(n) >= 3}
+
+
+# A helper that acts on every test without any test naming it: IdleGuard (an XCTestObservation) and LogMirrorOff (the
+# bundle's principal class, which swaps a method).
+EVERY_TEST = re.compile(r"\bXCTestObservation\b|\bmethod_exchangeImplementations\b|\bNSPrincipalClass\b")
+
+
+def users(helper, read, files):
+    """The test classes that use what `helper` defines, through other helpers too, by name: [(class, via)]."""
+    found, seen, queue = [], {helper}, [helper]
+    while queue:
+        path = queue.pop(0)
+        names = defined(read(path) or "")
+        if not names:
+            continue
+        uses = re.compile(r"\b(?:" + "|".join(sorted(map(re.escape, names))) + r")\b")
+        for other in files:
+            if other in seen:
+                continue
+            text = read(other) or ""
+            if not uses.search(text):
+                continue
+            seen.add(other)
+            classes = TEST_CLASS.findall(text)
+            if classes:
+                found += [(c, path) for c in classes]
+            else:
+                queue.append(other)
+    return found
+
+
+def edited_shards(changed, read, listed, files=(), said=None):
     """(shards, problems) for a branch's changed files: every shard main's lists (`ci-shards.py check --list`, `listed`)
-    run a test of each UI test class a changed file in GatefoldUITests/ holds, on every device. `read(path)` is a file's
-    text, None when the branch deleted it (nothing to run). It fails closed: a changed class in no shard's list, or a
-    changed file with no test class (a helper, which may change every test), is a problem, and the dispatch fails."""
+    run a test of each UI test class a changed file in GatefoldUITests/ holds, on every device. A changed helper (a file
+    with no test class) counts as each test class in `files` that uses a type or function it defines, through other
+    helpers too. `read(path)` is a file's text, None when the branch deleted it (nothing to run). It fails closed: a
+    changed class in no shard's list, or a helper no listed class uses, is a problem, and the dispatch fails. `said`,
+    when given, gets a line for each helper: the classes it was mapped to."""
     where = {}
     for line in listed.splitlines():
         head, _, shard = line.partition("\t")
         parts = head.split("|")
         if len(parts) == 3 and parts[0] == "main" and shard.strip():
             where.setdefault(parts[2].split("/")[0], set()).add(shard.strip())
+    full = "dispatch again with verify_jobs empty to run the full suite"
     shards, problems = set(), []
     for path in changed:
         if not UI_TEST.match(path):
@@ -162,15 +234,35 @@ def edited_shards(changed, read, listed):
             continue
         classes = TEST_CLASS.findall(text)
         if not classes:
-            problems.append(f"{path} changed and has no test class, so it may change every test: dispatch with empty "
-                            "verify_jobs to run the full suite")
+            used = sorted({c for c, _ in users(path, read, files) if c in where})
+            if not used:
+                names = sorted(defined(text))
+                if EVERY_TEST.search(text):
+                    why = "it runs around every test (an XCTestObservation, a swapped method or the bundle's principal class)"
+                else:
+                    why = f"no test class main runs uses a type or function it defines ({', '.join(names[:8]) or 'it defines none'})"
+                problems.append(f"{path} changed and has no test class, and {why}: {full}")
+                continue
+            for c in used:
+                shards |= where[c]
+            if said is not None:
+                said.append(f"{path.split('/')[-1]} is used by {' '.join(used)}")
         for c in classes:
             if c in where:
                 shards |= where[c]
             else:
-                problems.append(f"{c} ({path}) changed and is in no shard's list on main: place it (ci-shards.py), "
-                                "or dispatch with empty verify_jobs to run the full suite")
+                problems.append(f"{c} ({path}) changed and is in no shard's list on main: place it in a shard "
+                                f"(scripts/ci-shards.py), or {full}")
     return sorted(shards), problems
+
+
+def ui_files():
+    """Every UI test source in the repository, as paths from its root."""
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "GatefoldUITests")
+    try:
+        return sorted(f"GatefoldUITests/{n}" for n in os.listdir(root) if n.endswith(".swift"))
+    except OSError:
+        return []
 
 
 def read_source(path):
@@ -427,6 +519,8 @@ def selftest():
         "GatefoldUITests/Settle.swift": "extension XCUIElement {\n  func settle() {}\n}\n",
         "GatefoldUITests/Unused.swift": "private struct NobodyUsesThis {}\nfunc orThisEither() {}\n",
         "GatefoldUITests/Empty.swift": "// nothing defined here\n",
+        "GatefoldUITests/Watcher.swift": "final class Watcher: NSObject, XCTestObservation {\n"
+                                         "  func testCaseWillStart(_ t: XCTestCase) {}\n}\n",
     }
     read = sources.get
     files = sorted(sources)
@@ -449,6 +543,10 @@ def selftest():
         got = edited_shards(["GatefoldUITests/Settle.swift"], read, listed, files)
         expect(got == (["ipad-taps-rest"], []),
                f"a helper's method, used by another helper's, used by PageResponderUITests: its shard: {got}")
+        shards_got, bad = edited_shards(["GatefoldUITests/Watcher.swift"], read, listed, files)
+        expect(shards_got == [] and len(bad) == 1 and "runs around every test" in bad[0]
+               and "dispatch again with verify_jobs empty to run the full suite" in bad[0],
+               f"a test observer (IdleGuard's kind) no test names: it acts on every test, so the full suite: {bad}")
         for helper in ("GatefoldUITests/Unused.swift", "GatefoldUITests/Empty.swift"):
             shards_got, bad = edited_shards([helper], read, listed, files)
             expect(shards_got == [] and len(bad) == 1 and helper in bad[0]
@@ -462,7 +560,7 @@ def selftest():
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as fh:
         fh.write(listed)
         listed_path = fh.name
-    wide = {**shards, "ipad-reviewer-contents": 1, "duo-sheets": 1}
+    wide = {**shards, "ipad-reviewer-contents": 1, "duo-sheets": 1, "ipad-taps-rest": 1}
 
     def edited(names, ref, changed):
         out = io.StringIO()
@@ -550,7 +648,8 @@ def main(argv):
                 listed = f.read()
         except OSError:
             listed = ""
-        added, bad = edited_shards(changed, read_source, listed)
+        via = []
+        added, bad = edited_shards(changed, read_source, listed, ui_files(), via)
         if not listed:
             bad = bad or ["the shards' lists couldn't be read (LISTED)"]
         if bad:
@@ -567,7 +666,8 @@ def main(argv):
             only = sorted(set(only) | set(more))
             skip = [s for s in skip if s not in more]
             notice = (f"Verify run: only {' '.join(only)}: the jobs named, and every shard that runs a UI test class this "
-                      f"branch changes ({' '.join(more)} added); {len(skip)} shards don't run.")
+                      f"branch changes ({' '.join(more)} added{'; ' + '; '.join(via) if via else ''}); "
+                      f"{len(skip)} shards don't run.")
     unfold = red_main or any(unfolds(n) for n in names.splitlines())
     if only is not None and not unfold:
         notice += " Real unfold doesn't run: the list names none of its jobs."

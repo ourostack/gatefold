@@ -454,7 +454,9 @@ jobs:
           TIMEOUTS: ${{ steps.timeouts.outputs.timeouts }}
           # A person's verify run of a branch also runs every shard whose list has a UI test class the branch changes,
           # against main, on every device main runs it on, and fails closed on one no shard lists: #921's verify run
-          # named duo-contents only, and main went red on ipad-reviewer-contents, which runs the same class.
+          # named duo-contents only, and main went red on ipad-reviewer-contents, which runs the same class. A changed
+          # helper (no test class) counts as each class that uses a type or function it defines; one no class uses,
+          # or one that acts on every test (IdleGuard, LogMirrorOff), fails and says to dispatch the full suite.
           CHANGED: ${{ github.event.inputs.sha == '' && github.ref_name != 'main' && 'from-git' || '' }}
           LISTED: ${{ runner.temp }}/listed.txt
         run: |
