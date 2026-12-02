@@ -278,6 +278,8 @@ struct ReaderScreen: View {
                 readerLog.notice("occlusions \(LogText.rects(new), privacy: .public) safe top \(proxy.safeAreaInsets.top, privacy: .public) status bar \(statusBarHidden ? "hidden" : "shown", privacy: .public) size \(proxy.size.width, privacy: .public)x\(proxy.size.height, privacy: .public)")
             }
             .onChange(of: input, initial: true) { _, new in
+                // The fold as the reader reads it: telemetry's device class, should the root not have seen it yet.
+                if new.division != nil || new.hinge != .none { GatefoldTelemetry.shared.noteFold() }
                 readerLog.notice("layout input \(new.containerSize.width, privacy: .public)x\(new.containerSize.height, privacy: .public) fold \(new.division.map { "\(LogText.rect($0.frame)) active \($0.isActive)" } ?? "none", privacy: .public) hinge \(String(describing: new.hinge), privacy: .public)")
             }
             .onChange(of: layout, initial: true) { old, new in
@@ -542,6 +544,13 @@ struct ReaderScreen: View {
                 .accessibilityIdentifier("reader.turning")
                 .accessibilityValue(model.turningProbe ? "1" : "0")
                 .allowsHitTesting(false)
+            // Whether a bookmark marks the page shown, with the controls down (gatefold#855).
+            Text("bookmarked")
+                .font(.system(size: 1))
+                .opacity(0.01)
+                .accessibilityIdentifier("reader.bookmarked")
+                .accessibilityValue(model.isBookmarked ? "1" : "0")
+                .allowsHitTesting(false)
             #if DEBUG
             if LaunchOptions.animationCensus { AnimationCensusProbe().frame(width: 1, height: 1).allowsHitTesting(false) }
             #endif
@@ -773,7 +782,7 @@ struct ReaderScreen: View {
         if model.pageTurn == .scroll {
             EmptyView()
         } else if let camera, textTop - camera.maxY >= -camera.height / 2, textTop >= 40,
-           let words = model.runningHead ?? Optional(model.title) {
+           let words = Optional(model.runningHeadWords) {
             // Clear of the folded "read on" tab, which hangs at the page's leading edge in this band.
             let tab: CGFloat = model.aheadTab != nil && model.slipFolded && model.slip != nil ? 16 + 112 : 0
             // Whichever side of the camera has the more room.
@@ -871,7 +880,7 @@ struct ReaderScreen: View {
             [CGRect(x: frame.minX, y: frame.minY, width: g.midX - frame.minX, height: frame.height),
              CGRect(x: g.midX, y: frame.minY, width: frame.maxX - g.midX, height: frame.height)]
         } ?? [frame]
-        let chapter = model.runningHead ?? model.title
+        let chapter = model.runningHeadWords
         let heads = pages.count == 2 ? [model.title, chapter] : [chapter]
         ZStack(alignment: .topLeading) {
             ForEach(Array(pages.enumerated()), id: \.offset) { i, r in

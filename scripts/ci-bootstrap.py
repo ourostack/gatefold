@@ -10,7 +10,8 @@
 
 The hosted simulators often fail to start XCTest's runner: "Failed to install or launch the test runner" (Mach error
 -308, "server died", or SpringBoard refusing the launch), the runner crashing or stalling "while preparing to run
-tests", or the device gone from xcodebuild's list ("Unable to find a device matching the provided destination").
+tests", the device gone from xcodebuild's list ("Unable to find a device matching the provided destination"), or the
+runner launched but never answered ("Failed to establish communication with the test runner"; run 46676547102).
 gatefold#135 has a dozen of them since 2026-11-09, and main's App run at 15fe8ab lost 3 of its 7 red shards this way
 (run 43799490331). None of them runs a line of the app. Erasing the device or booting another on the same host did not
 help (#429's first run: the boot hung or the erase ran out of time), so the shard's step fails with a line that
@@ -27,7 +28,7 @@ import sys
 # A test that started: XCTest's case line, or Swift Testing's, which the unit tests (GatefoldTests) use.
 STARTED = re.compile(r"^(?:Test Case '-\[\S+ \S+\]' started\.|\u25c7 (?:Test|Suite) .+ started\.)", re.M)
 
-# What xcodebuild says when the runner never got going: scripts/ci-runner-faults.py's XCODEBUILD, the one list.
+# What xcodebuild says when the runner never got going: scripts/ci-runner-faults.py's NEVER_STARTED, the one list.
 def _faults():
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ci-runner-faults.py")
     spec = importlib.util.spec_from_file_location("ci_runner_faults", path)
@@ -36,7 +37,7 @@ def _faults():
     return module
 
 
-REASONS = _faults().XCODEBUILD
+REASONS = _faults().NEVER_STARTED
 
 
 def why(log):
@@ -148,7 +149,18 @@ def selftest():
     swift = "\u25c7 Test aTurnIntoTheNextChapterWithNoWordsReadPutsBackItsStart() started.\n"
     swift_failed = ("\u2718 Test aTurnIntoTheNextChapterWithNoWordsReadPutsBackItsStart() recorded an issue at "
                     "PlaceTests.swift:40:9: Expectation failed\n\u2718 Test run with 1 test failed\n")
+    # Main's App run 46676547102 at a5c05bf4, ipad-taps-edges (job 142749966827): the end of its ui.log. XCTest's runner
+    # launched but never answered xcodebuild, 31 s in, before any test began.
+    channel = ("2026-12-01 15:31:09.890 xcodebuild[10961:41751] [MT] IDETestOperationsObserverDebug: 31.475 elapsed -- "
+               "Testing started completed.\n\nTest session results, code coverage, and logs:\n\t/Users/runner/work/_temp/"
+               "ui.xcresult\n\nTesting failed:\n\tGatefoldUITests-Runner encountered an error (Failed to establish "
+               "communication with the test runner. (Underlying Error: Channel disconnected))\n\n** TEST EXECUTE FAILED "
+               "**\n\nTesting started\n")
     cases = [
+        (channel, "the test runner never connected"),
+        # A disconnect after a test began stays the test's failure.
+        (started + channel, None),
+        (swift + channel, None),
         (unit, "the test runner could not be installed or launched"),
         # The unit tests' strict rule: once any test has started, whether XCTest's or Swift Testing's, a failure is the
         # test's and is never retried, whatever follows it.

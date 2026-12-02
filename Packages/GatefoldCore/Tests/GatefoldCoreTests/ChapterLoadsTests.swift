@@ -27,7 +27,7 @@ struct ChapterLoadsTests {
         var loads = Loads()
         #expect(stood(watch(&loads, [look(1)], from: 0, through: 14_000)).isEmpty)
         let events = watch(&loads, [look(1)], from: 15_000, through: 15_000)
-        #expect(events == [.init(id: 1, what: .stoodStill(stillMs: 15_000), ms: 15_000, requested: true, answered: false)])
+        #expect(events == [.init(id: 1, what: .stoodStill(stillMs: 15_000, looks: 15), ms: 15_000, requested: true, answered: false)])
     }
 
     /// At 15 s, 60 s and 180 s still, then never again: the 188 s kind is told three times, not every second.
@@ -80,7 +80,7 @@ struct ChapterLoadsTests {
         var waiting = atServer
         waiting.requested = false
         let events = watch(&loads, [look(1, waiting)], from: 0, through: 15_000)
-        #expect(events == [.init(id: 1, what: .stoodStill(stillMs: 15_000), ms: 15_000, requested: false, answered: false)])
+        #expect(events == [.init(id: 1, what: .stoodStill(stillMs: 15_000, looks: 15), ms: 15_000, requested: false, answered: false)])
     }
 
     /// A spread the navigator doesn't follow the request of (fixed layout) says so: unknown, not "not reached".
@@ -93,19 +93,48 @@ struct ChapterLoadsTests {
         #expect(events.map(\.requested) == [nil])
     }
 
-    /// A look a minute late (the app suspended, or its main thread held) counts as 2 s of still time, not a minute.
+    /// The host looks when a load moves and when its next mark is due (`nextDueMs`), so a quiet minute between looks is
+    /// still time: one look on time counts all of it.
+    @Test func aLookWithinTwoSecondsOfTheMarkCountsTheWholeGap() {
+        var loads = Loads()
+        _ = loads.look([look(1)], ms: 0)
+        #expect(stood(loads.look([look(1)], ms: 5_000)).isEmpty)
+        #expect(stood(loads.look([look(1)], ms: 17_000)) == [17_000])
+    }
+
+    /// A still mark says how many looks it took: a host that looks only when something moves or a mark comes due
+    /// takes one look for 15 s still, not fifteen.
+    @Test func aStillMarkSaysHowManyLooksItTook() throws {
+        var loads = Loads()
+        _ = loads.look([look(1)], ms: 0)
+        let due = try #require(loads.nextDueMs)
+        #expect(loads.look([look(1)], ms: due).map(\.what) == [.stoodStill(stillMs: 15_000, looks: 1)])
+        var moved = atServer
+        moved.progress = 0.5
+        _ = loads.look([look(1, moved)], ms: 20_000)
+        _ = loads.look([look(1, moved)], ms: 50_000)
+        #expect(loads.look([look(1, moved)], ms: 80_000).map(\.what) == [.stoodStill(stillMs: 60_000, looks: 2)],
+                "counted from its last change")
+    }
+
+    /// A look more than 2 s after the mark was due (the app suspended, or its main thread held) counts 2 s still, not
+    /// the minute: the hold may have held the load, which the navigator's server answers on the main thread.
     @Test func aLateLookCountsAtMostTwoSecondsStill() {
         var loads = Loads()
         watch(&loads, [look(1)], from: 0, through: 10_000)
         #expect(stood(loads.look([look(1)], ms: 70_000)).isEmpty)
-        #expect(stood(watch(&loads, [look(1)], from: 71_000, through: 90_000)) == [73_000])
+        #expect(loads.nextDueMs == 73_000, "3 s still to go")
+        #expect(stood(loads.look([look(1)], ms: 73_000)) == [73_000])
     }
 
-    /// A main thread so starved that every look comes 5.5 s after the one before still sees a stall, later.
+    /// A main thread so starved that every look comes 5.5 s after it was due still sees a stall, later.
     @Test func looksAlwaysLateStillSeeAStall() {
         var loads = Loads()
-        let events = stride(from: 0, through: 120_000, by: 5_500).flatMap { loads.look([look(1)], ms: $0) }
-        #expect(stood(events).first == 44_000, "15 s still at 2 s a look")
+        var events = loads.look([look(1)], ms: 0)
+        while stood(events).isEmpty, let due = loads.nextDueMs, due < 600_000 {
+            events = loads.look([look(1)], ms: due + 5_500)
+        }
+        #expect(events.map(\.what) == [.stoodStill(stillMs: 16_000, looks: 8)], "15 s still at 2 s a look")
     }
 
     /// The app left the foreground: its loads are throttled, not stalled, so their still time starts again.
@@ -168,14 +197,47 @@ struct ChapterLoadsTests {
         #expect(!loads.isWatching)
     }
 
-    /// A spread made a moment ago keeps the watch going for two looks, though the next may not have it yet.
-    @Test func aSpreadMadeKeepsTheWatchGoingForTwoLooks() {
+    /// When the next mark of any load watched is due: the host's one deadline, so it looks only when something moves
+    /// or a mark comes due, not every second.
+    @Test func theNextDueMarkIsTheEarliestOfAnyLoadWatched() {
         var loads = Loads()
-        loads.spreadMade()
-        #expect(loads.isWatching)
+        #expect(loads.nextDueMs == nil, "nothing watched")
+        _ = loads.look([look(1)], ms: 0)
+        #expect(loads.nextDueMs == 15_000)
+        _ = loads.look([look(1)], ms: 5_000)
+        #expect(loads.nextDueMs == 15_000, "a look that sees no change keeps the mark")
+        var moved = atServer
+        moved.progress = 0.5
+        _ = loads.look([look(1, moved), look(2)], ms: 8_000)
+        #expect(loads.nextDueMs == 23_000, "load 2's mark, seen at 8 s; load 1 moved at 8 s too")
+        _ = loads.look([look(1, moved)], ms: 23_000)
+        #expect(loads.nextDueMs == 68_000, "load 1 told at 15 s still, next at 60 s still")
+    }
+
+    @Test func aLoadThatHasToldEveryMarkHasNoneDue() {
+        var loads = Loads()
+        var events: [Loads.Event] = []
+        events += loads.look([look(1)], ms: 0)
+        while let due = loads.nextDueMs { events += loads.look([look(1)], ms: due) }
+        #expect(stood(events) == [15_000, 60_000, 180_000])
+        #expect(loads.isWatching, "watched still, for how it ends")
+    }
+
+    @Test func leavingTheForegroundPutsTheMarkOff() {
+        var loads = Loads()
+        _ = loads.look([look(1)], ms: 0)
+        loads.restartStillTime(ms: 10_000)
+        #expect(loads.nextDueMs == 25_000)
+    }
+
+    /// A spread laid out and not yet loaded is watched from the look that first sees it; nothing laid out, nothing.
+    @Test func aSpreadLaidOutAndNotLoadedIsWatched() {
+        var loads = Loads()
         _ = loads.look([], ms: 0)
-        #expect(loads.isWatching)
-        _ = loads.look([], ms: 1_000)
         #expect(!loads.isWatching)
+        _ = loads.look([look(1, loaded: true)], ms: 1_000)
+        #expect(!loads.isWatching)
+        _ = loads.look([look(2)], ms: 2_000)
+        #expect(loads.isWatching)
     }
 }

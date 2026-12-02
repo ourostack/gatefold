@@ -38,6 +38,16 @@ enum ReaderReads {
         return probe.exists && (probe.value as? String) == "1"
     }
 
+    /// The ready page in view shows a drawn picture and no words (`reader.visiblePicture`): a book's cover. Read the way
+    /// the product judges a page shown (`PageShows`), so a picture in a hidden web view never counts.
+    private static func picture(_ app: XCUIApplication) -> Bool {
+        let probe = el(app, "reader.visiblePicture")
+        return probe.exists && (probe.value as? String) == "1"
+    }
+
+    /// Stands for a picture page's content while its reads repeat: never words a page can show.
+    private static let pictureShown = "\u{0}picture"
+
     /// The reader reports its page ready and no reopen picture covers it. A relaunch's picture can stay up after
     /// `pageReady` (`ReaderModel.showPage`), and the words probe and the count are both held while it is up, so the
     /// ready allowances start only once it is gone.
@@ -74,7 +84,8 @@ enum ReaderReads {
     /// Judged in reads and the reader's own ready report, never seconds (#94, #214). Empty words never count as
     /// settled, nor do words read before the page is ready: the words probe can report the page laid out beneath the
     /// cover (a restore's watchdog reads it, gatefold#332), which he can't see, and a reopen's place may still be put
-    /// back there (gatefold#310). `say` notes why a settle failed.
+    /// back there (gatefold#310). A ready page with no words that shows a drawn picture (a book's cover) is content: held
+    /// still for `quietReads` reads it settles, with no words, and `say` says so. `say` notes why a settle failed.
     /// The reads the last settled `settle` found its ready page blank and still loading its chapter (gatefold#94).
     private(set) static var lastLoadingReads = 0
 
@@ -94,14 +105,17 @@ enum ReaderReads {
                 readyAt = read
                 loadingReads += 1
             }
+            // A ready page with no words that shows a picture shows that: asked only of a blank ready page.
+            let shown = readyAt != nil && now.isEmpty && !loadingAtLastRead && picture(app) ? pictureShown : now
             // Counted only once the page is shown, so words that held still beneath the cover need their quiet reads again.
-            if now == last, readyAt != nil { same += 1 } else { last = now; same = 0 }
-            if !now.isEmpty, same >= quietReads {
+            if shown == last, readyAt != nil { same += 1 } else { last = shown; same = 0 }
+            if !shown.isEmpty, same >= quietReads {
                 lastLoadingReads = loadingReads
                 if loadingReads > 0 { say("\(what) settle waited \(loadingReads) reads for a loading chapter (gatefold#94)") }
+                if shown == pictureShown { say("\(what) settled on a picture, no words, at read \(read)") }
                 return (now, read)
             }
-            if let readyAt, now.isEmpty, read - readyAt >= readyReads {
+            if let readyAt, shown.isEmpty, read - readyAt >= readyReads {
                 say("\(what) blank: the page was ready at read \(readyAt) and showed no words \(readyReads) reads later")
                 XCTFail("\(what): the page was ready and showed no words for \(readyReads) reads", file: file, line: line)
                 return (now, read)
@@ -112,8 +126,11 @@ enum ReaderReads {
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.3))
         }
-        say("\(what) no settled words after \(coverReads) reads (words \(!last.isEmpty), ready \(readyAt.map(String.init) ?? "never"), loading reads \(loadingReads))")
+        let picture = last == pictureShown
+        if picture { last = "" }
+        say("\(what) no settled words after \(coverReads) reads (words \(!last.isEmpty), picture \(picture), ready \(readyAt.map(String.init) ?? "never"), loading reads \(loadingReads))")
         XCTFail(last.isEmpty && loadingAtLastRead ? "\(what): the page's chapter was still loading after \(coverReads) reads (gatefold#94)"
+                : picture ? "\(what): the page's picture never held still in \(coverReads) reads"
                 : last.isEmpty ? "\(what): the page never showed words in \(coverReads) reads"
                                : "\(what): the words never held still in \(coverReads) reads", file: file, line: line)
         return (last, coverReads)

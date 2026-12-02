@@ -497,6 +497,54 @@ final class NavigationPlaceUITests: XCTestCase {
         XCTAssertNotEqual(opening(back), opening(first), "after a scrubber jump left while its chapter loaded, the reopen is on the jump's page, not the opening one")
     }
 
+    /// A reopen whose move after its load Readium never hears of (`-GatefoldLoseMoveReport`): main's iPad reopened on
+    /// chapter XL, 0.78 into its file, while Readium still named the file's start (App run 46643836298), and nothing
+    /// reported the page until his next move, so the running head, the page number and the Cloud's "here" all named
+    /// the start. As the cover lifts, the place shown is the place he kept.
+    func testAReopenWhoseMoveReadiumNeverHearsOfShowsThePlaceKept() {
+        reopenWithItsMoveReportLost("YES")
+    }
+
+    /// The same, with Readium told a stale place partway through the file (0.5) in place of the move's: any place
+    /// Readium names off the page shown leaves the head, the page number and the Cloud's "here" on it.
+    func testAReopenWhoseMoveReadiumHearsAsAStalePlaceShowsThePlaceKept() {
+        reopenWithItsMoveReportLost("0.5")
+    }
+
+    /// Jumps to chapter XL (0.78 into its file), leaves, and reopens with the page's first report of a place past its
+    /// start lost (`lose`: "YES") or reported as another place (a progression): the reopen names the place it shows.
+    private func reopenWithItsMoveReportLost(_ lose: String) {
+        _ = openFresh()
+        showChrome()
+        contentsTap("Chapter XL")
+        let veil = app.descendants(matching: .any)["reader.veil"]
+        _ = readsUntil(4) { veil.exists }
+        XCTAssertTrue(readsUntil(240) { !veil.exists }, "the jump landed")
+        XCTAssertTrue(keptWhatIsShown(), "the jump kept the page shown")
+        let chapter = tag(app.descendants(matching: .any)["reader.savedPlace"])
+        XCTAssertGreaterThan(chapter?.1 ?? 0, 0.6, "the chapter starts well into its file, past the stale place")
+        relaunchExtra = ["-GatefoldLoseMoveReport", lose]
+        leaveAndRelaunch()
+        XCTAssertTrue(readsUntil(240) { self.app.descendants(matching: .any)["reader.page"].exists }, "the book reopened")
+        XCTAssertTrue(pageReady(), "the reopened page showed")
+        // The test's own premise first: Readium named the stale place (or, its report lost, the file's start) as the
+        // cover lifted. If the hook let the page's real report through, there was nothing to catch, and it says so.
+        let named = (app.descendants(matching: .any)["reader.namedAtLift"].value as? String) ?? ""
+        let stale = Double(lose) ?? 0
+        guard let heard = Double(named), abs(heard - stale) < 0.01 else {
+            return XCTFail("the stale report didn't hold: Readium named \(named.isEmpty ? "nothing" : named) as the cover lifted, not \(stale)")
+        }
+        // The cover never waits on Readium's report: the page was asked again only once the cover had lifted.
+        let asked = (app.descendants(matching: .any)["reader.askedAgain"].value as? String) ?? ""
+        XCTAssertEqual(asked, "asked after the lift", "the cover lifted as it would have, and the page was asked again after it")
+        let kept = keptWhatIsShown(reads: 4)
+        let shown = tag(app.descendants(matching: .any)["reader.shownPlace"])
+        print("MOVELOST \(lose) chapter \(chapter.map { "\($0.0)@\($0.1)" } ?? "none") shown \(shown.map { "\($0.0)@\($0.1)" } ?? "none")")
+        XCTAssertTrue(kept, "the reopen shows the place it kept, not the place Readium last heard of")
+        XCTAssertEqual(shown?.0, chapter?.0, "the place shown is in the chapter's file")
+        XCTAssertLessThan(abs((shown?.1 ?? -9) - (chapter?.1 ?? 9)), 0.1, "the place shown is the chapter he chose")
+    }
+
     /// A Contents jump left while its chapter still loads keeps the chapter he chose: never the place
     /// from before the jump, never its file's first page (gatefold#259). The reopen's saved place and page
     /// are judged against the same jump made again, unheld, to its end: same file, near the same place.

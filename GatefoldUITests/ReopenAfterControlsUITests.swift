@@ -189,9 +189,18 @@ final class ReopenAfterControlsUITests: XCTestCase {
     func testAReturnAfterTheControlsAndNumbersShowsTheSameWords4() throws { try returns(4) }
     func testAReturnAfterTheControlsAndNumbersShowsTheSameWords5() throws { try returns(5) }
 
-    /// Method `k`'s rounds: k, k + 5, ... up to `rounds`.
-    private func returns(_ k: Int) throws {
-        let mine = Array(stride(from: k, through: rounds, by: Self.methods))
+    /// Main's App run 46525758732, round 2 (job 142227988001): the reopen's page was laid out again in two columns,
+    /// and they reached the page after its restore. The restore said it had finished, the reader took his place from
+    /// the page still in one column (its first words, 963 characters before his), and the page went there once the
+    /// columns landed. Here the columns always come 3 s after the restore lets them go, and his place is taken from
+    /// the page while they are on their way (`-GatefoldLateColumns`, `-GatefoldCaptureWhileColumnsLate`). One round.
+    func testAReturnWhoseColumnsComeLateShowsTheSameWords() throws {
+        try returns(1, only: [1], extra: ["-GatefoldLateColumns", "YES", "-GatefoldCaptureWhileColumnsLate", "YES"])
+    }
+
+    /// Method `k`'s rounds: k, k + 5, ... up to `rounds`; or `only` those. `extra`: more launch arguments.
+    private func returns(_ k: Int, only: [Int]? = nil, extra: [String] = []) throws {
+        let mine = only ?? Array(stride(from: k, through: rounds, by: Self.methods))
         try XCTSkipIf(mine.isEmpty, "\(rounds) rounds leave none for method \(k)")
         if pad { XCUIDevice.shared.orientation = .landscapeLeft; sleep(1) }
         var same = 0
@@ -203,7 +212,7 @@ final class ReopenAfterControlsUITests: XCTestCase {
                                    "-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
                                    // This host's looks take seconds; the offer mustn't fold between a look and the tap (#207, as
                                    // NavigationPlace's cover test). The fold isn't what this test checks.
-                                   "-GatefoldOfferFoldSeconds", "600"]
+                                   "-GatefoldOfferFoldSeconds", "600"] + extra
             app.relaunch()
             open()
             takeTheOffer(round: round)

@@ -163,9 +163,13 @@ jobs:
           udid="${{ steps.sim.outputs.udid }}"
           hub="$RUNNER_TEMP/unfold/devicehub"
           out="$RUNNER_TEMP/unfold"
-          xcrun simctl spawn "$udid" log stream --style compact \
-            --predicate 'subsystem == "bot.ouro.gatefold" AND category == "reader"' > "$out/reader.log" 2>&1 &
-          stream=$!
+          # The app's log stream (reader.log). If it dies, the unit of unfolds it died in is set aside and runs again,
+          # whole, on a new stream; a second death, or no restart, ends the place as the runner's fault, named with
+          # simctl's words (scripts/unfold-stream.sh). 0.83 at 141f5565 failed "no unfold reached a spread" with the app
+          # at a spread: simctl's stream had aborted ("devicePair") at the first press.
+          source scripts/unfold-stream.sh
+          streamless=0
+          stream_start || streamless=1
           # A slow host stretches every step: past this, no new unfold starts, so the verdicts on those already made
           # still print and the logs still upload before the job's limit (gatefold#391). 10 min for those.
           stop_at=$(( JOB_START + (LIMIT - 10) * 60 ))
@@ -305,54 +309,70 @@ jobs:
             echo "::error::the app's launch at $1 failed: $(bash scripts/unfold-verdicts.sh state "$out" "$udid" launch)"
             failed=1
           }
-          unfolds() {
-          for place in $places; do
+          # Brings the device back folded before a unit the stream died in runs again (scripts/unfold-stream.sh).
+          redo_from_folded() { press "Closed" || return 1; sleep 6; }
+          # Each unit below runs under `unit` (scripts/unfold-stream.sh), so one the log stream died in runs again whole.
+          # A place's launch, with the device folded: the page shown, then 5 s for the launch jump's settle, within the
+          # 30 s this always had.
+          open_place() {
             press "Closed" || return 1; sleep 6
             ready="$(grep -cE "first page ready|open: page shown" "$out/reader.log" || true)"
             xcrun simctl launch --terminate-running-process "$udid" "$APP" -GatefoldUITest YES -GatefoldFakeCloud YES \
               -GatefoldReset YES -GatefoldSkipWelcome YES -GatefoldSignedIn YES -GatefoldDownloadAll YES \
-              -GatefoldOpenBook gutenberg-pride-and-prejudice -GatefoldGoTo "$place" >/dev/null 2> "$out/launch.err" \
-              || { launch_failed "$place"; return 1; }
-            # The page shown, then 5 s for the launch jump's settle, within the 30 s this always had.
+              -GatefoldOpenBook gutenberg-pride-and-prejudice -GatefoldGoTo "$1" >/dev/null 2> "$out/launch.err" \
+              || { launch_failed "$1"; return 1; }
             took="$(page_ready "$ready" 25)"; sleep 5
             echo "  page ready in $took s"
-            for round in $(seq 1 "$rounds"); do
-              in_time || return 1
-              echo "UNFOLD place $place round $round $(host)" | tee -a "$out/marks.log"
-              move "Open" spread 14 || return 1
-              xcrun simctl io "$udid" screenshot --display=3 "$out/shots/$place-$round-open.png" >/dev/null 2>&1 || true
-              move "Closed" single 12 || return 1
-            done
-            # Half open, the spine upright as a book is held: the spread stays (gatefold#646), then flat again and folded.
+          }
+          unfold_round() {
             in_time || return 1
-            echo "HALF OPEN place $place $(host)" | tee -a "$out/marks.log"
+            echo "UNFOLD place $1 round $2 $(host)" | tee -a "$out/marks.log"
+            move "Open" spread 14 || return 1
+            xcrun simctl io "$udid" screenshot --display=3 "$out/shots/$1-$2-open.png" >/dev/null 2>&1 || true
+            move "Closed" single 12 || return 1
+          }
+          # Half open, the spine upright as a book is held: the spread stays (gatefold#646), then flat again and folded.
+          half_open() {
+            in_time || return 1
+            echo "HALF OPEN place $1 $(host)" | tee -a "$out/marks.log"
             move "Open" spread 12 || return 1
             move "Partially Open" spread 14 || return 1
-            xcrun simctl io "$udid" screenshot --display=3 "$out/shots/$place-half.png" >/dev/null 2>&1 || true
+            xcrun simctl io "$udid" screenshot --display=3 "$out/shots/$1-half.png" >/dev/null 2>&1 || true
             move "Open" spread 12 || return 1
             move "Closed" single 12 || return 1
-          done
-          # Early unfolds: opened folded, then unfolded 2 s after the page shows, as the posture test
-          # switches (the reviewer's failures came on the first switch after launch).
-          for place in $early; do
+          }
+          # An early unfold: opened folded, then unfolded 2 s after the page shows, as the posture test switches (the
+          # reviewer's failures came on the first switch after launch).
+          early_unfold() {
             in_time || return 1
             press "Closed" || return 1; sleep 6
             ready="$(grep -cE "first page ready|open: page shown" "$out/reader.log" || true)"
             xcrun simctl launch --terminate-running-process "$udid" "$APP" -GatefoldUITest YES -GatefoldFakeCloud YES \
               -GatefoldReset YES -GatefoldSkipWelcome YES -GatefoldSignedIn YES -GatefoldDownloadAll YES \
-              -GatefoldOpenBook gutenberg-pride-and-prejudice -GatefoldGoTo "$place" >/dev/null 2> "$out/launch.err" \
-              || { launch_failed "$place"; return 1; }
+              -GatefoldOpenBook gutenberg-pride-and-prejudice -GatefoldGoTo "$1" >/dev/null 2> "$out/launch.err" \
+              || { launch_failed "$1"; return 1; }
             took="$(page_ready "$ready" 60)"
             sleep 2
-            echo "EARLY UNFOLD place $place (page ready in $took s) $(host)" | tee -a "$out/marks.log"
-            echo "EARLY UNFOLD place $place" >> "$out/reader.log"
+            echo "EARLY UNFOLD place $1 (page ready in $took s) $(host)" | tee -a "$out/marks.log"
+            echo "EARLY UNFOLD place $1" >> "$out/reader.log"
             move "Open" spread 16 || return 1
-            xcrun simctl io "$udid" screenshot --display=3 "$out/shots/early-$place-$(grep -c "" "$out/marks.log")-$took.png" >/dev/null 2>&1 || true
-          done
+            xcrun simctl io "$udid" screenshot --display=3 "$out/shots/early-$1-$(grep -c "" "$out/marks.log")-$took.png" >/dev/null 2>&1 || true
+          }
+          unfolds() {
+            for place in $places; do
+              unit open_place "$place" || return 1
+              for round in $(seq 1 "$rounds"); do
+                unit unfold_round "$place" "$round" || return 1
+              done
+              unit half_open "$place" || return 1
+            done
+            for place in $early; do
+              unit early_unfold "$place" || return 1
+            done
           }
           # The flags carry how it ended; the verdicts below print either way.
           : > "$out/marks.log"
-          unfolds || true
+          [ "$streamless" = 1 ] || unfolds || true
           kill "$stream" || true
           # The verdicts, and why the place is red when it is, by name (scripts/unfold-verdicts.sh; tested offline). Places
           # 0.66 at d56af9f7 and 0.12 at a06546c7 ended "exit code 1" with no cause: under this step's bash -e and pipefail,
@@ -417,6 +437,9 @@ jobs:
           name: real-unfold-${{ inputs.place }}${{ inputs.try }}
           path: |
             ${{ runner.temp }}/unfold/reader.log
+            ${{ runner.temp }}/unfold/reader.partial.log
+            ${{ runner.temp }}/unfold/stream.err
+            ${{ runner.temp }}/unfold/stream.fault
             ${{ runner.temp }}/unfold/marks.log
             ${{ runner.temp }}/unfold/shots
             ${{ runner.temp }}/unfold/stall
