@@ -358,6 +358,75 @@ def selftest():
     expect(unpinned("    steps:\n      - uses: actions/checkout@v4\n      - run: x\n") == [2], "a bare checkout is caught")
     expect(unpinned("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n") == [1], "one with other inputs too")
     expect(unpinned(f"      - uses: actions/checkout@v4\n        with:\n          ref: {VERIFY_REF}\n") == [], "a pinned one passes")
+
+    # A person's verify run of a branch also runs every shard whose list has a UI test class the branch changes, on
+    # every device main runs it on. #921 changed ContentsCloseUITests, which main runs in duo-contents and
+    # ipad-reviewer-contents; its verify run (46955929679) named only duo-contents, and main went red on the iPad shard
+    # the first time it ran there (run 46964257648, ipad-reviewer-contents, testAFastSwipeDownFromTheHeaderClosesContents).
+    contents = "GatefoldUITests/ContentsCloseUITests.swift"
+    listed = "\n".join([
+        "main|iPad Pro 13-inch|ContentsCloseUITests/testAFastSwipeDownFromTheHeaderClosesContents\tipad-reviewer-contents",
+        "main|iPad Pro 13-inch|ContentsCloseUITests/testEveryPanelClosesTheSameWay\tipad-reviewer-contents",
+        "main|iPhone Duo|ContentsCloseUITests/testAFastSwipeDownFromTheHeaderClosesContents\tduo-contents",
+        "pr|iPhone Duo|ContentsCloseUITests/testEveryPanelClosesTheSameWay\tduo-sheets",
+        "main|iPhone Duo|ContentsCloseUITestsMore/testX\tduo-scroll",
+        "main|iPad Pro 13-inch|PageResponderUITests/testTypingKeepsItsKeys\tipad-taps-rest",
+    ]) + "\n"
+    sources = {
+        contents: "final class ContentsCloseUITests: XCTestCase {\n}\n",
+        "GatefoldUITests/NewOneUITests.swift": "@MainActor\nfinal class NewOneUITests: XCTestCase {}\n",
+        "GatefoldUITests/ReaderReads.swift": "enum ReaderReads {}\n",
+    }
+    read = sources.get
+    try:
+        got = edited_shards([contents], read, listed)
+        expect(got == (["duo-contents", "ipad-reviewer-contents"], []),
+               f"#921: a test class two shards list selects both, from main's lists only: {got}")
+        got = edited_shards([contents, "Gatefold/Reader/ReaderSheets.swift", "GatefoldUITests/Gone.swift",
+                             "GatefoldUITests/Sub/Deeper.swift", "README.md"], read, listed)
+        expect(got == (["duo-contents", "ipad-reviewer-contents"], []),
+               f"app code, a deleted test file, a nested file and Markdown add nothing: {got}")
+        shards_got, bad = edited_shards(["GatefoldUITests/NewOneUITests.swift"], read, listed)
+        expect(shards_got == [] and len(bad) == 1 and "NewOneUITests" in bad[0],
+               f"a changed class in no shard's list fails closed: {shards_got} {bad}")
+        shards_got, bad = edited_shards(["GatefoldUITests/ReaderReads.swift"], read, listed)
+        expect(len(bad) == 1 and "ReaderReads.swift" in bad[0] and "no test class" in bad[0],
+               f"a changed helper (no test class) fails closed: it may change every test: {bad}")
+    except NameError as err:
+        expect(False, f"a changed UI test selects every shard that lists it: {err}")
+
+    # Through main(): the changed files (CHANGED) and the lists (LISTED), as app.yml's verify step passes them.
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as fh:
+        fh.write(listed)
+        listed_path = fh.name
+    wide = {**shards, "ipad-reviewer-contents": 1, "duo-sheets": 1}
+
+    def edited(names, ref, changed):
+        out = io.StringIO()
+        env = {"VERIFY_JOBS": names, "TIMEOUTS": json.dumps(wide), "GITHUB_REF_NAME": ref, "GITHUB_OUTPUT": "",
+               "CHANGED": changed, "LISTED": listed_path}
+        with contextlib.redirect_stdout(out), _env(env):
+            code = main(["ci-verify-jobs.py"])
+        said = out.getvalue()
+        only = re.search(r"^only=(.*)$", said, re.M)
+        return code, only and only[1], said
+
+    code, only, said = edited(duo, "test/the-header-swipe-starts-clear-of-the-top-edge", contents)
+    expect((code, only) == (0, "duo-contents ipad-reviewer-contents") and "ipad-reviewer-contents" in said.split("::notice::")[-1],
+           f"#921's verify run: duo-contents named, ipad-reviewer-contents added and said: {(code, only)}")
+    code, only, said = edited(duo, red_main, contents)
+    expect((code, only) == (0, "duo-contents"), f"red-main's verify run runs only main's failed jobs: {(code, only)}")
+    code, only, said = edited(duo, probe, "GatefoldUITests/NewOneUITests.swift")
+    expect(code == 1 and "::error title=verify_jobs::" in said and "NewOneUITests" in said,
+           f"a changed class in no shard: the dispatch fails, naming it: {(code, said)}")
+    code, only, said = edited(duo, probe, "")
+    expect((code, only) == (0, "duo-contents"), f"no UI test changed: only what was named: {(code, only)}")
+    os.unlink(listed_path)
+    text = open(os.path.join(root, "app.yml")).read()
+    step = text[text.find("      - id: verify\n"):]
+    step = step[:step.find("\n      - ", 10)]
+    expect("CHANGED:" in step and "LISTED:" in step, "app.yml's verify step passes the changed files and the lists")
     return ok
 
 
