@@ -12,6 +12,22 @@
 #     simulator), and the cause by name when it is one of these: the simulator had shut down, SpringBoard crashed (from
 #     OUT/launch.err, a failed launch's errors), or, at the end of the step, the app exited by itself (crash or jetsam),
 #     since the step never ends the app it last launched. Never fails.
+#   scripts/unfold-verdicts.sh gone OUT UDID WHERE
+#     The app was found gone after WHERE (an unfold, a half open): prints why (`exited` below) and writes the cause to
+#     OUT/gone.fault for the verdicts. SimLaunchHost (the simulator's launch host) crashed with no Gatefold or
+#     SpringBoard report since the job started: the runner's fault, in words scripts/ci-retry.py retries once (main's
+#     run 46964257648, 0.66 at d6ee738a). Otherwise the app's, red. Never fails.
+#   scripts/unfold-verdicts.sh exited OUT UDID
+#     Why the app isn't running, for a stall's dump: the device's state (`state ... end`), each Gatefold, SpringBoard or
+#     SimLaunchHost crash report since the job started (OUT/.since) by its exception and termination, and runningboardd's
+#     last termination lines on the app while the device answers. Never a report's frames or text. Never fails.
+#   scripts/unfold-verdicts.sh why REPORT...
+#     Each .ips crash report's exception and termination, one line each (`why_ips`). Never fails.
+#   scripts/unfold-verdicts.sh press STATUS CONTROL OUT
+#     Classifies a DeviceHub press's answer (.github/scripts/duo/devicehub.swift's exit status). One DeviceHub can't make
+#     (1 no DeviceHub process, 2 no such control, 3 not trusted for accessibility) is a broken DeviceHub: it prints the
+#     cause as an error, writes it to OUT/press.fault for the verdicts and exits 1. A press DeviceHub refused (4) or any
+#     other answer is a warning, as before; 0 is silent.
 #
 # Places 0.66 at d56af9f7 and 0.12 at a06546c7 ended "exit code 1" with no cause: under the step's bash -e and
 # pipefail, the verdict count with no "reflow check" line (a grep that finds nothing) ended the step before the lines
@@ -41,6 +57,68 @@ state() {
     causes="$causes; the app exited unexpectedly (crash or jetsam), last exit $status"
   fi
   echo "device: ${device:-not listed}; $app$causes"
+}
+
+# One .ips crash report's exception and termination: "NAME: exception TYPE (SIGNAL)[, SUBTYPE]; termination NAMESPACE
+# CODE (INDICATOR) by PROC". Only those fields: never its threads, frames, or application-specific text, which could
+# hold a page's words.
+why_ips() {
+  python3 -I - "$1" <<'PY' 2>/dev/null || echo "${1##*/}: unreadable"
+import json, os, sys
+path = sys.argv[1]
+with open(path, errors="replace") as f:
+    body = json.loads(f.read().split("\n", 1)[1])
+exc, term = body.get("exception") or {}, body.get("termination") or {}
+e = " ".join(str(v) for v in [exc.get("type") or "no exception", f"({exc['signal']})" if exc.get("signal") else ""] if v)
+if exc.get("subtype"):
+    e += f", {exc['subtype']}"
+t = " ".join(str(v) for v in [term.get("namespace"), term.get("code")] if v not in (None, ""))
+if term.get("indicator"):
+    t += f" ({term['indicator']})"
+if term.get("byProc"):
+    t += f" by {term['byProc']}"
+print(f"{os.path.basename(path)}: exception {e}; termination {t or 'none recorded'}")
+PY
+}
+
+# The crash reports since the job started (OUT/.since), the host's and the simulator device's own, one path a line.
+reports_since() {
+  local out="$1" udid="$2" device dir
+  [ -f "$out/.since" ] || return 0
+  device="$HOME/Library/Developer/CoreSimulator/Devices/$udid/data/Library/Logs"
+  for dir in "$HOME/Library/Logs/DiagnosticReports" "$device/CrashReporter" "$device/DiagnosticReports"; do
+    [ -d "$dir" ] || continue
+    find "$dir" -type f -newer "$out/.since" \( -name '*.ips' -o -name '*.crash' -o -name '*.diag' \) 2>/dev/null | sort
+  done
+}
+
+exited() {
+  local out="$1" udid="$2" f any="" rb
+  echo "  $(state "$out" "$udid" end)"
+  while IFS= read -r f; do
+    case "${f##*/}" in
+      Gatefold*|SpringBoard*|SimLaunchHost*) echo "  crash report: $(why_ips "$f")"; any=1 ;;
+    esac
+  done < <(reports_since "$out" "$udid")
+  [ -n "$any" ] || echo "  no Gatefold, SpringBoard or SimLaunchHost crash report since the job started"
+  rb="$(within 20 "$XCRUN" simctl spawn "$udid" log show --style compact --last 15m \
+    --predicate 'process == "runningboardd" AND eventMessage CONTAINS "bot.ouro.gatefold"' 2>/dev/null \
+    | grep -iE 'terminat|exited|jetsam|killed' | tail -3 | cut -c1-240 || true)"
+  [ -z "$rb" ] || printf '%s\n' "$rb" | sed 's/^/  runningboardd: /'
+  return 0
+}
+
+gone() {
+  local out="$1" udid="$2" where="$3" names
+  echo "the app was gone after $where:"
+  exited "$out" "$udid"
+  names="$(reports_since "$out" "$udid" | sed 's|.*/||')"
+  if printf '%s\n' "$names" | grep -q '^SimLaunchHost' && ! printf '%s\n' "$names" | grep -qE '^(Gatefold|SpringBoard)'; then
+    echo "the simulator's launch host (SimLaunchHost) crashed under the app after $where" > "$out/gone.fault"
+  else
+    echo "the app was gone after $where" > "$out/gone.fault"
+  fi
+  return 0
 }
 
 verdicts() {
@@ -76,7 +154,11 @@ verdicts() {
     # The app's log stream died twice, or wouldn't restart (scripts/unfold-stream.sh): the runner's fault, named with
     # simctl's words, so scripts/ci-retry.py retries the place. Its own lines' verdicts above still count: a word lost
     # in them is the app's, and is the cause.
-    if [ -s "$out/stream.fault" ]; then red="$(head -1 "$out/stream.fault"), so the unfolds after it were never judged ($begun of $planned begun)"
+    # The app gone after an unfold (`gone` above wrote why): the device went down under it, or it exited.
+    if [ -s "$out/gone.fault" ]; then red="$(head -1 "$out/gone.fault"), so the unfolds after it never ran ($begun of $planned begun)"
+    elif [ -s "$out/stream.fault" ]; then red="$(head -1 "$out/stream.fault"), so the unfolds after it were never judged ($begun of $planned begun)"
+    # A press DeviceHub couldn't make (`press` above wrote why): DeviceHub is broken, named, not a stall or a spread.
+    elif [ -s "$out/press.fault" ]; then red="$(head -1 "$out/press.fault"), so the unfolds after it never ran ($begun of $planned begun)"
     elif [ "$failed" = 1 ]; then red="a launch failed, so the unfolds after it never ran ($begun of $planned begun)"
     elif [ "$stalled" = 1 ]; then red="a DeviceHub press stalled twice, so the unfolds after it never ran ($begun of $planned begun)"
     elif [ "$out_of_time" = 1 ]; then red="the unfolds stopped for time with $begun of $planned begun"
@@ -98,10 +180,31 @@ verdicts() {
   return 1
 }
 
+press() {
+  local status="$1" control="$2" out="$3" cause=""
+  case "$status" in
+    0) return 0 ;;
+    1) cause="DeviceHub wasn't running" ;;
+    2) cause="DeviceHub has no \"$control\" control" ;;
+    3) cause="this runner can't drive DeviceHub (not trusted for accessibility)" ;;
+    *) echo "::warning::press $control answered status $status"; return 0 ;;
+  esac
+  echo "press $control: $cause" > "$out/press.fault"
+  echo "::error::press $control: $cause"
+  return 1
+}
+
 case "${1:-}" in
   verdicts) [ $# -ge 6 ] || { echo "usage: $0 verdicts OUT PLANNED FAILED STALLED OUT_OF_TIME [UDID]" >&2; exit 2; }
     shift; verdicts "$@" ;;
   state) [ $# -eq 4 ] || { echo "usage: $0 state OUT UDID launch|end" >&2; exit 2; }
     shift; state "$@"; exit 0 ;;
-  *) echo "usage: $0 verdicts|state ..." >&2; exit 2 ;;
+  gone) [ $# -eq 4 ] || { echo "usage: $0 gone OUT UDID WHERE" >&2; exit 2; }
+    shift; gone "$@"; exit 0 ;;
+  exited) [ $# -eq 3 ] || { echo "usage: $0 exited OUT UDID" >&2; exit 2; }
+    shift; exited "$@"; exit 0 ;;
+  why) shift; for f in "$@"; do why_ips "$f"; done; exit 0 ;;
+  press) [ $# -eq 4 ] || { echo "usage: $0 press STATUS CONTROL OUT" >&2; exit 2; }
+    shift; press "$@" ;;
+  *) echo "usage: $0 verdicts|state|gone|exited|why|press ..." >&2; exit 2 ;;
 esac

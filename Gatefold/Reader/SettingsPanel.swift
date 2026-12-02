@@ -417,6 +417,33 @@ private struct RoundIcon: View {
     }
 }
 
+/// How the search sheet closes, on a result's tap or its X: editing ends first, then the sheet goes (gatefold#871).
+/// Closed with the keyboard still up, the sheet laid itself out again, without animation, as the keyboard started down,
+/// and SwiftUI then worked through trait changes down its views: main was held 1.2 to 1.4 s on CI's iPad before the
+/// jump could move the page. With editing ended first, the hold's median over five search jumps fell from 1744 to
+/// 1239 ms (probe run 46855634455).
+@MainActor
+enum SearchClose {
+    /// UI tests: whether the newest close found the search field still editing ("editing") or done ("ended"), empty
+    /// before the first (`reader.searchClose`).
+    static var probe = ""
+
+    static func close(_ dismiss: DismissAction) {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        if LaunchOptions.isUITest { probe = editing() ? "editing" : "ended" }
+        dismiss()
+    }
+
+    /// A text field in the app is editing (holds first responder).
+    private static func editing() -> Bool {
+        func walk(_ v: UIView) -> Bool {
+            if let field = v as? UITextField, field.isFirstResponder { return true }
+            return v.subviews.contains(where: walk)
+        }
+        return UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).contains(where: walk)
+    }
+}
+
 /// Search in the book: matches as you type, each with a little of the text around it; tap one to go there.
 struct SearchSheet: View {
     let model: ReaderModel
@@ -432,10 +459,10 @@ struct SearchSheet: View {
                     ContentUnavailableView.search(text: query)
                         .listRowBackground(Color.clear)
                 }
-                ForEach(Array(results.enumerated()), id: \.offset) { _, locator in
+                ForEach(Array(results.enumerated()), id: \.offset) { index, locator in
                     Button {
                         Task { await model.go(to: locator, rememberBack: true, markingTheMatch: true) }
-                        dismiss()
+                        SearchClose.close(dismiss)
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             // The last few words before the match, so the match shows in the first lines.
@@ -453,6 +480,8 @@ struct SearchSheet: View {
                     }
                     .foregroundStyle(Color.primary)
                     .accessibilityIdentifier("search.result")
+                    // UI tests: the result's file and its place in the list, to pick one in the chapter he reads or another.
+                    .accessibilityValue(LaunchOptions.isUITest ? "\(locator.href.string)#\(index)" : "")
                 }
             }
             .listStyle(.plain)
@@ -464,7 +493,7 @@ struct SearchSheet: View {
             .toolbar {
                 // Closed the way every panel over the page is: an X at the top trailing corner, never Done.
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(role: .close) { dismiss() }
+                    Button(role: .close) { SearchClose.close(dismiss) }
                         .accessibilityLabel("Close")
                         .accessibilityIdentifier("search.close")
                 }

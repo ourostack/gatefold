@@ -38,6 +38,37 @@ import Testing
         #expect(!one.passes, "the hold on no layer passed: \(one.report)")
     }
 
+    /// A UIKit block animation whose layer was freed before it ever stopped names no view of the app's. The report says
+    /// it is UIKit's, on a removed layer, so the next reader looks at what the test did as it began rather than for a
+    /// view of Gatefold's (gatefold#856).
+    @Test func aHoldOnARemovedLayerSaysItIsUIKitsOnARemovedLayer() {
+        let gone = "1 open 10 s or more: position 0.38 s from NSPoint: {0, 172.5} to NSPoint: {0, 0} additive open 14.2 s "
+            + "on no layer (its layer, key position, is gone)"
+        let verdict = IdleHolds.verdict(file: file(gone), allowed: [:])
+        #expect(!verdict.passes, "\(verdict.report)")
+        #expect(verdict.report.contains("UIKit's own animation on a layer since removed"), "\(verdict.report)")
+        // One merely on no layer of a window's tree is not called removed.
+        let other = IdleHolds.verdict(file: file(two), allowed: [:])
+        #expect(!other.report.contains("since removed"), "\(other.report)")
+    }
+
+    /// A count UIKit stranded and the app put back (main runs 46643836298 and 46676547102, gatefold#856) is no hold:
+    /// the verdict passes and still names it, once for each line.
+    @Test func aCountPutBackPassesAndIsNamed() {
+        let balanced = IdleHolds.balancedPrefix + "effect.keyAmount 0.38 s from 0.5 to nil started 2 times, stopped 1, "
+            + "open 11.1 s, its layer (key effect.keyAmount) gone: told XCTest of the 1 stop(s) it was owed"
+        let verdict = IdleHolds.verdict(file: IdleHolds.started + "\n" + balanced + "\n", allowed: [:])
+        #expect(verdict.passes, "\(verdict.report)")
+        #expect(verdict.report == "UIKit stranded XCTest's count and the app put it back: effect.keyAmount 0.38 s from 0.5 "
+            + "to nil started 2 times, stopped 1, open 11.1 s, its layer (key effect.keyAmount) gone: told XCTest of the 1 "
+            + "stop(s) it was owed", "\(verdict.report)")
+        // A hold beside it still fails.
+        let both = IdleHolds.verdict(file: IdleHolds.started + "\n" + balanced + "\n" + IdleHolds.prefix + bar + "\n",
+                                     allowed: [:])
+        #expect(!both.passes, "\(both.report)")
+        #expect(both.report.contains("put it back") && both.report.contains("held XCTest's idle wait"), "\(both.report)")
+    }
+
     /// An allowed one passes, and is still printed with its reason.
     @Test func anAllowedHoldPassesAndIsPrinted() {
         let verdict = IdleHolds.verdict(file: file(bar), allowed: ["UIKitNavigationBar": "a test's reason"])

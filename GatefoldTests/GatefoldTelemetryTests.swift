@@ -457,7 +457,10 @@ struct GatefoldPlaceTelemetryTests {
         waits.add(.first, ms: 5_800)
         waits.add(.later, ms: 128)
         let p = GatefoldTelemetry.serverWaitsProperties(waits.take(), sent: .closed)
-        var keys: Set<String> = ["loads", "sent"]
+        var keys: Set<String> = ["loads", "sent", "unanswered_stopped"]
+        for stage in ["started", "resource_ready", "length_read", "read_done", "response_sent"] {
+            keys.insert("unanswered_\(stage)")
+        }
         for kind in ["first", "later"] {
             for bucket in ["lt250", "250_500", "500_1000", "1000_2000", "2000_4000", "4000_8000", "ge8000"] {
                 keys.insert("\(kind)_\(bucket)")
@@ -468,6 +471,21 @@ struct GatefoldPlaceTelemetryTests {
         #expect(p["later_lt250"] == .int(1))
         #expect(p["loads"] == .int(2))
         #expect(p["sent"] == .string("closed"))
+    }
+
+    /// A chapter request that reached the server and stood still unanswered is counted by the server's last step and
+    /// whether WebKit stopped it (gatefold#94): counts only, nothing about the book or the chapter.
+    @Test func theServerWaitsCountUnansweredRequestsByStage() {
+        var waits = ServerWaits()
+        waits.add(.first, ms: 5_800)
+        waits.unanswered(RequestServe(stage: .readDone, cacheHit: false, stopped: true))
+        let p = GatefoldTelemetry.serverWaitsProperties(waits.take(), sent: .closed)
+        for stage in ["started", "resource_ready", "length_read", "response_sent"] {
+            #expect(p["unanswered_\(stage)"] == .int(0))
+        }
+        #expect(p["unanswered_read_done"] == .int(1))
+        #expect(p["unanswered_stopped"] == .int(1))
+        #expect(p["loads"] == .int(1))
     }
 
     /// A turn's longest frame lands in the bucket whose range holds it: <50, 50-100, 100-200, 200-400, >=400 ms.

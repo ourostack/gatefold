@@ -1235,7 +1235,8 @@ final class ReaderModel {
             let href = file.string
             guard let start = starts[href], let end = ends[href], end > start else { continue }
             if files[href] == nil {
-                guard let data = try? await publication.get(file)?.read().get() else { continue }
+                guard let data = try? await BookOpener.appReading.withValue(true, operation: { try await publication.get(file)?.read().get() })
+                else { continue }
                 files[href] = data
             }
             guard !isClosed, let data = files[href], let fraction = FragmentPlace.fraction(of: fragment, in: data) else { continue }
@@ -1371,7 +1372,9 @@ final class ReaderModel {
         let within = end > start ? (total - start) / (end - start) : 0
         nonisolated(unsafe) let publication = publication
         let link = publication.readingOrder[index]
-        guard let resource = publication.get(link), let data = try? await resource.read().get(),
+        guard let found = publication.get(link) else { return nil }
+        nonisolated(unsafe) let resource = found
+        guard let data = try? await BookOpener.appReading.withValue(true, operation: { try await resource.read().get() }),
               let text = PassageText.sentence(inHTML: String(decoding: data, as: UTF8.self), at: within) else { return nil }
         // Cut at a word's end, so the underline that marks it never stops mid-word.
         let words = WordEdge.complete(highlight: String(text.prefix(60)), after: String(text.dropFirst(60))).highlight
@@ -1386,6 +1389,10 @@ final class ReaderModel {
 
     /// Up to `limit` places where `query` occurs, in reading order, each with a little text around it.
     func search(_ query: String, limit: Int) async -> [Locator] {
+        await BookOpener.appReading.withValue(true) { await searchReading(query, limit: limit) }
+    }
+
+    private func searchReading(_ query: String, limit: Int) async -> [Locator] {
         nonisolated(unsafe) let publication = publication
         guard case let .success(iterator) = await publication.search(query: query) else {
             readerLog.notice("search: this book can't be searched")
@@ -1683,7 +1690,7 @@ final class ReaderModel {
     @discardableResult
     private func veiled(riffle: Bool = false, forward: Bool = true, step: Int? = nil, toward: AnyURL? = nil,
                         from: ChapterArrival.From = .other,
-                        keepsItsOwnWatch: Bool = false, recheck: (() async -> Bool)? = nil,
+                        keepsItsOwnWatch: Bool = false, recheck: (() async -> Bool)? = nil, unveiled: Bool = false,
                         _ body: @escaping () async -> Void) async -> Int {
         let jump = step ?? takeStep()
         // The outermost veil holds the thumb on the page it keeps up, until it lifts.
@@ -1748,7 +1755,7 @@ final class ReaderModel {
             // Behind the cover placeholder there's nothing to veil.
             if let host, pageReady {
                 await host.veiledJump(riffle: riffle && !reduceMotion && pageTurn == .curl, forward: forward, jump: jump,
-                                      from: tappedFrom, recheck: recheck, tracked)
+                                      from: tappedFrom, recheck: recheck, unveiled: unveiled, tracked)
             } else {
                 await tracked()
                 await landedPageBeingPictured()
@@ -3498,8 +3505,8 @@ final class ReaderModel {
             // has no place to keep (main's run 46206398808: 3 minutes on, still "no-anchor 1").
             if keeper.anchor == nil {
                 await host?.notePageAgainstReport("location after reflow, no anchor")
-                await captureAnchor()
-                readerLog.notice("location after reflow; no anchor to keep, \(self.keeper.anchor == nil ? "none taken" : "his words taken", privacy: .public) (reported \(Self.placeTag(locator), privacy: .public))")
+                let taken = await captureAnchor()
+                readerLog.notice("location after reflow; no anchor to keep, \(taken == nil ? "none taken" : "his words taken", privacy: .public) (reported \(Self.placeTag(locator), privacy: .public))")
             } else {
                 readerLog.notice("location after reflow; anchor kept (reported \(Self.placeTag(locator), privacy: .public))")
             }
@@ -4066,6 +4073,7 @@ final class ReaderModel {
         guard keeper.reflowing == nil, !deferAnchorWhileBareOwed() else { return nil }
         guard let (anchor, anchorLoc) = await page?.currentAnchor(), keeper.reflowing == nil,
               !deferAnchorWhileBareOwed() else { return nil }
+        if await readOffThePlaceTheGuardHolds(anchor) { return nil }
         readerLog.notice("anchor \(anchor.text ?? "nil", privacy: .private)")
         keeper.userSettled(on: anchor)
         if keeper.anchor == anchor { anchorLocator = anchorLoc; anchorsTaken += 1 }
@@ -4076,6 +4084,27 @@ final class ReaderModel {
             anchorCheck = "ready \(reflowCount)"
         }
         return anchor
+    }
+
+    /// The open's place with no words, while the landing guard holds it (still to run, or running) and he hasn't moved: the
+    /// same "he hasn't moved" as the guard's own (`guardLanding`).
+    private var placeTheGuardHolds: Locator? {
+        guard hisSteps == 0, !hasMoved, !touchedSinceLocation, page?.isTurning != true else { return nil }
+        return landingGuardPlace ?? guardingPlace
+    }
+
+    /// While the landing guard holds the open's place, words are his only if they were read on it. A page off it is the
+    /// guard's to put back, and nothing reported of it takes words: not the stand-in (`reportPageAsShown`), and not
+    /// Readium's own late report, whose read of the words can run on after the guard's put-back has begun (PR #929's proof
+    /// run 46904087176, round 3: the report found no anchor, and its read came after the put-back's start). The page is
+    /// read as it shows after the words: it must hold his place and still hold the words, or they were read on a page
+    /// that has since moved. A page that doesn't answer is judged by nothing, and the words are taken as before.
+    private func readOffThePlaceTheGuardHolds(_ words: ReadingAnchor) async -> Bool {
+        guard let guarded = placeTheGuardHolds, let shown = await page?.pageRange() else { return false }
+        let place = ReadingAnchor(href: guarded.href.string, progression: guarded.locations.progression ?? 0, text: nil)
+        guard !shown.contains(place) || !shown.contains(words) else { return false }
+        readerLog.notice("anchor: words read off the open's place the landing guard holds (\(Self.placeTag(guarded), privacy: .public)); the page shows \(shown.href, privacy: .public) \(shown.start, privacy: .public)..\(shown.end, privacy: .public)\(shown.contains(place) ? ", the words no longer on it" : "", privacy: .public); not taken, the guard puts it back")
+        return true
     }
 
     /// Reads taken as `anchorLocator`, so a landing knows its read is its own, not one from before its move.
@@ -4484,7 +4513,11 @@ final class ReaderModel {
         let recheck: (() async -> Bool)? = markingTheMatch ? { [weak self] in
             await self?.goBackToSlippedMatch(match, move: move, his: hisAtStart) ?? false
         } : nil
-        let jump = await veiled(toward: locator.href, recheck: recheck) {
+        // Within the document on screen the page is already laid out: the jump scrolls it, with no veil to picture
+        // (`JumpLanding.veils`; probe run 46685892098: 1.0 to 1.5 s of veil for no reflow).
+        let shown = (lastReported ?? page?.currentLocation)?.href.string
+        let unveiled = !JumpLanding.veils(from: shown, to: locator.href.string)
+        let jump = await veiled(toward: locator.href, recheck: recheck, unveiled: unveiled) {
             _ = await self.page?.go(to: locator)
             // Into another chapter, Readium places the page by progression before the chapter has laid out, so the
             // match can be pages on; once it has, its words are found and gone to, as a landing's are (CI App run

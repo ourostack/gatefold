@@ -10,6 +10,10 @@ public enum IdleHolds {
     public static let started = "ledger on"
     /// Each hold's line starts with this, then the ledger's own words for it.
     public static let prefix = "hold: "
+    /// Each line for a count UIKit stranded and the app put back starts with this: one of its block animations started
+    /// twice, stopped once and its layer was freed, so nothing could stop it again, and the app told XCTest of the stop
+    /// it was owed (`ViewAnimationLedger.balanceStranded`, gatefold#856). Named in the report; not a hold.
+    public static let balancedPrefix = "balanced: "
     /// Intentional indefinite UIKit animations, by the view their layer is on (the first in the ledger's chain), each
     /// with why it may run. None today: a UIKit animation open 10 s holds every tap 60 s, whatever it is for. A spinner
     /// (`UIActivityIndicatorView`, Readium's and the reader's loading sign) is Core Animation's own and never reaches
@@ -39,6 +43,15 @@ public enum IdleHolds {
         }
     }
 
+    /// For a hold on a layer the ledger saw go ("is gone"): what it is, since no view is left to name. One that started
+    /// twice, stopped once and lost its layer is put back by the app and never held (`balancedPrefix`); one held on a
+    /// freed layer is one that never stopped at all (gatefold#856).
+    static func removedLayerNote(_ hold: Hold) -> String {
+        guard hold.owner == "no layer", hold.text.contains("is gone)") else { return "" }
+        return " [UIKit's own animation on a layer since removed from the view tree, so no view is left to name. "
+            + "It never stopped before its layer went: look at what the test did as it began (gatefold#856).]"
+    }
+
     /// The view after "open <age> s on ": up to its first ancestor ("<"), its role or whose it is.
     static func owner(of text: String) -> String {
         guard let open = text.range(of: #" open [0-9.]+ s on "#, options: .regularExpression) else { return "?" }
@@ -54,7 +67,9 @@ public enum IdleHolds {
             return Verdict(passes: false, report: "the app never wrote its idle holds file, so nothing says whether it held XCTest's idle wait")
         }
         var seen = Set<String>()
-        var lines: [String] = []
+        var lines = file.split(separator: "\n").filter { $0.hasPrefix(balancedPrefix) }.map {
+            "UIKit stranded XCTest's count and the app put it back: " + $0.dropFirst(balancedPrefix.count)
+        }
         var held = false
         for hold in holds(in: file) {
             // Once per animation: its age moves on from line to line.
@@ -64,7 +79,7 @@ public enum IdleHolds {
                 lines.append("allowed (\(why)): \(hold.text)")
             } else {
                 held = true
-                lines.append("held XCTest's idle wait: \(hold.text)")
+                lines.append("held XCTest's idle wait: \(hold.text)" + removedLayerNote(hold))
             }
         }
         return Verdict(passes: !held, report: lines.isEmpty ? "nothing held XCTest's idle wait" : lines.joined(separator: "\n"))
