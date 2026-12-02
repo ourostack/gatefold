@@ -417,7 +417,11 @@ private struct RoundIcon: View {
     }
 }
 
-/// How the search sheet closes, on a result's tap or its X (gatefold#871).
+/// How the search sheet closes, on a result's tap or its X: editing ends first, then the sheet goes (gatefold#871).
+/// Closed with the keyboard still up, the sheet laid itself out again, without animation, as the keyboard started down,
+/// and SwiftUI then worked through trait changes down its views: main was held 1.2 to 1.4 s on CI's iPad before the
+/// jump could move the page. With editing ended first, the hold's median over five search jumps fell from 1744 to
+/// 1239 ms (probe run 46855634455).
 @MainActor
 enum SearchClose {
     /// UI tests: whether the newest close found the search field still editing ("editing") or done ("ended"), empty
@@ -425,6 +429,7 @@ enum SearchClose {
     static var probe = ""
 
     static func close(_ dismiss: DismissAction) {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         if LaunchOptions.isUITest { probe = editing() ? "editing" : "ended" }
         dismiss()
     }
