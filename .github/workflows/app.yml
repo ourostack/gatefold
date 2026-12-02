@@ -101,6 +101,8 @@ concurrency:
 # Pull requests' pool, 22 lanes, shared by every open pull request:
 #   - UI test shards: 16 lanes. `changes` picks each shard's lane when the run begins: the one with the fewest minutes
 #     of other pull requests' shards ahead of it, longest shard first, and records its picks for the runs after it.
+#     A CI-only pull request's full suite picks from the last 4 only (CI_LANES there), so product pull requests keep 12
+#     to themselves.
 #     Fixed lanes made shards queue behind a busy lane while others sat empty (11-27 to 11-28: 40,082 job-minutes of
 #     waiting with 10 or more Macs free). If the pick fails, a shard waits in its matrix `lane`, 1 to 16, balanced by
 #     limit: no lane's shard limits (derived from scripts/ci-shards/) may sum past LANE_SHARE of the mean
@@ -454,6 +456,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           FULL: ${{ steps.diff.outputs.full }}
           FIRED: ${{ steps.diff.outputs.fired }}
+          CI_ONLY: ${{ steps.diff.outputs.ci-only }}
           TIMEOUTS: ${{ steps.timeouts.outputs.timeouts }}
         run: python3 -I scripts/ci-lane-pick.py pick
 

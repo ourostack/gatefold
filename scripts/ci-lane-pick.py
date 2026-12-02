@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CI only: pick each UI shard's lane, from the lanes that are free now (gatefold#286).
 
-    python3 -I scripts/ci-lane-pick.py pick       # GH_TOKEN, GH_REPO, RUN_ID, EVENT, FULL, FIRED set; writes lanes= to $GITHUB_OUTPUT
+    python3 -I scripts/ci-lane-pick.py pick       # GH_TOKEN, GH_REPO, RUN_ID, EVENT, FULL, FIRED, CI_ONLY set; writes lanes= to $GITHUB_OUTPUT
     python3 -I scripts/ci-lane-pick.py --selftest
 
 A pull request's shards wait in POOL shared lanes (ui-tests.yml's `gatefold-macos-pr-lane-shard-<n>`, `queue: max`),
@@ -90,11 +90,18 @@ def remaining(job, now):
     return max(minutes, 1.0)
 
 
-def pick(shards, inflight, now, full, fired, pool=POOL, turn=0):
+# A CI-only pull request's full suite (a change to how a shard runs, `changes` output `ci-only` and `full`) waits in the
+# pool's last CI_LANES lanes, never the rest. Product pull requests and CI canaries pick from every lane, so they pick
+# first: on 2026-12-02 at 12:03 five CI pull requests' full suites held 89 of the 95 shard jobs in the 16 lanes, with
+# 204 to 311 min ahead in each, and product pull requests queued behind them.
+CI_LANES = 4
+
+
+def pick(shards, inflight, now, full, fired, pool=POOL, turn=0, lanes_from=1):
     """{shard: lane} and {lane: minutes} after picking. inflight: the other runs' unfinished laned jobs, {shard, lane,
     status, started_at, timeout}. A shard that won't run keeps its matrix lane: it never enters one. Ties go to the
     lane `turn` (this run's id) points at first, so two runs that start together, neither seeing the other, don't
-    stack the same shards in the same lanes."""
+    stack the same shards in the same lanes. Shards go only to lanes `lanes_from` to `pool` (a CI-only full suite's)."""
     load = {n: 0.0 for n in range(1, pool + 1)}
     order = lambda k: (load[k], (k - 1 - turn) % pool)
     for job in inflight:
@@ -102,7 +109,7 @@ def pick(shards, inflight, now, full, fired, pool=POOL, turn=0):
             load[job["lane"]] += remaining(job, now)
     lanes = {e["shard"]: e["lane"] for e in shards}
     for e in sorted((e for e in shards if runs_here(e, full, fired)), key=lambda e: (-e["timeout"], e["shard"])):
-        n = min(load, key=order)
+        n = min((k for k in load if k >= lanes_from), key=order)
         lanes[e["shard"]] = n
         load[n] += expected(e["timeout"])
     return lanes, load
@@ -187,9 +194,13 @@ def run_pick(text, api, env, now, out, limits=None):
         except Exception as err:  # noqa: BLE001 - the run list unreadable: pick from empty lanes, still within POOL
             out(f"::warning::Could not read the other pull requests' lanes ({type(err).__name__}); picking as if they were empty.")
             others = []
+    ci_suite = not main and env.get("CI_ONLY") == "true" and full == "true"
     lanes, load = pick(shards, others, now, full, fired, pool=MAIN_POOL if main else POOL,
-                       turn=0 if main else int(run_id) if run_id.isdigit() else 0)
+                       turn=0 if main else int(run_id) if run_id.isdigit() else 0,
+                       lanes_from=POOL - CI_LANES + 1 if ci_suite else 1)
     running = sorted(e["shard"] for e in shards if runs_here(e, full, fired))
+    if ci_suite:
+        out(f"A CI-only full suite: lanes {POOL - CI_LANES + 1} to {POOL} only, so product pull requests keep the rest.")
     out(("A main push: main's own lanes, empty when its run begins" if main else
          f"{len(others)} shard(s) of other pull requests wait or run in the lanes") + f"; this run's {len(running)} shard(s):")
     for s in running:
