@@ -179,7 +179,7 @@ final class BookOpener {
 /// UI tests only (`LaunchOptions.freezeNextChapterLoads`): a picture in the first chapter past the cover that the server
 /// holds for the first `held` asks, so each of those loads stands still after its document was answered: the page's
 /// load event, which Readium's script waits on to say the spread has loaded, waits on every picture (gatefold#858). A
-/// later ask, a reload's past the held ones, gets it at once. A held ask ends when WebKit stops it, or after 600 s.
+/// later ask, a fresh page's past the held ones, gets it at once. A held ask ends when WebKit stops it, or after 600 s.
 final class FrozenPicture: Resource, @unchecked Sendable {
     static let name = "gatefold-frozen.svg"
     private static let asks = OSAllocatedUnfairLock(initialState: 0)

@@ -253,8 +253,8 @@ enum LaunchOptions {
     }
     /// UI tests only: each book's second chapter in its reading order (the first past the cover) needs a picture the
     /// server holds for good, so its load stands still after its document was answered, as load 14 did for 15 minutes on
-    /// main's iPad (run 46657121020, gatefold#858). This many of its loads are held: 1, its own, and its reload loads;
-    /// 2, its reload's too (`BookOpener.FrozenPicture`).
+    /// main's iPad (run 46657121020, gatefold#858). This many of its loads are held: 1, its own, and its fresh page
+    /// loads; 2, its fresh page's too (`BookOpener.FrozenPicture`).
     static var freezeNextChapterLoads: Int? {
         guard isUITest, defaults.object(forKey: "GatefoldFreezeNextChapterLoads") != nil else { return nil }
         return defaults.integer(forKey: "GatefoldFreezeNextChapterLoads")
