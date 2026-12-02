@@ -1,0 +1,101 @@
+import Foundation
+import GatefoldCore
+import ReadiumShared
+import Testing
+@testable import Gatefold
+
+/// A page whose layout can change under it at the same scroll offset, as late columns do: the scroll view's width
+/// changes, the screen stays where it was, and the words on it are the next page's.
+@MainActor
+final class RelaidPage: ReaderPage {
+    var currentLocation: Locator?
+    var words: String
+    /// The scroll view's width now (`screenNow`).
+    var width: Double = 50912
+    /// Each look that put his words back (`keepWordsOnPage`): whether it may place them as a restore would.
+    private(set) var putBacks: [Bool] = []
+    /// What a put-back leaves on screen, and where.
+    var putBackLeaves: (words: String, at: Locator)?
+
+    init(at location: Locator, words: String) {
+        currentLocation = location
+        self.words = words
+    }
+
+    @discardableResult func go(to locator: Locator) async -> Bool { currentLocation = locator; return true }
+    func go(to link: ReadiumShared.Link) async {}
+
+    func screenNow() -> ScreenNow? {
+        guard let here = currentLocation else { return nil }
+        return ScreenNow(path: here.href.string, scrollLeft: 8256, scrollWidth: width, viewportWidth: 1376)
+    }
+
+    func visibleRange() async -> VisibleRange? {
+        guard let here = currentLocation else { return nil }
+        let start = here.locations.progression ?? 0
+        return VisibleRange(href: here.href.string, start: start, end: min(1, start + 0.03), text: words + " and on down the page")
+    }
+
+    func progression(of quote: String) async -> Double? { currentLocation?.locations.progression }
+
+    func currentAnchor() async -> (ReadingAnchor, Locator)? {
+        guard let here = currentLocation else { return nil }
+        let anchor = ReadingAnchor(href: here.href.string, progression: here.locations.progression ?? 0, text: ReaderJS.normalize(words))
+        return (anchor, here.copy(text: { $0 = Locator.Text(highlight: self.words) }))
+    }
+
+    func keepWordsOnPage(_ anchor: ReadingAnchor, placing: Bool, stillWanted: @escaping @MainActor () -> Bool) async -> VisibleRange? {
+        putBacks.append(placing)
+        guard let putBackLeaves else { return nil }
+        words = putBackLeaves.words
+        currentLocation = putBackLeaves.at
+        return await visibleRange()
+    }
+}
+
+/// Main's run 46820264138 at e70c37de, ipad-reviewer-controls, ReopenAfterControls :232 (job 143254641542). A catch-up
+/// landed while the page was still in its old layout (50912 pt) and read his words there at 0.162162. The late columns
+/// came 11 s after the tap and laid the page out again at the same offset (41280 pt), so the screen showed the next
+/// page, @0.2. That report carried no move of his, and the rule for words read before the page (gatefold#143) took
+/// 0.162162 as before 0.2, two progressions from two layouts, and read his anchor again from the page on screen. His
+/// place became the next page's first words, and the reopen showed other words. His anchor is never read again from a
+/// page laid out differently from the one his words were read on: they stay his and are put back on screen.
+@MainActor @Suite(.serialized) struct LateColumnsUnderHisWordsTests {
+    static let hisWords = "miss bingley however was incapable of disappointing mr darcy"
+    static let nextWords = "certainly replied elizabeth there are such people but i hope"
+
+    @Test func aPageLaidOutAgainUnderHisWordsKeepsThemAndPutsThemBack() async throws {
+        let sync = StubSync()
+        await sync.setLibrary(.success([ReaderSyncTests.frankenstein]))
+        await sync.setRemote(nil)
+        let app = AppModel(sync: sync, libraryRoot: URL.temporaryDirectory.appending(path: "relaid-\(UUID().uuidString)"))
+        await app.library.refresh()
+        let publication = try await ReaderSyncTests.publication()
+        let book = try #require(app.library.book(ReaderSyncTests.frankenstein.fastHash))
+        let href = try #require(AnyURL(string: publication.readingOrder[10].url().string))
+        let start = Locator(href: href, mediaType: .xhtml, locations: .init(progression: 0.05, totalProgression: 0.29))
+        let his = Locator(href: href, mediaType: .xhtml, locations: .init(progression: 0.162162, totalProgression: 0.30))
+        let next = Locator(href: href, mediaType: .xhtml, locations: .init(progression: 0.2, totalProgression: 0.302))
+        let page = RelaidPage(at: start, words: "the words at the start of the chapter")
+        let model = ReaderModel(book: book, publication: publication, app: app, page: page)
+        await model.load()
+        await model.locationDidChange(start)
+        // He moves to his page, and his words are read there in the old layout.
+        page.words = Self.hisWords
+        page.currentLocation = his
+        model.noteInteraction()
+        await model.locationDidChange(his)
+        let anchor = try #require(model.keeper.anchor)
+        try #require(anchor.text == ReaderJS.normalize(Self.hisWords), "his words were read on his page")
+        // The late columns: the same offset in a narrower layout shows the next page, and Readium reports it.
+        page.putBackLeaves = (Self.hisWords, his.copy(locations: { $0.progression = 0.166667 }))
+        page.width = 41280
+        page.words = Self.nextWords
+        page.currentLocation = next
+        await model.locationDidChange(next)
+        for _ in 0..<200 where page.putBacks.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.keeper.anchor?.text == anchor.text, "his anchor was read again from the page laid out anew: \(model.keeper.anchor?.text ?? "none")")
+        #expect(page.putBacks == [true], "his words were put back \(page.putBacks.count) times (placing: \(page.putBacks)), not once as a restore places them")
+        model.close()
+    }
+}
