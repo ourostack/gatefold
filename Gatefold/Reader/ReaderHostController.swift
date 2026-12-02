@@ -297,7 +297,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             heldUntilWordsBeneath = true
         }
         if LaunchOptions.holdOpeningLoadUntilCatchUp { heldUntilCatchUp = true; holdLoadForTest(looks: 0) }
-        if LaunchOptions.isUITest { addLoadingProbe(); addPictureProbe(); addAskedAgainProbe(); addStallProbe() }
+        if LaunchOptions.isUITest { addLoadingProbe(); addPictureProbe(); addAskedAgainProbe(); addStallProbe(); addJumpVeiledProbe() }
         #if DEBUG
         if LaunchOptions.isUITest { markResignedActiveForTest() }
         #endif
@@ -5433,12 +5433,35 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// `recheck`, run once the page beneath is pictured and before the veil lifts, says whether it moved that page (a
     /// search's match that slipped off it is gone back to): if it did, the page is pictured again. A veil let go first
     /// leaves it to the model, which runs it once the page stands still.
+    ///
+    /// `unveiled`: a jump within the document on screen (`JumpLanding.veils`) runs with no veil and no pictures: the
+    /// page is already laid out, so it only scrolls. Its match is looked for once it is back, as under a veil.
     func veiledJump(riffle: Bool, forward: Bool, jump: Int, from: ChapterArrival.From = .other,
-                    recheck: (() async -> Bool)? = nil, _ body: @escaping () async -> Void) async {
+                    recheck: (() async -> Bool)? = nil, unveiled: Bool = false, _ body: @escaping () async -> Void) async {
         let body = arrivalJump(from: from, body)
+        if unveiled, veil == nil, !jumpStarting, !isTurning {
+            let jumpTapped = ContinuousClock.now
+            if LaunchOptions.isUITest { jumpVeiledProbe = "unveiled"; watchJumpScreen(jump: jump) }
+            await body()
+            markJumpBack(jump)
+            let arrivedMs = ReaderModel.ms(since: jumpTapped)
+            if LaunchOptions.isUITest { notePageWebView() }
+            if let recheck { _ = await recheck() }
+            readerLog.notice("veil: jump \(jump, privacy: .public) stays in its document: no veil; arrived \(arrivedMs, privacy: .public) ms after it began, done \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms")
+            if LaunchOptions.isUITest {
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: Self.jumpScreenTail)
+                    self?.judgeJumpScreen(jump: jump)
+                }
+            }
+            GatefoldTelemetry.shared.capture("gatefold_jump", properties: GatefoldTelemetry.jumpProperties(
+                riffled: false, msToArrive: arrivedMs, msToLift: arrivedMs))
+            return
+        }
         guard veil == nil, !jumpStarting, !isTurning, view.window != nil else { return await body() }
         jumpStarting = true
         veilJump = jump
+        if LaunchOptions.isUITest { jumpVeiledProbe = "veiled" }
         let jumpTapped = ContinuousClock.now
         // UI tests: the old page reads as still loading (spinner up, page bare) while it is pictured.
         let heldBefore = heldLoadLooks
@@ -5736,6 +5759,112 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return "\(stall.held) held of \(href); contents entry \(entry.map { String($0.id) } ?? "none")"
         }
         view.addSubview(marker)
+    }
+    /// UI tests: `reader.jumpVeiled`, whether the newest jump put up its veil ("veiled") or ran without one
+    /// ("unveiled"), empty before the first.
+    private func addJumpVeiledProbe() {
+        let marker = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        marker.isAccessibilityElement = true
+        marker.isUserInteractionEnabled = false
+        marker.accessibilityIdentifier = "reader.jumpVeiled"
+        marker.read = { [weak self] in self?.jumpVeiledProbe ?? "" }
+        view.addSubview(marker)
+    }
+    /// UI tests: whether the newest jump put up its veil (`reader.jumpVeiled`).
+    private var jumpVeiledProbe = ""
+
+    /// UI tests: `reader.jumpScreen`, what the screen showed through the newest jump with no veil (`JumpScreen`): every
+    /// frame from its start until `jumpScreenTail` after it is done, and pictures of the page taken one after another
+    /// meanwhile. "watching" until then, empty before the first.
+    private var jumpScreenProbe = ""
+    private var jumpScreenFrames: [JumpScreen.Frame] = []
+    private var jumpScreenBlank: [Bool] = []
+    private var jumpScreenLink: CADisplayLink?
+    private var jumpScreenWatching = false
+    private var jumpScreenJump = 0
+    /// How long after the jump is done the screen is still watched: a late move, a blank or a layout shows in it.
+    private static let jumpScreenTail: Duration = .milliseconds(500)
+
+    private func watchJumpScreen(jump: Int) {
+        if jumpScreenProbe.isEmpty {
+            let marker = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+            marker.isAccessibilityElement = true
+            marker.isUserInteractionEnabled = false
+            marker.accessibilityIdentifier = "reader.jumpScreen"
+            marker.read = { [weak self] in self?.jumpScreenProbe ?? "" }
+            view.addSubview(marker)
+        }
+        jumpScreenLink?.invalidate()
+        jumpScreenProbe = "watching"
+        jumpScreenFrames = [jumpScreenFrame()]
+        jumpScreenBlank = []
+        jumpScreenWatching = true
+        jumpScreenJump = jump
+        let link = CADisplayLink(target: self, selector: #selector(jumpScreenTick))
+        link.add(to: .main, forMode: .common)
+        jumpScreenLink = link
+        Task { @MainActor [weak self] in
+            while self?.jumpScreenWatching == true {
+                guard let blank = await self?.jumpScreenPicture() else {
+                    try? await Task.sleep(for: .milliseconds(16))
+                    continue
+                }
+                if self?.jumpScreenWatching == true { self?.jumpScreenBlank.append(blank) }
+            }
+        }
+    }
+
+    @objc private func jumpScreenTick() { jumpScreenFrames.append(jumpScreenFrame()) }
+
+    private func judgeJumpScreen(jump: Int) {
+        guard jumpScreenWatching, jumpScreenJump == jump else { return }
+        jumpScreenWatching = false
+        jumpScreenLink?.invalidate()
+        jumpScreenLink = nil
+        jumpScreenFrames.append(jumpScreenFrame())
+        let screen = JumpScreen.judge(jumpScreenFrames, blankShots: jumpScreenBlank)
+        jumpScreenProbe = "jump \(jump): \(screen.summary)"
+        readerLog.notice("veil: jump \(jump, privacy: .public) with no veil showed: \(screen.summary, privacy: .public)")
+    }
+
+    /// The first web view in view: the document the jump moves within.
+    private func jumpScreenWeb() -> (web: WKWebView, index: Int, frame: CGRect)? {
+        guard let host = navigator.viewIfLoaded else { return nil }
+        var found: (WKWebView, Int, CGRect)?
+        var index = 0
+        func walk(_ v: UIView) {
+            guard found == nil else { return }
+            if let w = v as? WKWebView {
+                let frame = w.convert(w.bounds, to: host)
+                if frame.intersects(host.bounds), frame.width > 0 { found = (w, index, frame) }
+                index += 1
+                return
+            }
+            v.subviews.forEach(walk)
+        }
+        walk(host)
+        return found
+    }
+
+    /// This frame of the page: what it shows, the page its document stands on (nil between two) and its laid-out width.
+    private func jumpScreenFrame() -> JumpScreen.Frame {
+        guard let (web, index, _) = jumpScreenWeb() else { return .init(shows: pageShowsNow, page: nil, width: 0) }
+        let scroll = web.scrollView
+        let at = scroll.contentOffset.x / max(1, scroll.bounds.width)
+        let settled = abs(at - at.rounded()) < 0.02
+        return .init(shows: pageShowsNow, page: settled ? "\(index):\(Int(at.rounded()))" : nil,
+                     width: Int(scroll.contentSize.width.rounded()))
+    }
+
+    /// A picture of the page in view, as its web view draws it: whether it came back blank (bare paper or black).
+    private func jumpScreenPicture() async -> Bool? {
+        guard let web = jumpScreenWeb()?.web else { return nil }
+        let config = WKSnapshotConfiguration()
+        config.afterScreenUpdates = false
+        guard let image = try? await web.takeSnapshot(configuration: config),
+              let signature = await PageSignature.of(image) else { return nil }
+        let paper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
+        return signature.isBare(paper: paper) || signature.isBlack(paper: paper)
     }
 
     private func addPictureProbe() {
