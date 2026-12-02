@@ -61,6 +61,15 @@ MORE = [
 
 FAULTS = XCODEBUILD + MARKS + MORE
 
+# What GitHub's artifact actions say when the runner can't reach GitHub at all: Node's network error code, before any
+# HTTP answer (ENOTFOUND is a failed DNS lookup). Main's App run 46831022123 at daaffe45, duo-pagenumber (job
+# 143287943571): both tries to download the build said "Unable to make request: ENOTFOUND", so no test ran. Not in
+# FAULTS: an upload after a failed test can say the same, so only scripts/ci-retry.py reads it, from a job whose every
+# error is one of these.
+UNREACHABLE = [
+    ("the runner couldn't reach GitHub", re.compile(r"Unable to make request: E[A-Z]+\b")),
+]
+
 # What XCUITest says when a test fails on a starved runner with no assertion (gatefold#363): main's App run
 # 46191591093 failed ipad-place-loading (job 141138175635) on these two alone, at load 354 to 406, while the app's own
 # log showed it healthy throughout. They are not runner faults above, so no rerun or requeue reads them:

@@ -38,7 +38,9 @@ bundle's "Testing was canceled" or a line saying no app code ran. A launch that 
 that repeats is the test's or the app's (probe run 46591457255's Duo dwt hung in each of its attempts). A shard or
 place whose runner was lost ("The hosted runner lost
 communication with the server", with no other error but exit codes) is retried like a cancelled one, once: main's
-Real unfold run 46419964540 failed 0.12 that way and nothing retried it. A runner starved of memory can drop, so `plan`
+Real unfold run 46419964540 failed 0.12 that way and nothing retried it. So is one whose runner couldn't reach GitHub
+(`unreachable`: every error is an artifact action's "Unable to make request: ENOTFOUND" or another network code, and
+no step of ours failed): main's run 46831022123 failed duo-pagenumber that way, both downloads of the build, no test run. A runner starved of memory can drop, so `plan`
 prints how many jobs in the run lost their runner, retries and builds included. A cancelled or lost shard is not
 retried either when its log already shows a test case that failed (`failed_test`):
 main's run 46354781409 at 30d4fa79 failed RotationMidTransitionUITests.swift:462 in ipad-rotate-midturn, GitHub then
@@ -171,6 +173,14 @@ def lost_runner(annotations):
     return any(LOST.search(m) for m in errors) and all(LOST.search(m) or FAULTS.EXIT_CODE.search(m) for m in errors)
 
 
+def unreachable(annotations):
+    """`annotations` of one failed job. True when every error is GitHub's artifact action failing to reach GitHub
+    (scripts/ci-runner-faults.py's UNREACHABLE): no step of ours failed, so no test can have. A step's exit code beside
+    it, an assertion or a failed test case keeps it failed."""
+    errors = [a.get("message", "") for a in annotations if a.get("annotation_level") == "failure"]
+    return bool(errors) and all(FAULTS.fault(m, FAULTS.UNREACHABLE) for m in errors)
+
+
 def lost_jobs(jobs):
     """The names of a run's jobs whose runner was lost, first tries, retries and builds alike."""
     return [j["name"] for j in jobs if j.get("lost_runner") is True]
@@ -245,7 +255,7 @@ def classify(jobs, prefixes, group=None):
         m = FIRST.match(j["name"]) or FIRST_PLACE.match(j["name"])
         if m and m["inner"] in ("Tests", "Place"):
             cancelled = j["conclusion"] == "cancelled"
-            lost = j["conclusion"] == "failure" and j.get("lost_runner") is True
+            lost = j["conclusion"] == "failure" and (j.get("lost_runner") is True or j.get("unreachable") is True)
             if (cancelled or lost) and j.get("failed_test") is True:
                 first[m["shard"]] = (m["prefix"], "failure")
                 continue
@@ -527,6 +537,7 @@ def gh_jobs(run_id):
             # Every failed job's, so the plan can count the runners lost in the run (`lost_jobs`).
             annotations = gh_lines(f"repos/{{owner}}/{{repo}}/check-runs/{j['id']}/annotations", ".[]|tojson")
             j["lost_runner"] = lost_runner(annotations)
+            j["unreachable"] = unreachable(annotations)
             if m and m["inner"] == "Tests":
                 j["starved"] = starved(annotations)
                 j["no_app_code"] = no_app_code(annotations)
@@ -580,7 +591,8 @@ def main(mode):
             m = FIRST.match(j["name"]) or FIRST_PLACE.match(j["name"])
             if m and m["shard"] in again:
                 why[m["shard"]] = ("cancelled" if j["conclusion"] == "cancelled" else "its runner was lost"
-                                   if j.get("lost_runner") else "no app code ran" if j.get("no_app_code")
+                                   if j.get("lost_runner") else "its runner couldn't reach GitHub" if j.get("unreachable")
+                                   else "no app code ran" if j.get("no_app_code")
                                    else "its launch made no app process" if j.get("launch_hung")
                                    else "the simulator had shut down before any unfold" if j.get("shut_down")
                                    else "its app log stream died for good" if j.get("log_lost")
