@@ -4,6 +4,9 @@
 /// and the server answered in milliseconds (gatefold probe run 46811706867). Only devices can say whether he waits
 /// there, and so whether a page process kept ready would help. Nothing about the book or the chapter.
 ///
+/// A request that reached the server and stood still unanswered is counted too, by how far the server got with it and
+/// whether WebKit stopped it (`unanswered(_:)`, gatefold#94), so phones say where theirs stand.
+///
 /// The app adds each request as it reaches the server, from the book's open until it closes. Every `batch` loads `add`
 /// hands back a summary to send and starts the next; on closing the book or leaving the app, `take` hands back the rest.
 public struct ServerWaits: Sendable, Equatable {
@@ -23,11 +26,22 @@ public struct ServerWaits: Sendable, Equatable {
     public struct Counts: Sendable, Equatable {
         public private(set) var counts: [Kind: [Bucket: Int]] = [:]
         public private(set) var loads = 0
+        /// Requests that stood still unanswered at the server, by the server's last step (`unanswered(_:)`).
+        private var unansweredByStage: [RequestServe.Stage: Int] = [:]
+        /// Of those, the ones WebKit stopped.
+        public private(set) var unansweredStopped = 0
         public init() {}
         public func count(_ kind: Kind, _ bucket: Bucket) -> Int { counts[kind]?[bucket] ?? 0 }
+        public func unanswered(_ stage: RequestServe.Stage) -> Int { unansweredByStage[stage] ?? 0 }
+        /// Nothing to send.
+        public var isEmpty: Bool { loads == 0 && unansweredByStage.isEmpty }
         mutating func add(_ kind: Kind, _ bucket: Bucket) {
             counts[kind, default: [:]][bucket, default: 0] += 1
             loads += 1
+        }
+        mutating func addUnanswered(_ serve: RequestServe) {
+            unansweredByStage[serve.stage, default: 0] += 1
+            if serve.stopped { unansweredStopped += 1 }
         }
     }
 
@@ -56,7 +70,14 @@ public struct ServerWaits: Sendable, Equatable {
         return take()
     }
 
-    /// What is counted and not yet sent, and a fresh start. Empty (`loads` 0) when there is nothing to send.
+    /// A request that reached the server stood still unanswered, `serve` as far as the server got with it (gatefold#94):
+    /// counted by its stage and whether WebKit stopped it, once for each load the app tells. Not another load: its wait
+    /// was counted as it reached the server.
+    public mutating func unanswered(_ serve: RequestServe) {
+        counts.addUnanswered(serve)
+    }
+
+    /// What is counted and not yet sent, and a fresh start. Empty (`isEmpty`) when there is nothing to send.
     public mutating func take() -> Counts {
         defer { counts = Counts() }
         return counts

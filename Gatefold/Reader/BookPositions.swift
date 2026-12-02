@@ -37,6 +37,6 @@ private struct PublicationResources: @unchecked Sendable {
     func data(_ path: String) async throws -> Data {
         guard let url = AnyURL(string: path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path),
               let resource = publication.get(url) else { throw Missing() }
-        return try await resource.read().get()
+        return try await BookOpener.appReading.withValue(true) { try await resource.read().get() }
     }
 }

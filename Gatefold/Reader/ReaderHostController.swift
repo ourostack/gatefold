@@ -177,11 +177,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 // A test waits on the turn itself, not a count of reads: one into another chapter waits for that
                 // chapter's page beneath, which on CI's busy iPad took up to 58 s (gatefold#492).
                 weakModel?.turningProbe = isTurning
+                if isTurning { turnBeneathPictured = false }
                 if !isTurning, let since = loadMessageUnderTurnSince {
                     loadMessageUnderTurnSince = nil
                     let ms = ReaderModel.ms(since: since)
+                    // Attached, not judged: the curl's own finish after the veil let go, so a slow one still shows.
+                    let finish = frames.finish.map { "\($0.frames):\($0.late):\($0.worstMs)" } ?? "?"
                     markForTest("reader.loadMessageCovered", "\(ms)")
-                    readerLog.notice("UI test: the didn't-load message was under the turn \(ms, privacy: .public) ms")
+                    markForTest("reader.loadMessageCurlFinish", finish)
+                    readerLog.notice("UI test: the didn't-load message was under the turn \(ms, privacy: .public) ms; the curl's finish [frames:late:worst ms] \(finish, privacy: .public)")
                 }
             }
             // A chapter still loading behind the page shares its web process with the turn: stop the count
@@ -217,6 +221,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var turnFrames = TurnFrames()
     /// How long each chapter's request took to reach the server, counted for telemetry (gatefold#832).
     private var serverWaits = ServerWaits()
+    /// Page loads whose request stood still unanswered at the server, counted in `serverWaits` once each.
+    private var unansweredCounted = Set<Int>()
 
     private func noteTurnFrames(_ longestMs: Int?) {
         defer { turnInput = nil }
@@ -291,7 +297,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             heldUntilWordsBeneath = true
         }
         if LaunchOptions.holdOpeningLoadUntilCatchUp { heldUntilCatchUp = true; holdLoadForTest(looks: 0) }
-        if LaunchOptions.isUITest { addLoadingProbe(); addPictureProbe(); addAskedAgainProbe() }
+        if LaunchOptions.isUITest { addLoadingProbe(); addPictureProbe(); addAskedAgainProbe(); addStallProbe(); addJumpVeiledProbe() }
+        #if DEBUG
+        if LaunchOptions.isUITest { markResignedActiveForTest(); markSearchCloseForTest() }
+        #endif
         view.clipsToBounds = true
         // A book opened ahead of the tap waits behind the shelf, out of accessibility's reach until it is tapped.
         if weakModel?.isWarming == true { Self.sealed(view, true) }
@@ -607,7 +616,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     func promote(for locator: Locator, within limit: Duration, stillWanted: () -> Bool = { true },
                  keepsUnloaded: Bool = false, beforeSwap: () -> Void = {}) async -> StandbyPromotion {
         guard let next = standby, next.locator == locator else { return .notInSlot }
-        let loaded = await Self.finished(next.ready, within: limit)
+        let loaded = await Self.finished(next.ready, within: limit, on: deadlines)
         guard loaded else {
             if keepsUnloaded {
                 readerLog.notice("standby: not loaded within \(String(describing: limit), privacy: .public); kept, for its page to be shown as it stands")
@@ -674,11 +683,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// True when `task` ends within `limit`, false as soon as `limit` passes. Never waits on past the limit: a task
     /// group's child awaiting `task.value` ignores the group's cancel, so the group waited out the whole load. On CI's
     /// starved iPad a catch-up tap waited 4 minutes on a standby page still loading, under a veil that let go after
-    /// 150 beats, and the test read no words (merge-queue run 44170382162).
-    static func finished(_ task: Task<Void, Never>, within limit: Duration) async -> Bool {
+    /// 150 beats, and the test read no words (merge-queue run 44170382162). The limit runs on `clock`, the host's
+    /// deadline clock (`DeadlineClock`), so a test can skip a wait on a page that never loads.
+    static func finished(_ task: Task<Void, Never>, within limit: Duration, on clock: DeadlineClock = DeadlineClock()) async -> Bool {
         let once = AnswerOnce<Bool>()
         Task { @MainActor in await task.value; once.resume(true) }
-        let timer = Task { @MainActor in try? await Task.sleep(for: limit); once.resume(false) }
+        let timer = Task { @MainActor in await clock.sleep(for: limit); once.resume(false) }
         let answer = await withCheckedContinuation { once.wait($0) }
         timer.cancel()
         return answer ?? false
@@ -3470,6 +3480,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // columns; caught halfway it ghosts).
         let pictureBeneath = turnSignposts.beginInterval("turn: picture the page beneath", id: turnPost)
         curl.beneath = await renderedSnapshot(afterChange: true)
+        turnPicturedBeneath()
         turnSignposts.endInterval("turn: picture the page beneath", pictureBeneath)
         beneathFrames = lastSnapshotFrames
         // Counted from the tap, not after it: a test's tap waits for the app to go idle, which hides the wait.
@@ -3733,6 +3744,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // Readium is on the turn's page, beneath the leaf: leaving now leaves it.
         weakModel?.turnCommitted()
         lifted.beneath = await renderedSnapshot(afterChange: true)
+        turnPicturedBeneath()
         let t = lifted.turnedFinger
         let target = lifted.mirrored ? CGPoint(x: lifted.size.width - t.x, y: t.y) : t
         let landing = CurlTiming.landing(isSpread: lifted.isSpread)
@@ -4114,6 +4126,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// A jump to another chapter is watched until its page shows (`watchPlacement`).
     private var placementWatching = false
     private var placementGeneration = 0
+    /// Whether the watch on now reloads a chapter that never places (`watchPlacement`'s `reloads`), so a watch handed
+    /// over and back (`replaceStalled`) comes back as it was.
+    private var placementReloads = false
 
     /// Watches the page until the jump's chapter is shown. One that loads but never places its page (`NeverPlaced`)
     /// is reloaded once, in a new navigator at the jump's place; one the reload doesn't bring either is shown where it
@@ -4126,6 +4141,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         placementGeneration += 1
         let generation = placementGeneration
         placementWatching = true
+        placementReloads = reloads
         reloadJumping = false
         watchedFile = Self.fileName(target.href.string)
         watchedTarget = target
@@ -4133,12 +4149,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         markScreen()
         placementWatch = Task { @MainActor [weak self] in
             defer { if let self, self.placementGeneration == generation { self.placementWatching = false } }
-            let ends = ContinuousClock.now + .seconds(120)
-            while !Task.isCancelled, ContinuousClock.now < ends {
+            // On the host's deadline clock, so a test can skip a wait in which nothing happens (`DeadlineClock`).
+            guard let deadlines = self?.deadlines else { return }
+            let ends = deadlines.now + .seconds(120)
+            while !Task.isCancelled, deadlines.now < ends {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled, let self, !self.closed, self.navigator === watched else { return }
                 guard let look = self.placementLook() else { continue }
-                let verdict = judge.note(look, at: .now)
+                let verdict = judge.note(look, at: deadlines.now)
                 if verdict == .placed { return }
                 guard verdict == .neverPlaced else { continue }
                 self.neverPlacedAt = .now
@@ -4380,7 +4398,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// The share of its chapter's text before the element with `id`, read and counted off the main thread.
     nonisolated private static func textShare(of id: String?, at href: AnyURL, in publication: Publication) async -> Double? {
-        guard let id, let data = try? await publication.get(href)?.read().get(), let html = String(data: data, encoding: .utf8),
+        guard let id, let data = try? await BookOpener.appReading.withValue(true, operation: { try await publication.get(href)?.read().get() }),
+              let html = String(data: data, encoding: .utf8),
               let place = LastResort.textPlace(ofID: id, inHTML: html), place.total > 0 else { return nil }
         return Double(place.offset) / Double(place.total)
     }
@@ -4536,6 +4555,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         await withCheckedContinuation { reloadHeld = $0 }
     }
 
+    /// The clock the reader's deadlines run on (`DeadlineClock`): the real one, unless a test skips it past a deadline
+    /// in which nothing happens.
+    let deadlines = DeadlineClock()
     #if DEBUG
     /// Tests: how long a reload waits on its page before the last resort, for `LastResort.reloadLimit`. Tests whose
     /// reload's load is lost wait less for a page that never loads.
@@ -4560,6 +4582,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private(set) var neverPlacedAt: ContinuousClock.Instant?
     /// Tests: the chapter whose reload was last swapped in.
     private(set) var reloadedForTest: String?
+    /// Tests: who took each jump's chapter load that stood still (`replaceStalled`): "watch", its placement watch, for
+    /// a web view that loaded but never placed; "jump", the fresh page as the jump's reload, for one still loading.
+    private(set) var stalledJumpOwnersForTest: [String] = []
     /// Tests: the chapter a jump from a last resort's page last reached by its reload.
     private(set) var jumpedByReloadForTest: String?
     /// Tests: when the last resort showed a chapter, and how it landed.
@@ -4594,6 +4619,31 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         marker.accessibilityValue = value
     }
     private var testMarkers: [String: UIView] = [:]
+
+    #if DEBUG
+    /// UI tests: the times the app stopped being active (`TouchCount.resignedActive`), on a marker that stays up with the
+    /// reader, so a test reads it after Contents has closed as well as before. A swipe iOS takes for its own (a pull from
+    /// the screen's top edge) makes the app resign active, whether or not Contents also closed (App run 46762668411).
+    /// Kept current by observing the count, not by reading it on a timer.
+    /// UI tests: `reader.searchClose`, whether the search sheet's newest close found its field still editing
+    /// (`SearchClose.probe`), on the reader, which stays up after the sheet has gone.
+    private func markSearchCloseForTest() {
+        let marker = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        marker.isAccessibilityElement = true
+        marker.isUserInteractionEnabled = false
+        marker.accessibilityIdentifier = "reader.searchClose"
+        marker.read = { SearchClose.probe }
+        view.addSubview(marker)
+    }
+
+    private func markResignedActiveForTest() {
+        withObservationTracking {
+            markForTest("reader.resignedActive", String(TouchCount.shared.resignedActive))
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.markResignedActiveForTest() }
+        }
+    }
+    #endif
 
     /// UI tests (`-GatefoldHoldBackSends`): Back's sends still to be taken at their chapter's start, the
     /// load held meanwhile; armed by the first.
@@ -4892,7 +4942,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 state: .init(loading: web.isLoading, progress: web.estimatedProgress,
                              document: list.currentItem.map { ObjectIdentifier($0).hashValue },
                              documents: list.backList.count + (list.currentItem == nil ? 0 : 1),
-                             requested: spread.requestReached, answered: spread.responseFinished))
+                             requested: spread.requestReached, answered: spread.responseFinished,
+                             serve: spread.serve.map(Self.requestServe)))
         }
         let events = loads.look(looks, ms: ReaderModel.ms(since: loadsClock))
         if what == Self.pageLoads {
@@ -4900,9 +4951,27 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 let kind: ServerWaits.Kind = loads.isFirstDocument(event.id) == false ? .later : .first
                 if let batch = serverWaits.add(kind, ms: event.ms) { GatefoldTelemetry.shared.capture(batch, sent: .batch) }
             }
+            // A request at the server that stands still unanswered, counted once a load by how far the server got.
+            for event in events {
+                guard case .stoodStill = event.what, event.requested == true, event.answered == false,
+                      let serve = event.serve, unansweredCounted.insert(event.id).inserted else { continue }
+                serverWaits.unanswered(serve)
+            }
         }
         logLoads(events, as: what)
         return !laidOut.isEmpty
+    }
+
+    /// How far the navigator's server got with a spread's document request, as the reader keeps it (gatefold#94).
+    static func requestServe(_ serve: DocumentServe) -> RequestServe {
+        let stage: RequestServe.Stage = switch serve.stage {
+        case .started: .started
+        case .resourceReady: .resourceReady
+        case .lengthRead: .lengthRead
+        case .readDone: .readDone
+        case .responseSent: .responseSent
+        }
+        return RequestServe(stage: stage, cacheHit: serve.cacheHit, stopped: serve.stopped)
     }
 
     private func logLoads(_ events: [ChapterLoads<Int>.Event], as what: String = pageLoads) {
@@ -4918,7 +4987,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             case let .stoodStill(still, looks):
                 let request = said(event.requested, "at the server", "not at the server")
                 let answer = said(event.answered, "answered", "not answered")
-                readerLog.notice("\(what, privacy: .public): load \(id, privacy: .public) stood still \(still, privacy: .public) ms over \(looks, privacy: .public) looks, \(ms, privacy: .public) ms after it was first seen; its request \(request, privacy: .public), \(answer, privacy: .public) (gatefold#94)")
+                let serve = RequestServe.said(event.serve)
+                readerLog.notice("\(what, privacy: .public): load \(id, privacy: .public) stood still \(still, privacy: .public) ms over \(looks, privacy: .public) looks, \(ms, privacy: .public) ms after it was first seen; its request \(request, privacy: .public), \(answer, privacy: .public); \(serve, privacy: .public) (gatefold#94)")
                 guard LaunchOptions.isUITest, marks else { continue }
                 func mark(_ known: Bool?) -> String { known.map { $0 ? "1" : "0" } ?? "?" }
                 stillMarks.append("\(still):\(mark(event.requested)):\(mark(event.answered)):\(looks)")
@@ -4962,6 +5032,22 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var loadMessageCoverSaid: String?
     /// UI tests: when the load message came up under a turn still under way (`reader.loadMessageCovered`).
     private var loadMessageUnderTurnSince: ContinuousClock.Instant?
+    /// UI tests: the turn under way has let go of its veil and pictured the page beneath (`turnPicturedBeneath`).
+    private var turnBeneathPictured = false
+
+    /// UI tests: the turn let go of its veil and pictured the page beneath. When the didn't-load message showed under
+    /// it first, how long the old page was held over the message before the turn let go (`reader.loadMessagePictured`):
+    /// what the app owns. The curl's finish after it is the animation's, logged beside it on landing. On verify run
+    /// 46840788101 the turn hunted 40 looks for a usable picture and held the old page over the message 8.4 s.
+    private func turnPicturedBeneath() {
+        guard LaunchOptions.isUITest else { return }
+        turnBeneathPictured = true
+        guard let since = loadMessageUnderTurnSince else { return }
+        let ms = ReaderModel.ms(since: since)
+        frames.markFinish()
+        markForTest("reader.loadMessagePictured", "\(ms)")
+        readerLog.notice("UI test: the turn let go and pictured the didn't-load message \(ms, privacy: .public) ms after it showed")
+    }
     /// Try again is loading the chapter in a new page.
     private var tryingAgain = false
     /// A chapter that never placed is being reloaded (`reloadNeverPlaced`): the standby slot is its jump's.
@@ -5081,22 +5167,64 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let file = load.webView.url?.lastPathComponent
         readerLog.notice("chapter load: load \(id, privacy: .public) stood still \(StalledLoads<Int>.replaceAfter.components.seconds, privacy: .public) s after its document request reached the server\(inView ? ", in view" : ", beside the page", privacy: .public), \(committed, privacy: .public); a fresh page for the place loads behind it (gatefold#858, #880)")
         markForTest("reader.stalledLoad", "replaced 1, waiting")
-        // A jump's chapter its placement watch is on is the watch's to recover (`reloadNeverPlaced`, the last resort),
-        // which needs the slot: a fresh page here took it, and landed him on the chapter's start, not his anchor.
-        guard !reloadJumping, !neverPlacedReloading, !tryingAgain, !placementWatching else {
+        // A jump's reload, a chapter that never placed being reloaded, or Try again holds the slot: each is that
+        // chapter's recovery already.
+        guard !reloadJumping, !neverPlacedReloading, !tryingAgain else {
             readerLog.notice("chapter load: load \(id, privacy: .public)'s fresh page waits: the standby slot is a jump's or Try again's")
             return
+        }
+        // A jump's chapter whose web view finished loading but never placed its page (its spread's load messages lost)
+        // is its placement watch's: `NeverPlaced` judges it within seconds, reloads it at his anchor and, failing that,
+        // shows it there by the last resort, never the message.
+        if placementWatching, !load.webView.isLoading {
+            stalledJumpOwnersForTest.append("watch")
+            readerLog.notice("chapter load: load \(id, privacy: .public)'s fresh page waits: its web view loaded, so the jump's placement watch has it")
+            return
+        }
+        // A jump on its way, its placement watch still waiting for it to place, its chapter's web view still loading:
+        // the watch has no verdict on a page still loading under its spinner for 60 s, so the page said it didn't load
+        // at 13 s (main's iPad, run 46805826419, a Catch up jump answered and never committed). The fresh page is the
+        // jump's reload instead, one owner: at his anchor, not the chapter's start, its resends its own (`jumpStarts`),
+        // and once swapped in watched to its place as a jump's reload is (`jumpByReload`).
+        let jump = newestJump
+        let jumpTarget = placementWatching ? watchedTarget : nil, jumpReloads = placementReloads
+        var jumpGeneration: Int?
+        if let jumpTarget {
+            stalledJumpOwnersForTest.append("jump")
+            placementWatch?.cancel()
+            placementWatch = nil
+            placementGeneration += 1
+            jumpGeneration = placementGeneration
+            reloadJumping = true
+            readerLog.notice("chapter load: load \(id, privacy: .public) is the jump's to \(Self.fileName(jumpTarget.href.string), privacy: .public), on its way; its fresh page is the jump's reload, at his anchor")
         }
         if inView, arrival.isWatching || arrival.awaitsMove {
             arrivalRecovering()
             arrival.recovered(.loadStandby)
         }
-        let watched = navigator, jump = newestJump
+        let watched = navigator
+        // Still his: the same jump (resent, it is a new value), or with none on its way, no newer jump.
+        let stillHis = { [weak self] () -> Bool in
+            guard let self else { return false }
+            return jumpTarget.map { Self.sameJump(self.newestJump, $0) } ?? (self.newestJump == jump)
+        }
+        /// The jump's fresh page ended unswapped (its chapter loaded first, or the page couldn't be made or was
+        /// dropped): the jump goes back to a placement watch on the page in front, as it was, unless a newer jump or a
+        /// move took over, which has its own.
+        func jumpEnded() {
+            guard let jumpTarget, let jumpGeneration, placementGeneration == jumpGeneration else { return }
+            guard stillHis() else {
+                reloadJumping = false
+                placementWatching = false
+                return
+            }
+            watchPlacement(toward: jumpTarget, reloads: jumpReloads)
+        }
         Task { @MainActor [weak self] in
             guard let self else { return }
-            // His place: the page in view's, or for a page in view not yet placed, its chapter's start.
-            var target = self.navigator.currentLocation
-            if inView, let file, target.map({ Self.fileName($0.href.string) != file }) ?? true,
+            // His place: the jump's, or the page in view's, or for a page in view not yet placed, its chapter's start.
+            var target = jumpTarget ?? self.navigator.currentLocation
+            if jumpTarget == nil, inView, let file, target.map({ Self.fileName($0.href.string) != file }) ?? true,
                let link = self.publication.readingOrder.first(where: { Self.fileName($0.href) == file }) {
                 nonisolated(unsafe) let publication = self.publication
                 target = await publication.locate(link)
@@ -5105,17 +5233,19 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 guard let self else { return false }
                 // A turn into the chapter waits on its spinner under the curl (`renderedSnapshot`): the swap lands it, as a
                 // jump's reload lands under its veil.
-                return !self.closed && self.navigator === watched && self.newestJump == jump
+                return !self.closed && self.navigator === watched && stillHis()
                     && self.stallStandby?.id == id && !(watched.spreadLoads.first { $0.id == id }?.isLoaded ?? true)
             }
-            guard let target, !self.closed, self.navigator === watched, self.newestJump == jump,
+            guard let target, !self.closed, self.navigator === watched, stillHis(),
                   !(watched.spreadLoads.first { $0.id == id }?.isLoaded ?? true) else {
                 readerLog.notice("chapter load: load \(id, privacy: .public)'s fresh page wasn't made: it loaded, or he moved on, first")
+                jumpEnded()
                 return
             }
             self.prepareStandby(at: target)
             guard self.standby?.locator == target else {
                 readerLog.notice("chapter load: load \(id, privacy: .public)'s fresh page couldn't be made")
+                jumpEnded()
                 return
             }
             self.stallStandby = (id, target)
@@ -5132,9 +5262,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     self.stallStandby = nil
                     readerLog.notice("chapter load: load \(id, privacy: .public)'s fresh page was dropped unswapped (\(String(describing: promotion), privacy: .public))")
                 }
+                jumpEnded()
                 return
             }
             self.liftPictureOverPage()
+            if let jumpGeneration, self.placementGeneration == jumpGeneration {
+                self.watchPlacement(toward: target, reloads: false)
+            }
         }
     }
 
@@ -5203,7 +5337,17 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             view.insertSubview(message, belowSubview: curlHost.view)
             if LaunchOptions.isUITest {
                 // A turn to this page holds the old page over the message until it lands: how long, for the tests.
-                if isTurning { loadMessageUnderTurnSince = .now } else { markForTest("reader.loadMessageCovered", "0") }
+                if isTurning {
+                    loadMessageUnderTurnSince = .now
+                    // The turn had already let go and pictured the page beneath: the message was never held under it.
+                    if turnBeneathPictured {
+                        frames.markFinish()
+                        markForTest("reader.loadMessagePictured", "0")
+                    }
+                } else {
+                    markForTest("reader.loadMessagePictured", "0")
+                    markForTest("reader.loadMessageCovered", "0")
+                }
             }
             UIAccessibility.post(notification: .layoutChanged, argument: message.subviews.first)
             readerLog.notice("chapter load: the page in view says it didn't load (load \(due.id, privacy: .public), gatefold#858)")
@@ -5306,12 +5450,35 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// `recheck`, run once the page beneath is pictured and before the veil lifts, says whether it moved that page (a
     /// search's match that slipped off it is gone back to): if it did, the page is pictured again. A veil let go first
     /// leaves it to the model, which runs it once the page stands still.
+    ///
+    /// `unveiled`: a jump within the document on screen (`JumpLanding.veils`) runs with no veil and no pictures: the
+    /// page is already laid out, so it only scrolls. Its match is looked for once it is back, as under a veil.
     func veiledJump(riffle: Bool, forward: Bool, jump: Int, from: ChapterArrival.From = .other,
-                    recheck: (() async -> Bool)? = nil, _ body: @escaping () async -> Void) async {
+                    recheck: (() async -> Bool)? = nil, unveiled: Bool = false, _ body: @escaping () async -> Void) async {
         let body = arrivalJump(from: from, body)
+        if unveiled, veil == nil, !jumpStarting, !isTurning {
+            let jumpTapped = ContinuousClock.now
+            if LaunchOptions.isUITest { jumpVeiledProbe = "unveiled"; watchJumpScreen(jump: jump) }
+            await body()
+            markJumpBack(jump)
+            let arrivedMs = ReaderModel.ms(since: jumpTapped)
+            if LaunchOptions.isUITest { notePageWebView() }
+            if let recheck { _ = await recheck() }
+            readerLog.notice("veil: jump \(jump, privacy: .public) stays in its document: no veil; arrived \(arrivedMs, privacy: .public) ms after it began, done \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms")
+            if LaunchOptions.isUITest {
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: Self.jumpScreenTail)
+                    self?.judgeJumpScreen(jump: jump)
+                }
+            }
+            GatefoldTelemetry.shared.capture("gatefold_jump", properties: GatefoldTelemetry.jumpProperties(
+                riffled: false, msToArrive: arrivedMs, msToLift: arrivedMs))
+            return
+        }
         guard veil == nil, !jumpStarting, !isTurning, view.window != nil else { return await body() }
         jumpStarting = true
         veilJump = jump
+        if LaunchOptions.isUITest { jumpVeiledProbe = "veiled" }
         let jumpTapped = ContinuousClock.now
         // UI tests: the old page reads as still loading (spinner up, page bare) while it is pictured.
         let heldBefore = heldLoadLooks
@@ -5591,6 +5758,130 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         named.accessibilityIdentifier = "reader.namedAtLift"
         named.read = { [weak self] in self?.namedAtLiftProbe ?? "" }
         view.addSubview(named)
+    }
+
+    /// UI tests: the chapter a hold or a freeze stands still, how many of its loads have stood still so far
+    /// (`BookOpener.stallForTest`) and the first Contents entry into it, as "N held of <href>; contents entry <id>",
+    /// or nothing when no stall was asked for. A test taps that entry's row (`contents.entry.<id>`), so the rows
+    /// themselves carry nothing VoiceOver would read.
+    private func addStallProbe() {
+        let marker = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        marker.isAccessibilityElement = true
+        marker.isUserInteractionEnabled = false
+        marker.accessibilityIdentifier = "reader.stall"
+        marker.read = { [weak self] in
+            let stall = BookOpener.stallForTest.withLock { $0 }
+            guard let href = stall.href else { return "" }
+            let entry = self?.weakModel?.toc.first { $0.link.url().removingFragment().normalized.string == href }
+            return "\(stall.held) held of \(href); contents entry \(entry.map { String($0.id) } ?? "none")"
+        }
+        view.addSubview(marker)
+    }
+    /// UI tests: `reader.jumpVeiled`, whether the newest jump put up its veil ("veiled") or ran without one
+    /// ("unveiled"), empty before the first.
+    private func addJumpVeiledProbe() {
+        let marker = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        marker.isAccessibilityElement = true
+        marker.isUserInteractionEnabled = false
+        marker.accessibilityIdentifier = "reader.jumpVeiled"
+        marker.read = { [weak self] in self?.jumpVeiledProbe ?? "" }
+        view.addSubview(marker)
+    }
+    /// UI tests: whether the newest jump put up its veil (`reader.jumpVeiled`).
+    private var jumpVeiledProbe = ""
+
+    /// UI tests: `reader.jumpScreen`, what the screen showed through the newest jump with no veil (`JumpScreen`): every
+    /// frame from its start until `jumpScreenTail` after it is done, and pictures of the page taken one after another
+    /// meanwhile. "watching" until then, empty before the first.
+    private var jumpScreenProbe = ""
+    private var jumpScreenFrames: [JumpScreen.Frame] = []
+    private var jumpScreenBlank: [Bool] = []
+    private var jumpScreenLink: CADisplayLink?
+    private var jumpScreenWatching = false
+    private var jumpScreenJump = 0
+    /// How long after the jump is done the screen is still watched: a late move, a blank or a layout shows in it.
+    private static let jumpScreenTail: Duration = .milliseconds(500)
+
+    private func watchJumpScreen(jump: Int) {
+        if jumpScreenProbe.isEmpty {
+            let marker = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+            marker.isAccessibilityElement = true
+            marker.isUserInteractionEnabled = false
+            marker.accessibilityIdentifier = "reader.jumpScreen"
+            marker.read = { [weak self] in self?.jumpScreenProbe ?? "" }
+            view.addSubview(marker)
+        }
+        jumpScreenLink?.invalidate()
+        jumpScreenProbe = "watching"
+        jumpScreenFrames = [jumpScreenFrame()]
+        jumpScreenBlank = []
+        jumpScreenWatching = true
+        jumpScreenJump = jump
+        let link = CADisplayLink(target: self, selector: #selector(jumpScreenTick))
+        link.add(to: .main, forMode: .common)
+        jumpScreenLink = link
+        Task { @MainActor [weak self] in
+            while self?.jumpScreenWatching == true {
+                guard let blank = await self?.jumpScreenPicture() else {
+                    try? await Task.sleep(for: .milliseconds(16))
+                    continue
+                }
+                if self?.jumpScreenWatching == true { self?.jumpScreenBlank.append(blank) }
+            }
+        }
+    }
+
+    @objc private func jumpScreenTick() { jumpScreenFrames.append(jumpScreenFrame()) }
+
+    private func judgeJumpScreen(jump: Int) {
+        guard jumpScreenWatching, jumpScreenJump == jump else { return }
+        jumpScreenWatching = false
+        jumpScreenLink?.invalidate()
+        jumpScreenLink = nil
+        jumpScreenFrames.append(jumpScreenFrame())
+        let screen = JumpScreen.judge(jumpScreenFrames, blankShots: jumpScreenBlank)
+        jumpScreenProbe = "jump \(jump): \(screen.summary)"
+        readerLog.notice("veil: jump \(jump, privacy: .public) with no veil showed: \(screen.summary, privacy: .public)")
+    }
+
+    /// The first web view in view: the document the jump moves within.
+    private func jumpScreenWeb() -> (web: WKWebView, index: Int, frame: CGRect)? {
+        guard let host = navigator.viewIfLoaded else { return nil }
+        var found: (WKWebView, Int, CGRect)?
+        var index = 0
+        func walk(_ v: UIView) {
+            guard found == nil else { return }
+            if let w = v as? WKWebView {
+                let frame = w.convert(w.bounds, to: host)
+                if frame.intersects(host.bounds), frame.width > 0 { found = (w, index, frame) }
+                index += 1
+                return
+            }
+            v.subviews.forEach(walk)
+        }
+        walk(host)
+        return found
+    }
+
+    /// This frame of the page: what it shows, the page its document stands on (nil between two) and its laid-out width.
+    private func jumpScreenFrame() -> JumpScreen.Frame {
+        guard let (web, index, _) = jumpScreenWeb() else { return .init(shows: pageShowsNow, page: nil, width: 0) }
+        let scroll = web.scrollView
+        let at = scroll.contentOffset.x / max(1, scroll.bounds.width)
+        let settled = abs(at - at.rounded()) < 0.02
+        return .init(shows: pageShowsNow, page: settled ? "\(index):\(Int(at.rounded()))" : nil,
+                     width: Int(scroll.contentSize.width.rounded()))
+    }
+
+    /// A picture of the page in view, as its web view draws it: whether it came back blank (bare paper or black).
+    private func jumpScreenPicture() async -> Bool? {
+        guard let web = jumpScreenWeb()?.web else { return nil }
+        let config = WKSnapshotConfiguration()
+        config.afterScreenUpdates = false
+        guard let image = try? await web.takeSnapshot(configuration: config),
+              let signature = await PageSignature.of(image) else { return nil }
+        let paper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
+        return signature.isBare(paper: paper) || signature.isBlack(paper: paper)
     }
 
     private func addPictureProbe() {
@@ -6672,10 +6963,24 @@ final class FrameWatch: NSObject {
     private var began: CFTimeInterval = 0
     private var frames = 0, late = 0
     private var worst: CFTimeInterval = 0
+    /// The frames since `markFinish`: the turn's finish, once it let go of its veil.
+    private(set) var finish: (frames: Int, late: Int, worstMs: Int)?
+    private var finishWorst: CFTimeInterval = 0
+    /// Whether the cap stopped this turn's watch before it ended: its frames are not counted, though its finish still is.
+    private var capped = false
+    /// Whether the running link counts only the finish, started after the cap stopped the turn's watch.
+    private var finishOnly = false
 
     func start() {
         link?.invalidate()
-        frames = 0; late = 0; worst = 0; last = 0
+        frames = 0; late = 0; worst = 0
+        finish = nil; finishWorst = 0
+        capped = false; finishOnly = false
+        run()
+    }
+
+    private func run() {
+        last = 0
         began = CACurrentMediaTime()
         let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
         link.add(to: .main, forMode: .common)
@@ -6686,16 +6991,35 @@ final class FrameWatch: NSObject {
         if link.timestamp - began > cap {
             link.invalidate()
             self.link = nil
+            capped = true
             readerLog.notice("turn frames: no end after \(Int(self.cap), privacy: .public) s; the watch stopped, the turn not counted")
             return
         }
         defer { last = link.timestamp }
         guard last > 0 else { return }
-        frames += 1
         let gap = link.timestamp - last
         let due = link.targetTimestamp - link.timestamp
-        worst = max(worst, gap)
-        if due > 0, gap > due * 1.5 { late += 1 }
+        let isLate = due > 0 && gap > due * 1.5
+        if !finishOnly {
+            frames += 1
+            worst = max(worst, gap)
+            if isLate { late += 1 }
+        }
+        if let counted = finish {
+            finishWorst = max(finishWorst, gap)
+            finish = (counted.frames + 1, counted.late + (isLate ? 1 : 0), Int(finishWorst * 1000))
+        }
+    }
+
+    /// From here on the frames are the turn's finish too (`finish`).
+    /// A turn that waited past the cap (a chapter that never came) still has its finish counted, on a link of its own.
+    func markFinish() {
+        guard finish == nil, link != nil || capped else { return }
+        if link == nil {
+            finishOnly = true
+            run()
+        }
+        finish = (0, 0, 0)
     }
 
     /// The turn's longest frame in ms, nil if no frame came (or the watch never started).
@@ -6704,6 +7028,11 @@ final class FrameWatch: NSObject {
         guard let link else { return nil }
         link.invalidate()
         self.link = nil
+        if finishOnly {
+            finishOnly = false
+            readerLog.notice("turn frames: past the cap; its finish \(self.finish?.frames ?? 0, privacy: .public) frames, \(self.finish?.late ?? 0, privacy: .public) late, worst \(self.finish?.worstMs ?? 0, privacy: .public) ms, not counted")
+            return nil
+        }
         readerLog.notice("turn frames: \(self.frames, privacy: .public) frames, \(self.late, privacy: .public) late, worst \(Int(self.worst * 1000), privacy: .public) ms, counting \(counting, privacy: .public)")
         return frames > 0 ? Int(worst * 1000) : nil
     }

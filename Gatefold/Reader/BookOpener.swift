@@ -16,8 +16,17 @@ final class BookOpener {
     private let lateLayout = LaunchOptions.lateLayout
     /// UI tests only (`LaunchOptions.holdNextChapterSeconds`): each parsed book's second chapter in its reading order,
     /// and when the reader's first turn landed (`turnLanded`). Read on Readium's thread as each chapter is served.
-    nonisolated static let nextChapterHold = OSAllocatedUnfairLock<(hrefs: Set<String>, landed: ContinuousClock.Instant?)>(
-        initialState: ([], nil))
+    nonisolated static let nextChapterHold = OSAllocatedUnfairLock<(hrefs: Set<String>, landed: ContinuousClock.Instant?, held: Int)>(
+        initialState: ([], nil, 0))
+    /// UI tests only (`LaunchOptions.holdNextChapterLoads`): how many of the held chapter's requests are held.
+    nonisolated private static let nextChapterHeldLoads = LaunchOptions.holdNextChapterLoads
+    /// UI tests: set while the app reads a book's file itself (placing Contents, positions, a sentence, an anchor's
+    /// place, search), not WebKit asking the navigator's server for it. A chapter hold lets these through: it stands for
+    /// WebKit's requests, and in run 46896122712 Contents' placing read took the one held load before the jump.
+    nonisolated static let appReading = TaskLocal(wrappedValue: false)
+    /// UI tests only: the chapter a hold or a freeze stands still (`readingOrder[1]`'s href) and how many of its loads
+    /// have stood still so far, read by the reader's `reader.stall` probe, so a test can tell its jump went into the stall.
+    nonisolated static let stallForTest = OSAllocatedUnfairLock<(href: String?, held: Int)>(initialState: (nil, 0))
     /// A held chapter is served all the same this long after it was asked for, so nothing waits on it for good.
     nonisolated static let nextChapterHoldLimit = Duration.seconds(600)
     private let holdNextChapter = LaunchOptions.holdNextChapterSeconds
@@ -37,11 +46,13 @@ final class BookOpener {
             if holdNextChapter != nil, manifest.readingOrder.count > 1 {
                 let next = manifest.readingOrder[1].url().normalized.string
                 BookOpener.nextChapterHold.withLock { _ = $0.hrefs.insert(next) }
+                BookOpener.stallForTest.withLock { $0.href = next }
             }
             var frozenChapter: String?
             if let freezeNextChapter, manifest.readingOrder.count > 1 {
                 let next = manifest.readingOrder[1].url().normalized
                 frozenChapter = next.string
+                BookOpener.stallForTest.withLock { $0.href = next.string }
                 if let picture = AnyURL(string: FrozenPicture.name).flatMap({ next.resolve($0) }) {
                     container = CompositeContainer(container, SingleResourceContainer(resource: FrozenPicture(held: freezeNextChapter), at: picture))
                 }
@@ -66,7 +77,12 @@ final class BookOpener {
 
     /// UI tests only: `path` is a held chapter's: waits until `seconds` after the first turn landed, or the hold's limit.
     nonisolated private static func waitOutNextChapterHold(_ path: String, seconds: Double) async {
-        guard nextChapterHold.withLock({ $0.hrefs.contains(path) }) else { return }
+        guard !appReading.get(), nextChapterHold.withLock({ hold -> Bool in
+            guard hold.hrefs.contains(path) else { return false }
+            hold.held += 1
+            return nextChapterHeldLoads.map { hold.held <= $0 } ?? true
+        }) else { return }
+        stallForTest.withLock { $0.held += 1 }
         readerLog.notice("UI test: \(path, privacy: .public) is held until \(seconds, privacy: .public) s after the first turn lands")
         let asked = ContinuousClock.now
         func due() -> Bool {
@@ -202,6 +218,7 @@ final class FrozenPicture: Resource, @unchecked Sendable {
     func stream(range: Range<UInt64>?, consume: @escaping (Data) -> Void) async -> ReadResult<Void> {
         let ask = Self.asks.withLock { $0 += 1; return $0 }
         if ask <= held {
+            BookOpener.stallForTest.withLock { $0.held += 1 }
             readerLog.notice("UI test: the frozen chapter's picture is held, ask \(ask, privacy: .public) of \(self.held, privacy: .public) held")
             try? await Task.sleep(for: .seconds(600))
             readerLog.notice("UI test: the frozen chapter's picture, ask \(ask, privacy: .public), let go (cancelled \(Task.isCancelled, privacy: .public))")

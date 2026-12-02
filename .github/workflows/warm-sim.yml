@@ -55,6 +55,9 @@ jobs:
       # `wait` (its `quiet` removes first-boot jobs from the running device). Probe run 44670666912 measured that seed:
       # its clones booted by a shard's path in 93 s (iPad) and 146 s (Duo); a seed left to idle and quieted, run
       # 44667405350, gave 205 s and 269 s.
+      - name: Keep the runner's agent ahead of the simulator for the whole job (gatefold#404)
+        if: steps.have.outputs.cache-hit != 'true'
+        run: nohup python3 -I scripts/ci-runner-priority.py > /dev/null 2>&1 &
       - name: Boot the ${{ matrix.device }} once and keep it as the warm device
         if: steps.have.outputs.cache-hit != 'true'
         timeout-minutes: 30

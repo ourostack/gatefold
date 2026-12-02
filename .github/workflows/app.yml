@@ -1,4 +1,7 @@
 name: App
+# A verify run (input `sha`, below) is named for the commit it tests, which is how red-main finds it: its own commit is
+# main's head. Every other run keeps GitHub's name for it (an empty run-name).
+run-name: ${{ github.event.inputs.sha && format('Verify {0}', github.event.inputs.sha) || '' }}
 
 # The macOS jobs below run on pushes to main only, never on a pull request or in the merge queue (`changes` output `native`); the gate jobs
 # report success without them there, so a pull request is judged by the Linux checks. A red main is the alarm.
@@ -62,6 +65,14 @@ on:
       verify_jobs:
         description: Run only these failed jobs, one name per line (red-main's verify run); empty runs everything
         type: string
+      # red-main's verify run tests a red main commit dispatched on main, with that commit here: every job checks it out
+      # (`ref:` on each checkout, here, in ui-tests.yml and in real-unfold-place.yml; scripts/ci-verify-jobs.py checks
+      # them all). A branch made at an older commit whose workflow files differ from main's is refused (HTTP 403:
+      # GITHUB_TOKEN can't write workflow files; ourostack/.github#540). The run uses main's workflow files with that
+      # commit's code, scripts and actions. Empty: this run's own commit.
+      sha:
+        description: Test this main commit instead of the branch's (red-main's verify run); empty tests the branch
+        type: string
         default: ""
 
 # A newer push to a pull request cancels its older run. Main's pushes share one group, `main`, that never cancels the
@@ -78,13 +89,15 @@ on:
 # push 2 min later, 2026-12-01, and build 78 could not publish). It doesn't make a second full run on main: a rerun runs
 # only the failed jobs and the jobs that need them, in main's own lanes beside the newest run, and its shards wait in
 # those lanes like any other. A pull request's rerun keeps its pull request's group. A manual run
-# has a group per commit of its own, and the merge queue one per commit. TestFlight is its own workflow, outside these
-# groups.
+# has a group per commit of its own, and the merge queue one per commit; a verify run (input `sha`) one per commit it
+# tests, since its own commit is main's head and a second red commit's verify run would otherwise replace the first's.
+# TestFlight is its own workflow, outside these groups.
 concurrency:
   group: >-
     app-${{ github.event_name == 'pull_request' && github.ref
     || github.event_name == 'push' && github.run_attempt != '1' && format('main-rerun-{0}', github.run_id)
-    || github.event_name == 'push' && 'main' || github.sha }}
+    || github.event_name == 'push' && 'main'
+    || github.event.inputs.sha && format('verify-{0}', github.event.inputs.sha) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # macOS lanes (gatefold#286). The Ouro Labs enterprise has 50 macOS slots, shared by every org in it (spoonjoy too).
@@ -99,10 +112,12 @@ concurrency:
 #   - Release build and Unit tests: `gatefold-macos-main-lane-release` and `-unit`, 1 each (`unit-retry` shares `-unit`).
 #   - Real unfold's five places: `-unfold-<main_lane>`, 3 lanes (`unfold` below; real-unfold-place.yml).
 # Pull requests' pool, 22 lanes, shared by every open pull request:
-#   - UI test shards: 16 lanes. `changes` picks each shard's lane when the run begins: the one with the fewest minutes
-#     of other pull requests' shards ahead of it, longest shard first, and records its picks for the runs after it.
+#   - UI test shards: 16 lanes. `changes` picks each shard's lane from 15 of them when the run begins: the one with the
+#     fewest minutes of other pull requests' shards ahead of it, longest shard first, and records its picks for the
+#     runs after it. The 16th is for shard retries (`retry-<group>`), so a retry waits behind other retries only, not
+#     behind every shard queued in its first try's lane since (#632's run 46579994536 waited there from 07:27).
 #     Fixed lanes made shards queue behind a busy lane while others sat empty (11-27 to 11-28: 40,082 job-minutes of
-#     waiting with 10 or more Macs free). If the pick fails, a shard waits in its matrix `lane`, 1 to 16, balanced by
+#     waiting with 10 or more Macs free). If the pick fails, a shard waits in its matrix `lane`, 1 to 15, balanced by
 #     limit: no lane's shard limits (derived from scripts/ci-shards/) may sum past LANE_SHARE of the mean
 #     (scripts/ci-lanes.py); when a new shard trips it, move a shard to the lightest lane.
 #   - Unit tests: 3 lanes, which its one retry (`unit-retry`) shares. A product pull request waits in one of 2 by
@@ -169,7 +184,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.inputs.sha }}
           fetch-depth: 0
+      - name: A verify run tests a commit on main (input `sha`)
+        if: github.event.inputs.sha != ''
+        env:
+          SHA: ${{ github.event.inputs.sha }}
+        run: |
+          git merge-base --is-ancestor HEAD origin/main || { echo "::error title=Verify run::$SHA is not a commit on main: a verify run tests main's commits only."; exit 1; }
+          echo "::notice::Verify run: testing $(git rev-parse --short HEAD) with main's workflow files (its own commit is ${GITHUB_SHA:0:8})."
       - id: tree
         name: The tree this run tests (the proof job names it)
         run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
@@ -456,7 +479,20 @@ jobs:
         env:
           VERIFY_JOBS: ${{ inputs.verify_jobs }}
           TIMEOUTS: ${{ steps.timeouts.outputs.timeouts }}
-        run: python3 -I scripts/ci-verify-jobs.py
+          # A person's verify run of a branch also runs every shard whose list has a UI test class the branch changes,
+          # against main, on every device main runs it on, and fails closed on one no shard lists: #921's verify run
+          # named duo-contents only, and main went red on ipad-reviewer-contents, which runs the same class. A changed
+          # helper (no test class) counts as each class that uses a type or function it defines; one no class uses,
+          # or one that acts on every test (IdleGuard, LogMirrorOff), fails and says to dispatch the full suite.
+          CHANGED: ${{ github.event.inputs.sha == '' && github.ref_name != 'main' && 'from-git' || '' }}
+          LISTED: ${{ runner.temp }}/listed.txt
+        run: |
+          if [ "$CHANGED" = from-git ]; then
+            CHANGED="$(git diff --name-only origin/main...HEAD -- 'GatefoldUITests/*.swift' | tr '\n' ' ')"
+            python3 -I scripts/ci-shards.py check --list > "$LISTED" 2>/dev/null || : > "$LISTED"
+          fi
+          export CHANGED
+          python3 -I scripts/ci-verify-jobs.py
       # A dispatch by hand whose verify_jobs the script can't map failed just above. Every macOS job would still start
       # and run the full suite (their `if:` has `!cancelled()`, and this job's outputs are set), so this cancels the run
       # before they are made: #847's probes held about 12 Macs for some 10 min that way (scripts/ci-verify-jobs.py).
@@ -468,7 +504,9 @@ jobs:
       # A pull request's shards share 16 lanes ("macOS lanes" above): pick each one that runs the lane with the fewest
       # minutes ahead of it now, from the other pull requests' shards still waiting or running, and record the picks
       # (annotation "Lanes picked") for the runs after this one. A main push lays its shards over main's own 19 lanes,
-      # longest first, reading no other run. If it can't, the callers fall back to `matrix.lane`.
+      # longest first, reading no other run. If it can't, the callers fall back to `matrix.lane`. A CI-only pull
+      # request's full suite (`ci-only`) picks from the pool's last 4 lanes only (CI_LANES there), so product pull
+      # requests and canaries, which pick from them all, always have 12 lanes no CI-only full suite waits in.
       - id: lanes
         name: Pick each shard's lane from the ones free now
         if: (github.event_name == 'pull_request' || github.event_name == 'push') && steps.diff.outputs.native != 'false' && steps.diff.outputs.app != 'false'
@@ -481,6 +519,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           FULL: ${{ steps.diff.outputs.full }}
           FIRED: ${{ steps.diff.outputs.fired }}
+          CI_ONLY: ${{ steps.diff.outputs.ci-only }}
           TIMEOUTS: ${{ steps.timeouts.outputs.timeouts }}
         run: python3 -I scripts/ci-lane-pick.py pick
 
@@ -506,12 +545,40 @@ jobs:
       actions: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       # Here, not in `changes` (not required): a red build turns every required check red.
       - name: The simulator boot and wait logic passes its selftest (#78)
         run: python3 -I scripts/ci-simulator.py --selftest
       - uses: ./.github/actions/select-xcode
         with:
           xcode: "27.2"
+      # Real unfold's DeviceHub helper (real-unfold-place.yml), compiled here on a miss and kept in the cache, so no
+      # place compiles it on its loaded Mac. Only where Real unfold runs (a main push or a manual run). Never fails the
+      # build: a place that misses compiles it itself, and says so.
+      - name: Real unfold's DeviceHub helper, from the cache
+        id: hubcache
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/unfold/devicehub
+          key: devicehub-${{ runner.os }}-${{ runner.arch }}-${{ env.GATEFOLD_XCODE_ID }}-${{ hashFiles('.github/scripts/duo/devicehub.swift') }}
+      - name: Compile Real unfold's DeviceHub helper (not in the cache)
+        id: hubcompile
+        if: steps.hubcache.outcome == 'success' && steps.hubcache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          mkdir -p "$RUNNER_TEMP/unfold"
+          swiftc -Onone .github/scripts/duo/devicehub.swift -o "$RUNNER_TEMP/unfold/devicehub"
+      - name: Keep Real unfold's DeviceHub helper in the cache
+        if: steps.hubcompile.outcome == 'success' && steps.hubcache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/unfold/devicehub
+          key: ${{ steps.hubcache.outputs.cache-primary-key }}
       - name: The test-step stopper passes its selftest (#126)
         run: python3 -I scripts/ci-within.py --selftest
       - id: name
@@ -579,6 +646,8 @@ jobs:
         run: echo "::notice::GatefoldCore tests and the CI scripts passed on this tree in $PROOF; not run again."
       - uses: actions/checkout@v4
         if: needs.changes.outputs.proven != 'true'
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - name: Toolchain
         if: needs.changes.outputs.proven != 'true'
         run: swift --version
@@ -606,6 +675,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - name: Toolchain
         run: python3 --version && bash --version | head -1
       - name: The simulator helper, offline (a fake xcrun; no simulator)
@@ -646,6 +717,7 @@ jobs:
           python3 -I scripts/ci-lanes.py --selftest
           python3 -I scripts/ci-lanes.py check
           python3 -I scripts/ci-lane-pick.py --selftest
+          python3 -I scripts/ci-closed-pr.py --selftest
       - name: Every job that unpacks the downloaded build tests it whole first and downloads it again if not (gatefold#89)
         run: |
           python3 -I scripts/ci-downloads.py --selftest
@@ -654,6 +726,8 @@ jobs:
         run: |
           python3 -I scripts/store-readiness.py --selftest
           python3 -I scripts/store-readiness.py check
+      - name: The Release app's check for XCTest's private names finds them in a Debug app and passes a clean one (gatefold#856)
+        run: python3 -I scripts/release-strings.py --selftest
 
   # A CI pull request's full suite, its first stage (`changes`' `staged`): each device's smoke shard with its
   # pull-request list, the same canary a CI pull request that doesn't need the full suite runs. The five groups below
@@ -778,7 +852,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: true
-            lane: 16
+            lane: 8
           - shard: ipad-place-portrait
             # 299 s median
             tests: >-
@@ -806,9 +880,11 @@ jobs:
             cold: false
             lane: 14
           - shard: ipad-place-jumps
-            # 180 + 165
+            # 180 + 165, and a Contents jump into a chapter that stands still, answered and never answered: 120 each,
+            # estimated
             tests: >-
               NavigationPlaceUITests/testAContentsJumpKeepsThePlace NavigationPlaceUITests/testScrolledAfterTheLaunchReflowThenLeftKeepsWhereHeScrolled
+              JumpStalledLoadUITests
             skip: ""
             pr_tests: none
             cold: false
@@ -1032,7 +1108,7 @@ jobs:
               FineTuneTapUITests/testAQuickTouchChangesEverySwitchOnce FineTuneTapUITests/testATapOnTheRowsNameChangesItsSwitch FineTuneTapUITests/testEveryTapFlipsJustifyPortrait FineTuneTapUITests/testEveryTapFlipsPageNumbersPortrait FineTuneTapUITests/testEveryTapFlipsPositionLabelPortrait FineTuneTapUITests/testEveryTapFlipsPagesLeftPortrait FineTuneTapUITests/testEveryTapFlipsJustifyLandscape FineTuneTapUITests/testEveryTapFlipsPageNumbersLandscape FineTuneTapUITests/testEveryTapFlipsPositionLabelLandscape FineTuneTapUITests/testEveryTapFlipsPagesLeftLandscape
             pr_tests: none
             cold: false
-            lane: 16
+            lane: 7
           - shard: ipad-taps-edges
             # Main only: a 20-pt brush turns nothing and taps at 3% and 97% of the window turn, both ways up
             # (gatefold#536; estimates until CI has timed them), and a brush whose lay-back goes unreported keeps the
@@ -1182,9 +1258,10 @@ jobs:
           - shard: ipad-reviewer-contents
             # Main only: Contents closes on a swipe down from its header or its list's top, and on a pull past the list's
             # top, and never on flicks through the list, and opens on a tap as the controls come up, and a jump to
-            # another chapter keeps its web view (estimates until CI has run them)
+            # another chapter keeps its web view, and the search sheet ends editing before it closes (estimates until CI
+            # has run them)
             tests: >-
-              ContentsCloseUITests ControlsTapUITests ChapterJumpProcessUITests
+              ContentsCloseUITests ControlsTapUITests ChapterJumpProcessUITests SearchCloseUITests
             skip: ""
             pr_tests: none
             cold: false
@@ -1196,7 +1273,7 @@ jobs:
             skip: ""
             pr_tests: none
             cold: false
-            lane: 16
+            lane: 4
     permissions:
       contents: read
       actions: write
@@ -1314,7 +1391,7 @@ jobs:
             # On a pull request: Duo smoke, on every app change: turns, a reopen keeps the numbers, a tap turns back (358 s).
             pr_when: smoke
             cold: false
-            lane: 16
+            lane: 5
           - shard: duo-turnback
             # The folded Duo's turn checks (#61): within 12 reads and 24 looks, a TURNWAIT line each: 120 + 99, about
             # 600 for the listing's page scene reading ready 0 on eight opens, a link and a highlight in a turn zone
@@ -1456,6 +1533,8 @@ jobs:
       count: ${{ steps.plan.outputs.count }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1490,7 +1569,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
+      lane: ${{ github.event_name == 'pull_request' && 16 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-retry"
 
   retry-verdict-ipad-place:
@@ -1508,6 +1587,8 @@ jobs:
       ipad-place: ${{ steps.verdict.outputs.ipad-place }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - id: verdict
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1531,6 +1612,8 @@ jobs:
       count: ${{ steps.plan.outputs.count }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1565,7 +1648,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
+      lane: ${{ github.event_name == 'pull_request' && 16 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-retry"
 
   retry-verdict-ipad-undo:
@@ -1583,6 +1666,8 @@ jobs:
       ipad-undo: ${{ steps.verdict.outputs.ipad-undo }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - id: verdict
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1606,6 +1691,8 @@ jobs:
       count: ${{ steps.plan.outputs.count }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1640,7 +1727,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
+      lane: ${{ github.event_name == 'pull_request' && 16 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-retry"
 
   retry-verdict-ipad-taps:
@@ -1658,6 +1745,8 @@ jobs:
       ipad-taps: ${{ steps.verdict.outputs.ipad-taps }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - id: verdict
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1681,6 +1770,8 @@ jobs:
       count: ${{ steps.plan.outputs.count }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1715,7 +1806,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
+      lane: ${{ github.event_name == 'pull_request' && 16 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-retry"
 
   retry-verdict-ipad-reviewer:
@@ -1733,6 +1824,8 @@ jobs:
       ipad-reviewer: ${{ steps.verdict.outputs.ipad-reviewer }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - id: verdict
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1756,6 +1849,8 @@ jobs:
       count: ${{ steps.plan.outputs.count }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1790,7 +1885,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
+      lane: ${{ github.event_name == 'pull_request' && 16 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-retry"
 
   retry-verdict-duo:
@@ -1808,6 +1903,8 @@ jobs:
       duo: ${{ steps.verdict.outputs.duo }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - id: verdict
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1906,6 +2003,8 @@ jobs:
       count: ${{ steps.plan.outputs.count }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1949,6 +2048,8 @@ jobs:
       unfold: ${{ steps.verdict.outputs.unfold }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - id: verdict
         env:
           GH_TOKEN: ${{ github.token }}
@@ -2171,6 +2272,8 @@ jobs:
       actions: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - uses: ./.github/actions/select-xcode
         with:
           xcode: "27.2"
@@ -2211,6 +2314,8 @@ jobs:
             exit 1
           fi
           echo "No launch jump in the Release app"
+      - name: The shipped app names none of XCTest's private parts (the UI tests' count repair is compiled out; gatefold#856)
+        run: python3 -I scripts/release-strings.py check "$RUNNER_TEMP/release/Build/Products/Release-iphoneos/Gatefold.app"
       # Merge queue only: a failed job cancels the other runs on this commit, so the queue drops it now
       # (.github/actions/fail-fast). Last, so the logs above are uploaded first.
       - if: failure() && github.event_name == 'merge_group'
@@ -2249,9 +2354,13 @@ jobs:
       - name: Note when the job began, so each test step can stop in time to upload its logs (gatefold#126)
         run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       - uses: ./.github/actions/select-xcode
         with:
           xcode: "27.2"
+      - name: Keep the runner's agent ahead of the simulator for the whole job (gatefold#404)
+        run: nohup python3 -I scripts/ci-runner-priority.py > /dev/null 2>&1 &
       - name: Start an iPhone Duo booting
         run: python3 -I scripts/ci-simulator.py start gatefold-duo "iPhone Duo"
       - name: Wait for this commit's build (Build for testing runs while the simulator boots)
@@ -2453,6 +2562,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.inputs.sha }}
           persist-credentials: false
       - env:
           RESULTS: ${{ toJSON(needs) }}

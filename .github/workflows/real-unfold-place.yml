@@ -69,6 +69,8 @@ jobs:
       # The unfolds stop in time for their verdicts and the upload, counted from here (gatefold#391).
       - run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha }}
       # The runner's load and whose threads make it, every 20 s for the whole job, as App's shards sample theirs
       # (scripts/ci-load-sample.sh; gatefold#39). Real unfold's Macs stayed at load 417 to 990 from the first unfold to
       # the last (run 46354351047's marks), where App's shards fall from their simulator's first-boot peak within 20
@@ -82,6 +84,8 @@ jobs:
       - uses: ./.github/actions/select-xcode
         with:
           xcode: "27.2"
+      - name: Keep the runner's agent ahead of the simulator for the whole job (gatefold#404)
+        run: nohup python3 -I scripts/ci-runner-priority.py > /dev/null 2>&1 &
       - name: Create and boot an iPhone Duo
         id: sim
         run: |
@@ -95,19 +99,49 @@ jobs:
           # The boot only disables the first-boot jobs, which doesn't keep them off; removing them does (gatefold#209).
           # Bounded, and never fails the job: a device it couldn't quiet is tested as before.
           python3 -I scripts/ci-simulator.py quiet "$udid" || true
-      # Before the build lands: DeviceHub drives the simulator's hinge, not the app.
-      - name: Open DeviceHub
+      # The DeviceHub helper, from the Actions cache: App's Build for testing compiles it on a miss, on a Mac with
+      # nothing else running, and saves it there, long before a place's simulator has booted. Each place used to compile
+      # it, with up to three tries 10 s apart, at load5 about 280. A place that still misses (the build's save not in
+      # yet, or failed) compiles it here, and its marks say "helper compiled here", so a miss shows.
+      - name: The DeviceHub helper, from the cache (Build for testing compiled it)
+        id: hubcache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/unfold/devicehub
+          key: devicehub-${{ runner.os }}-${{ runner.arch }}-${{ env.GATEFOLD_XCODE_ID }}-${{ hashFiles('.github/scripts/duo/devicehub.swift') }}
+      - name: Compile the DeviceHub helper here (not in the cache)
+        if: steps.hubcache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
+          echo "::warning::the DeviceHub helper wasn't in the cache, so this place compiled it"
+          touch "$RUNNER_TEMP/unfold/.helper-compiled-here"
           for attempt in 1 2 3; do
             swiftc -Onone .github/scripts/duo/devicehub.swift -o "$RUNNER_TEMP/unfold/devicehub" && break
             [ "$attempt" = 3 ] && exit 1
             sleep 10
           done
-          sleep 30
+      # Before the build lands: DeviceHub drives the simulator's hinge, not the app. No fixed sleeps: the 30 s before
+      # the open stood in for a booted device, which one bounded bootstatus asks for (boot-sim.sh has waited for it
+      # already, so it answers at once); the 20 s after stood in for DeviceHub's controls being there, which the step
+      # now waits on: the "Closed" control the unfolds press first, asked once a second or so, at most the 20 s it
+      # replaces. A DeviceHub that never shows it goes on, and its first press is red with the cause by name.
+      - name: Open DeviceHub
+        run: |
+          set -euo pipefail
+          hub="$RUNNER_TEMP/unfold/devicehub"
+          perl -e 'alarm shift; exec @ARGV' 120 xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b >/dev/null 2>&1 || true
           open -a "$(xcode-select -p)/../Applications/DeviceHub.app"
-          sleep 20
-          "$RUNNER_TEMP/unfold/devicehub" dump
+          t0=$(date +%s) wait_s=20 status=1
+          while [ $(( $(date +%s) - t0 )) -lt "$wait_s" ]; do
+            status=0
+            perl -e 'alarm shift; exec @ARGV' 10 "$hub" has Closed >/dev/null 2>&1 || status=$?
+            # 0 found. 1 no DeviceHub process yet, 2 not found yet, 142 no answer in 10 s: ask again. 3 (not trusted)
+            # won't change by waiting.
+            case "$status" in 0) break ;; 1|2|142) sleep 1 ;; *) break ;; esac
+          done
+          echo "DeviceHub's Closed control: status $status after $(( $(date +%s) - t0 )) s"
+          [ "$status" = 0 ] || echo "::warning::DeviceHub showed no Closed control in ${wait_s} s (status $status); the first press says why"
+          "$hub" dump
       - name: Wait for this commit's build (Build for testing runs while the simulator boots)
         id: artifact
         timeout-minutes: 36
@@ -189,15 +223,20 @@ jobs:
           # load 650 to 870 and the app's main thread held 195 s, and the stall's one sample couldn't say which came
           # first; a mark per round shows the load climbing, or not, before the hold. Each read has 5 s, so a starved
           # host can't hold the step here. It goes on the mark's own line: the steps below count marks.log's lines.
+          # The kernel's memory pressure too (1 normal, 2 warn, 4 critical): free pages stayed under 1 GB at every place
+          # on 20 main runs while free and inactive never did, so free alone can't say the host was short.
           host() {
-            local load free
+            local load free pressure helper
             load="$(perl -e 'alarm shift; exec @ARGV' 5 sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | xargs || true)"
+            pressure="$(perl -e 'alarm shift; exec @ARGV' 5 sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null || true)"
             free="$(perl -e 'alarm shift; exec @ARGV' 5 vm_stat 2>/dev/null | awk '
               /page size of/ { for (i = 1; i <= NF; i++) if ($i == "of") size = $(i + 1) }
               /^Pages free:/ { gsub(/\./, "", $3); free = $3 }
               /^Pages inactive:/ { gsub(/\./, "", $3); inactive = $3 }
               END { if (size && free != "") printf "%d MB, inactive %d MB", free * size / 1048576, inactive * size / 1048576 }' || true)"
-            echo "(at $(date -u +%T), load ${load:-unread}, free ${free:-unread})"
+            helper=""
+            [ ! -e "$out/.helper-compiled-here" ] || helper=", helper compiled here"
+            echo "(at $(date -u +%T), load ${load:-unread}, free ${free:-unread}, pressure ${pressure:-unread}$helper)"
           }
           # Each press has 120 s and one retry (gatefold#149): a stall names its press and the app's latest main-thread
           # hold, never spends the job in silence. A press that answers late is named too.
@@ -219,7 +258,8 @@ jobs:
               echo "at $(date -u +%T), press $1"
               uptime
               if kill -0 "$stream" 2>/dev/null; then echo "log stream: running"; else echo "log stream: gone"; fi
-              if [ -n "$pid" ]; then ps -o pid,stat,%cpu,time,etime,command -p "$pid"; else echo "Gatefold: no process"; fi
+              if [ -n "$pid" ]; then ps -o pid,stat,%cpu,time,etime,command -p "$pid"
+              else echo "Gatefold: no process"; bash scripts/unfold-verdicts.sh exited "$out" "$udid"; fi
               [ -z "$hubpid" ] || ps -o pid,stat,%cpu,time,etime,command -p "$hubpid"
               top -l 1 -o cpu -n 10 -stats pid,command,cpu,state,time | tail -12
             } >> "$dir/state.txt" 2>&1
@@ -240,11 +280,12 @@ jobs:
               status=0
               perl -e 'alarm shift; exec @ARGV' 120 "$hub" press "$1" || status=$?
               took=$(( $(date +%s) - t0 ))
-              # 142 is the alarm's SIGALRM. Any other status is the press's own answer (not found, refused): named, and
-              # left to the verdicts, as before.
+              # 142 is the alarm's SIGALRM. Any other status is the press's own answer: one DeviceHub can't make (no
+              # DeviceHub, no such control, not trusted) ends the unfolds red with its cause, which the verdicts name;
+              # a press it refused warns, as before (scripts/unfold-verdicts.sh press).
               if [ "$status" != 142 ]; then
-                [ "$status" = 0 ] || echo "::warning::press $1 answered status $status"
                 [ "$took" -lt 30 ] || echo "::warning::press $1 took $took s"
+                bash scripts/unfold-verdicts.sh press "$status" "$1" "$out" || return 1
                 return 0
               fi
               echo "::warning::press $1 gave no answer in 120 s (try $try); the app's latest main-thread note: $(grep -E 'main: (still held|held) ' "$out/reader.log" | tail -1 | sed -E 's/^[0-9-]+ //' | cut -c1-160)"
@@ -322,11 +363,24 @@ jobs:
             took="$(page_ready "$ready" 25)"; sleep 5
             echo "  page ready in $took s"
           }
+          # The inner display, at most 30 s, then the app must still be running. Main's run 46964257648 (0.66 at
+          # d6ee738a): the simulator's launch host crashed under the app after the early unfold, and the screenshot,
+          # uncapped, hung 61 min until the step's limit. An app gone ends the place with why (scripts/unfold-verdicts.sh
+          # gone): SimLaunchHost crashed with no Gatefold or SpringBoard report is the runner's, retried once.
+          shot() {
+            perl -e 'alarm shift; exec @ARGV' 30 xcrun simctl io "$udid" screenshot --display=3 "$out/shots/$1.png" >/dev/null 2>&1 || true
+            alive "$2"
+          }
+          alive() {
+            pgrep -f 'Gatefold\.app/Gatefold( |$)' >/dev/null && return 0
+            bash scripts/unfold-verdicts.sh gone "$out" "$udid" "$1"
+            return 1
+          }
           unfold_round() {
             in_time || return 1
             echo "UNFOLD place $1 round $2 $(host)" | tee -a "$out/marks.log"
             move "Open" spread 14 || return 1
-            xcrun simctl io "$udid" screenshot --display=3 "$out/shots/$1-$2-open.png" >/dev/null 2>&1 || true
+            shot "$1-$2-open" "unfold $2 at $1" || return 1
             move "Closed" single 12 || return 1
           }
           # Half open, the spine upright as a book is held: the spread stays (gatefold#646), then flat again and folded.
@@ -335,7 +389,7 @@ jobs:
             echo "HALF OPEN place $1 $(host)" | tee -a "$out/marks.log"
             move "Open" spread 12 || return 1
             move "Partially Open" spread 14 || return 1
-            xcrun simctl io "$udid" screenshot --display=3 "$out/shots/$1-half.png" >/dev/null 2>&1 || true
+            shot "$1-half" "the half open at $1" || return 1
             move "Open" spread 12 || return 1
             move "Closed" single 12 || return 1
           }
@@ -354,7 +408,7 @@ jobs:
             echo "EARLY UNFOLD place $1 (page ready in $took s) $(host)" | tee -a "$out/marks.log"
             echo "EARLY UNFOLD place $1" >> "$out/reader.log"
             move "Open" spread 16 || return 1
-            xcrun simctl io "$udid" screenshot --display=3 "$out/shots/early-$1-$(grep -c "" "$out/marks.log")-$took.png" >/dev/null 2>&1 || true
+            shot "early-$1-$(grep -c "" "$out/marks.log")-$took" "the early unfold at $1" || return 1
           }
           unfolds() {
             for place in $places; do
@@ -380,7 +434,9 @@ jobs:
         # Only when the step failed or hit its limit (a step's timeout reads as cancelled: run 43958142531 skipped this)
         # before any press stalled, so nothing was sampled (stacks only, no page text).
         if: ${{ always() && (steps.unfold.outcome == 'failure' || steps.unfold.outcome == 'cancelled') }}
-        timeout-minutes: 2
+        timeout-minutes: 3
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
         run: |
           dir="$RUNNER_TEMP/unfold/stall"
           # A press's capture the step's limit cut short (run 43958142531) left no sample: take one now.
@@ -391,7 +447,8 @@ jobs:
           {
             echo "at $(date -u +%T), after the unfold step ended"
             uptime
-            if [ -n "$pid" ]; then ps -o pid,stat,%cpu,time,etime,command -p "$pid"; else echo "Gatefold: no process"; fi
+            if [ -n "$pid" ]; then ps -o pid,stat,%cpu,time,etime,command -p "$pid"
+            else echo "Gatefold: no process"; bash scripts/unfold-verdicts.sh exited "$RUNNER_TEMP/unfold" "$UDID"; fi
             [ -z "$hubpid" ] || ps -o pid,stat,%cpu,time,etime,command -p "$hubpid"
             pgrep -fl 'simctl|devicehub' | cut -c1-200 || true
             top -l 1 -o cpu -n 10 -stats pid,command,cpu,state,time | tail -12
@@ -429,6 +486,15 @@ jobs:
           done > "$out" 2>&1
           echo "$(grep -cvE '^== |^\(no folder\)$' "$out" || true) crash reports since the job started"
           cut -c1-200 "$out" | head -60
+          # Gatefold's, SpringBoard's and SimLaunchHost's: each one's exception and termination (never its frames), so a
+          # launch host that crashed under a place says why (main's run 46964257648 kept only its first line).
+          why="$RUNNER_TEMP/unfold/crash-why.txt"
+          for dir in "$HOME/Library/Logs/DiagnosticReports" "$device/CrashReporter" "$device/DiagnosticReports"; do
+            [ -d "$dir" ] || continue
+            find "$dir" -type f -newer "$since" -name '*.ips' \( -name 'Gatefold*' -o -name 'SpringBoard*' -o -name 'SimLaunchHost*' \) 2>/dev/null | sort |
+              while IFS= read -r f; do bash scripts/unfold-verdicts.sh why "$f"; done
+          done > "$why" 2>&1
+          [ ! -s "$why" ] || { echo "--- why (exception and termination only) ---"; cut -c1-300 "$why"; }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -444,6 +510,7 @@ jobs:
             ${{ runner.temp }}/unfold/load.log
             ${{ runner.temp }}/unfold/load.log.threads
             ${{ runner.temp }}/unfold/crashes.txt
+            ${{ runner.temp }}/unfold/crash-why.txt
       # No fail-fast here, even in the merge queue: a UI-test shard's failure must not cancel its siblings. Each
       # sibling that finishes leaves a pass on this tree, so a re-enqueue reruns only the shard that failed
       # (scripts/ci-proof.py). Cancelling them threw those passes away, and the rerun gave every flake a new chance.

@@ -6,7 +6,8 @@
 /// comes due (`nextDueMs`), and logs what this tells:
 ///
 /// - the request reaching the server, and the answer, each once, with the time since the load was first seen;
-/// - a load that stands still, at 15 s, 60 s and 180 s still, with where its request stands;
+/// - a load that stands still, at 15 s, 60 s and 180 s still, with where its request stands and how far the server got
+///   with it (`RequestServe`);
 /// - how a load that stood still ended: loaded, taken down still loading, or shown where it stands.
 ///
 /// Nothing is loaded again: in 7 natural slow loads on CI, the request reached the server 4.4 to 8.8 s after the load
@@ -39,13 +40,18 @@ public struct ChapterLoads<ID: Hashable & Sendable>: Sendable {
         public var requested: Bool?
         /// The server finished answering it; nil as `requested` is.
         public var answered: Bool?
-        public init(loading: Bool, progress: Double, document: ID?, documents: Int, requested: Bool?, answered: Bool?) {
+        /// How far the server got with it, and whether WebKit stopped it; nil until it reached the server, or when
+        /// the navigator doesn't follow it. A step is the load moving.
+        public var serve: RequestServe?
+        public init(loading: Bool, progress: Double, document: ID?, documents: Int, requested: Bool?, answered: Bool?,
+                    serve: RequestServe? = nil) {
             self.loading = loading
             self.progress = progress
             self.document = document
             self.documents = documents
             self.requested = requested
             self.answered = answered
+            self.serve = serve
         }
     }
 
@@ -77,12 +83,15 @@ public struct ChapterLoads<ID: Hashable & Sendable>: Sendable {
         public var ms: Int
         public var requested: Bool?
         public var answered: Bool?
-        public init(id: ID, what: What, ms: Int, requested: Bool?, answered: Bool?) {
+        /// How far the server got with its request (`State.serve`).
+        public var serve: RequestServe?
+        public init(id: ID, what: What, ms: Int, requested: Bool?, answered: Bool?, serve: RequestServe? = nil) {
             self.id = id
             self.what = what
             self.ms = ms
             self.requested = requested
             self.answered = answered
+            self.serve = serve
         }
     }
 
@@ -134,7 +143,8 @@ public struct ChapterLoads<ID: Hashable & Sendable>: Sendable {
         lastLook = ms
         var here = Set<ID>()
         func event(_ id: ID, _ what: Event.What, _ load: Watched, _ state: State) -> Event {
-            .init(id: id, what: what, ms: ms - load.seen, requested: state.requested, answered: state.answered)
+            .init(id: id, what: what, ms: ms - load.seen, requested: state.requested, answered: state.answered,
+                  serve: state.serve)
         }
         for look in looks where !shown.contains(look.id) {
             here.insert(look.id)
@@ -192,14 +202,16 @@ public struct ChapterLoads<ID: Hashable & Sendable>: Sendable {
     public mutating func shownAsItStands(_ id: ID, ms: Int) -> Event? {
         shown.insert(id)
         guard let load = watched.removeValue(forKey: id), load.told > 0 else { return nil }
-        return .init(id: id, what: .ended(.shown), ms: ms - load.seen, requested: load.state.requested, answered: load.state.answered)
+        return .init(id: id, what: .ended(.shown), ms: ms - load.seen, requested: load.state.requested, answered: load.state.answered,
+                     serve: load.state.serve)
     }
 
     /// The book closed at `ms`: every load still under way that stood still is told taken down.
     public mutating func end(ms: Int) -> [Event] {
         defer { watched = [:]; lastLook = nil }
         return watched.filter { $0.value.told > 0 }.map { id, load in
-            .init(id: id, what: .ended(.gone), ms: ms - load.seen, requested: load.state.requested, answered: load.state.answered)
+            .init(id: id, what: .ended(.gone), ms: ms - load.seen, requested: load.state.requested, answered: load.state.answered,
+                  serve: load.state.serve)
         }
     }
 }
