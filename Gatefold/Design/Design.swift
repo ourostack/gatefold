@@ -276,6 +276,14 @@ enum LaunchOptions {
         guard isUITest, defaults.object(forKey: "GatefoldHoldLayBackScroll") != nil else { return nil }
         return defaults.double(forKey: "GatefoldHoldLayBackScroll")
     }
+    /// UI tests only, with `holdLayBackScroll`: for this many seconds after the scroll view is back on his page, the
+    /// page's own script still sees itself on the page beneath, so its words read as that page's. Main's iPad did that
+    /// (run 46805826419): the scroll view came back 593 ms after the lay-back, and the page, asked then, still answered
+    /// that it was at 1800 pt, the page beneath, not at 900.
+    static var holdLayBackPage: Double? {
+        guard isUITest, defaults.object(forKey: "GatefoldHoldLayBackPage") != nil else { return nil }
+        return defaults.double(forKey: "GatefoldHoldLayBackPage")
+    }
     /// UI tests only: each page loses its script's first report to Readium of a place past the page's start, as main's
     /// iPad lost the report of a reopen's move after its load (App run 46643836298: the page on chapter XL, 0.78 into its
     /// file, and Readium still naming the file's start). "YES" drops it; a number reports that progression instead, so

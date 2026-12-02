@@ -104,7 +104,20 @@ final class MarginTapUITests: XCTestCase {
     /// his. Here the laid-back page reads as the page beneath for 1.5 s every time (`LaunchOptions.holdLayBackScroll`),
     /// and once the page is back its words and its bookmark are the page he sees.
     func testABrushWhoseScrollComesBackLateLeavesThePagesWordsAndBookmark() throws {
-        let r = try open(.portrait, posture: "single", extra: ["-GatefoldHoldLayBackScroll", "1.5"])
+        try brushLaidBackLate(["-GatefoldHoldLayBackScroll", "1.5"])
+    }
+
+    /// Main's iPad (run 46805826419, testABrushNeverTurnsInPortrait): the laid-back page's scroll view came back 593 ms
+    /// after the lay-back, and the page was read again then, but the page's own script still saw itself at 1800 pt, on
+    /// the page beneath, not at 900. The words read were the page beneath's (#0c58732d became #b0d5c07b on 4 commits),
+    /// and nothing read again. Here the scroll view comes back after 0.6 s and the page's script follows 1.5 s later
+    /// (`LaunchOptions.holdLayBackPage`): the page is read again once the page itself is back.
+    func testABrushWhosePageComesBackAfterItsScrollViewLeavesThePagesWordsAndBookmark() throws {
+        try brushLaidBackLate(["-GatefoldHoldLayBackScroll", "0.6", "-GatefoldHoldLayBackPage", "1.5"])
+    }
+
+    private func brushLaidBackLate(_ holds: [String]) throws {
+        let r = try open(.portrait, posture: "single", extra: holds)
         let marked = { (r.el("reader.bookmarked").value as? String) == "1" }
         func turn(_ x: CGFloat, _ what: String) {
             let before = r.landed()
@@ -141,7 +154,7 @@ final class MarginTapUITests: XCTestCase {
         _ = readsUntil(reads: Self.brushReads, "the laid-back page is read again") { reread.exists }
         let when = (reread.value as? String) ?? "never"
         print("BRUSHMARK the laid-back page was read again \(when)")
-        XCTAssertEqual(when, "after the hold", "the fix's watch read the laid-back page again \(when), not once the hold let its scroll view come back")
+        XCTAssertEqual(when, "after the hold", "the fix's watch read the laid-back page again \(when), not once the hold let its scroll view and its page come back")
         // Given the reads a brush gets, the words come back to his page and the bookmark goes, with no move of his.
         let words = readsUntil(reads: Self.brushReads, "his page's words after the brush") {
             Self.opening(r.app.readerVisibleText) == Self.opening(shown)
