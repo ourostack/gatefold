@@ -178,6 +178,8 @@ final class ContentsCloseUITests: XCTestCase {
             if gone.ok || swipes == 3 || !touches.exists || begun() != counted { break }
             print("CONTENTSCLOSE swipe \(swipes) never reached the app (touches begun still \(counted)); sent again")
         }
+        // What the app saw of the last swipe: how fast it came, how far the sheet came down under it, what took it.
+        print("CONTENTSCLOSE a fast swipe down from the header, as the app saw it: \((el("reader.lastDrag").value as? String) ?? "no marker")")
         // Every time, Contents closed or not: a swipe can close Contents and still start iOS's own gesture from the top
         // edge, and the app resigning active is how that shows.
         XCTAssertTrue(resigned.exists, "the app's count of times it stopped being active, after the swipe")
