@@ -165,17 +165,20 @@ final class ContentsCloseUITests: XCTestCase {
             return XCTFail("the header has no blank strip left of its tabs to swipe from (\(Int(blank)) pt)")
         }
         let start = CGVector(dx: blank / 2, dy: tabs.frame.midY - header.frame.minY)
-        var swipes = 0
+        var swipes = 0, closed = false
         while true {
             let counted = begun()
             let from = header.coordinate(withNormalizedOffset: .zero).withOffset(start)
             from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 220)), withVelocity: swipe, thenHoldForDuration: 0)
             swipes += 1
             let gone = readsUntil(reads: 30) { !contentsRows.firstMatch.exists && !list.exists }
+            closed = gone.ok
             if gone.ok || swipes == 3 || !touches.exists || begun() != counted { break }
             print("CONTENTSCLOSE swipe \(swipes) never reached the app (touches begun still \(counted)); sent again")
         }
-        if inactives() != wasInactive {
+        // The count is shown with Contents: once it closed, the swipe was Contents' and there is no count to read
+        // (duo-contents on 02360f41, App run 46949872443: reading it after the close failed the test).
+        if !closed, resigned.exists, inactives() != wasInactive {
             return XCTFail("the swipe went to iOS, not Contents: the app went inactive (\(wasInactive) to \(inactives()) times)")
         }
         expectContentsClosed("a fast swipe down from the header")
