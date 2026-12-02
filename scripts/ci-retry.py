@@ -994,6 +994,16 @@ def selftest():
         check(not fell_over(fell + [assertion]) and not fell_over(fell + [err("press Open stalled twice")]),
               "another error beside it: stays red")
         check(not fell_over(fell[:2]), "no shutdown named: stays red")
+        # Main's run 46964257648, 0.66 at d6ee738a: the app gone after the early unfold, SimLaunchHost crashed under
+        # it, and the step's capped screenshot and alive check name it (scripts/unfold-verdicts.sh gone).
+        under = [exit1, err("the simulator's launch host (SimLaunchHost) crashed under the app after the early unfold "
+                            "at 0.66, so the unfolds after it never ran (5 of 6 begun)")]
+        check(fell_over(under), "0.66 at d6ee738a: the launch host crashed under the app after 5 of 6 unfolds began")
+        check(not fell_over([exit1, err("the app was gone after the early unfold at 0.66, so the unfolds after it "
+                                        "never ran (5 of 6 begun)")]), "the app gone with no launch host named: stays red")
+        check(not fell_over(under + [assertion]) and not fell_over(under + [err("press Open stalled twice")]),
+              "another error beside it: stays red")
+        check(not fell_over(under + [fell[2]]), "two causes named: stays red")
         check(host_crashed(listed(seen)), "its crash list: SimLaunchHost crashed and Gatefold didn't")
         check(not host_crashed(listed(seen + ["Gatefold-2026-12-02-101630.ips"])), "a Gatefold crash report too: stays red")
         check(not host_crashed(listed(seen + ["SpringBoard-2026-12-02-101630.ips"])), "a SpringBoard crash report too: stays red")
