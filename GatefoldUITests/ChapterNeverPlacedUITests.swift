@@ -152,6 +152,13 @@ final class ChapterNeverPlacedUITests: XCTestCase {
         print("NEVERPLACED the reload's page as swapped in: \(reloadShown ?? "never marked")")
         XCTAssertEqual(reloadShown, "anchor", "the reload's page was swapped in away from his place: \(reloadShown ?? "never marked")")
         XCTAssertTrue(shown.ok, "the jump's chapter showed its words; the page stayed blank (ink \(String(format: "%.3f", ink)))\(shown.hung ? " (hang guard)" : "")")
+        // What he sees once the reload is in: kept with the shard's logs for the pull request's picture (a passing shard
+        // uploads no result bundle, so an attachment would be lost).
+        if let dir = ProcessInfo.processInfo.environment["GATEFOLD_PROOF_SHOTS"] {
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            try? XCUIScreen.main.screenshot().pngRepresentation
+                .write(to: URL(fileURLWithPath: dir).appendingPathComponent("never-placed-reloaded.png"))
+        }
         // Named by file: a reload of another chapter (a cold launch's slow first page) doesn't stand in for this one.
         let lostFile = (el("reader.chapterLoadLost").value as? String) ?? "?"
         XCTAssertEqual(recovered, "reloaded \(lostFile)", "the jump's chapter came back by the reload")
