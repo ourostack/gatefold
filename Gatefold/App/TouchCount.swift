@@ -27,7 +27,16 @@ final class TouchCount {
     fileprivate func note(_ event: UIEvent) {
         guard event.type == .touches, let touches = event.allTouches else { return }
         let new = touches.count(where: { $0.phase == .began })
-        if new > 0 { began += new }
+        guard new > 0 else { return }
+        let first = began == 0
+        began += new
+        // By the test's first touch XCTest counts the app's animations, so a count stranded now is one it waits on.
+        if first, LaunchOptions.strandAnIdleCount {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1))
+                ViewAnimationLedger.strandOne()
+            }
+        }
     }
 }
 

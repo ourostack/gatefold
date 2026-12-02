@@ -660,6 +660,8 @@ jobs:
         run: |
           python3 -I scripts/store-readiness.py --selftest
           python3 -I scripts/store-readiness.py check
+      - name: The Release app's check for XCTest's private names finds them in a Debug app and passes a clean one (gatefold#856)
+        run: python3 -I scripts/release-strings.py --selftest
 
   # Which tests a shard runs: its `tests`, `skip` and `pr_tests` below, merged with the tests scripts/ci-shards/ places
   # in it, a line `tier|device|shard` in a test's own file (`changes`' step `lists`; scripts/ci-shards.py). The inline
@@ -2177,6 +2179,8 @@ jobs:
             exit 1
           fi
           echo "No launch jump in the Release app"
+      - name: The shipped app names none of XCTest's private parts (the UI tests' count repair is compiled out; gatefold#856)
+        run: python3 -I scripts/release-strings.py check "$RUNNER_TEMP/release/Build/Products/Release-iphoneos/Gatefold.app"
       # Merge queue only: a failed job cancels the other runs on this commit, so the queue drops it now
       # (.github/actions/fail-fast). Last, so the logs above are uploaded first.
       - if: failure() && github.event_name == 'merge_group'
