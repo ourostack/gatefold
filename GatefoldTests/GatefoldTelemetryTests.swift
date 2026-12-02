@@ -330,6 +330,20 @@ struct GatefoldPlaceTelemetryTests {
                                                                           recovered: .lastResort), firstSinceLaunch: false)
         #expect(lastResort["recovered"] == .string("last_resort"))
         #expect(Set(lastResort.keys) == ["via", "time_to_words", "web_view", "first_since_launch", "jump_from", "recovered", "outcome"])
+        // A reload whose page another took the standby slot from, shown by the last resort: not a reload that was slow.
+        let replaced = GatefoldTelemetry.chapterArrivalProperties(.init(via: .jump, bucket: ">=5s", webView: .new, from: .contents,
+                                                                        recovered: .lastResortReplaced), firstSinceLaunch: false)
+        #expect(replaced["recovered"] == .string("last_resort_replaced"))
+    }
+
+    /// A chapter whose load stood still after its answer and was replaced by a fresh page says so, and how long that page
+    /// took to load, bucketed (gatefold#858, #861, #880). Nothing about the book or the place.
+    @Test func aChapterReplacedSaysHowLongItsFreshPageTook() {
+        let p = GatefoldTelemetry.chapterArrivalProperties(.init(via: .turn, bucket: ">=5s", webView: .reused, recovered: .loadStandby,
+                                                                 standbyToLoaded: "<2s"), firstSinceLaunch: false)
+        #expect(p["recovered"] == .string("load_standby"))
+        #expect(p["standby_to_loaded"] == .string("<2s"))
+        #expect(Set(p.keys) == ["via", "time_to_words", "web_view", "first_since_launch", "recovered", "standby_to_loaded", "outcome"])
     }
 
     /// Every arrival says how its watch ended: its words showed, it was still waiting when sent as slow, or he left first.

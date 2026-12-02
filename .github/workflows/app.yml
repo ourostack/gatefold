@@ -69,13 +69,19 @@ on:
 # unfold runs were queued (Real unfold was a workflow of its own until 2026-11-29; see `unfold`), and TestFlight, which publishes only the newest green commit, waited from build 67 on
 # 2026-11-23. A replaced commit is covered by the next verdict: a green one carries it to TestFlight, and auto-revert
 # reads a red run as a range of commits (ourostack/.github tools/red-main). scripts/ci-rerun-runner.py never reruns a
-# main run once a newer one exists, which would replace that newer one. On main pushes each shard, Release build and
-# Unit tests still wait in main's lanes (see "macOS lanes" below). A re-run keeps its group. A manual run
+# main run once a newer one exists: the newer run judges this commit too. On main pushes each shard, Release build and
+# Unit tests still wait in main's lanes (see "macOS lanes" below). A rerun of a main run (run_attempt above 1) waits in
+# a group of its own run, `main-rerun-<run id>`: in main's group a newer push replaced it before it started, so while
+# merges kept coming a runner-cause rerun could never run (c402c9b5's, run 46580762257 attempt 2, replaced by 4aceee9d's
+# push 2 min later, 2026-12-01, and build 78 could not publish). It doesn't make a second full run on main: a rerun runs
+# only the failed jobs and the jobs that need them, in main's own lanes beside the newest run, and its shards wait in
+# those lanes like any other. A pull request's rerun keeps its pull request's group. A manual run
 # has a group per commit of its own, and the merge queue one per commit. TestFlight is its own workflow, outside these
 # groups.
 concurrency:
   group: >-
     app-${{ github.event_name == 'pull_request' && github.ref
+    || github.event_name == 'push' && github.run_attempt != '1' && format('main-rerun-{0}', github.run_id)
     || github.event_name == 'push' && 'main' || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -342,7 +348,7 @@ jobs:
               echo "reader=true" >> "$GITHUB_OUTPUT"; exit 0
             fi
           fi
-          if grep -E '^(\.github/(workflows/(app|real-unfold-place)\.yml|scripts/duo/|scripts/boot-sim\.sh|actions/)|Gatefold/(Reader|Duo|App)/|Packages/GatefoldCore/|Packages/GatefoldCloud/(Package\.(swift|resolved)$|Sources/GatefoldCloudReadium/)|project\.yml$)' reader.txt; then
+          if grep -E '^(\.github/(workflows/(app|real-unfold-place)\.yml|scripts/duo/|scripts/boot-sim\.sh|actions/)|scripts/unfold-(stream|verdicts)\.sh$|Gatefold/(Reader|Duo|App)/|Packages/GatefoldCore/|Packages/GatefoldCloud/(Package\.(swift|resolved)$|Sources/GatefoldCloudReadium/)|project\.yml$)' reader.txt; then
             echo "reader=true" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::Nothing here touches the reader: Real unfold reports success without unfolding."
@@ -747,9 +753,9 @@ jobs:
             cold: false
             lane: 8
           - shard: ipad-place-late
-            # Main only: the other half of what ipad-place-rest ran, 239 + 150 + 175 + 200 + 117
+            # Main only: the other half of what ipad-place-rest ran, 239 + 150 + 175 + 200 + 117 + 150
             tests: >-
-              NavigationPlaceUITests/testAScrubberJumpLeftWhileItsChapterLoadsKeepsItsTarget NavigationPlaceUITests/testNoWordsAreReadUnderTheOpeningCover NavigationPlaceUITests/testTheCloudsOfferOverTheOpeningCoverTakesHisTap QuickLeaveUITests/testALeaveUnderTheReopensCoverAfterTheWatchdogKeepsHisPlace QuickLeaveUITests/testTurnsThenAQuickLeaveReopenOnTheLastTurnsPage
+              NavigationPlaceUITests/testAScrubberJumpLeftWhileItsChapterLoadsKeepsItsTarget NavigationPlaceUITests/testNoWordsAreReadUnderTheOpeningCover NavigationPlaceUITests/testTheCloudsOfferOverTheOpeningCoverTakesHisTap QuickLeaveUITests/testALeaveUnderTheReopensCoverAfterTheWatchdogKeepsHisPlace QuickLeaveUITests/testTurnsThenAQuickLeaveReopenOnTheLastTurnsPage QuickLeaveUITests/testAQuickLeaveWhileATurnLandsReopensOnItsPage
             skip: ""
             pr_tests: none
             cold: false
@@ -920,7 +926,7 @@ jobs:
               FineTuneTapUITests MarginTapUITests SwallowedTapUITests PageResponderUITests TurnZoneTapUITests
             skip: >-
               PageResponderUITests/testATurnSettlesOnceItsSlowChapterComes
-              MarginTapUITests/testABrushNeverTurnsInPortrait MarginTapUITests/testABrushNeverTurnsOnItsSide MarginTapUITests/testABrushWhoseLayBackGoesUnreportedKeepsThePlaceOnHisPage MarginTapUITests/testAnEdgeTapAlwaysTurnsInPortrait MarginTapUITests/testAnEdgeTapAlwaysTurnsOnItsSide
+              MarginTapUITests/testABrushNeverTurnsInPortrait MarginTapUITests/testABrushNeverTurnsOnItsSide MarginTapUITests/testABrushWhoseLayBackGoesUnreportedKeepsThePlaceOnHisPage MarginTapUITests/testABrushWhoseScrollComesBackLateLeavesThePagesWordsAndBookmark MarginTapUITests/testAnEdgeTapAlwaysTurnsInPortrait MarginTapUITests/testAnEdgeTapAlwaysTurnsOnItsSide
               FineTuneTapUITests/testAQuickTouchChangesEverySwitchOnce FineTuneTapUITests/testATapOnTheRowsNameChangesItsSwitch FineTuneTapUITests/testEveryTapFlipsJustifyPortrait FineTuneTapUITests/testEveryTapFlipsPageNumbersPortrait FineTuneTapUITests/testEveryTapFlipsPositionLabelPortrait FineTuneTapUITests/testEveryTapFlipsPagesLeftPortrait FineTuneTapUITests/testEveryTapFlipsJustifyLandscape FineTuneTapUITests/testEveryTapFlipsPageNumbersLandscape FineTuneTapUITests/testEveryTapFlipsPositionLabelLandscape FineTuneTapUITests/testEveryTapFlipsPagesLeftLandscape
             pr_tests: none
             cold: false
@@ -928,9 +934,10 @@ jobs:
           - shard: ipad-taps-edges
             # Main only: a 20-pt brush turns nothing and taps at 3% and 97% of the window turn, both ways up
             # (gatefold#536; estimates until CI has timed them), and a brush whose lay-back goes unreported keeps the
-            # place on his page (run 46302878010)
+            # place on his page (run 46302878010), and one whose scroll view comes back late leaves his page's words
+            # and bookmark (gatefold#855)
             tests: >-
-              MarginTapUITests/testABrushNeverTurnsInPortrait MarginTapUITests/testABrushNeverTurnsOnItsSide MarginTapUITests/testABrushWhoseLayBackGoesUnreportedKeepsThePlaceOnHisPage MarginTapUITests/testAnEdgeTapAlwaysTurnsInPortrait MarginTapUITests/testAnEdgeTapAlwaysTurnsOnItsSide
+              MarginTapUITests/testABrushNeverTurnsInPortrait MarginTapUITests/testABrushNeverTurnsOnItsSide MarginTapUITests/testABrushWhoseLayBackGoesUnreportedKeepsThePlaceOnHisPage MarginTapUITests/testABrushWhoseScrollComesBackLateLeavesThePagesWordsAndBookmark MarginTapUITests/testAnEdgeTapAlwaysTurnsInPortrait MarginTapUITests/testAnEdgeTapAlwaysTurnsOnItsSide
             skip: ""
             pr_tests: none
             cold: false

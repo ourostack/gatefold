@@ -150,6 +150,9 @@ final class SwallowedTapUITests: XCTestCase {
         app.launchArguments = [
             "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldReset", "YES", "-GatefoldSkipWelcome", "YES", "-GatefoldSignedIn", "YES",
             "-GatefoldAllowReopen", "YES", "-GatefoldDownloadAll", "YES", "-GatefoldStallReflow", "YES",
+            // The 12 s watchdog leaves the held page covered: XCTest's tap can take seconds to arrive (main's App run
+            // 46632243878 delivered it 8 s after the hold, 0.9 s after the watchdog had shown the page).
+            "-GatefoldHoldReflowWatchdog", "YES",
         ]
         app.launch()
         addTeardownBlock { XCUIDevice.shared.orientation = .portrait }

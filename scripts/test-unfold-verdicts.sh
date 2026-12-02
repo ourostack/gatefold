@@ -153,5 +153,28 @@ DEVICE="" LAUNCHCTL="" state unknown end
 expect unknown "device unknown" "$(says unknown "device: not listed")" 1
 expect unknown "exit code" "$(cat "$work/unknown/code")" 0
 
+# 12. The app's log stream died twice (scripts/unfold-stream.sh wrote stream.fault): a runner fault, named with the
+# crash's signature and the unfolds begun, so scripts/ci-retry.py retries the place. 0.83 at 141f5565 (job 142687060666)
+# said "no unfold reached a spread" with the app at a spread: simctl's log stream had aborted.
+MARKS="UNFOLD place 0.83 round 1 (at 14:13:54, load unread, free unread)
+UNFOLD place 0.83 round 2 (at 14:15:14, load unread, free unread)
+" place streamdied <<EOF
+$(L 14:13:58.100 "reflow check (restore): anchor-visible 2 columns 2 his words at 0 of 1199 characters on screen")
+EOF
+echo "the app's log stream died a second time (simctl abort: Invalid parameter not satisfying: devicePair)" > "$work/streamdied/stream.fault"
+verdicts streamdied 6 0 0 0
+expect streamdied "exit code" "$(cat "$work/streamdied/code")" 1
+expect streamdied "names the fault, its signature and the unfolds begun" "$(says streamdied "::error::the app's log stream died a second time (simctl abort: Invalid parameter not satisfying: devicePair), so the unfolds after it were never judged (2 of 6 begun)")" 1
+expect streamdied "one error" "$(says streamdied "::error::")" 1
+
+# 13. A verdict that lost his words, from the lines the stream did give, stays the cause: that is the app's.
+place streamlost <<EOF
+$(L 14:13:58.100 "reflow check (restore): anchor-lost 2 columns 2")
+EOF
+echo "the app's log stream died a second time (simctl abort: Invalid parameter not satisfying: devicePair)" > "$work/streamlost/stream.fault"
+verdicts streamlost 6 0 0 0
+expect streamlost "the app's failure is the cause" "$(says streamlost "::error::a posture change lost the reader's words")" 1
+expect streamlost "not called the stream's" "$(says streamlost "log stream died")" 0
+
 echo "$fails failed"
 [ "$fails" = 0 ]

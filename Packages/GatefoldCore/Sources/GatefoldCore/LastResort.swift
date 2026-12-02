@@ -22,6 +22,37 @@ public enum LastResort {
     public static let bareAloneSignAfter: Duration = .seconds(1)
     /// How long the page's own scripts get to answer a landing before it is made natively.
     public static let scriptWait: Duration = .milliseconds(500)
+    /// How long a chapter's reload waits on its page to load before the last resort shows the chapter instead.
+    public static let reloadLimit: Duration = .seconds(30)
+
+    /// Why a chapter's reload wasn't swapped in, so its last resort says why and reports it as such. A reload whose
+    /// page another took the one standby slot from didn't wait out its limit: probe run 46720832123 logged one as
+    /// "didn't load in 30 s" 90 ms after it was let go, and devices would have counted it as a slow load.
+    public enum ReloadMiss: String, Sendable {
+        /// Its page was still loading when its limit ran out.
+        case notLoaded
+        /// No page was made for it.
+        case neverMade
+        /// Its page was made, then another took the standby slot (or was swapped in from it) before this one could be.
+        case replaced
+
+        /// `made`: a page was made for the reload; `stillInSlot`: that page was still in the slot when it was given up.
+        public init(made: Bool, stillInSlot: Bool) {
+            self = !made ? .neverMade : stillInSlot ? .notLoaded : .replaced
+        }
+
+        /// How its chapter's arrival reports the last resort that follows.
+        public var recovered: ChapterArrival.Recovered { self == .replaced ? .lastResortReplaced : .lastResort }
+
+        /// For the log: what happened to the reload, waited on for `limit`.
+        public func said(limit: Duration) -> String {
+            switch self {
+            case .notLoaded: "didn't load in \(limit.components.seconds) s"
+            case .neverMade: "made no page"
+            case .replaced: "lost its page to another in the standby slot before it could be swapped in"
+            }
+        }
+    }
 
     /// Whether the loading sign shows: over a veil held `veilSignAfter` or longer, or over a page left bare for
     /// `bareSignAfter` or longer under a jump still on its way (`underAJump`), `bareAloneSignAfter` with none.

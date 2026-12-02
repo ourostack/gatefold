@@ -17,6 +17,15 @@ protocol ReaderPage: AnyObject {
     /// there is waited for, not given up on.
     var isLoadingChapter: Bool { get }
     func go(to link: ReadiumShared.Link) async
+    /// The screen the web view shows, read off its own scroll view at once, with no script (gatefold#866, #867): the
+    /// file's path and where the screen sits in it. Nil while nothing can be read so (no web view in view, a load or a
+    /// reflow under way, a right-to-left book).
+    func screenNow() -> ScreenNow?
+    /// Puts the web view's scroll view on the spread `place` is on, and waits on the scroll view's own offset (KVO), not
+    /// the page's script or Readium, until it shows it (gatefold#793: after a catch-up landing the script, Readium and the
+    /// place all named the settle's spread while the scroll view stayed a spread back). True once it does, at once when it
+    /// already did; false at its deadline.
+    func bringScreen(to place: Locator) async -> Bool
     /// What's on screen now: the resource, its progression range and the visible text.
     func visibleRange() async -> VisibleRange?
     /// The page on screen, start and end from one live read, in the document it names (a jump's landing).
@@ -83,6 +92,8 @@ extension ReaderPage {
     func dropStandby() {}
     func promoteStandby(for locator: Locator) async -> Bool { false }
     func screenGeometry() async -> (href: String, geometry: ScreenPageGeometry)? { nil }
+    func screenNow() -> ScreenNow? { nil }
+    func bringScreen(to place: Locator) async -> Bool { true }
     func pageRange() async -> VisibleRange? { await visibleRange() }
     func progression(ofFragment id: String) async -> Double? { nil }
     func countPages(_ hrefs: [String], record: @escaping @MainActor (String, Int) -> Void, finished: @escaping @MainActor () -> Void) {}
@@ -92,4 +103,13 @@ extension ReaderPage {
     func spanOnScreenNow(of named: Locator) -> ClosedRange<Double>? { nil }
     func holdLandingPicture() -> Bool { false }
     func releaseLandingPicture(landed: Bool, current: @escaping @MainActor () -> Bool) async {}
+}
+
+/// The screen as the web view's scroll view has it (`ReaderPage.screenNow`): its file's path as the web view loaded it,
+/// and the screen's left edge, the chapter's width and the screen's width, in points.
+struct ScreenNow: Equatable {
+    var path: String
+    var scrollLeft: Double
+    var scrollWidth: Double
+    var viewportWidth: Double
 }
