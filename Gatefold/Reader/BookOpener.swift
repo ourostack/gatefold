@@ -20,6 +20,10 @@ final class BookOpener {
         initialState: ([], nil, 0))
     /// UI tests only (`LaunchOptions.holdNextChapterLoads`): how many of the held chapter's requests are held.
     nonisolated private static let nextChapterHeldLoads = LaunchOptions.holdNextChapterLoads
+    /// UI tests: set while the app reads a book's file itself (placing Contents, positions, a sentence, an anchor's
+    /// place, search), not WebKit asking the navigator's server for it. A chapter hold lets these through: it stands for
+    /// WebKit's requests, and in run 46896122712 Contents' placing read took the one held load before the jump.
+    nonisolated static let appReading = TaskLocal(wrappedValue: false)
     /// UI tests only: the chapter a hold or a freeze stands still (`readingOrder[1]`'s href) and how many of its loads
     /// have stood still so far, read by the reader's `reader.stall` probe, so a test can tell its jump went into the stall.
     nonisolated static let stallForTest = OSAllocatedUnfairLock<(href: String?, held: Int)>(initialState: (nil, 0))
@@ -73,7 +77,7 @@ final class BookOpener {
 
     /// UI tests only: `path` is a held chapter's: waits until `seconds` after the first turn landed, or the hold's limit.
     nonisolated private static func waitOutNextChapterHold(_ path: String, seconds: Double) async {
-        guard nextChapterHold.withLock({ hold -> Bool in
+        guard !appReading.get(), nextChapterHold.withLock({ hold -> Bool in
             guard hold.hrefs.contains(path) else { return false }
             hold.held += 1
             return nextChapterHeldLoads.map { hold.held <= $0 } ?? true

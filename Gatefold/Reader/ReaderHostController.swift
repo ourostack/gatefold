@@ -4380,7 +4380,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// The share of its chapter's text before the element with `id`, read and counted off the main thread.
     nonisolated private static func textShare(of id: String?, at href: AnyURL, in publication: Publication) async -> Double? {
-        guard let id, let data = try? await publication.get(href)?.read().get(), let html = String(data: data, encoding: .utf8),
+        guard let id, let data = try? await BookOpener.appReading.withValue(true, operation: { try await publication.get(href)?.read().get() }),
+              let html = String(data: data, encoding: .utf8),
               let place = LastResort.textPlace(ofID: id, inHTML: html), place.total > 0 else { return nil }
         return Double(place.offset) / Double(place.total)
     }
