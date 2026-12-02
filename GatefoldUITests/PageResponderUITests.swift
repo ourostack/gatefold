@@ -161,7 +161,9 @@ final class PageResponderUITests: XCTestCase {
     /// held at the server for good (`-GatefoldHoldNextChapterSeconds`, held 600 s from the turn, longer than the hold's
     /// own 600 s limit from the read), as a load stalled for minutes on CI's starved simulators, its page blank and
     /// nothing saying where it was stuck (gatefold#94). One key turns to it; nothing beside the page is laid out before
-    /// a turn. At 15 s still its load says its request reached the server and has no answer.
+    /// a turn. At 15 s still its load says its request reached the server and has no answer. The reader looks at a
+    /// load when it moves and when its next still mark is due, not every second (gatefold#859): a load held still
+    /// takes a few looks to its 15 s mark, where a look each second took fifteen.
     func testAStalledChapterSaysWhereItStands() {
         openBook(["-GatefoldHoldNextChapterSeconds", "600", "-GatefoldCounters", "0"], pastTheCover: false)
         // Not `keyTurns`: its turn would wait out the held chapter.
@@ -173,17 +175,18 @@ final class PageResponderUITests: XCTestCase {
             marks = (probe.value as? String ?? "").split(separator: ",").map { $0.split(separator: ":").map(String.init) }
             return !marks.isEmpty
         }
-        print("RESPONDER stalled chapter: still marks [still ms, request, answer] \(marks)")
+        print("RESPONDER stalled chapter: still marks [still ms, request, answer, looks] \(marks)")
         XCTAssertTrue(told, "a load said it stood still")
         // The held chapter's mark: on a starved simulator another page might stand still 15 s first, answered.
-        guard let first = marks.first(where: { $0.count == 3 && $0[2] == "0" }) ?? marks.first, first.count == 3,
-              let still = Int(first[0]) else {
-            return XCTFail("a still mark reads still:request:answer: \(marks)")
+        guard let first = marks.first(where: { $0.count == 4 && $0[2] == "0" }) ?? marks.first, first.count == 4,
+              let still = Int(first[0]), let looks = Int(first[3]) else {
+            return XCTFail("a still mark reads still:request:answer:looks: \(marks)")
         }
-        // Still time adds at most 2 s a look, so the 15 s mark reads 15 to 17 s.
-        XCTAssertTrue((15_000 ..< 17_000).contains(still), "the load said so at 15 s still: \(still)")
+        // A look up to 2 s after its mark was due counts all its time; a later one counts 2 s and the mark waits again.
+        XCTAssertTrue((15_000 ... 17_000).contains(still), "the load said so at 15 s still: \(still)")
         XCTAssertEqual(first[1], "1", "its request reached the server")
         XCTAssertEqual(first[2], "0", "and was never answered")
+        XCTAssertLessThan(looks, 10, "looked at when it moved and when its mark was due, not every second")
     }
 
     /// A chapter whose load stands still after its document was answered is replaced, once, 3 s after the answer

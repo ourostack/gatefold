@@ -315,7 +315,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             guard let self, let navigator else { return }
             self.spreadLoadMoved(load, event, in: navigator)
         }
-        watchLoads()
+        lookSoon()
         if let noticer { navigator.view.addGestureRecognizer(noticer) }
         navigator.view.addGestureRecognizer(turnZoneTaps.recognizer)
         observers = [
@@ -429,8 +429,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         standby = (next, locator, ready)
         standbyLoads = ChapterLoads<Int>()
+        // Its loads are looked at as they move, as the page in front's are (gatefold#859).
+        next.spreadLoadChanged = { [weak self] _, _ in self?.lookSoon() }
         readerLog.notice("standby: loading the Cloud place's page behind this one")
-        watchLoads()
+        lookSoon()
     }
 
     /// For tests: the standby page and its load, while one is behind the page.
@@ -500,6 +502,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         lookAtLoads(of: old.navigator, into: &standbyLoads, as: "standby load")
         logLoads(standbyLoads.end(ms: ReaderModel.ms(since: loadsClock)), as: "standby load")
         standbyLoads = ChapterLoads<Int>()
+        old.navigator.spreadLoadChanged = nil
+        armLoadsDeadline()
         for spread in old.navigator.spreadLoads where !spread.isLoaded {
             func said(_ known: Bool?, _ yes: String, _ no: String) -> String { known.map { $0 ? yes : no } ?? "not followed" }
             readerLog.notice("standby load: load \(spread.id, privacy: .public) dropped still loading; its request \(said(spread.requestReached, "at the server", "not at the server"), privacy: .public), \(said(spread.responseFinished, "answered", "not answered"), privacy: .public) (gatefold#94)")
@@ -1288,7 +1292,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let size = view.bounds.size
         guard size != lastSize, size.width > 0 else { return }
         // A new size lays the spreads out again, at the same place, which Readium reports no move for.
-        watchLoads()
+        lookSoon()
         readerLog.notice("host size \(size.width, privacy: .public)x\(size.height, privacy: .public)")
         let first = lastSize == .zero
         lastSize = size
@@ -1320,7 +1324,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             navigator.submitPreferences(preferences)
         }
         // New preferences can lay the spreads out again at the same place, which Readium reports no move for.
-        watchLoads()
+        lookSoon()
         if reflow { settleReflowSoon() }
         Task {
             _ = await Self.onSpread { () async throws -> Void? in
@@ -1346,7 +1350,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard LaunchOptions.captureWhileColumnsLate else {
             readerLog.notice("reflow: the new columns reach Readium after the restore has finished (GatefoldLateColumns)")
             navigator.submitPreferences(held)
-            watchLoads()
+            lookSoon()
             return
         }
         // `GatefoldCaptureWhileColumnsLate`: his place is taken from the page while the columns are on their way.
@@ -1357,7 +1361,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             try? await Task.sleep(for: .seconds(3))
             readerLog.notice("reflow: the new columns reach Readium 3 s after the restore let them go (GatefoldCaptureWhileColumnsLate)")
             navigator.submitPreferences(held)
-            self?.watchLoads()
+            self?.lookSoon()
         }
     }
 
@@ -2926,7 +2930,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             readerLog.notice("place: Readium reported again \(ReaderModel.ms(since: asked), privacy: .public) ms after it was asked (\(ReaderModel.placeTag(locator), privacy: .public))")
         }
         // A move lays out new spreads beside the page, each with a load of its own.
-        if navigator === self.navigator { watchLoads() }
+        if navigator === self.navigator { lookSoon() }
         // A page that said it didn't load says so while it is in view, and only then.
         if navigator === self.navigator, stalledLoads.anySaysItDidntLoad { showLoadMessageIfDue() }
         if LaunchOptions.isUITest, navigator === self.navigator { notePageWebView() }
@@ -3050,11 +3054,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
     }
 
-    /// Readium made a spread: its load is watched, though everything laid out before it has loaded (gatefold#94).
+    /// Readium made a spread: its test scripts.
     func navigator(_ navigator: EPUBNavigatorViewController, setupUserScripts userContentController: WKUserContentController) {
         guard navigator === self.navigator else { return }
-        chapterLoads.spreadMade()
-        watchLoads()
         if let lose = LaunchOptions.loseMoveReport {
             let stale = Double(lose)
             userContentController.addUserScript(WKUserScript(source: ReaderJS.loseMoveReport(stale: stale), injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -4513,36 +4515,72 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var standbyLoads = ChapterLoads<Int>()
     /// The page's own loads' name in the log; only theirs give the UI tests' still marks.
     private static let pageLoads = "chapter load"
-    private var loadsWatch: Task<Void, Never>?
     private let loadsClock = ContinuousClock.now
-    /// How often the spreads still loading are looked at: about once a second, only while one may need it.
-    private static let loadsLookEvery = Duration.seconds(1)
     /// The app is out of the foreground: its loads are throttled, not stalled, so none is looked at.
     private var loadsPaused = UIApplication.shared.applicationState == .background
-    /// Each still mark told, as the UI test reads it: "still ms:request:answer", with 1, 0 or ? (not followed).
+    /// Each still mark told, as the UI test reads it: "still ms:request:answer:looks", with 1, 0 or ? (not followed).
     private var stillMarks: [String] = []
     private var foregroundObservers: [NSObjectProtocol] = []
+    /// A look is on its way: one, on the main actor's next turn, however many moves ask for it.
+    private var lookQueued = false
+    /// The next look when nothing moves first: the earliest still mark of any load watched (`ChapterLoads.nextDueMs`).
+    private var loadsDeadline: Task<Void, Never>?
+    /// Each watched spread's web view, followed for a change to its load that Readium tells no event for: whether it
+    /// is loading, its progress, its document.
+    private var webViewWatches: [ObjectIdentifier: [NSKeyValueObservation]] = [:]
+    /// Tests: how many times the spreads' loads have been looked at.
+    private(set) var loadLooksForTest = 0
 
-    /// Looks at the spreads' loads while one may need it. A navigator with no spread laid out yet is waited for.
-    private func watchLoads() {
+    /// Looks at the spreads' loads on the main actor's next turn: a load moved, or spreads may be laid out anew
+    /// (gatefold#859). Nothing looks on a timer: a load that stands still is looked at when its next still mark is due.
+    private func lookSoon() {
         if foregroundObservers.isEmpty, !closed { watchForeground() }
-        guard loadsWatch == nil, !closed else { return }
-        loadsWatch = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: Self.loadsLookEvery)
-                guard !Task.isCancelled, let self, !self.closed else { return }
-                guard !self.loadsPaused else { continue }
-                let laidOut = self.lookAtLoads()
-                var standbyDone = true
-                if let standby = self.standby?.navigator {
-                    let seen = self.lookAtLoads(of: standby, into: &self.standbyLoads, as: "standby load")
-                    standbyDone = seen && !self.standbyLoads.isWatching
-                }
-                if laidOut, !self.chapterLoads.isWatching, standbyDone {
-                    self.loadsWatch = nil
-                    return
-                }
-            }
+        guard !lookQueued, !closed else { return }
+        lookQueued = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.lookQueued = false
+            self.lookNow()
+        }
+    }
+
+    /// One look at the page's loads and the standby page's, then the web views to follow and the next deadline.
+    private func lookNow() {
+        guard !closed, !loadsPaused else { return }
+        loadLooksForTest += 1
+        lookAtLoads()
+        if let standby = standby?.navigator { lookAtLoads(of: standby, into: &standbyLoads, as: "standby load") }
+        followWebViews()
+        armLoadsDeadline()
+    }
+
+    /// Follows the web view of each spread still loading, and lets go of the rest.
+    private func followWebViews() {
+        let pages = [navigator] + (standby.map { [$0.navigator] } ?? [])
+        let loading = pages.flatMap(\.spreadLoads).filter { !$0.isLoaded }.map(\.webView)
+        let keep = Set(loading.map(ObjectIdentifier.init))
+        for id in webViewWatches.keys where !keep.contains(id) { webViewWatches[id] = nil }
+        for web in loading where webViewWatches[ObjectIdentifier(web)] == nil {
+            let moved: @Sendable () -> Void = { [weak self] in Task { @MainActor [weak self] in self?.lookSoon() } }
+            webViewWatches[ObjectIdentifier(web)] = [
+                web.observe(\.isLoading) { _, _ in moved() },
+                web.observe(\.estimatedProgress) { _, _ in moved() },
+                web.observe(\.url) { _, _ in moved() },
+            ]
+        }
+    }
+
+    /// The one deadline: a look when the next still mark of any load watched is due.
+    private func armLoadsDeadline() {
+        loadsDeadline?.cancel()
+        loadsDeadline = nil
+        guard !closed, let due = [chapterLoads.nextDueMs, standbyLoads.nextDueMs].compactMap({ $0 }).min() else { return }
+        let wait = max(due - ReaderModel.ms(since: loadsClock), 0)
+        loadsDeadline = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(wait))
+            guard !Task.isCancelled, let self else { return }
+            self.loadsDeadline = nil
+            self.lookNow()
         }
     }
 
@@ -4572,6 +4610,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     self.loadsPaused = false
                     self.chapterLoads.restartStillTime(ms: ReaderModel.ms(since: self.loadsClock))
                     self.standbyLoads.restartStillTime(ms: ReaderModel.ms(since: self.loadsClock))
+                    self.lookSoon()
                 }
             },
         ]
@@ -4608,13 +4647,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 readerLog.notice("\(what, privacy: .public): load \(id, privacy: .public)'s document request reached the server \(ms, privacy: .public) ms after it was first seen (gatefold#94)")
             case .responseFinished:
                 readerLog.notice("\(what, privacy: .public): load \(id, privacy: .public)'s document request was answered \(ms, privacy: .public) ms after it was first seen (gatefold#94)")
-            case let .stoodStill(still):
+            case let .stoodStill(still, looks):
                 let request = said(event.requested, "at the server", "not at the server")
                 let answer = said(event.answered, "answered", "not answered")
-                readerLog.notice("\(what, privacy: .public): load \(id, privacy: .public) stood still \(still, privacy: .public) ms, \(ms, privacy: .public) ms after it was first seen; its request \(request, privacy: .public), \(answer, privacy: .public) (gatefold#94)")
+                readerLog.notice("\(what, privacy: .public): load \(id, privacy: .public) stood still \(still, privacy: .public) ms over \(looks, privacy: .public) looks, \(ms, privacy: .public) ms after it was first seen; its request \(request, privacy: .public), \(answer, privacy: .public) (gatefold#94)")
                 guard LaunchOptions.isUITest, marks else { continue }
                 func mark(_ known: Bool?) -> String { known.map { $0 ? "1" : "0" } ?? "?" }
-                stillMarks.append("\(still):\(mark(event.requested)):\(mark(event.answered))")
+                stillMarks.append("\(still):\(mark(event.requested)):\(mark(event.answered)):\(looks)")
                 markForTest("reader.chapterLoadStills", stillMarks.joined(separator: ","))
             case let .ended(outcome):
                 let how = switch outcome {
@@ -4629,8 +4668,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// The book closed: a last look, and the loads still under way that stood still are told taken down.
     private func endLoadsWatch() {
-        loadsWatch?.cancel()
-        loadsWatch = nil
+        loadsDeadline?.cancel()
+        loadsDeadline = nil
+        webViewWatches = [:]
         foregroundObservers.forEach(NotificationCenter.default.removeObserver)
         foregroundObservers = []
         lookAtLoads()
@@ -4664,6 +4704,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private func spreadLoadMoved(_ load: EPUBNavigatorViewController.SpreadLoad, _ event: EPUBNavigatorViewController.SpreadLoadEvent,
                                  in page: EPUBNavigatorViewController) {
         guard page === navigator, !closed else { return }
+        lookSoon()
         let ms = ReaderModel.ms(since: loadsClock)
         switch event {
         case .began, .requested: break
