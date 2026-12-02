@@ -143,4 +143,44 @@ final class RelaidPage: ReaderPage {
         #expect(model.keeper.anchor?.text == ReaderJS.normalize(Self.nextWords), "his words stayed those read on the half-laid end: \(model.keeper.anchor?.text ?? "none")")
         model.close()
     }
+
+    /// The rule's limit, kept in view: nothing tells the reader that Readium moved the page (its end hold's moves and
+    /// its navigation reports reach the host as plain location reports), so a page Readium moved is told from the
+    /// layout by its scroll offset alone. A move of Readium's that happens to leave the offset where it was, the width
+    /// having changed, reads as the layout's: his words are kept and put back, as after late columns.
+    @Test func aMoveOfReadiumsThatLeavesTheOffsetWhereItWasReadsAsTheLayouts() async throws {
+        let sync = StubSync()
+        await sync.setLibrary(.success([ReaderSyncTests.frankenstein]))
+        await sync.setRemote(nil)
+        let app = AppModel(sync: sync, libraryRoot: URL.temporaryDirectory.appending(path: "relaid-same-\(UUID().uuidString)"))
+        await app.library.refresh()
+        let publication = try await ReaderSyncTests.publication()
+        let book = try #require(app.library.book(ReaderSyncTests.frankenstein.fastHash))
+        let href = try #require(AnyURL(string: publication.readingOrder[10].url().string))
+        let start = Locator(href: href, mediaType: .xhtml, locations: .init(progression: 0.05, totalProgression: 0.29))
+        let his = Locator(href: href, mediaType: .xhtml, locations: .init(progression: 0.5, totalProgression: 0.30))
+        let moved = Locator(href: href, mediaType: .xhtml, locations: .init(progression: 0.6, totalProgression: 0.302))
+        let page = RelaidPage(at: start, words: "the words at the start of the chapter")
+        let model = ReaderModel(book: book, publication: publication, app: app, page: page)
+        await model.load()
+        await model.locationDidChange(start)
+        page.width = 20640
+        page.offset = 10320
+        page.words = Self.hisWords
+        page.currentLocation = his
+        model.noteInteraction()
+        await model.locationDidChange(his)
+        try #require(model.keeper.anchor?.text == ReaderJS.normalize(Self.hisWords), "his words were read on his page")
+        // The chapter grows to 17200 pt and Readium moves the page on: by chance its new place is 10320 pt in again.
+        page.width = 17200
+        page.offset = 10320
+        page.words = Self.nextWords
+        page.currentLocation = moved
+        page.putBackLeaves = (Self.hisWords, his)
+        await model.locationDidChange(moved)
+        for _ in 0..<200 where page.putBacks.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.keeper.anchor?.text == ReaderJS.normalize(Self.hisWords), "read as the layout's, his words stay his anchor")
+        #expect(page.putBacks == [true], "read as the layout's, his words are put back once (\(page.putBacks))")
+        model.close()
+    }
 }
