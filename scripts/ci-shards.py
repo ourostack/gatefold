@@ -4,6 +4,7 @@
     python3 -I scripts/ci-shards.py write [--fold]
     python3 -I scripts/ci-shards.py timeouts [--edited DEVICE "CLASS ..."]...
     python3 -I scripts/ci-shards.py lists
+    python3 -I scripts/ci-shards.py canary          # a CI pull request's staged canary: its matrix, and the shards it covers
     python3 -I scripts/ci-shards.py --selftest
 
 Each shard job in app.yml (one that calls ui-tests.yml) lists `tests`, `skip` and `pr_tests` per matrix entry, under
@@ -296,6 +297,37 @@ def merged_lists(text, placed=None):
     """{shard: {tests, skip, pr_tests}}: each shard's lists as it runs them, app.yml's merged with the store's (shards).
     `changes` prints them (step `lists`), and each shard job passes its shard's to ui-tests.yml (MERGED)."""
     return {e.get("shard", "?"): {k: e.get(k, "") for k in LIST_KEYS} for _, _, e in shards(text, placed)}
+
+
+def canary(text, placed=None):
+    """({"include": [{shard, device, sim, lane}]}, [shard]): a CI pull request's staged full suite (app.yml's job
+    `canary`, `changes`' `staged`). Its canary is every `pr_when: smoke` shard, run with its pull-request list, before
+    the full suite. The shards listed second ran their whole full list in it (no skip, and every test of `tests`, by
+    name, is in `pr_tests`), so the full suite reports them instead of running them again. A class in `tests`, a skip
+    or a test the pull-request list lacks keeps a shard in the full suite: its full list tests what the canary didn't."""
+    sims = {}
+    for job, lines in jobs(text).items():
+        m = re.search(r"^\s+sim:\s*(.+)$", "\n".join(lines), re.M)
+        if m:
+            sims[job] = scalar(m.group(1))
+    include, canaried = [], []
+    for job, device, e in shards(text, placed):
+        if e.get("pr_when") != "smoke":
+            continue
+        include.append({"shard": e["shard"], "device": device, "sim": sims.get(job, "?"), "lane": int(e["lane"])})
+        full, pr = e.get("tests", "").split(), set(e.get("pr_tests", "").split())
+        if full and not e.get("skip", "").split() and set(full) <= pr:
+            canaried.append(e["shard"])
+    return {"include": include}, canaried
+
+
+def print_canary():
+    """`canary`: the canary's matrix and the shards it covers, as `changes` writes them to its outputs."""
+    with open(WORKFLOW, encoding="utf-8") as f:
+        matrix, canaried = canary(f.read())
+    print("canary=" + json.dumps(matrix, separators=(",", ":")))
+    print("canaried=" + " ".join(canaried))
+    return 0
 
 
 def print_lists():
@@ -1893,5 +1925,7 @@ if __name__ == "__main__":
         sys.exit(print_timeouts(args[1:]))
     if args == ["lists"]:
         sys.exit(print_lists())
+    if args == ["canary"]:
+        sys.exit(print_canary())
     print(__doc__, file=sys.stderr)
     sys.exit(2)

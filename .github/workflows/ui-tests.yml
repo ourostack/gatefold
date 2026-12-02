@@ -49,8 +49,9 @@ on:
       passed:
         description: >-
           needs.changes.outputs.shards: in the merge queue, the shards that already passed on this very tree in another
-          group's run (scripts/ci-proof.py --shards), and in red-main's verify run the shards main didn't fail
-          (scripts/ci-verify-jobs.py), space-separated; this shard reports instead of running if it's one
+          group's run (scripts/ci-proof.py --shards), in red-main's verify run the shards main didn't fail
+          (scripts/ci-verify-jobs.py), and in a CI pull request's staged full suite the shards whose full list its canary
+          ran (scripts/ci-shards.py canary), space-separated; this shard reports instead of running if it's one
         type: string
         default: ""
       extra:
@@ -79,8 +80,9 @@ on:
         required: true
       try:
         description: >-
-          "-retry" when app.yml's `retry` job runs this shard again after GitHub cancelled it (gatefold#404): its
-          artifacts take the suffix, since the cancelled job's names are used
+          "-retry" when app.yml's `retry` job runs this shard again after GitHub cancelled it (gatefold#404), and
+          "-canary" when app.yml's `canary` job runs it before a CI pull request's full suite: its artifacts take the
+          suffix, since the shard's own job uses the names
         type: string
         default: ""
       timeout:
@@ -104,15 +106,18 @@ jobs:
 
   # In the merge queue, a shard that already passed on this very tree in another group's run (inputs.passed) reports
   # success naming that, rather than running again on a fresh runner (scripts/ci-proof.py --shards). In red-main's
-  # verify run, a shard main didn't fail reports the same way (scripts/ci-verify-jobs.py), under its own name.
+  # verify run, a shard main didn't fail reports the same way (scripts/ci-verify-jobs.py), and in a CI pull request's
+  # staged full suite, a shard whose full list its canary ran (app.yml's job `canary`), each under its own name.
   passed:
-    name: ${{ github.event_name == 'workflow_dispatch' && 'Not in this verify run' || 'Passed on this tree' }}
+    name: ${{ github.event_name == 'workflow_dispatch' && 'Not in this verify run' || github.event_name == 'pull_request' && 'Passed in this run''s canary' || 'Passed on this tree' }}
     if: ${{ contains(format(' {0} ', inputs.passed), format(' {0} ', inputs.shard)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - if: github.event_name != 'workflow_dispatch'
+      - if: github.event_name == 'merge_group'
         run: echo "::notice::Shard ${{ inputs.shard }} passed on this tree in another merge-queue run; not run again."
+      - if: github.event_name == 'pull_request'
+        run: echo "::notice::Shard ${{ inputs.shard }} ran its whole full list in this run's canary, which passed; not run again."
       - if: github.event_name == 'workflow_dispatch'
         run: echo "Shard ${{ inputs.shard }} didn't fail on main, so red-main's verify run doesn't run it."
 

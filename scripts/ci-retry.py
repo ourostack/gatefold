@@ -69,6 +69,9 @@ RETRY = re.compile(r"^Retry \((?P<shard>[^)]+)\) / (?P<inner>.+)$")
 # "Retry (0.12) / Place". Its one group is judged as a whole.
 FIRST_PLACE = re.compile(r"^(?P<prefix>Unfold) at (?P<shard>[^/]+?) / (?P<inner>Place)$")
 PASSED = {"success", "skipped"}
+# App's job `canary` (a CI pull request's staged full suite) runs smoke shards under their own names before the groups:
+# it is no group's, and a group's verdict reads only its own jobs. It isn't retried; the groups don't start without it.
+CANARY = "Canary"
 
 
 def _faults():
@@ -214,7 +217,7 @@ def app_shards(text, placed=None):
         merged.setdefault(job, []).append(e)
     for job, lines in ci.jobs(text).items():
         body = "\n".join(lines)
-        if "uses: ./.github/workflows/ui-tests.yml" not in body or job.startswith("retry"):
+        if "uses: ./.github/workflows/ui-tests.yml" not in body or job.startswith("retry") or job == "canary":
             continue
         name = re.search(r"^\s+name:\s*(.+?) shard \(\$\{\{ matrix\.shard \}\}\)\s*$", body, re.M)
         sim = re.search(r"^\s+sim:\s*(.+)$", body, re.M)
@@ -253,6 +256,8 @@ def classify(jobs, prefixes, group=None):
     first, retried = {}, {}
     for j in jobs:
         m = FIRST.match(j["name"]) or FIRST_PLACE.match(j["name"])
+        if m and m["prefix"] == CANARY:
+            continue
         if m and m["inner"] in ("Tests", "Place"):
             cancelled = j["conclusion"] == "cancelled"
             lost = j["conclusion"] == "failure" and (j.get("lost_runner") is True or j.get("unreachable") is True)
