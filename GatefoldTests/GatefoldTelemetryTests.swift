@@ -398,6 +398,55 @@ struct GatefoldPlaceTelemetryTests {
         #expect(p["launch"] == .string("cold"))
     }
 
+    /// An open's holds (gatefold#832): a count for each bucket from 100 ms, the longest's bucket, and whether it was the
+    /// first open since launch. Nothing about the book.
+    @Test func anOpensHoldsSendOnlyCounts() {
+        var holds = OpenHolds(asked: 0)
+        holds.frame(at: 2.2)
+        holds.frame(at: 2.73)
+        for twentieth in 1...560 { holds.frame(at: 2.73 + Double(twentieth) / 20) }
+        let report = try! #require(holds.report)
+        let p = GatefoldTelemetry.openHoldsProperties(report, firstSinceLaunch: true)
+        #expect(Set(p.keys) == ["holds", "longest_hold", "first_since_launch", "holds_100_250", "holds_250_500",
+                                "holds_500_1000", "holds_1000_2000", "holds_ge2000"])
+        #expect(p["holds"] == .int(2))
+        #expect(p["holds_ge2000"] == .int(1))
+        #expect(p["holds_500_1000"] == .int(1))
+        #expect(p["holds_100_250"] == .int(0))
+        #expect(p["longest_hold"] == .string("ge2000"))
+        #expect(p["first_since_launch"] == .bool(true))
+    }
+
+    /// An open with no hold says so: its longest gap is under 100 ms.
+    @Test func anOpenWithNoHoldSendsItsLongestAsUnder100ms() {
+        var holds = OpenHolds(asked: 0)
+        for twentieth in 1...620 { holds.frame(at: Double(twentieth) / 20) }
+        let p = GatefoldTelemetry.openHoldsProperties(try! #require(holds.report), firstSinceLaunch: false)
+        #expect(p["holds"] == .int(0))
+        #expect(p["longest_hold"] == .string("lt100"))
+        #expect(p["first_since_launch"] == .bool(false))
+    }
+
+    /// The waits before the reader's server (gatefold#832): a count for each kind and bucket, the loads in all, and why
+    /// it was sent. Nothing about the book or the chapter.
+    @Test func theServerWaitsSendOnlyCounts() {
+        var waits = ServerWaits()
+        waits.add(.first, ms: 5_800)
+        waits.add(.later, ms: 128)
+        let p = GatefoldTelemetry.serverWaitsProperties(waits.take(), sent: .closed)
+        var keys: Set<String> = ["loads", "sent"]
+        for kind in ["first", "later"] {
+            for bucket in ["lt250", "250_500", "500_1000", "1000_2000", "2000_4000", "4000_8000", "ge8000"] {
+                keys.insert("\(kind)_\(bucket)")
+            }
+        }
+        #expect(Set(p.keys) == keys)
+        #expect(p["first_4000_8000"] == .int(1))
+        #expect(p["later_lt250"] == .int(1))
+        #expect(p["loads"] == .int(2))
+        #expect(p["sent"] == .string("closed"))
+    }
+
     /// A turn's longest frame lands in the bucket whose range holds it: <50, 50-100, 100-200, 200-400, >=400 ms.
     @Test func aTurnsLongestFrameIsBucketedByItsRange() {
         #expect(TurnFrames.bucket(ms: 0) == .under50)
