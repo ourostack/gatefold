@@ -257,9 +257,39 @@ def side_parts(text, read):
     return code("\n".join(kept)), {name: code(jobs[name]) for name in side}
 
 
-def caller_inputs(body):
-    """What app.yml passes a shard: the workflow it calls, its inputs and the matrix they're drawn from."""
-    return "\n".join(code(job_key(body, key)) for key in ("uses", "with", "strategy"))
+def caller_inputs(body, lane=True):
+    """What app.yml passes a shard: the workflow it calls, its inputs and the matrix they're drawn from; with
+    lane=False, without the `lane` input and the matrix entries' `lane:`, which pick only the lane group it waits in."""
+    text = "\n".join(code(job_key(body, key)) for key in ("uses", "with", "strategy"))
+    if lane:
+        return text
+    return "\n".join(line for line in text.splitlines()
+                     if not re.match(r"      lane:", line) and not re.match(r"\s+lane: \d+\s*$", line))
+
+
+# The shard job's step that runs its tests: the steps after it only report (why a test failed, the logs, the uploads).
+TESTS_STEP = "      - name: This shard's tests"
+RETRY_CALLER = re.compile(r"retry-")
+
+
+def lane_in_group_only(text):
+    """Does the shards' workflow read `inputs.lane` in its jobs' lane groups (`concurrency`) alone? Unreadable: no."""
+    if text is None:
+        return False
+    _, jobs = workflow_parts(text)
+    return all("inputs.lane" not in code(without_key(body, "concurrency")) for body in jobs.values())
+
+
+def through_tests(body):
+    """The shard job up to and including its tests step (its keys, setup, the simulator and the tests), or None when
+    it has no tests step."""
+    lines = code(body).splitlines()
+    at = next((i for i, line in enumerate(lines) if line.rstrip() == TESTS_STEP), None)
+    if at is None:
+        return None
+    end = next((i for i in range(at + 1, len(lines)) if lines[i].startswith("      - ") or
+                (lines[i].strip() and len(lines[i]) - len(lines[i].lstrip()) <= 4)), len(lines))
+    return "\n".join(lines[:end])
 
 
 def app_change(before, after, read_base, read_head):
@@ -276,13 +306,18 @@ def app_change(before, after, read_base, read_head):
         return "yes"
     if top_b != top_a:
         return "yes"
+    lanes_only = lane_in_group_only(read_base(SHARDS)) and lane_in_group_only(read_head(SHARDS))
     kind = "same"
     for name in sorted(set(jobs_b) | set(jobs_a)):
         if jobs_b.get(name) == jobs_a.get(name):
             continue
         bodies = [all_b.get(name), all_a.get(name)]
         callers = [b for b in bodies if b is not None and called(b) == SHARDS]
-        if callers and (len(callers) < 2 or caller_inputs(bodies[0]) != caller_inputs(bodies[1])):
+        # A retry caller (retry-<group>) runs only after a shard failed, so the full suite proves no more of it than a
+        # canary does; a change to the lane a caller passes picks only the lane group its shard waits in, while the
+        # shards' workflow reads it there alone.
+        if callers and not RETRY_CALLER.match(name) and (
+                len(callers) < 2 or caller_inputs(bodies[0], lane=not lanes_only) != caller_inputs(bodies[1], lane=not lanes_only)):
             return "shards"
         kind = "canary"
     return kind
@@ -304,7 +339,10 @@ def shards_change(before, after):
             continue
         mac = any(x is not None and not (job_field(x, "runs-on") or "").startswith("ubuntu") for x in (b, a))
         if mac and (b is None or a is None or code(without_key(b, "concurrency")) != code(without_key(a, "concurrency"))):
-            return "shards"
+            # Only the steps after its tests step changed (what it reports): the canary runs them on each device.
+            before = b and through_tests(without_key(b, "concurrency"))
+            if before is None or before != (a and through_tests(without_key(a, "concurrency"))):
+                return "shards"
         kind = "canary"
     return kind
 
