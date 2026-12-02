@@ -1903,13 +1903,20 @@ final class ReaderModel {
         }
         let settled = Self.ms(since: started)
         guard moves == move, hisSteps == hisAtStart, !isClosed else { return back }
+        let takenBefore = anchorsTaken
         if let wordsOnTop {
             await captureLandingsWords(wordsOnTop, landing: locator, move: move, his: hisAtStart)
         } else {
             await captureAnchor()
         }
         let anchored = Self.ms(since: started)
-        guard moves == move, hisSteps == hisAtStart, !isClosed, let named = page?.currentLocation else { return back }
+        guard moves == move, hisSteps == hisAtStart, !isClosed, let readium = page?.currentLocation else { return back }
+        // The landing's place is the read that gave its words: its place, its words and its spread from one measure,
+        // never Readium's report beside another spread's words (main run 46762668411, Words3 round 3: the script read
+        // the words at 8256 pt while Readium's last report and the scroll view were the spread before, and the write
+        // paired the two). Readium's place only when no read gave words.
+        let read = anchorsTaken != takenBefore ? anchorLocator : nil
+        let named = read.flatMap { $0.href == readium.href && $0.text.highlight != nil ? $0 : nil } ?? readium
         // Done when the screen is there (gatefold#793): the spread the web view's scroll view shows, not the script's.
         let onScreen = await landingOnScreen(named, move: move, his: hisAtStart)
         guard moves == move, hisSteps == hisAtStart, !isClosed else { return back }
@@ -3008,7 +3015,7 @@ final class ReaderModel {
 
     /// `named`'s file at `progression`: the place of a screen Readium didn't name. Its words and Readium's position are
     /// left out, as they were another page's; its place in the book is worked out again.
-    private func shownLocator(_ named: Locator, at progression: Double) -> Locator {
+    func shownLocator(_ named: Locator, at progression: Double) -> Locator {
         let shown = named.copy(locations: { $0.progression = progression; $0.position = nil }, text: { $0 = Locator.Text() })
         return shown.copy(locations: { $0.totalProgression = self.totalProgression(of: shown) ?? $0.totalProgression })
     }
@@ -3831,7 +3838,7 @@ final class ReaderModel {
               !deferAnchorWhileBareOwed() else { return nil }
         readerLog.notice("anchor \(anchor.text ?? "nil", privacy: .private)")
         keeper.userSettled(on: anchor)
-        if keeper.anchor == anchor { anchorLocator = anchorLoc }
+        if keeper.anchor == anchor { anchorLocator = anchorLoc; anchorsTaken += 1 }
         // The first place taken says "ready", whether or not a reflow (an unfolded Duo's first layout)
         // came before it.
         if !anchorReady, anchor.text != nil {
@@ -3840,6 +3847,9 @@ final class ReaderModel {
         }
         return anchor
     }
+
+    /// Reads taken as `anchorLocator`, so a landing knows its read is its own, not one from before its move.
+    @ObservationIgnored private var anchorsTaken = 0
 
     /// The cover is putting the open's place with no words back (`putBackBarePlaceUnderCover`) and he hasn't moved:
     /// the page beneath is where Readium first put it, the chapter's start on CI's starved iPad, not his place.

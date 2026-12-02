@@ -475,6 +475,13 @@ enum ReaderJS {
         return "JSON.stringify(window.gatefold ? window.gatefold.anchor(\(column == 1 ? "0.5" : "0"), \(ids)) : null)"
     }
 
+    /// The first words on screen (`anchor`) and, from the same run of the page's script, where the page stands
+    /// (`geometry`): the words, their place and their spread from one read (`{ a, g }`).
+    static func anchorWithGeometry(column: Int, contentsAnchors: [String] = []) -> String {
+        let ids = (try? JSONEncoder().encode(contentsAnchors)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
+        return "JSON.stringify(window.gatefold ? { a: window.gatefold.anchor(\(column == 1 ? "0.5" : "0"), \(ids)), g: JSON.parse(window.gatefold.geometry()) } : null)"
+    }
+
     /// The first words of the screen a turn reaches, read before it moves (`dx` 1 forward, -1 back).
     static func screenWords(_ dx: Int, contentsAnchors: [String] = []) -> String {
         let ids = (try? JSONEncoder().encode(contentsAnchors)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
