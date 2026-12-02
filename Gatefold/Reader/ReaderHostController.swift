@@ -6419,8 +6419,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             guard stillWanted() else { break }
             // The page beneath says it didn't load (`showLoadMessageIfDue`): there is no picture of it to wait for, and the
             // turn waiting on one held his old page over the message, 8.4 s on verify run 46840788101.
-            // RED ONLY: #896's fix taken out, to show the new measure catches its 40-look hunt. Restored in the next commit.
-            if afterChange, loadMessage?.superview != nil, Bool("false") ?? false {
+            if afterChange, loadMessage?.superview != nil {
                 readerLog.notice("snapshot: the page beneath says it didn't load; pictured as it is")
                 break
             }
@@ -6782,11 +6781,21 @@ final class FrameWatch: NSObject {
     /// The frames since `markFinish`: the turn's finish, once it let go of its veil.
     private(set) var finish: (frames: Int, late: Int, worstMs: Int)?
     private var finishWorst: CFTimeInterval = 0
+    /// Whether the cap stopped this turn's watch before it ended: its frames are not counted, though its finish still is.
+    private var capped = false
+    /// Whether the running link counts only the finish, started after the cap stopped the turn's watch.
+    private var finishOnly = false
 
     func start() {
         link?.invalidate()
-        frames = 0; late = 0; worst = 0; last = 0
+        frames = 0; late = 0; worst = 0
         finish = nil; finishWorst = 0
+        capped = false; finishOnly = false
+        run()
+    }
+
+    private func run() {
+        last = 0
         began = CACurrentMediaTime()
         let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
         link.add(to: .main, forMode: .common)
@@ -6797,17 +6806,20 @@ final class FrameWatch: NSObject {
         if link.timestamp - began > cap {
             link.invalidate()
             self.link = nil
+            capped = true
             readerLog.notice("turn frames: no end after \(Int(self.cap), privacy: .public) s; the watch stopped, the turn not counted")
             return
         }
         defer { last = link.timestamp }
         guard last > 0 else { return }
-        frames += 1
         let gap = link.timestamp - last
         let due = link.targetTimestamp - link.timestamp
-        worst = max(worst, gap)
         let isLate = due > 0 && gap > due * 1.5
-        if isLate { late += 1 }
+        if !finishOnly {
+            frames += 1
+            worst = max(worst, gap)
+            if isLate { late += 1 }
+        }
         if let counted = finish {
             finishWorst = max(finishWorst, gap)
             finish = (counted.frames + 1, counted.late + (isLate ? 1 : 0), Int(finishWorst * 1000))
@@ -6815,8 +6827,13 @@ final class FrameWatch: NSObject {
     }
 
     /// From here on the frames are the turn's finish too (`finish`).
+    /// A turn that waited past the cap (a chapter that never came) still has its finish counted, on a link of its own.
     func markFinish() {
-        guard link != nil, finish == nil else { return }
+        guard finish == nil, link != nil || capped else { return }
+        if link == nil {
+            finishOnly = true
+            run()
+        }
         finish = (0, 0, 0)
     }
 
@@ -6826,6 +6843,11 @@ final class FrameWatch: NSObject {
         guard let link else { return nil }
         link.invalidate()
         self.link = nil
+        if finishOnly {
+            finishOnly = false
+            readerLog.notice("turn frames: past the cap; its finish \(self.finish?.frames ?? 0, privacy: .public) frames, \(self.finish?.late ?? 0, privacy: .public) late, worst \(self.finish?.worstMs ?? 0, privacy: .public) ms, not counted")
+            return nil
+        }
         readerLog.notice("turn frames: \(self.frames, privacy: .public) frames, \(self.late, privacy: .public) late, worst \(Int(self.worst * 1000), privacy: .public) ms, counting \(counting, privacy: .public)")
         return frames > 0 ? Int(worst * 1000) : nil
     }
