@@ -4565,6 +4565,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private(set) var neverPlacedAt: ContinuousClock.Instant?
     /// Tests: the chapter whose reload was last swapped in.
     private(set) var reloadedForTest: String?
+    /// Tests: who took each jump's chapter load that stood still (`replaceStalled`): "watch", its placement watch, for
+    /// a web view that loaded but never placed; "jump", the fresh page as the jump's reload, for one still loading.
+    private(set) var stalledJumpOwnersForTest: [String] = []
     /// Tests: the chapter a jump from a last resort's page last reached by its reload.
     private(set) var jumpedByReloadForTest: String?
     /// Tests: when the last resort showed a chapter, and how it landed.
@@ -5092,15 +5095,24 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             readerLog.notice("chapter load: load \(id, privacy: .public)'s fresh page waits: the standby slot is a jump's or Try again's")
             return
         }
-        // A jump on its way, its placement watch still waiting for it to place: its chapter's load stood still, and
-        // the watch never acts on a chapter that doesn't load, so the page said it didn't load at 13 s (main's iPad, run
-        // 46805826419, a Catch up jump answered and never committed). The fresh page is the jump's reload instead, one
-        // owner: at his anchor, not the chapter's start, its resends its own (`jumpStarts`), and once swapped in watched
-        // to its place as a jump's reload is (`jumpByReload`).
+        // A jump's chapter whose web view finished loading but never placed its page (its spread's load messages lost)
+        // is its placement watch's: `NeverPlaced` judges it within seconds, reloads it at his anchor and, failing that,
+        // shows it there by the last resort, never the message.
+        if placementWatching, !load.webView.isLoading {
+            stalledJumpOwnersForTest.append("watch")
+            readerLog.notice("chapter load: load \(id, privacy: .public)'s fresh page waits: its web view loaded, so the jump's placement watch has it")
+            return
+        }
+        // A jump on its way, its placement watch still waiting for it to place, its chapter's web view still loading:
+        // the watch has no verdict on a page still loading under its spinner for 60 s, so the page said it didn't load
+        // at 13 s (main's iPad, run 46805826419, a Catch up jump answered and never committed). The fresh page is the
+        // jump's reload instead, one owner: at his anchor, not the chapter's start, its resends its own (`jumpStarts`),
+        // and once swapped in watched to its place as a jump's reload is (`jumpByReload`).
         let jump = newestJump
         let jumpTarget = placementWatching ? watchedTarget : nil, jumpReloads = placementReloads
         var jumpGeneration: Int?
         if let jumpTarget {
+            stalledJumpOwnersForTest.append("jump")
             placementWatch?.cancel()
             placementWatch = nil
             placementGeneration += 1
