@@ -934,6 +934,56 @@ def selftest():
     check(r == ({"unfold": "bad"}, []), "a failed place whose app ran is never retried or excused")
     r = classify([{**t("Duo", "a", "failure"), "shut_down": True}], prefixes, "duo")
     check(r[1] == [], "the rule is a place's: a shard's failure isn't read for it")
+    # A place whose simulator fell over under it after unfolds began: the simulator's own launch host crashed and it
+    # shut down, with no Gatefold or SpringBoard crash report. Main's run 46847953337 at 0c8349bf, "Unfold at 0.12" (job
+    # 143377265258): 4 of 6 begun at a 5-minute load of 244 and 103 MB free, SimLaunchHost.arm64 crashed at 10:16:27,
+    # and the next launch found the device shut down. Its annotations and its log's crash list, as GitHub gave them.
+    fell = [exit1, err("a launch failed, so the unfolds after it never ran (4 of 6 begun)"),
+            err("the app's launch at 0.12 failed: device: Shutdown; no Gatefold in launchctl; the simulator had shut down")]
+    listed = lambda names: "\n".join(
+        [f"2026-12-02T10:21:58.1Z {len(names)} crash reports since the job started",
+         "2026-12-02T10:21:58.1Z == /Users/runner/Library/Logs/DiagnosticReports"]
+        + [f'2026-12-02T10:21:58.1Z {n} | {{"app_name":"{n.split("-2026")[0]}","timestamp":"2026-12-02 10:16:27.00 +0000"}}'
+           for n in names]
+        + ["2026-12-02T10:21:58.1Z == /Users/runner/Library/Developer/CoreSimulator/Devices/A3CB/data/Library/Logs/CrashReporter",
+           "2026-12-02T10:21:58.1Z (no folder)"]) + "\n"
+    seen = ["activitysharingd-2026-12-02-101628.000.ips", "AppIntentsLiveEntityService-2026-12-02-101247.ips",
+            "AppIntentsLiveEntityService-2026-12-02-101257.ips", "assistantd-2026-12-02-1012323.ips",
+            "chronod-2026-12-02-101232.0003.ips", "financed-2026-12-02-1012323.ips", "maild-2026-12-02-101233.ips",
+            "ScreenTimeSettingsAgent-2026-12-02-101628.ips", "SimLaunchHost.arm64-2026-12-02-101627.ips",
+            "siriknowledged-2026-12-02-1012323.ips"]
+    try:
+        check(fell_over(fell), "0.12 at 0c8349bf: shut down after 4 of 6 unfolds began, and nothing else named")
+        check(not fell_over(down), "0 of 6 begun is shut_down's, not this")
+        check(not fell_over(springboard), "SpringBoard crashed: stays red")
+        check(not fell_over([exit1, fell[1], err(fell[2]["message"] + "; the simulator's system shell (SpringBoard) crashed")]),
+              "shut down with SpringBoard crashed too: stays red")
+        check(not fell_over(fell + [assertion]) and not fell_over(fell + [err("press Open stalled twice")]),
+              "another error beside it: stays red")
+        check(not fell_over(fell[:2]), "no shutdown named: stays red")
+        check(host_crashed(listed(seen)), "its crash list: SimLaunchHost crashed and Gatefold didn't")
+        check(not host_crashed(listed(seen + ["Gatefold-2026-12-02-101630.ips"])), "a Gatefold crash report too: stays red")
+        check(not host_crashed(listed(seen + ["SpringBoard-2026-12-02-101630.ips"])), "a SpringBoard crash report too: stays red")
+        check(not host_crashed(listed([n for n in seen if not n.startswith("SimLaunchHost")])),
+              "no SimLaunchHost report: stays red, whatever else crashed")
+        cut = listed(seen).replace("10 crash reports", "70 crash reports")
+        check(not host_crashed(cut), "a list cut short (head -60) could hide a Gatefold report: stays red")
+        check(not host_crashed(None) and not host_crashed(""), "a log GitHub won't give: stays red")
+        h = lambda p, v: {**u(p, "failure"), "host_crashed": v}
+        r = classify([h("0.12", True), u("0.31", "success")], groups)
+        check(r == ({"unfold": "bad"}, ["0.12"]), f"a place whose launch host crashed is retried, bad until it passes: {r}")
+        r = classify([h("0.12", True), j("Retry (0.12) / Place", "success")], groups)
+        check(r == ({"unfold": "ok"}, ["0.12"]), f"one that passed its retry is ok: {r}")
+        r = classify([h("0.12", True), {**j("Retry (0.12) / Place", "failure"), "host_crashed": True}], groups)
+        check(r[0] == {"unfold": "bad"}, "a retry whose host crashed too is bad: one retry only")
+        r = classify([{**t("Duo", "a", "failure"), "host_crashed": True}], prefixes, "duo")
+        check(r[1] == [], "the rule is a place's: a shard's failure isn't read for it")
+        src = open(os.path.abspath(__file__)).read()
+        check('j["host_crashed"] = fell_over(annotations) and host_crashed(gh_log(j["id"]))' in src,
+              "gh_jobs reads a place's log only when its annotations show it fell over")
+        check("the simulator's launch host crashed under it" in src, "the plan says why it retries one")
+    except NameError as err_:
+        check(False, f"a place whose simulator's launch host crashed is retried: {err_}")
     r = classify([u("0.12", "cancelled"), j("Retry (0.12) / Place", "cancelled")], groups)
     check(r[0] == {"unfold": "bad"}, "a retry that was cancelled too is bad")
     r = classify([u("0.12", "success"), u("0.31", "success")], groups)
