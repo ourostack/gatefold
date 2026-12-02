@@ -19,7 +19,7 @@ has already spent), and gives this run's shards that will run, longest first, ea
 minutes ahead of it.
 
 Anything it can't read (the API, a run without the annotation, which came before this) counts as nothing in the
-lanes, and if it fails outright each shard keeps its `lane` from app.yml's matrix, 1 to 16 (the callers fall back to
+lanes, and if it fails outright each shard keeps its `lane` from app.yml's matrix, 1 to 15 (the callers fall back to
 `matrix.lane`): fewer lanes, never more Macs. Dispatch and merge-queue runs don't use it; their shards wait in groups of
 their own (see "macOS lanes" in app.yml).
 """
@@ -37,7 +37,11 @@ APP = os.path.join(HERE, "..", ".github", "workflows", "app.yml")
 # Shared lanes for pull requests' shards, and main's own for its pushes' shards (scripts/ci-lanes.py's SHARD_POOL and
 # MAIN_SHARD_POOL, which check that the groups and the budgets agree). Main gets Macs first: 24 lanes in all for main,
 # 22 for pull requests and 4 for everything else, 50 slots (see BUDGET there).
-POOL = 16
+# A pull request's shard retry (app.yml's retry-<group>) waits in the one lane after POOL, of its own: in its first try's
+# lane it queued behind every shard other pull requests had put there since its run began (#632's run 46579994536,
+# duo-place-finetune's retry from 07:27, behind runs from 06:55). The picker never gives it out.
+POOL = 15
+RETRY_LANE = 16
 MAIN_POOL = 19
 TITLE = "Lanes picked"
 CHANGES = "What this change touches"
@@ -173,7 +177,9 @@ def run_jobs(api, run, timeouts):
     if not shard_jobs:
         # Picked, but its shard jobs don't exist yet (they appear a few seconds after `changes` ends): all waiting.
         shard_jobs = [(s, {"status": "pending"}) for s in picks]
-    return [{"shard": s, "lane": picks[s], "status": j["status"], "started_at": j.get("started_at"),
+    # A retry waits in RETRY_LANE, not the lane its first try was picked.
+    return [{"shard": s, "lane": RETRY_LANE if j.get("name", "").startswith("Retry (") else picks[s],
+             "status": j["status"], "started_at": j.get("started_at"),
              "timeout": timeouts.get(s, 60)} for s, j in shard_jobs if j["status"] != "completed" and s in picks]
 
 
@@ -305,8 +311,11 @@ def selftest():
     }
     notes = {11: [{"title": TITLE, "message": '{"a":4,"b":5,"c":6}'}], 21: []}
     got = inflight(fake([{"id": 1}, {"id": 2}, {"id": 3}, {"id": 9}], {**jobs, 9: []}, notes), 9, {"a": 80, "b": 40})
-    check([(j["shard"], j["lane"], j["timeout"]) for j in got] == [("a", 4, 80), ("b", 5, 40)],
-          f"only unfinished shard jobs of runs that recorded picks count, this run left out: {got}")
+    check([(j["shard"], j["lane"], j["timeout"]) for j in got] == [("a", 4, 80), ("b", RETRY_LANE, 40)],
+          f"only unfinished shard jobs of runs that recorded picks count, this run left out, a retry in the retries' lane: {got}")
+    lanes, load = pick([{"shard": "x", "timeout": 60, "lane": 1, "pr_tests": "", "pr_when": ""}], got, now, "true", "")
+    check(RETRY_LANE not in load and lanes == {"x": 1} and max(load) == POOL < RETRY_LANE,
+          f"a retry's lane is never picked and weighs no picked lane: {lanes} {load}")
     got = inflight(fake([{"id": 4}], jobs, {41: [{"title": TITLE, "message": '{"a":7,"b":8}'}]}), 9, {})
     check(sorted((j["shard"], j["lane"], j["status"]) for j in got) == [("a", 7, "pending"), ("b", 8, "pending")],
           f"a run that picked before its shard jobs exist counts all its picks as waiting: {got}")
