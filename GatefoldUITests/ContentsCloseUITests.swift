@@ -151,15 +151,23 @@ final class ContentsCloseUITests: XCTestCase {
         let touches = el("contents.touchesBegan")
         XCTAssertTrue(touches.exists, "the app's count of touches begun, shown with Contents in UI tests")
         func begun() -> Int { Int((touches.value as? String) ?? "") ?? -1 }
+        let resigned = el("contents.resignedActive")
+        func inactives() -> Int { Int((resigned.value as? String) ?? "") ?? -1 }
+        let wasInactive = inactives()
         var swipes = 0
         while true {
             let counted = begun()
-            let from = header.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))
+            // From the header's middle, clear of the screen's top edge: begun at 0.15 of the header on the Duo, the swipe
+            // was iOS's pull-down from the top edge, and the app went inactive (App run 46762668411, duo-contents).
+            let from = header.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
             from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 220)), withVelocity: swipe, thenHoldForDuration: 0)
             swipes += 1
             let gone = readsUntil(reads: 30) { !contentsRows.firstMatch.exists && !list.exists }
             if gone.ok || swipes == 3 || !touches.exists || begun() != counted { break }
             print("CONTENTSCLOSE swipe \(swipes) never reached the app (touches begun still \(counted)); sent again")
+        }
+        if inactives() != wasInactive {
+            return XCTFail("the swipe went to iOS, not Contents: the app went inactive (\(wasInactive) to \(inactives()) times)")
         }
         expectContentsClosed("a fast swipe down from the header")
         print("CONTENTSCLOSE a fast swipe down from the header: \(swipes) swipes sent")
