@@ -418,26 +418,43 @@ def selftest():
         "main|iPad Pro 13-inch|PageResponderUITests/testTypingKeepsItsKeys\tipad-taps-rest",
     ]) + "\n"
     sources = {
-        contents: "final class ContentsCloseUITests: XCTestCase {\n}\n",
+        contents: "final class ContentsCloseUITests: XCTestCase {\n  func testA() { _ = ReaderReads.opened(app) }\n}\n",
         "GatefoldUITests/NewOneUITests.swift": "@MainActor\nfinal class NewOneUITests: XCTestCase {}\n",
-        "GatefoldUITests/ReaderReads.swift": "enum ReaderReads {}\n",
+        "GatefoldUITests/PageResponderUITests.swift": "final class PageResponderUITests: XCTestCase {\n"
+                                                      "  func testB() { app.buttons[\"x\"].tapGently() }\n}\n",
+        "GatefoldUITests/ReaderReads.swift": "enum ReaderReads {\n  static func opened(_ app: XCUIApplication) {}\n}\n",
+        "GatefoldUITests/Gestures.swift": "extension XCUIElement {\n  func tapGently() { settle() }\n}\n",
+        "GatefoldUITests/Settle.swift": "extension XCUIElement {\n  func settle() {}\n}\n",
+        "GatefoldUITests/Unused.swift": "private struct NobodyUsesThis {}\nfunc orThisEither() {}\n",
+        "GatefoldUITests/Empty.swift": "// nothing defined here\n",
     }
     read = sources.get
+    files = sorted(sources)
     try:
-        got = edited_shards([contents], read, listed)
+        got = edited_shards([contents], read, listed, files)
         expect(got == (["duo-contents", "ipad-reviewer-contents"], []),
                f"#921: a test class two shards list selects both, from main's lists only: {got}")
         got = edited_shards([contents, "Gatefold/Reader/ReaderSheets.swift", "GatefoldUITests/Gone.swift",
-                             "GatefoldUITests/Sub/Deeper.swift", "README.md"], read, listed)
+                             "GatefoldUITests/Sub/Deeper.swift", "README.md"], read, listed, files)
         expect(got == (["duo-contents", "ipad-reviewer-contents"], []),
                f"app code, a deleted test file, a nested file and Markdown add nothing: {got}")
-        shards_got, bad = edited_shards(["GatefoldUITests/NewOneUITests.swift"], read, listed)
+        shards_got, bad = edited_shards(["GatefoldUITests/NewOneUITests.swift"], read, listed, files)
         expect(shards_got == [] and len(bad) == 1 and "NewOneUITests" in bad[0],
                f"a changed class in no shard's list fails closed: {shards_got} {bad}")
-        shards_got, bad = edited_shards(["GatefoldUITests/ReaderReads.swift"], read, listed)
-        expect(len(bad) == 1 and "ReaderReads.swift" in bad[0] and "no test class" in bad[0],
-               f"a changed helper (no test class) fails closed: it may change every test: {bad}")
-    except NameError as err:
+        # A changed helper (a file with no test class) runs in every shard whose classes use a type or function it
+        # defines, through other helpers too; one whose names no test class uses fails closed, saying what to do.
+        got = edited_shards(["GatefoldUITests/ReaderReads.swift"], read, listed, files)
+        expect(got == (["duo-contents", "ipad-reviewer-contents"], []),
+               f"a helper's type, used by ContentsCloseUITests: both its shards: {got}")
+        got = edited_shards(["GatefoldUITests/Settle.swift"], read, listed, files)
+        expect(got == (["ipad-taps-rest"], []),
+               f"a helper's method, used by another helper's, used by PageResponderUITests: its shard: {got}")
+        for helper in ("GatefoldUITests/Unused.swift", "GatefoldUITests/Empty.swift"):
+            shards_got, bad = edited_shards([helper], read, listed, files)
+            expect(shards_got == [] and len(bad) == 1 and helper in bad[0]
+                   and "dispatch again with verify_jobs empty to run the full suite" in bad[0],
+                   f"{helper}: no test class uses what it defines: fails closed, saying what to do: {bad}")
+    except (NameError, TypeError) as err:
         expect(False, f"a changed UI test selects every shard that lists it: {err}")
 
     # Through main(): the changed files (CHANGED) and the lists (LISTED), as app.yml's verify step passes them.
@@ -451,12 +468,13 @@ def selftest():
         out = io.StringIO()
         env = {"VERIFY_JOBS": names, "TIMEOUTS": json.dumps(wide), "GITHUB_REF_NAME": ref, "GITHUB_OUTPUT": "",
                "CHANGED": changed, "LISTED": listed_path}
-        real, globals()["read_source"] = globals().get("read_source"), lambda path: sources.get(path)
+        real = globals().get("read_source"), globals().get("ui_files")
+        globals()["read_source"], globals()["ui_files"] = (lambda path: sources.get(path)), (lambda: files)
         try:
             with contextlib.redirect_stdout(out), _env(env):
                 code = main(["ci-verify-jobs.py"])
         finally:
-            globals()["read_source"] = real
+            globals()["read_source"], globals()["ui_files"] = real
         said = out.getvalue()
         only = re.search(r"^only=(.*)$", said, re.M)
         return code, only and only[1], said
@@ -469,6 +487,12 @@ def selftest():
     code, only, said = edited(duo, probe, "GatefoldUITests/NewOneUITests.swift")
     expect(code == 1 and "::error title=verify_jobs::" in said and "NewOneUITests" in said,
            f"a changed class in no shard: the dispatch fails, naming it: {(code, said)}")
+    code, only, said = edited(duo, probe, "GatefoldUITests/Settle.swift")
+    expect((code, only) == (0, "duo-contents ipad-taps-rest") and "Settle.swift" in said and "PageResponderUITests" in said,
+           f"a changed helper: the shards of the classes that use it, named in the notice: {(code, only)}")
+    code, only, said = edited(duo, probe, "GatefoldUITests/Unused.swift")
+    expect(code == 1 and "::error title=verify_jobs::" in said and "verify_jobs empty" in said,
+           f"a helper no test class uses: the dispatch fails, saying what to do: {(code, said)}")
     code, only, said = edited(duo, probe, "")
     expect((code, only) == (0, "duo-contents"), f"no UI test changed: only what was named: {(code, only)}")
     os.unlink(listed_path)
