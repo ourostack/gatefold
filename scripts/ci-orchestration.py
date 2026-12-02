@@ -17,8 +17,12 @@ scripts, and would have run every macOS shard). A macOS step that runs a file th
 answer falls back to the fixed list below, and `check` (in `CI scripts, offline`) fails. A change that reaches them but
 not how a shard runs (helpers they run or load, a step of a job of theirs that isn't a shard, a workflow they call other
 than ui-tests.yml) answers "canary": one shard per device runs, not every shard, and main's full run is its full test.
-One that changes how a shard runs (ui-tests.yml's shard job or its inputs, or what app.yml passes it) answers "shards":
-the full suite runs on its pull request, since it can break every shard and a red main holds back every TestFlight build.
+So does one to the lane a shard waits in (the `lane` app.yml passes it, a matrix entry's lane, the lane group), a retry
+caller (retry-<group>, which runs only after a shard failed) or the shard job's steps after "This shard's tests" (what
+it reports), and an input's description runs nothing. One that changes how a shard runs (the runner, the simulator,
+the app's build, the test harness: the shard job's keys and its steps through its tests, its other inputs, or what else
+app.yml passes it) answers "shards": the full suite runs on its pull request, since it can break every shard and a red
+main holds back every TestFlight build.
 
     python3 -I scripts/ci-orchestration.py reaches <file> --base <rev> --head <rev> --jobs unit,unit-retry,build
 
