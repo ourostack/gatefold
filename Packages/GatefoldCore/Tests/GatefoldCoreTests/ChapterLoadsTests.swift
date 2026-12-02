@@ -257,4 +257,26 @@ struct ChapterLoadsTests {
         #expect(loads.isFirstDocument(2) == false)
         #expect(loads.isFirstDocument(3) == nil, "not watched")
     }
+
+    /// gatefold#94: a request that reached the server and was never answered says how far the server got with it and
+    /// whether WebKit stopped it, so the next such load on CI names its stage by itself.
+    @Test func aLoadStillAtTheServerSaysHowFarTheServerGot() {
+        var loads = Loads()
+        var state = atServer
+        state.serve = RequestServe(stage: .resourceReady, cacheHit: false, stopped: true)
+        let events = watch(&loads, [look(1, state)], from: 0, through: 15_000)
+        #expect(events == [.init(id: 1, what: .stoodStill(stillMs: 15_000, looks: 15), ms: 15_000, requested: true, answered: false,
+                                 serve: RequestServe(stage: .resourceReady, cacheHit: false, stopped: true))])
+    }
+
+    /// A step of the server's serve is the load moving: its still time starts again.
+    @Test func aServeStepIsTheLoadMoving() {
+        var loads = Loads()
+        var state = atServer
+        state.serve = RequestServe(stage: .started, cacheHit: false, stopped: false)
+        #expect(stood(watch(&loads, [look(1, state)], from: 0, through: 10_000)).isEmpty)
+        state.serve?.stage = .readDone
+        #expect(stood(watch(&loads, [look(1, state)], from: 11_000, through: 25_000)).isEmpty, "still from 11 s, not 0")
+        #expect(stood(watch(&loads, [look(1, state)], from: 26_000, through: 26_000)) == [26_000])
+    }
 }

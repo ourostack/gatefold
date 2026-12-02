@@ -38,4 +38,33 @@ struct ServerWaitsTests {
         #expect(full?.loads == ServerWaits.batch)
         #expect(waits.take().loads == 0)
     }
+
+    /// gatefold#94: a chapter's request that reached the server and stood still unanswered is counted by the server's
+    /// last step and whether WebKit stopped it, so phones say where theirs stand. It is not another load: its wait was
+    /// counted as it reached the server.
+    @Test func anUnansweredRequestCountsByItsStageAndStop() {
+        var waits = ServerWaits()
+        waits.add(.first, ms: 5_800)
+        waits.unanswered(RequestServe(stage: .started, cacheHit: false, stopped: false))
+        waits.unanswered(RequestServe(stage: .readDone, cacheHit: true, stopped: true))
+        waits.unanswered(RequestServe(stage: .started, cacheHit: nil, stopped: true))
+        let counts = waits.take()
+        #expect(counts.unanswered(.started) == 2)
+        #expect(counts.unanswered(.readDone) == 1)
+        #expect(counts.unanswered(.resourceReady) == 0)
+        #expect(counts.unansweredStopped == 2)
+        #expect(counts.loads == 1, "not another load")
+        #expect(!counts.isEmpty)
+        #expect(waits.take().isEmpty, "taken, it starts again")
+    }
+
+    /// Unanswered requests counted after a batch went out are sent with the next, even with no load of their own.
+    @Test func unansweredRequestsAloneAreStillSent() {
+        var waits = ServerWaits()
+        #expect(waits.take().isEmpty)
+        waits.unanswered(RequestServe(stage: .lengthRead, cacheHit: false, stopped: false))
+        let counts = waits.take()
+        #expect(counts.loads == 0)
+        #expect(!counts.isEmpty)
+    }
 }
