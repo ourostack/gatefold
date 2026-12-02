@@ -189,6 +189,23 @@ final class PageResponderUITests: XCTestCase {
         XCTAssertLessThan(looks, 10, "looked at when it moved and when its mark was due, not every second")
     }
 
+    /// A chapter whose document request reached the server and is never answered is replaced 3 s on, like one answered
+    /// and still, and says it didn't load 10 s later. On main's iPad a jump's chapter request reached the server and was
+    /// never answered; the wait began only on an answer, so the page was blank for 3 minutes with nothing said
+    /// (run 46790996619). Here the chapter is held at the server for good (`-GatefoldHoldNextChapterSeconds 600`), its
+    /// fresh page's request too.
+    func testAChapterTheServerNeverAnswersIsReplacedThenSaysSo() {
+        openBook(["-GatefoldHoldNextChapterSeconds", "600", "-GatefoldCounters", "0"], pastTheCover: false)
+        // Not `keyTurns`: its turn would wait out the held chapter.
+        app.typeKey(.rightArrow, modifierFlags: [])
+        let message = el("reader.loadMessage")
+        XCTAssertTrue(readsUntil(reads: 900) { message.exists }, "a message showed")
+        let said = el("reader.stalledLoad").exists ? (el("reader.stalledLoad").value as? String ?? "") : "nothing"
+        print("RESPONDER never answered: \(said); message \(message.label)")
+        XCTAssertTrue(said.hasPrefix("replaced 1, still"), "the chapter was replaced once, and its fresh page stood still: \(said)")
+        XCTAssertEqual(message.label, "This page didn't load.")
+    }
+
     /// A chapter whose load stands still after its document was answered is replaced, once, 3 s after the answer
     /// (`StalledLoads.replaceAfter`), by a fresh page for the same place, and his turn lands on its words. On main's iPad the first turn past the cover went
     /// into a chapter whose load was answered 2 s in and then stood still for the rest of the run, 15 minutes, its page

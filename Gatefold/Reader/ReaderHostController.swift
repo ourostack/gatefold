@@ -4834,8 +4834,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     // MARK: Loads that stand still after their answer (gatefold#858)
 
-    /// Loads whose document was answered and that haven't loaded yet, and what is due for each (`StalledLoads`). A load
-    /// that stands still `StalledLoads.replaceAfter` past its answer is replaced, once, by a fresh page for the same
+    /// Loads whose document request reached the server and that haven't loaded yet, and what is due for each
+    /// (`StalledLoads`). A load that stands still `StalledLoads.replaceAfter` past its request at the server is replaced, once, by a fresh page for the same
     /// place (`replaceStalled`); one that, with its fresh page, stands still as long and a further
     /// `StalledLoads.messageAfter` has its page say it didn't load, in place of Readium's spinner with no end. Waited on by the load's own events (`spreadLoadChanged`), never by looking again.
     private var stalledLoads = StalledLoads<Int>()
@@ -4861,7 +4861,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         lookSoon()
         let ms = ReaderModel.ms(since: loadsClock)
         switch event {
-        case .began, .requested: break
+        case .began: break
+        // The wait begins once the request is at the server: one the server never answers stands still too (run
+        // 46790996619). An answer to a request already waited on keeps that wait.
+        case .requested:
+            guard !load.isLoaded, let wait = stalledLoads.reached(load.id, ms: ms) else { return }
+            waitOnStalled(load.id, for: wait)
         case .answered:
             guard !load.isLoaded, let wait = stalledLoads.answered(load.id, ms: ms) else { return }
             waitOnStalled(load.id, for: wait)
@@ -4957,7 +4962,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let id = load.id
         let committed = load.committed.map { $0 ? "its navigation committed" : "its navigation not committed" } ?? "no navigation of its own"
         let file = load.webView.url?.lastPathComponent
-        readerLog.notice("chapter load: load \(id, privacy: .public) stood still \(StalledLoads<Int>.replaceAfter.components.seconds, privacy: .public) s after its document was answered\(inView ? ", in view" : ", beside the page", privacy: .public), \(committed, privacy: .public); a fresh page for the place loads behind it (gatefold#858, #880)")
+        readerLog.notice("chapter load: load \(id, privacy: .public) stood still \(StalledLoads<Int>.replaceAfter.components.seconds, privacy: .public) s after its document request reached the server\(inView ? ", in view" : ", beside the page", privacy: .public), \(committed, privacy: .public); a fresh page for the place loads behind it (gatefold#858, #880)")
         markForTest("reader.stalledLoad", "replaced 1, waiting")
         // A jump's chapter its placement watch is on is the watch's to recover (`reloadNeverPlaced`, the last resort),
         // which needs the slot: a fresh page here took it, and landed him on the chapter's start, not his anchor.
