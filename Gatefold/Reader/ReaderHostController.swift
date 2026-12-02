@@ -148,8 +148,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             if !isTurning { keepKeys() }
             // Mid-turn the page beneath is on its way: its links are read again once it has landed.
             if isTurning { hitMap = nil; hitMapRead?.cancel() } else { refreshHitMap() }
+            // Each turn's longest frame, for the log and the counts-only telemetry (`TurnFrames`).
+            if isTurning { frames.start() } else { noteTurnFrames(frames.stop(counting: counter != nil)) }
             if LaunchOptions.isUITest {
-                if isTurning { frames.start() } else { frames.stop(counting: counter != nil) }
                 // A test waits on the turn itself, not a count of reads: one into another chapter waits for that
                 // chapter's page beneath, which on CI's busy iPad took up to 58 s (gatefold#492).
                 weakModel?.turningProbe = isTurning
@@ -176,8 +177,21 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var turnsPictured = 0
     /// A count stopped for a turn, to take up again once turns go quiet.
     private var countPausedForTurns = false
-    /// Under test, each turn's frames: whether a count behind the page costs the turn any.
+    /// Each turn's frames: under test, whether a count behind the page costs the turn any; on devices, the turn's
+    /// longest frame for `turnFrames`.
     private let frames = FrameWatch()
+    /// What began the turn under way, for `turnFrames`: a tap's (or key's) turn or a swipe's. Nil for a turn that is
+    /// no page turn of his (a riffle to a jump, a scroll pulled past a chapter's end): it isn't counted.
+    private var turnInput: TurnFrames.Kind?
+    /// The turns' longest frames since the book opened, sent every `TurnFrames.batch` turns, when the book closes and
+    /// when he leaves the app.
+    private var turnFrames = TurnFrames()
+
+    private func noteTurnFrames(_ longestMs: Int?) {
+        defer { turnInput = nil }
+        guard let input = turnInput, let longestMs else { return }
+        if let batch = turnFrames.add(input, longestMs: longestMs) { GatefoldTelemetry.shared.capture(batch, sent: .batch) }
+    }
     private var panStart: CGPoint = .zero
     /// Where the swipe's finger went down (`shouldReceive`): the pan begins only after the finger has already
     /// moved some way, and its translation starts from there.
@@ -464,6 +478,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// a still picture of the page takes its place, so the reader stays drawn as it leaves.
     func close() {
         closed = true
+        // A turn under way as the book closes isn't counted, and its watch stops here.
+        turnInput = nil
+        frames.stop(counting: false)
+        GatefoldTelemetry.shared.capture(turnFrames.take(), sent: .closed)
         endArrival()
         endLoadsWatch()
         stopCounting()
@@ -3154,6 +3172,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         case .scroll:
             return false
         case .slide:
+            turnInput = .tap
             isTurning = true
             Task {
                 let moved = await arrivalTurn { forward ? await self.navigator.goForward(options: .init(animated: true)) : await self.navigator.goBackward(options: .init(animated: true)) }
@@ -3197,6 +3216,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// way and its page's words read in the layout he turned in (gatefold#534).
     private func prepareTurn(forward: Bool, startingAt point: CGPoint, committed: Bool = false) async -> Bool {
         guard !isTurning, weakModel != nil else { return false }
+        turnInput = committed ? .tap : .swipe
         isTurning = true
         turnsBegun += 1
         heldBeneath = nil
@@ -3489,6 +3509,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// (the leaf laid back down) at the start or end of the book.
     func landLiftedTurn(forward: Bool, curl lifted: CurlModel) async -> Bool {
         guard !isTurning else { return false }
+        turnInput = .swipe
         isTurning = true
         defer { isTurning = false }
         lifted.holding = false
@@ -4618,7 +4639,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main, using: leave),
             // He left the app: a chapter still on its way is sent as left, not lost if iOS ends the app meanwhile.
             center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.endArrival() }
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.endArrival()
+                    // Kept, not sent: iOS may end the app before a send finishes. Sent at the next launch or return.
+                    GatefoldTelemetry.shared.captureLater(self.turnFrames.take(), sent: .left)
+                }
             },
             center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
@@ -6275,23 +6301,41 @@ extension HTMLDecorationTemplate {
     ) }
 }
 
-/// Counts a turn's frames and the ones that came late (more than half a frame past due), for the log.
+/// Counts a turn's frames and the ones that came late (more than half a frame past due), for the log, and hands back
+/// its longest frame (`TurnFrames`).
 @MainActor
 final class FrameWatch: NSObject {
+    /// The longest a watch runs: a turn that never ends (stopped by nothing) stops its watch here.
+    let cap: CFTimeInterval
     private var link: CADisplayLink?
+    /// Whether its display link is running: only from a turn's start until it ends.
+    var isRunning: Bool { link != nil }
+
+    init(cap: CFTimeInterval = 20) {
+        self.cap = cap
+    }
+
     private var last: CFTimeInterval = 0
+    private var began: CFTimeInterval = 0
     private var frames = 0, late = 0
     private var worst: CFTimeInterval = 0
 
     func start() {
         link?.invalidate()
         frames = 0; late = 0; worst = 0; last = 0
+        began = CACurrentMediaTime()
         let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
         link.add(to: .main, forMode: .common)
         self.link = link
     }
 
     @objc private func tick(_ link: CADisplayLink) {
+        if link.timestamp - began > cap {
+            link.invalidate()
+            self.link = nil
+            readerLog.notice("turn frames: no end after \(Int(self.cap), privacy: .public) s; the watch stopped, the turn not counted")
+            return
+        }
         defer { last = link.timestamp }
         guard last > 0 else { return }
         frames += 1
@@ -6301,11 +6345,14 @@ final class FrameWatch: NSObject {
         if due > 0, gap > due * 1.5 { late += 1 }
     }
 
-    func stop(counting: Bool) {
-        guard let link else { return }
+    /// The turn's longest frame in ms, nil if no frame came (or the watch never started).
+    @discardableResult
+    func stop(counting: Bool) -> Int? {
+        guard let link else { return nil }
         link.invalidate()
         self.link = nil
         readerLog.notice("turn frames: \(self.frames, privacy: .public) frames, \(self.late, privacy: .public) late, worst \(Int(self.worst * 1000), privacy: .public) ms, counting \(counting, privacy: .public)")
+        return frames > 0 ? Int(worst * 1000) : nil
     }
 }
 

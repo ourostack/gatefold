@@ -108,6 +108,10 @@ TELEMETRY_EVENTS = {
     # A Cloud catch-up's landing whose web view hadn't yet scrolled to the place written: whether the screen came there
     # (#793). The app's own behaviour, not his: other diagnostic data.
     "gatefold_landing_screen_lag": {"NSPrivacyCollectedDataTypeOtherDiagnosticData"},
+    # Page turns' longest frames, counted: for the first turn after the open, a tap's and a swipe's, how many turns had
+    # their longest frame in each bucket, sent every 50 turns, on closing the book and on leaving the app. How the app
+    # performs: performance data.
+    "gatefold_turn_frames": {"NSPrivacyCollectedDataTypePerformanceData"},
 }
 TELEMETRY_DATA = set().union(*TELEMETRY_EVENTS.values())
 DEVICE_ID = "NSPrivacyCollectedDataTypeDeviceID"
