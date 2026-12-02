@@ -590,12 +590,15 @@ GOOD_PLACES = "jobs:\n  unfold:\n    strategy:\n      matrix:\n        include:\
     f'          - place: "p{i}"\n            lane: 1\n            main_lane: {1 + i % 3}\n' for i in range(1, 6)) + (
     "    uses: ./.github/workflows/real-unfold-place.yml\n    with:\n      lane: ${{ matrix.lane }}\n"
     "      main_lane: ${{ matrix.main_lane }}\n")
+NEW_PICKED_FIXTURE = "${{ github.event_name == 'pull_request' && needs.changes.outputs.attempt && needs.changes.outputs.attempt != github.run_attempt && 16 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}"
+OLD_PICKED_FIXTURE = "${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}"
 GOOD_CALLER = """
   changes:
     name: What this change touches
     runs-on: ubuntu-latest
     outputs:
       lanes: ${{ steps.lanes.outputs.lanes }}
+      attempt: ${{ github.run_attempt }}
     permissions:
       checks: read
     steps:
@@ -614,7 +617,7 @@ GOOD_CALLER = """
     uses: ./.github/workflows/ui-tests.yml
     with:
       shard: ${{ matrix.shard }}
-      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
+      lane: ${{ github.event_name == 'pull_request' && needs.changes.outputs.attempt && needs.changes.outputs.attempt != github.run_attempt && 16 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
 """
 # A shard's retry in the same run (app.yml's retry-<group>): its matrix is the retry plan's.
 RETRY_CALLER = """
@@ -668,6 +671,13 @@ def selftest():
                                                    "duo must pass"),
         "a matrix lane is the retries'": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("lane: 3\n", f"lane: {RETRY_LANE}\n")},
                                           "needs `lane:`"),
+        # #932's run 46916889141: "Re-run failed jobs" reused attempt 1's `changes`, so ipad-reviewer-controls waited
+        # in its first try's lane 15 from 20:52 behind the 56 shards #795's run had queued there at 18:35.
+        "a shard rerun by hand waits in its first try's lane": (
+            {**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace(NEW_PICKED_FIXTURE, OLD_PICKED_FIXTURE)}, "duo must pass"),
+        "changes doesn't say which attempt picked": (
+            {**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("      attempt: ${{ github.run_attempt }}\n", "")},
+            "attempt: ${{ github.run_attempt }}"),
         "caller doesn't need changes": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("    needs: changes\n", "")},
                                         "must need `changes`"),
         "nothing picks": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("python3 -I scripts/ci-lane-pick.py pick", "true")},

@@ -381,6 +381,25 @@ def selftest():
     got = inflight(fake([{"id": 5}], rerun, {}, earlier), 9, {})
     check(got == [], f"a rerun no attempt of which recorded picks counts as nothing: {got}")
 
+    # A shard rerun by hand ("Re-run failed jobs") reuses attempt 1's `changes` and its picks, so app.yml sends it to the
+    # retries' lane: in its first try's lane it waited behind every shard queued there since (#932's run 46916889141,
+    # ipad-reviewer-controls in lane 15 from 20:52 behind #795's 56 shards from 18:35). It counts there. "Re-run all
+    # jobs" runs `changes` again, which picks afresh, and its shards count in those picks.
+    later = {6: [{"id": 61, "name": CHANGES, "status": "completed", "run_attempt": 2},
+                 {"id": 62, "name": "iPad reviewer shard (s) / Tests", "status": "pending", "run_attempt": 2},
+                 {"id": 63, "name": "Duo shard (t) / Tests", "status": "in_progress", "run_attempt": 1,
+                  "started_at": "2026-11-28T17:50:00Z"}]}
+    first = {(6, 1): [{"id": 64, "name": CHANGES, "status": "completed", "run_attempt": 1}]}
+    got = inflight(fake([{"id": 6}], later, {64: [{"title": TITLE, "message": '{"s":15,"t":3}'}]}, first), 9,
+                   {"s": 20, "t": 30})
+    check(sorted((j["shard"], j["lane"]) for j in got) == [("s", RETRY_LANE), ("t", 3)],
+          f"a shard rerun by hand counts in the retries' lane, one still in its first attempt in its pick: {got}")
+    again = {7: [{"id": 71, "name": CHANGES, "status": "completed", "run_attempt": 2},
+                 {"id": 72, "name": "Duo shard (u) / Tests", "status": "pending", "run_attempt": 2}]}
+    got = inflight(fake([{"id": 7}], again, {71: [{"title": TITLE, "message": '{"u":5}'}]}), 9, {"u": 20})
+    check([(j["shard"], j["lane"]) for j in got] == [("u", 5)],
+          f"a run rerun whole counts its shards in the lanes its new `changes` picked: {got}")
+
     def flaky(path, key):
         if path.startswith("check-runs/21/"):
             raise subprocess.CalledProcessError(1, "gh")
