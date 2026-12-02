@@ -616,7 +616,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     func promote(for locator: Locator, within limit: Duration, stillWanted: () -> Bool = { true },
                  keepsUnloaded: Bool = false, beforeSwap: () -> Void = {}) async -> StandbyPromotion {
         guard let next = standby, next.locator == locator else { return .notInSlot }
-        let loaded = await Self.finished(next.ready, within: limit)
+        let loaded = await Self.finished(next.ready, within: limit, on: deadlines)
         guard loaded else {
             if keepsUnloaded {
                 readerLog.notice("standby: not loaded within \(String(describing: limit), privacy: .public); kept, for its page to be shown as it stands")
@@ -683,11 +683,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// True when `task` ends within `limit`, false as soon as `limit` passes. Never waits on past the limit: a task
     /// group's child awaiting `task.value` ignores the group's cancel, so the group waited out the whole load. On CI's
     /// starved iPad a catch-up tap waited 4 minutes on a standby page still loading, under a veil that let go after
-    /// 150 beats, and the test read no words (merge-queue run 44170382162).
-    static func finished(_ task: Task<Void, Never>, within limit: Duration) async -> Bool {
+    /// 150 beats, and the test read no words (merge-queue run 44170382162). The limit runs on `clock`, the host's
+    /// deadline clock (`DeadlineClock`), so a test can skip a wait on a page that never loads.
+    static func finished(_ task: Task<Void, Never>, within limit: Duration, on clock: DeadlineClock = DeadlineClock()) async -> Bool {
         let once = AnswerOnce<Bool>()
         Task { @MainActor in await task.value; once.resume(true) }
-        let timer = Task { @MainActor in try? await Task.sleep(for: limit); once.resume(false) }
+        let timer = Task { @MainActor in await clock.sleep(for: limit); once.resume(false) }
         let answer = await withCheckedContinuation { once.wait($0) }
         timer.cancel()
         return answer ?? false
@@ -4148,12 +4149,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         markScreen()
         placementWatch = Task { @MainActor [weak self] in
             defer { if let self, self.placementGeneration == generation { self.placementWatching = false } }
-            let ends = ContinuousClock.now + .seconds(120)
-            while !Task.isCancelled, ContinuousClock.now < ends {
+            // On the host's deadline clock, so a test can skip a wait in which nothing happens (`DeadlineClock`).
+            guard let deadlines = self?.deadlines else { return }
+            let ends = deadlines.now + .seconds(120)
+            while !Task.isCancelled, deadlines.now < ends {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled, let self, !self.closed, self.navigator === watched else { return }
                 guard let look = self.placementLook() else { continue }
-                let verdict = judge.note(look, at: .now)
+                let verdict = judge.note(look, at: deadlines.now)
                 if verdict == .placed { return }
                 guard verdict == .neverPlaced else { continue }
                 self.neverPlacedAt = .now
@@ -4552,6 +4555,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         await withCheckedContinuation { reloadHeld = $0 }
     }
 
+    /// The clock the reader's deadlines run on (`DeadlineClock`): the real one, unless a test skips it past a deadline
+    /// in which nothing happens.
+    let deadlines = DeadlineClock()
     #if DEBUG
     /// Tests: how long a reload waits on its page before the last resort, for `LastResort.reloadLimit`. Tests whose
     /// reload's load is lost wait less for a page that never loads.
