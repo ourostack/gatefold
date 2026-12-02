@@ -244,6 +244,134 @@ import Testing
         f.model.close()
     }
 
+    /// The screen rule for contents jumps (the sweep after main run 46790996619): a contents entry partway through its
+    /// file whose page the web view's own scroll view already shows, while Readium's report stays on the file's first
+    /// page and never catches up, is landed: nothing is sent again, and the place kept is the page on screen. Before,
+    /// the landing waited on Readium's report, resent the jump until its reads ran out, and kept the report's file start.
+    @Test func aContentsJumpTheScreenShowsIsLandedThoughReadiumStaysOnTheFileStart() async throws {
+        let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05)
+        await f.model.load()
+        await f.model.locationDidChange(try #require(f.page.currentLocation))
+        let entry = try await placedEntry(f)
+        let fragment = try #require(entry.link.url().fragment)
+        nonisolated(unsafe) let publication = f.publication
+        let opened = try #require(await publication.locate(entry.link))
+        let fileStart = opened.copy(locations: { $0.fragments = []; $0.progression = 0 }, text: { $0 = Locator.Text() })
+        f.page.linkOpens = fileStart
+        f.page.fragmentAt[fragment] = 0.6
+        f.page.pageStartsBefore = 0
+        // Readium placed the fragment as the file loaded: the page and the scroll view show it, its report is the file's
+        // start, and no jump sent there brings a report.
+        f.page.readiumStaysPut = true
+        f.page.holdsLinkJumps = true
+        let jump = Task { await f.model.go(to: entry) }
+        for _ in 0..<2000 where f.page.heldJumps == 0 { await Task.yield() }
+        try #require(f.page.heldJumps == 1, "the Contents jump never went to its file")
+        let shown = fileStart.copy(locations: { $0.progression = 0.6 })
+        f.page.shownLocation = shown
+        f.page.screen = f.page.screenShowing(shown)
+        f.page.anchorReadsAt = shown
+        f.page.anchorText = "the first words on the entry's page"
+        f.page.namesAnchorWords = true
+        let sentBefore = f.page.jumps.count
+        f.page.holdsLinkJumps = false
+        f.page.releaseJumps()
+        await jump.value
+        await waitWhile { (saved(f).flatMap { try? Locator(jsonString: $0) }?.locations.progression ?? 0) < 0.5 }
+
+        let kept = try #require(saved(f).flatMap { try? Locator(jsonString: $0) }, "the jump kept no place")
+        #expect(ContentsIndex.sameResource(kept.href.string, fileStart.href.string), "the place is in another file")
+        #expect(abs((kept.locations.progression ?? -1) - 0.6) < 0.01,
+                "the place kept isn't the page on screen (Readium stayed on the file's start): \(kept.locations.progression ?? -1)")
+        let sent = f.page.jumps.count - sentBefore
+        #expect(sent == 0, "a jump the screen already showed was sent again \(sent) times")
+        f.model.close()
+    }
+
+    /// #913's head on ipad-place-rest (run 46848609081, job 143347297294): a contents jump the screen showed while
+    /// Readium's report stayed on the file's start kept the entry's own place inside the page (CHAPTER XL at 0.779565),
+    /// not the page on screen as Readium names a page (its start, 0.777778), so his first words were never kept with it
+    /// (`place write: his move (Readium's boundary) @0.77956`) and the reopen restored a bare place, off screen at the
+    /// file's start until a put-back. The place kept is the page on screen, at its start, with the screen's first words
+    /// read at the same moment: a place write carries the screen's words or doesn't write.
+    @Test func aContentsJumpTheScreenShowsKeepsTheScreensPageNotItsEntrysPlaceInsideIt() async throws {
+        let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05)
+        await f.model.load()
+        await f.model.locationDidChange(try #require(f.page.currentLocation))
+        let entry = try await placedEntry(f)
+        let fragment = try #require(entry.link.url().fragment)
+        nonisolated(unsafe) let publication = f.publication
+        let opened = try #require(await publication.locate(entry.link))
+        let fileStart = opened.copy(locations: { $0.fragments = []; $0.progression = 0 }, text: { $0 = Locator.Text() })
+        f.page.linkOpens = fileStart
+        // The entry's heading partway down the page that starts at 0.6 (columns of 0.025).
+        f.page.fragmentAt[fragment] = 0.612
+        f.page.pageStartsBefore = 0
+        f.page.readiumStaysPut = true
+        f.page.holdsLinkJumps = true
+        let jump = Task { await f.model.go(to: entry) }
+        for _ in 0..<2000 where f.page.heldJumps == 0 { await Task.yield() }
+        try #require(f.page.heldJumps == 1, "the Contents jump never went to its file")
+        let pageStart = fileStart.copy(locations: { $0.progression = 0.6 })
+        f.page.shownLocation = pageStart
+        f.page.screen = f.page.screenShowing(pageStart)
+        // The page's script reads the screen's first words on that page, as the host's read does.
+        let firstWords = "the first words on the page the entry is on"
+        f.page.anchorReadsAt = pageStart
+        f.page.anchorText = firstWords
+        f.page.namesAnchorWords = true
+        try #require(ScriptedPage.shows(fileStart.copy(locations: { $0.progression = 0.612 }), on: try #require(f.page.screen)),
+                     "the screen shows the entry's page")
+        f.page.holdsLinkJumps = false
+        f.page.releaseJumps()
+        await jump.value
+        await waitWhile { (saved(f).flatMap { try? Locator(jsonString: $0) }?.locations.progression ?? 0) < 0.5 }
+
+        let kept = try #require(saved(f).flatMap { try? Locator(jsonString: $0) }, "the jump kept no place")
+        #expect(abs((kept.locations.progression ?? -1) - 0.6) < 0.001,
+                "the place kept is the entry's place inside the page, not the page on screen at its start: \(kept.locations.progression ?? -1)")
+        #expect(kept.text.highlight == firstWords,
+                "the place kept doesn't carry the screen's first words, so a reopen restores a bare place: \(kept.text.highlight ?? "none")")
+        f.model.close()
+    }
+
+    /// The other half of the rule: a contents jump the screen shows, whose first words can't be read there, writes no
+    /// place from the screen. Readium's report (the file's start) isn't his page, and the page with no words would reopen
+    /// as a bare place (#913's head on ipad-place-rest, run 46848609081).
+    @Test func aContentsJumpTheScreenShowsWhoseWordsCantBeReadWritesNoPlace() async throws {
+        let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05)
+        await f.model.load()
+        await f.model.locationDidChange(try #require(f.page.currentLocation))
+        let before = saved(f)
+        let entry = try await placedEntry(f)
+        let fragment = try #require(entry.link.url().fragment)
+        nonisolated(unsafe) let publication = f.publication
+        let opened = try #require(await publication.locate(entry.link))
+        let fileStart = opened.copy(locations: { $0.fragments = []; $0.progression = 0 }, text: { $0 = Locator.Text() })
+        f.page.linkOpens = fileStart
+        f.page.fragmentAt[fragment] = 0.612
+        f.page.pageStartsBefore = 0
+        f.page.readiumStaysPut = true
+        f.page.holdsLinkJumps = true
+        let jump = Task { await f.model.go(to: entry) }
+        for _ in 0..<2000 where f.page.heldJumps == 0 { await Task.yield() }
+        try #require(f.page.heldJumps == 1, "the Contents jump never went to its file")
+        let pageStart = fileStart.copy(locations: { $0.progression = 0.6 })
+        f.page.shownLocation = pageStart
+        f.page.screen = f.page.screenShowing(pageStart)
+        f.page.anchorReadsAt = pageStart
+        f.page.withholdAnchor = true
+        f.page.holdsLinkJumps = false
+        f.page.releaseJumps()
+        await jump.value
+        try await Task.sleep(for: .milliseconds(300))
+
+        let kept = saved(f).flatMap { try? Locator(jsonString: $0) }
+        #expect(saved(f) == before || kept.map { ContentsIndex.sameResource($0.href.string, fileStart.href.string) } == false,
+                "a place with no words was written from the screen: \(kept.map(ReaderModel.placeTag) ?? "none") \(kept?.text.highlight ?? "no words")")
+        f.model.close()
+    }
+
     /// A file that never lays out in columns (every read of the anchor's place comes back empty): the
     /// jump ends within its reads, keeps Readium's landing in that file and lets its veil go, never a
     /// read loop that outlives its budget (gatefold#172 asked whether 1f50a36's empty reads could hang).
