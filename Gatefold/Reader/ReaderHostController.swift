@@ -3955,6 +3955,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         markForTest("reader.neverPlaced", "reloaded \(file)")
         reloadedForTest = file
+        // His jump's own go may have given up before this swap and landed where the old page stood: this is its landing.
+        weakModel?.landedBySwap(at: target)
         markReloadShown(target)
         reloadedAnchorForTest = Self.anchorID(of: target)
         // Watched again only while no newer watch began meanwhile.

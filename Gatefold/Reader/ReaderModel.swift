@@ -1673,7 +1673,7 @@ final class ReaderModel {
                 // Once per move: a re-sent target that outlives its own veil lands as any jump does.
                 resentTargetForMove = movesAtStart
                 readerLog.notice("veil: jump \(jump, privacy: .public) came back onto an overtaken jump's late page; its own target is sent again")
-                await putBack(to: target)
+                await putBack(to: target, forMove: movesAtStart)
             }
             return jump
         }
@@ -1683,15 +1683,20 @@ final class ReaderModel {
         guard watch.letGo, hisSteps != his else { return jump }
         overtakenJumps.insert(jump)
         if newestHasLanded, host?.isTurning != true, !isClosed, let newest = lastLanded {
+            // Its go never moved the page (a page swapped in under it, `landedBySwap`): nothing to put back.
+            if let here = page?.currentLocation, Self.samePage(here, newest) {
+                readerLog.notice("veil: jump \(jump, privacy: .public) came back after a move of his; the page is still on his newest landing")
+                return jump
+            }
             readerLog.notice("veil: jump \(jump, privacy: .public) came back after a move of his; page put back")
-            await putBack(to: newest)
+            await putBack(to: newest, forMove: moves)
         }
         return jump
     }
-    /// Sends the page to `place` under its own veil and keeps where it lands as his.
-    private func putBack(to place: Locator) async {
+    /// Sends the page to `place` under its own veil, for his move `move`, and keeps where it lands as his.
+    private func putBack(to place: Locator, forMove move: Int) async {
         jumpsPutBack += 1
-        let restore = await veiled { _ = await self.page?.go(to: place) }
+        let restore = await veiled { _ = await self.send(place, forMove: move, "a put-back") }
         overtakenJumps.remove(restore)
         if steps == restore, !isClosed, let here = page?.currentLocation { await locationDidChange(here, hisMove: true) }
     }
@@ -1814,6 +1819,27 @@ final class ReaderModel {
     }
     /// The page is on the newest move's landing (none still on its way).
     private var newestHasLanded: Bool { landedStep == steps }
+
+    /// A jump of his landed by a page swapped in at its place (`ReaderHostController.reloadNeverPlaced`), not by its
+    /// own go: that go may have given up first and been taken for a landing on the page that stood there then (main
+    /// run 46775851771: the book's start, where an overtaken jump coming back late then put the page). The swap's
+    /// place is the newest move's landing.
+    func landedBySwap(at place: Locator) {
+        guard !isClosed else { return }
+        landed(steps, at: place)
+        readerLog.notice("place: his jump landed by a page swapped in at \(Self.placeTag(place), privacy: .public); that is his newest landing")
+    }
+
+    /// Sends the page to `locator` for his move `move`. Once a newer move of his has overtaken it, it is dropped and
+    /// never moves the page: an overtaken jump's late steps are not his (gatefold#888).
+    @discardableResult
+    private func send(_ locator: Locator, forMove move: Int, _ what: String) async -> Bool {
+        guard moves == move, !isClosed else {
+            readerLog.notice("go: \(what, privacy: .public) for move \(move, privacy: .public) dropped, never sent: his move \(self.moves, privacy: .public) overtook it (\(Self.placeTag(locator), privacy: .public))")
+            return false
+        }
+        return await page?.go(to: locator) == true
+    }
 
     /// Goes to another device's place: the exact spot when its CFI resolved, else its percent.
     /// Records the place once, when the page has settled, and never earlier than `target`.
@@ -2143,7 +2169,7 @@ final class ReaderModel {
                 return
             }
             if offerOnceInView { openSettleGoing = true }
-            _ = await page?.go(to: locator.copy(locations: { $0.progression = exact }, text: { $0 = Locator.Text() }))
+            _ = await send(locator.copy(locations: { $0.progression = exact }, text: { $0 = Locator.Text() }), forMove: move, "a settle's go")
             if offerOnceInView { openSettleGoing = false }
             readerLog.notice("settle \(round, privacy: .public): read \(read, privacy: .public), found \(found, privacy: .public), went \(Self.ms(since: t0), privacy: .public) ms")
         }
@@ -3118,7 +3144,7 @@ final class ReaderModel {
         } else if resentTargetForMove != jump.move, host?.isTurning != true {
             resentTargetForMove = jump.move
             readerLog.notice("place: a jump back with only its file's start reported, its place not on screen (\(shown.map { "\($0.href) \(String(format: "%.5f", $0.start))-\(String(format: "%.5f", $0.end))" } ?? "unmeasured", privacy: .public)); sent again to \(Self.placeTag(jump.target), privacy: .public)")
-            await putBack(to: jump.target)
+            await putBack(to: jump.target, forMove: jump.move)
         }
     }
 
@@ -4043,8 +4069,11 @@ final class ReaderModel {
                     } else { lastRead = p }
                 } else { lastRead = nil }
             } else if read % JumpLanding.resendEvery == 0 {
-                // Refused while a web view loaded (the page never reached the file): asked again.
-                await page?.go(to: link)
+                // Refused while a web view loaded (the page never reached the file): asked again, unless a newer move
+                // of his overtook it.
+                if moves == move { await page?.go(to: link) } else {
+                    readerLog.notice("go: a Contents resend for move \(move, privacy: .public) dropped, never sent: his move \(self.moves, privacy: .public) overtook it")
+                }
             }
             if target == nil, !absent { await jumpBeat() }
         }
