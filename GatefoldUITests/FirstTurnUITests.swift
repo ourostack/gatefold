@@ -10,7 +10,9 @@ import XCTest
 /// the same launch's later turns, since a simulator's frame times don't carry over to a device. Frames come from the
 /// app's own log (`FrameLog`, as the hitch census reads them, `HitchUITests`), and a `FIRSTTURN` line gives the figures.
 @MainActor
-final class FirstTurnUITests: XCTestCase {
+class FirstTurnUITests: XCTestCase {
+    /// Probe only: arguments a subclass adds to every launch.
+    var extraArguments: [String] { [] }
     private var app: XCUIApplication!
     private let clock = FrameClock()
     private static let book = "gutenberg-pride-and-prejudice"
@@ -32,6 +34,7 @@ final class FirstTurnUITests: XCTestCase {
                                "-GatefoldSignedIn", "YES", "-GatefoldNoLatency", "YES", "-GatefoldReset", "YES",
                                "-GatefoldDownloadAll", "YES", "-GatefoldTheme", "vellum", "-GatefoldClearMetalCache", "YES",
                                "-GatefoldOpenBook", Self.book, "-GatefoldGoTo", "0.31"]
+        app.launchArguments += extraArguments
         app.launchEnvironment.merge(clock.environment()) { $1 }
         app.launch()
         guard ReaderReads.opened(app, "the book", say: say) != nil else { return XCTFail("the book opened") }
@@ -73,4 +76,17 @@ final class FirstTurnUITests: XCTestCase {
     private func say(_ line: String) { print("FIRSTTURN \(line)") }
 
     private func settle(_ what: String) { _ = ReaderReads.settle(app, what, say: say) }
+}
+
+/// Probe only (the red leg): nothing drawn ahead of the first turn, as main does. Three cold launches.
+final class FirstTurnPrimeOffUITests: FirstTurnUITests {
+    override var extraArguments: [String] { ["-GatefoldCurlPrime", "none"] }
+    func testLaunch2() { testTheFirstTurnOfALaunchIsNoSlowerThanTheTurnsAfterIt() }
+    func testLaunch3() { testTheFirstTurnOfALaunchIsNoSlowerThanTheTurnsAfterIt() }
+}
+
+/// Probe only (the green leg): the canvas prime, as this change ships it. Three cold launches.
+final class FirstTurnPrimeOnUITests: FirstTurnUITests {
+    func testLaunch2() { testTheFirstTurnOfALaunchIsNoSlowerThanTheTurnsAfterIt() }
+    func testLaunch3() { testTheFirstTurnOfALaunchIsNoSlowerThanTheTurnsAfterIt() }
 }
