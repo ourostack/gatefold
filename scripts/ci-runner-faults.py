@@ -53,6 +53,10 @@ MORE = [
     # gatefold#135: "(Mach error -308 - (ipc/mig) server died)" as the test runner launched.
     ("Mach error -308 (the simulator's server died)", re.compile(r"Mach error -308")),
     ("no test started", re.compile(r"No test started")),
+    # #632's run 46579994536, duo-place-finetune (job 142411994393): simctl died of SIGABRT (-6) listing the runtimes
+    # as ci-simulator.py began the boot, so boot-sim.sh exited 97 and no app code ran.
+    ("simctl aborted listing the simulator runtimes",
+     re.compile(r"CalledProcessError\(-6, \['xcrun', 'simctl', 'list', 'runtimes'")),
 ]
 
 FAULTS = XCODEBUILD + MARKS + MORE
@@ -137,6 +141,11 @@ def selftest():
         ("##[error]Gatefold-2026-11-28-190032.ips: Apple's accessibility code (AXBinaryMonitor) crashed on its own "
          "queue, with no app frame. Apple's accessibility code crashed, not the app; rerun it (gatefold#695).",
          "Apple's accessibility code crashed"),
+        # #632's run 46579994536, duo-place-finetune (job 142411994393): simctl aborted listing the runtimes, as boot
+        # began.
+        ("2026-12-01T06:54:15.0753740Z ci-simulator start failed: CalledProcessError(-6, ['xcrun', 'simctl', 'list', "
+         "'runtimes', '-j'])", "simctl aborted listing the simulator runtimes"),
+        ("ci-simulator start failed: CalledProcessError(1, ['xcrun', 'simctl', 'list', 'runtimes', '-j'])", None),
         ("##[error]The app crashed during the tests: Gatefold-2026-11-15-233401.ips", None),
         # A runner that never connected is a fault only in a log where no test started (ci-bootstrap.py), so it is not
         # one here: the readers of FAULTS cannot tell whether a test began.
