@@ -3505,8 +3505,8 @@ final class ReaderModel {
             // has no place to keep (main's run 46206398808: 3 minutes on, still "no-anchor 1").
             if keeper.anchor == nil {
                 await host?.notePageAgainstReport("location after reflow, no anchor")
-                await captureAnchor()
-                readerLog.notice("location after reflow; no anchor to keep, \(self.keeper.anchor == nil ? "none taken" : "his words taken", privacy: .public) (reported \(Self.placeTag(locator), privacy: .public))")
+                let taken = await captureAnchor()
+                readerLog.notice("location after reflow; no anchor to keep, \(taken == nil ? "none taken" : "his words taken", privacy: .public) (reported \(Self.placeTag(locator), privacy: .public))")
             } else {
                 readerLog.notice("location after reflow; anchor kept (reported \(Self.placeTag(locator), privacy: .public))")
             }
@@ -4073,6 +4073,7 @@ final class ReaderModel {
         guard keeper.reflowing == nil, !deferAnchorWhileBareOwed() else { return nil }
         guard let (anchor, anchorLoc) = await page?.currentAnchor(), keeper.reflowing == nil,
               !deferAnchorWhileBareOwed() else { return nil }
+        if await readOffThePlaceTheGuardHolds(anchor) { return nil }
         readerLog.notice("anchor \(anchor.text ?? "nil", privacy: .private)")
         keeper.userSettled(on: anchor)
         if keeper.anchor == anchor { anchorLocator = anchorLoc; anchorsTaken += 1 }
@@ -4083,6 +4084,27 @@ final class ReaderModel {
             anchorCheck = "ready \(reflowCount)"
         }
         return anchor
+    }
+
+    /// The open's place with no words, while the landing guard holds it (still to run, or running) and he hasn't moved: the
+    /// same "he hasn't moved" as the guard's own (`guardLanding`).
+    private var placeTheGuardHolds: Locator? {
+        guard hisSteps == 0, !hasMoved, !touchedSinceLocation, page?.isTurning != true else { return nil }
+        return landingGuardPlace ?? guardingPlace
+    }
+
+    /// While the landing guard holds the open's place, words are his only if they were read on it. A page off it is the
+    /// guard's to put back, and nothing reported of it takes words: not the stand-in (`reportPageAsShown`), and not
+    /// Readium's own late report, whose read of the words can run on after the guard's put-back has begun (PR #929's proof
+    /// run 46904087176, round 3: the report found no anchor, and its read came after the put-back's start). The page is
+    /// read as it shows after the words: it must hold his place and still hold the words, or they were read on a page
+    /// that has since moved. A page that doesn't answer is judged by nothing, and the words are taken as before.
+    private func readOffThePlaceTheGuardHolds(_ words: ReadingAnchor) async -> Bool {
+        guard let guarded = placeTheGuardHolds, let shown = await page?.pageRange() else { return false }
+        let place = ReadingAnchor(href: guarded.href.string, progression: guarded.locations.progression ?? 0, text: nil)
+        guard !shown.contains(place) || !shown.contains(words) else { return false }
+        readerLog.notice("anchor: words read off the open's place the landing guard holds (\(Self.placeTag(guarded), privacy: .public)); the page shows \(shown.href, privacy: .public) \(shown.start, privacy: .public)..\(shown.end, privacy: .public)\(shown.contains(place) ? ", the words no longer on it" : "", privacy: .public); not taken, the guard puts it back")
+        return true
     }
 
     /// Reads taken as `anchorLocator`, so a landing knows its read is its own, not one from before its move.
