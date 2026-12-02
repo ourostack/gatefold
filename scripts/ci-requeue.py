@@ -290,11 +290,20 @@ def selftest():
     # A fault far above the failure is an earlier, recovered step's, not this failure's cause.
     far = log("xcodebuild: error: Unable to find a device matching the provided destination specifier:",
               *["ok"] * (CONTEXT + 5), "##[error]Process completed with exit code 2.")
+    # Run 46676547102, ipad-taps-edges (job 142749966827): the runner never connected, and ui-tests.yml's mark for it.
+    disconnect = "##[error]Failed to establish communication with the test runner. (Underlying Error: Channel disconnected)"
+    channel = log(disconnect, "##[error]No test started: the test runner never connected. No app code ran; rerun it on a "
+                  "fresh runner (gatefold#135).", "##[error]Process completed with exit code 65.")
+    # The same words after a test began (no mark): the test's, so not a runner fault.
+    began = log("Test Case '-[GatefoldUITests.MarginTapUITests testATapNearTheEdgeTurns]' started.", disconnect,
+                "##[error]Process completed with exit code 65.")
     unfold, undo = "Unfold with a book open", "iPad undo shard (ipad-undo-underway) / Tests"
     cases = [
         ([(unfold, "failure", press), ("Real unfold", "failure", gate)], "requeue"),
         ([(unfold, "failure", gone), ("Real unfold", "failure", gate)], "requeue"),
         ([(undo, "failure", mach), ("iPad (undo)", "failure", gate)], "requeue"),
+        ([(undo, "failure", channel), ("iPad (undo)", "failure", gate)], "requeue"),
+        ([(undo, "failure", began), ("iPad (undo)", "failure", gate)], "unknown"),
         # Run 44241083478 (#476): App's shards all cancelled from outside, its gates red.
         ([("iPad undo shard (ipad-undo-rest) / Tests", "cancelled", ""), ("iPad (undo)", "failure", gate),
           ("Full suite passed on tree abc", "cancelled", "")], "requeue"),

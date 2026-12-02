@@ -36,6 +36,8 @@ enum ViewAnimationLedger {
     static func startIfUITest() {
         guard LaunchOptions.isUITest else { return }
         install()
+        // An animation's age counts only while main was answering (`heldLong`): its frames are followed for good.
+        Task { @MainActor in HeldMain.shared.follow() }
         let holds = HoldsFile.open(at: ProcessInfo.processInfo.environment["GATEFOLD_IDLE_HOLDS"])
         Task { @MainActor in
             var last = ""
@@ -130,16 +132,19 @@ enum ViewAnimationLedger {
     }
 
     /// What the swizzles call for each start and stop; a unit test calls them itself.
-    static func started(_ animation: CAAnimation) { note(animation, open: true) }
-    static func stopped(_ animation: CAAnimation) { note(animation, open: false) }
+    /// `at`: when it started, a media time (`CACurrentMediaTime`), for a unit test's own.
+    static func started(_ animation: CAAnimation, at: CFTimeInterval = CACurrentMediaTime()) {
+        note(animation, open: true, at: at)
+    }
+    static func stopped(_ animation: CAAnimation) { note(animation, open: false, at: CACurrentMediaTime()) }
 
-    private static func note(_ animation: CAAnimation, open isOpen: Bool) {
+    private static func note(_ animation: CAAnimation, open isOpen: Bool, at: CFTimeInterval) {
         lock.lock()
         defer { lock.unlock() }
         let id = ObjectIdentifier(animation)
         if isOpen {
             counted += 1
-            var entry = open[id] ?? (animation, CACurrentMediaTime(), 0, 0)
+            var entry = open[id] ?? (animation, at, 0, 0)
             entry.starts += 1
             open[id] = entry
             return
@@ -268,8 +273,13 @@ enum AnimationCensus {
     }
 
     /// The UIKit animations open `over` seconds or more, each with the view it is on (or "on no layer"), else nil.
+    /// An age counts only the time main was answering (`HeldMain`, gatefold#885): while main is held, as when a runner
+    /// stops the app's process, an animation's stop can't be told, and it stops as soon as the app runs again.
     static func heldLong(over seconds: CFTimeInterval) -> String? {
-        let held = ViewAnimationLedger.opened().filter { $0.age >= seconds }
+        let now = CACurrentMediaTime()
+        let held = ViewAnimationLedger.opened().map { entry in
+            (animation: entry.animation, age: entry.age - HeldMain.shared.heldSeconds(from: now - entry.age, to: now))
+        }.filter { $0.age >= seconds }
         guard !held.isEmpty else { return nil }
         var places: [ObjectIdentifier: String] = [:]
         for scene in UIApplication.shared.connectedScenes {

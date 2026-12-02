@@ -52,8 +52,13 @@ final class SlipPage: ReaderPage {
     func pageRange() async -> VisibleRange? {
         reads += 1
         beforeRead?(reads)
-        return range()
+        return answers ? range() : nil
     }
+
+    /// A chapter still loading (Readium's spinner, a web view loading): the guard can't judge the page meanwhile.
+    var isLoadingChapter = false
+    /// False: the page's script never answers a read of its range, as on a starved runner.
+    var answers = true
 
     func visibleRange() async -> VisibleRange? { range() }
 
@@ -100,6 +105,7 @@ final class SlipPage: ReaderPage {
         page.model = model
         model.landingGuardLooks = 4
         model.landingGuardBeat = .milliseconds(10)
+        model.landingGuardCap = .seconds(2)
         return Opened(model: model, saved: saved, page: page)
     }
 
@@ -379,5 +385,43 @@ final class SlipPage: ReaderPage {
         o.page.slip(toProgression: 0)
         await o.model.guardLanding()
         #expect(o.page.sent.isEmpty)
+    }
+
+    /// gatefold#868 (App run 46612571034, RotationRepro round 1): the slipped page was forced ready on a starved runner and
+    /// its chapter was still loading 9 s after the cover lifted. The guard's looks were spent while the page couldn't be
+    /// judged, and it gave up without a word. It waits for a page it can judge, and puts the slip back then.
+    @Test func aSlipUnderALoadLongerThanTheLooksIsStillPutBack() async throws {
+        let o = try await open(at: 0.20968)
+        o.page.slip(toProgression: 0)
+        o.page.isLoadingChapter = true
+        // Ends after many more beats than the guard's looks: 4 looks of 10 ms against a load of 300 ms.
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(300))
+            o.page.isLoadingChapter = false
+        }
+        await o.model.guardLanding()
+        #expect(o.page.sent.count == 1, "the guard gave up while the chapter loaded, and the slip stayed")
+        #expect(o.page.sent.first?.locations.progression == o.saved.locations.progression)
+    }
+
+    /// A load that never ends within the guard's cap: at the cap the page is judged as it answers, and a slip put back.
+    @Test func aLoadThatOutlastsTheCapIsJudgedAtTheCap() async throws {
+        let o = try await open(at: 0.20968)
+        o.model.landingGuardCap = .milliseconds(200)
+        o.page.slip(toProgression: 0)
+        o.page.isLoadingChapter = true
+        await o.model.guardLanding()
+        #expect(o.page.sent.count == 1, "the slip stayed though the page answered at the cap")
+    }
+
+    /// A page that never answers by the cap can't be judged: the guard says so and leaves it.
+    @Test func aPageThatNeverAnswersEndsTheGuardWithItsReason() async throws {
+        let o = try await open(at: 0.20968)
+        o.model.landingGuardCap = .milliseconds(200)
+        o.page.slip(toProgression: 0)
+        o.page.answers = false
+        await o.model.guardLanding()
+        #expect(o.page.sent.isEmpty)
+        #expect(o.model.landingGuardGaveUp == "the page never answered", "the guard ended without saying why")
     }
 }

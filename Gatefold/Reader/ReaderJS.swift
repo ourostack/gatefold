@@ -475,6 +475,13 @@ enum ReaderJS {
         return "JSON.stringify(window.gatefold ? window.gatefold.anchor(\(column == 1 ? "0.5" : "0"), \(ids)) : null)"
     }
 
+    /// The first words on screen (`anchor`) and, from the same run of the page's script, where the page stands
+    /// (`geometry`): the words, their place and their spread from one read (`{ a, g }`).
+    static func anchorWithGeometry(column: Int, contentsAnchors: [String] = []) -> String {
+        let ids = (try? JSONEncoder().encode(contentsAnchors)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
+        return "JSON.stringify(window.gatefold ? { a: window.gatefold.anchor(\(column == 1 ? "0.5" : "0"), \(ids)), g: JSON.parse(window.gatefold.geometry()) } : null)"
+    }
+
     /// The first words of the screen a turn reaches, read before it moves (`dx` 1 forward, -1 back).
     static func screenWords(_ dx: Int, contentsAnchors: [String] = []) -> String {
         let ids = (try? JSONEncoder().encode(contentsAnchors)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
@@ -537,6 +544,56 @@ enum ReaderJS {
     static let pageEnd = "window.gatefold ? window.gatefold.pageEnd() : null"
     static let pageRange = "window.gatefold ? window.gatefold.pageRange() : null"
     static let geometry = "window.gatefold ? window.gatefold.geometry() : null"
+
+    /// Readium's script reports where the page is on each scroll (`progressionChanged`); a scroll event with no scroll
+    /// makes it report the page as it stands.
+    static let reportScroll = "window.dispatchEvent(new Event('scroll')); true"
+
+    /// UI tests only (`LaunchOptions.loseMoveReport`): Readium's script tells Readium where the page is after each scroll
+    /// (`progressionChanged`, a first and a last progression). Every report of a place past the page's start is dropped,
+    /// or with `stale` reports that progression instead, until the page is asked to report again (`moveReportHeard`).
+    /// Not only the first: Readium drops a report made before its spread has loaded and keeps only the last of reports
+    /// 0.3 s apart, so a later real report could put Readium right before the cover lifted (App run 46751781391).
+    static func loseMoveReport(stale: Double?) -> String {
+        let instead = stale.map { "{ first: \($0), last: \($0) + (body.last - body.first) }" } ?? "null"
+        return """
+        (function () {
+          var handlers = window.webkit && window.webkit.messageHandlers;
+          var handler = handlers && handlers.progressionChanged;
+          if (!handler || window.gatefoldLosesMoveReport) { return; }
+          window.gatefoldLosesMoveReport = true;
+          var proto = Object.getPrototypeOf(handler), post = proto.postMessage;
+          proto.postMessage = function (body) {
+            if (!window.gatefoldMoveReportHeard && body && typeof body.first === "number" && typeof body.last === "number" && body.first > 0.01) {
+              var instead = \(instead);
+              if (instead) { return post.call(this, instead); }
+              return;
+            }
+            return post.apply(this, arguments);
+          };
+        })();
+        """
+    }
+    /// UI tests only: the page's reports reach Readium as they are again (`loseMoveReport`), sent as the page is asked to
+    /// report again.
+    static let moveReportHeard = "window.gatefoldMoveReportHeard = true; true"
+
+    /// UI tests only (`LaunchOptions.loseTurnReport`): once `loseReportsFromNow` has run, Readium's script tells Readium
+    /// nothing more of where the page is (`progressionChanged`), so Readium keeps naming the page it last heard of.
+    static let loseReportsWhenAsked = """
+    (function () {
+      var handlers = window.webkit && window.webkit.messageHandlers;
+      var handler = handlers && handlers.progressionChanged;
+      if (!handler || window.gatefoldLosesReports !== undefined) { return; }
+      window.gatefoldLosesReports = false;
+      var proto = Object.getPrototypeOf(handler), post = proto.postMessage;
+      proto.postMessage = function (body) {
+        if (window.gatefoldLosesReports && body && typeof body.first === "number") { return; }
+        return post.apply(this, arguments);
+      };
+    })();
+    """
+    static let loseReportsFromNow = "window.gatefoldLosesReports = true; true"
 
     static func sideOf(_ quote: String) -> String {
         let q = (try? JSONEncoder().encode(quote)).map { String(decoding: $0, as: UTF8.self) } ?? "\"\""

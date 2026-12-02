@@ -23,6 +23,17 @@ XCODEBUILD = [
     ("the simulator was gone from xcodebuild's devices", re.compile(r"Unable to find a device matching the provided destination")),
 ]
 
+# What xcodebuild says when XCTest's runner launched but never answered it. A fault only in a log where no test started:
+# the same words after a test began are that test's failure. So ci-bootstrap.py reads them, through NEVER_STARTED, and
+# they are not in FAULTS, whose readers cannot tell whether a test began. Main's run 46676547102, ipad-taps-edges (job
+# 142749966827): "Channel disconnected" 31 s in, no test started, and nothing retried it.
+UNSTARTED = [
+    ("the test runner never connected", re.compile(r"Failed to establish communication with the test runner")),
+]
+# Every reason a UI test run can fail before any test started (ci-bootstrap.py's why). ci-retry.py also excuses the
+# result bundle's own record of one of these, beside the mark ui-tests.yml writes for it.
+NEVER_STARTED = XCODEBUILD + UNSTARTED
+
 # The lines our own steps write when they find a runner fault, and GitHub's own for a lost runner (ci-rerun-runner.py
 # reads them from a failed job's error lines and annotations).
 MARKS = [
@@ -136,6 +147,9 @@ def selftest():
          "'runtimes', '-j'])", "simctl aborted listing the simulator runtimes"),
         ("ci-simulator start failed: CalledProcessError(1, ['xcrun', 'simctl', 'list', 'runtimes', '-j'])", None),
         ("##[error]The app crashed during the tests: Gatefold-2026-11-15-233401.ips", None),
+        # A runner that never connected is a fault only in a log where no test started (ci-bootstrap.py), so it is not
+        # one here: the readers of FAULTS cannot tell whether a test began.
+        ("##[error]Failed to establish communication with the test runner. (Underlying Error: Channel disconnected)", None),
         ("##[error]Process completed with exit code 65.", None),
         ("", None),
     ]
@@ -182,7 +196,18 @@ def selftest():
         if bool(EXIT_CODE.search(text)) != want:
             bad += 1
             print(f"FAIL: EXIT_CODE on {text!r} is not {want}")
-    total = len(cases) + len(tests) + len(names) + len(starving) + len(exits)
+    never = NEVER_STARTED
+    unstarted = [
+        ("Failed to establish communication with the test runner. (Underlying Error: Channel disconnected)",
+         "the test runner never connected"),
+        ("xcodebuild: error: Failed to install or launch the test runner.", "the test runner could not be installed or launched"),
+        ("Process completed with exit code 65.", None),
+    ]
+    for text, want in unstarted:
+        if fault(text, never) != want:
+            bad += 1
+            print(f"FAIL: NEVER_STARTED on {text[:70]!r}: got {fault(text, never)!r}, want {want!r}")
+    total = len(cases) + len(unstarted) + len(tests) + len(names) + len(starving) + len(exits)
     print(f"{total - bad} of {total} passed")
     return 1 if bad else 0
 

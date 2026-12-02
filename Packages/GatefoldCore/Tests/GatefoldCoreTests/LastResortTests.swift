@@ -108,4 +108,30 @@ import Testing
         #expect(LastResort.miss(anchorLeft: -1, pageWidth: 466) == -1, "on the page before")
         #expect(LastResort.miss(anchorLeft: 3 * 466 + 5, pageWidth: 466) == 3)
     }
+
+    /// A reload that lost its page to another in the one standby slot isn't a slow load: its last resort says so and is
+    /// reported as its own reason, so devices' numbers don't count it with reloads that didn't load in time. Probe run
+    /// 46720832123 logged one "didn't load in 30 s" 90 ms after it was let go.
+    @Test func aReloadWhosePageAnotherReplacedIsNotASlowLoad() {
+        let replaced = LastResort.ReloadMiss(made: true, stillInSlot: false)
+        #expect(replaced == .replaced)
+        #expect(replaced.recovered == .lastResortReplaced)
+        #expect(ChapterArrival.Recovered.lastResortReplaced.rawValue == "last_resort_replaced")
+        #expect(!replaced.said(limit: .seconds(30)).contains("30 s"), "\(replaced.said(limit: .seconds(30)))")
+
+        let slow = LastResort.ReloadMiss(made: true, stillInSlot: true)
+        #expect(slow == .notLoaded)
+        #expect(slow.recovered == .lastResort)
+        #expect(slow.said(limit: .seconds(30)) == "didn't load in 30 s")
+
+        let none = LastResort.ReloadMiss(made: false, stillInSlot: false)
+        #expect(none == .neverMade)
+        #expect(none.recovered == .lastResort)
+        #expect(!none.said(limit: .seconds(30)).contains("30 s"))
+    }
+
+    /// The reader's reload waits 30 s on its page before the last resort.
+    @Test func aReloadWaitsThirtySecondsOnItsPage() {
+        #expect(LastResort.reloadLimit == .seconds(30))
+    }
 }

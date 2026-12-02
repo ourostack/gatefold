@@ -1,8 +1,9 @@
 /// Where each chapter load the reader watches stands, for the log (gatefold#94). A chapter whose load never ends leaves
 /// its page blank for minutes (188 s on CI), and nothing said where it was stuck: before its document's request reached
 /// the navigator's server (WebKit's: a page process still starting, say), at the server with no answer (the server's,
-/// or the publication's read beneath it), or after the answer (the page's own load). The host looks at each spread
-/// still loading about once a second (`look`) and logs what this tells:
+/// or the publication's read beneath it), or after the answer (the page's own load). The host looks at the spreads
+/// laid out (`look`) when the navigator tells a load moved, when a web view's load changes, and when the next still mark
+/// comes due (`nextDueMs`), and logs what this tells:
 ///
 /// - the request reaching the server, and the answer, each once, with the time since the load was first seen;
 /// - a load that stands still, at 15 s, 60 s and 180 s still, with where its request stands;
@@ -18,12 +19,13 @@
 /// probe run 46531963473), and an arrival counts as slow from 5 s (`ChapterArrival.slowMs`).
 ///
 /// Time not watched is not still time. The host restarts every load's still time when the app leaves the foreground or
-/// comes back (`restartStillTime`), and one look adds at most `lookMs`: a look a minute late (the app suspended, its
-/// main thread held) counts 2 s, yet a main thread so starved that every look is late still sees a stall, later.
+/// comes back (`restartStillTime`). A look counts the time since the last as still, unless it comes more than `lookMs`
+/// after the next mark was due: then the app was suspended or its main thread held, and it counts `lookMs`. A main
+/// thread so starved that every look is late still sees a stall, later.
 ///
-/// The host watches while a spread may still need it (`isWatching`): a spread made starts the watch (`spreadMade`), as
-/// Readium lays out the next spread only after the one before has loaded. A page the placement watch showed where it
-/// stands is the reader's to see and is not watched again (`shownAsItStands`).
+/// A load is watched from the first look that sees it laid out and not loaded, until it loads or is taken down
+/// (`isWatching`). A page the placement watch showed where it stands is the reader's to see and is not watched again
+/// (`shownAsItStands`).
 public struct ChapterLoads<ID: Hashable & Sendable>: Sendable {
     /// What can be seen of a load from outside its web view.
     public struct State: Equatable, Sendable {
@@ -65,7 +67,8 @@ public struct ChapterLoads<ID: Hashable & Sendable>: Sendable {
     public struct Event: Equatable, Sendable {
         public enum What: Equatable, Sendable {
             case requestReached, responseFinished
-            case stoodStill(stillMs: Int)
+            /// Still `stillMs`, over `looks` looks since it last changed.
+            case stoodStill(stillMs: Int, looks: Int)
             /// A load that stood still ended.
             case ended(Outcome)
         }
@@ -85,15 +88,16 @@ public struct ChapterLoads<ID: Hashable & Sendable>: Sendable {
 
     /// Still this long, a load says where it stands; once each.
     public static var stillMarksMs: [Int] { [15_000, 60_000, 180_000] }
-    /// The most still time one look adds: a look later than this (the app suspended, its main thread held) may have
-    /// been held with the load, which the navigator's server answers on the main thread.
+    /// How late after a mark was due a look may come and count all its time: a look later than this (the app
+    /// suspended, its main thread held) may have been held with the load, which the navigator's server answers on the
+    /// main thread, so it counts this much.
     public static var lookMs: Int { 2_000 }
-    /// A spread made is waited for this many looks, though the next may not have it yet.
-    public static var madeLooks: Int { 2 }
 
     private struct Watched: Sendable {
         var seen: Int
         var stillMs = 0
+        /// The looks that found it unchanged since it last changed.
+        var stillLooks = 0
         var state: State
         /// The still marks it has told.
         var told = 0
@@ -102,19 +106,30 @@ public struct ChapterLoads<ID: Hashable & Sendable>: Sendable {
     /// Pages shown where they stand: the reader's to see, never looked at again.
     private var shown = Set<ID>()
     private var lastLook: Int?
-    private var made = 0
 
     public init() {}
 
-    /// Look again: a spread was made a moment ago, or a load is still under way.
-    public var isWatching: Bool { made > 0 || !watched.isEmpty }
+    /// A load is still under way.
+    public var isWatching: Bool { !watched.isEmpty }
+
+    /// When the next still mark of any load watched comes due, if nothing about it changes first: the host's deadline
+    /// to look again. Nil when no load has a mark left to tell.
+    public var nextDueMs: Int? {
+        guard let lastLook else { return nil }
+        return watched.values.compactMap { load in
+            load.told < Self.stillMarksMs.count ? lastLook + Self.stillMarksMs[load.told] - load.stillMs : nil
+        }.min()
+    }
 
     /// The spreads laid out at `ms`: what to log about them.
     public mutating func look(_ looks: [Look], ms: Int) -> [Event] {
         var events: [Event] = []
-        let added = lastLook.map { min(max(ms - $0, 0), Self.lookMs) } ?? 0
+        let added = lastLook.map { last in
+            let gap = max(ms - last, 0)
+            guard let due = nextDueMs, ms - due > Self.lookMs else { return gap }
+            return min(gap, Self.lookMs)
+        } ?? 0
         lastLook = ms
-        made = max(made - 1, 0)
         var here = Set<ID>()
         func event(_ id: ID, _ what: Event.What, _ load: Watched, _ state: State) -> Event {
             .init(id: id, what: what, ms: ms - load.seen, requested: state.requested, answered: state.answered)
@@ -139,11 +154,13 @@ public struct ChapterLoads<ID: Hashable & Sendable>: Sendable {
             if look.state != load.state {
                 load.state = look.state
                 load.stillMs = 0
+                load.stillLooks = 0
             } else {
                 load.stillMs += added
+                load.stillLooks += 1
                 if load.told < Self.stillMarksMs.count, load.stillMs >= Self.stillMarksMs[load.told] {
                     load.told += 1
-                    events.append(event(look.id, .stoodStill(stillMs: load.stillMs), load, load.state))
+                    events.append(event(look.id, .stoodStill(stillMs: load.stillMs, looks: load.stillLooks), load, load.state))
                 }
             }
             watched[look.id] = load
@@ -155,14 +172,12 @@ public struct ChapterLoads<ID: Hashable & Sendable>: Sendable {
         return events
     }
 
-    /// Readium made a spread: look for it, though everything laid out so far has loaded.
-    public mutating func spreadMade() {
-        made = Self.madeLooks
-    }
-
     /// The app left the foreground at `ms`, or came back: its loads were throttled, not stalled.
     public mutating func restartStillTime(ms: Int) {
-        for id in watched.keys { watched[id]?.stillMs = 0 }
+        for id in watched.keys {
+            watched[id]?.stillMs = 0
+            watched[id]?.stillLooks = 0
+        }
         lastLook = ms
     }
 
@@ -176,7 +191,7 @@ public struct ChapterLoads<ID: Hashable & Sendable>: Sendable {
 
     /// The book closed at `ms`: every load still under way that stood still is told taken down.
     public mutating func end(ms: Int) -> [Event] {
-        defer { watched = [:]; lastLook = nil; made = 0 }
+        defer { watched = [:]; lastLook = nil }
         return watched.filter { $0.value.told > 0 }.map { id, load in
             .init(id: id, what: .ended(.gone), ms: ms - load.seen, requested: load.state.requested, answered: load.state.answered)
         }

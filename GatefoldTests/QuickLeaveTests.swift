@@ -126,6 +126,52 @@ import Testing
         o.model.close()
     }
 
+    /// His tap's turn has moved Readium onto the page beneath, and the leaf has not begun to fall (the page beneath
+    /// still painting, as on a cold chapter): the turn is his from the move (`ReaderHostController.prepareTurn`), so a
+    /// leave then writes that page, not the one he turned from (CI App run 46719097486: such a leave wrote nothing, and
+    /// the reopen came back on the page before).
+    @Test func aTapsTurnMovedBeneathBeforeItsLeafFallsIsWrittenAsHeLeaves() async throws {
+        let o = try await open()
+        let before = try await turnAndKeep(o, to: 0.12)
+        let turned = try #require(await ReaderSyncTests.locate(o.publication, 0.31))
+        o.page.isTurning = true
+        o.page.currentLocation = turned
+        o.model.turnMovedBeneath()
+        o.model.keepTurnNow()
+        let atOnce = try #require(o.saved())
+        #expect(atOnce.locations.progression == turned.locations.progression,
+                "kept at \(atOnce.locations.progression ?? -1) (before the turn \(before.locations.progression ?? -1)), not the page his tap moved to")
+        o.page.isTurning = false
+        o.model.close()
+    }
+
+    /// His turn has landed and its write is carrying Readium's place, which never heard where the turn took the page
+    /// (gatefold#866: Readium's last report named the page before): leaving writes the page the screen shows.
+    @Test func aTurnWhoseWriteCarriesAPlaceOffTheScreenKeepsTheScreensPage() async throws {
+        let o = try await open()
+        let before = try await turnAndKeep(o, to: 0.12)
+        let held = LeaveGate()
+        o.model.placeWriteWait = { await held.wait() }
+        // Readium names a page behind him, a report it never had again; the turn moved the screen one page past his
+        // kept place, in its file.
+        let stale = try #require(await ReaderSyncTests.locate(o.publication, 0.10))
+        o.page.currentLocation = stale
+        o.model.userTurnedPage()
+        try await o.untilWaiting(at: held)
+        try #require(await held.waiters == 1, "the turn's write waits on its way")
+        let from = try #require(before.locations.progression)
+        let width = 36_000.0, viewport = 900.0
+        let left = (from * width / viewport).rounded() * viewport + viewport
+        o.page.screen = ScreenNow(path: "/" + before.href.string, scrollLeft: left, scrollWidth: width, viewportWidth: viewport)
+        o.model.keepTurnNow()
+        let atOnce = try #require(o.saved())
+        #expect(atOnce.href.string == before.href.string)
+        #expect(atOnce.locations.progression == left / width,
+                "kept at \(atOnce.locations.progression ?? -1), Readium's place off the screen, not the screen's (\(left / width))")
+        await held.open()
+        o.model.close()
+    }
+
     /// Never the layout's page: once his turn is written, a later report from the layout (Readium's boundary
     /// moving with no move of his, as a rotation or page numbers coming on do) is not written as he leaves.
     /// Kept, it reopened him a page early (build 17's rotation miss).

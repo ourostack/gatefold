@@ -5,7 +5,8 @@
 #     Prints the verdicts in OUT/reader.log and exits 1 when the place is red, always with an ::error:: naming why.
 #     FAILED, STALLED and OUT_OF_TIME are the step's flags (1 or 0); PLANNED is how many unfolds it meant to make. When
 #     the place is red for any reason but a failed launch (whose own state was printed then), it prints the device's
-#     state too, read with UDID.
+#     state too, read with UDID. OUT/stream.fault, when scripts/unfold-stream.sh wrote it, is the cause unless a
+#     verdict the stream did give lost his words.
 #   scripts/unfold-verdicts.sh state OUT UDID launch|end
 #     Prints one "device:" line: the simulator's state, Gatefold's pid or last exit (`launchctl list` inside the
 #     simulator), and the cause by name when it is one of these: the simulator had shut down, SpringBoard crashed (from
@@ -72,7 +73,11 @@ verdicts() {
   fi
   # Its verdicts printed, a run cut short is still red: the unfolds it never made weren't judged.
   if [ -z "$red" ]; then
-    if [ "$failed" = 1 ]; then red="a launch failed, so the unfolds after it never ran ($begun of $planned begun)"
+    # The app's log stream died twice, or wouldn't restart (scripts/unfold-stream.sh): the runner's fault, named with
+    # simctl's words, so scripts/ci-retry.py retries the place. Its own lines' verdicts above still count: a word lost
+    # in them is the app's, and is the cause.
+    if [ -s "$out/stream.fault" ]; then red="$(head -1 "$out/stream.fault"), so the unfolds after it were never judged ($begun of $planned begun)"
+    elif [ "$failed" = 1 ]; then red="a launch failed, so the unfolds after it never ran ($begun of $planned begun)"
     elif [ "$stalled" = 1 ]; then red="a DeviceHub press stalled twice, so the unfolds after it never ran ($begun of $planned begun)"
     elif [ "$out_of_time" = 1 ]; then red="the unfolds stopped for time with $begun of $planned begun"
     elif [ -z "$spreads" ]; then
