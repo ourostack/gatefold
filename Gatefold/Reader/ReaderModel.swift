@@ -92,6 +92,9 @@ final class ReaderModel {
     /// Opened at launch over his page's picture (stays true after the picture goes): the reader then
     /// came up without the zoom from its cover, and must keep that one presentation throughout.
     private(set) var reopened = false
+    /// Comes up zooming from its cover on the shelf. The root decides once, as it puts the reader up: only a cover
+    /// mostly in view (`AppModel.zoomsFromCover`); with none, UIKit's zoom grew the reader out of the shelf's middle.
+    var zoomsFromCover = false
     /// The page frame the reopen picture was laid out with, if known.
     var reopenPageFrame: CGRect?
     /// The reading view's frame in the picture, and whether it was a spread: the leaf a tap lifts.

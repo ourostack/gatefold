@@ -37,7 +37,10 @@ final class AppModel {
     /// cover in view grew out of the middle of the shelf. Not observed: only an open reads it.
     @ObservationIgnored private var coversInView: [String: Int] = [:]
     /// A cover on the shelf came into view (most of it) or went out of it.
-    func coverInView(_ id: String, _ shown: Bool) {}
+    func coverInView(_ id: String, _ shown: Bool) {
+        let count = coversInView[id, default: 0] + (shown ? 1 : -1)
+        coversInView[id] = count > 0 ? count : nil
+    }
     /// Whether a reader opened now for this book zooms from its cover.
     func zoomsFromCover(_ id: String) -> Bool { coversInView[id, default: 0] > 0 }
     @ObservationIgnored private var lastForegroundRefresh = Date.distantPast

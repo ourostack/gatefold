@@ -1212,8 +1212,24 @@ private struct CoverInView: ViewModifier {
     @Environment(\.coverFrameForTest) private var frameForTest
     #endif
     let id: String
+    /// This cover is counted in the app's covers in view, so its going takes it off once.
+    @State private var counted = false
 
     func body(content: Content) -> some View {
+        probed(content)
+            // Half or more of the cover inside the shelf's scroll view; one mostly under an edge isn't in view.
+            .onScrollVisibilityChange(threshold: 0.5) { note($0) }
+            // A lazy row or grid lets go of a cover out of view without saying it left.
+            .onDisappear { note(false) }
+    }
+
+    private func note(_ shown: Bool) {
+        guard shown != counted else { return }
+        counted = shown
+        app.coverInView(id, shown)
+    }
+
+    @ViewBuilder private func probed(_ content: Content) -> some View {
         #if DEBUG
         if let frameForTest {
             content.onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frameForTest(id, $0) }
