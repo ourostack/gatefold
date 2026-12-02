@@ -16,8 +16,10 @@ final class BookOpener {
     private let lateLayout = LaunchOptions.lateLayout
     /// UI tests only (`LaunchOptions.holdNextChapterSeconds`): each parsed book's second chapter in its reading order,
     /// and when the reader's first turn landed (`turnLanded`). Read on Readium's thread as each chapter is served.
-    nonisolated static let nextChapterHold = OSAllocatedUnfairLock<(hrefs: Set<String>, landed: ContinuousClock.Instant?)>(
-        initialState: ([], nil))
+    nonisolated static let nextChapterHold = OSAllocatedUnfairLock<(hrefs: Set<String>, landed: ContinuousClock.Instant?, held: Int)>(
+        initialState: ([], nil, 0))
+    /// UI tests only (`LaunchOptions.holdNextChapterLoads`): how many of the held chapter's requests are held.
+    nonisolated private static let nextChapterHeldLoads = LaunchOptions.holdNextChapterLoads
     /// A held chapter is served all the same this long after it was asked for, so nothing waits on it for good.
     nonisolated static let nextChapterHoldLimit = Duration.seconds(600)
     private let holdNextChapter = LaunchOptions.holdNextChapterSeconds
@@ -66,7 +68,11 @@ final class BookOpener {
 
     /// UI tests only: `path` is a held chapter's: waits until `seconds` after the first turn landed, or the hold's limit.
     nonisolated private static func waitOutNextChapterHold(_ path: String, seconds: Double) async {
-        guard nextChapterHold.withLock({ $0.hrefs.contains(path) }) else { return }
+        guard nextChapterHold.withLock({ hold -> Bool in
+            guard hold.hrefs.contains(path) else { return false }
+            hold.held += 1
+            return nextChapterHeldLoads.map { hold.held <= $0 } ?? true
+        }) else { return }
         readerLog.notice("UI test: \(path, privacy: .public) is held until \(seconds, privacy: .public) s after the first turn lands")
         let asked = ContinuousClock.now
         func due() -> Bool {

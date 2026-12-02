@@ -256,6 +256,13 @@ enum LaunchOptions {
         guard isUITest, defaults.object(forKey: "GatefoldHoldNextChapterSeconds") != nil else { return nil }
         return defaults.double(forKey: "GatefoldHoldNextChapterSeconds")
     }
+    /// UI tests only, with `holdNextChapterSeconds`: only this many of the held chapter's requests are held, the first
+    /// ones; the ones after are served at once, so a fresh page made for a request that was never answered loads.
+    /// Absent, every request for it is held.
+    static var holdNextChapterLoads: Int? {
+        guard isUITest, defaults.object(forKey: "GatefoldHoldNextChapterLoads") != nil else { return nil }
+        return defaults.integer(forKey: "GatefoldHoldNextChapterLoads")
+    }
     /// UI tests only: each book's second chapter in its reading order (the first past the cover) needs a picture the
     /// server holds for good, so its load stands still after its document was answered, as load 14 did for 15 minutes on
     /// main's iPad (run 46657121020, gatefold#858). This many of its loads are held: 1, its own, and its fresh page
