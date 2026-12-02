@@ -161,6 +161,96 @@ def one_run_per_commit(files, required):
     return problems
 
 
+def evaluate(expr, ctx):
+    """A GitHub Actions expression of the kind app.yml's run-level group uses: string literals, context names such as
+    github.event_name, ==, !=, !, &&, ||, parentheses and format(). && and || return an operand, as in Actions; a string
+    compares to another without case, and a context value that's a number (github.run_attempt) as its digits."""
+    tokens = re.findall(r"'(?:[^']|'')*'|&&|\|\||==|!=|!|\(|\)|,|[A-Za-z_][\w.-]*|\d+", expr)
+    pos = [0]
+
+    def peek():
+        return tokens[pos[0]] if pos[0] < len(tokens) else None
+
+    def take(want=None):
+        tok = peek()
+        if want is not None and tok != want:
+            raise ValueError(f"expected {want!r} at {tok!r} in {expr!r}")
+        pos[0] += 1
+        return tok
+
+    def text(v):
+        return "" if v is None else str(v).lower() if isinstance(v, str) else str(v)
+
+    def primary():
+        tok = take()
+        if tok == "(":
+            v = either()
+            take(")")
+            return v
+        if tok == "!":
+            return not primary()
+        if tok.startswith("'"):
+            return tok[1:-1].replace("''", "'")
+        if tok.isdigit():
+            return tok
+        if tok in ("endsWith", "startsWith"):
+            take("(")
+            whole = either()
+            take(",")
+            part = either()
+            take(")")
+            whole, part = text(whole), text(part)
+            return whole.endswith(part) if tok == "endsWith" else whole.startswith(part)
+        if tok == "format":
+            take("(")
+            args = [either()]
+            while peek() == ",":
+                take(",")
+                args.append(either())
+            take(")")
+            return re.sub(r"\{(\d+)\}", lambda m: str(args[1 + int(m.group(1))]), args[0])
+        if tok in ("true", "false"):
+            return tok == "true"
+        return ctx.get(tok)
+
+    def compare():
+        v = primary()
+        while peek() in ("==", "!="):
+            op, w = take(), primary()
+            v = (text(v) == text(w)) == (op == "==")
+        return v
+
+    def both():
+        v = compare()
+        while peek() == "&&":
+            take()
+            w = compare()
+            v = w if v else v
+        return v
+
+    def either():
+        v = both()
+        while peek() == "||":
+            take()
+            w = both()
+            v = v if v else w
+        return v
+
+    out = either()
+    if pos[0] != len(tokens):
+        raise ValueError(f"left over {tokens[pos[0]:]!r} in {expr!r}")
+    return out
+
+
+def run_group(text, ctx):
+    """The run-level concurrency group a workflow's text gives a run with context ctx: its `group:` value, a literal
+    with ${{ }} expressions in it, folded as YAML's >- does."""
+    top = re.search(r"^concurrency:\n((?:  .*\n)+)", text, re.M)
+    group = re.search(r"^  group: *(>-)?\n?((?:    .*\n)+|.*\n)", top.group(1), re.M)
+    raw = " ".join(line.strip() for line in group.group(2).splitlines()) if group.group(1) else group.group(2).strip()
+    return re.sub(r"\$\{\{(.*?)\}\}", lambda m: str(evaluate(m.group(1), ctx)), raw)
+
+
 def selftest():
     req = ["A", "B"]
     ok = lambda n, i=1: {"name": n, "status": "completed", "conclusion": "success", "id": i}
@@ -190,6 +280,23 @@ def selftest():
     assert judge(req, from_push([push_a, pr_run], {1}))[0] == "pending"
     assert judge(req, from_push([push_a, {**pr_run, "check_suite": {"id": 1}}], {1}))[0] == "green"
     assert judge(req, from_push([push_a, pr_run], set()))[0] == "pending"
+    # Main's App runs share one group, so a newer push replaces the run waiting in it. A rerun of a main run goes back
+    # into that group too, and while merges kept coming none could ever run: c402c9b5's rerun of its runner-cause
+    # failures (run 46580762257, attempt 2) waited 2 min and was replaced by 4aceee9d's push, and build 78 could not
+    # publish. So a rerun (run_attempt above 1) waits in a group of its own run; a first attempt keeps main's.
+    app = (WORKFLOWS / "app.yml").read_text()
+    base = {"github.ref": "refs/pull/7/merge", "github.sha": "abc123", "github.run_id": "46580762257"}
+    group = lambda event, attempt: run_group(app, {**base, "github.event_name": event, "github.run_attempt": attempt})
+    assert group("push", "1") == "app-main", group("push", "1")
+    assert group("push", "2") == "app-main-rerun-46580762257", group("push", "2")
+    assert group("push", "3") == "app-main-rerun-46580762257", group("push", "3")
+    assert group("pull_request", "1") == group("pull_request", "2") == "app-refs/pull/7/merge", group("pull_request", "2")
+    assert group("merge_group", "1") == group("workflow_dispatch", "2") == "app-abc123", group("workflow_dispatch", "2")
+    assert evaluate("github.a == 'X' && 'y' || format('z-{0}', github.b)", {"github.a": "x", "github.b": 5}) == "y"
+    assert evaluate("!(github.a != '1') && 'one' || 'other'", {"github.a": "2"}) == "other"
+    assert evaluate("endsWith(format('{0}', github.n), '3') && 'odd' || 'even'", {"github.n": 873}) == "odd"
+    assert evaluate("endsWith(format('{0}', github.n), '3') && 'odd' || 'even'", {"github.n": 872}) == "even"
+    assert evaluate("startsWith(github.ref, 'refs/PULL') && 'pr' || 'no'", {"github.ref": "refs/pull/7"}) == "pr"
     names = required_names()
     assert "Build and unit-test the app" in names and "Real unfold" in names, names
     # The real case (2026-11-29): main's App run 46288899312 passed every App check on 32ca994a, but Real unfold's run
@@ -220,7 +327,7 @@ def selftest():
            "real-unfold.yml": split["real-unfold.yml"].replace("  push:\n    branches: [main]\n", "")}
     assert not one_run_per_commit(one, ["A", "B"]), one_run_per_commit(one, ["A", "B"])
     assert one_run_per_commit({"app.yml": split["app.yml"]}, ["A", "B"]), "a required check no main push reports is caught"
-    print(f"ci-green-gate selftest: {len(cases) + 3} cases pass; {len(names)} required checks listed")
+    print(f"ci-green-gate selftest: {len(cases) + 10} cases pass; {len(names)} required checks listed")
 
 
 def main(argv):

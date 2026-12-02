@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CI only: run a test command so that a hang ends it gently before its step's limit (gatefold#126).
 
-    python3 -I scripts/ci-within.py --until <epoch seconds> -- xcodebuild test-without-building ...
+    python3 -I scripts/ci-within.py --until <epoch seconds> [--launch-watch <ui.log> <udid>] -- xcodebuild test-without-building ...
     python3 -I scripts/ci-within.py left <job start> <limit> <boot> <setup> <reserve> <cap>   # the time-left action
     python3 -I scripts/ci-within.py --selftest
 
@@ -12,6 +12,17 @@ so xcodebuild ends the test run and closes the bundle, then kills its process gr
 later. It exits 124 when the time ran out, else with the command's own status. The step's own limit stays as the
 backstop.
 
+With `--launch-watch`, it also stops a launch that never starts the app. XCUITest's "Launch bot.ouro.gatefold" now and
+then makes no app process at all: xcodebuild then waits for "-runningDidFinish" until the step's stop, 33 to 47 min
+later (probe run 46591457255's job 142470485551; in App's shards, jobs 141332681399 and 142073107496 in the 7 days to
+2026-12-01, whose RunningBoard logs show no app process after the launch). It reads the ui.log xcodebuild's output is teed to, and when the latest XCUITest step has
+been that launch for LAUNCH_LIMIT seconds and no app process has appeared on the device since, it prints LAUNCH_TITLE's
+line and stops the command as above, exiting LAUNCH_HUNG. scripts/ci-retry.py runs the shard once more on that line
+alone. A process that came up and went is not this: XCUITest reports that itself. It does the same, under the same
+title, when the test step has run START_LIMIT seconds and the test runner has written no line and neither it nor the app
+has a process on the device: the step stalled before any test could launch anything, so no "Launch" line ever comes.
+The retry is a new job on a fresh runner and simulator; a simulator whose launch hung can't launch anything after it.
+
 `left` is the time-left action's sum (gatefold#198): the step's `until` is the end of the tests' whole budget plus
 GRACE, so the stop comes when the budget ends, not GRACE before it. It came out of the budget before, and a minute
 was rounded off, so a 6 min budget stopped its tests at 3 min 59 s (gatefold#353). That was hidden while setup ended
@@ -20,6 +31,7 @@ before `setup` minutes, which leaves spare minutes, and showed when a slow boot 
 """
 import io
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -29,20 +41,105 @@ from contextlib import redirect_stdout
 
 GRACE = 120  # seconds before the step's end: the 90 s for the command to end, and a margin
 SETTLE = 90
+POLL = 5  # seconds between reads of the ui.log under --launch-watch
+# The app's process comes up well inside this even on a slow runner: the slowest launch in 47 shard logs read
+# (ipad-place-finetune, job 140612218630) took 244 s to its automation session, but RunningBoard had its app process
+# 22 s after "Launch". The watch waits on the process only, never on XCUITest's next step.
+LAUNCH_LIMIT = 90
+LAUNCH_HUNG = 125
+LAUNCH_TITLE = "The app never launched"
+# The test step can stall before the test runner starts, so no "Launch" line is ever written (the reader lane's run
+# 46635577401, job 142625879189: a rerun on a simulator whose relaunch had hung sat 24 min with xcodebuild and
+# testmanagerd up, no runner and no app). In 449 passing and failing UI test jobs of 8 main App runs (11-30 to 12-01),
+# the step's "running:" line to its first test case took a median 48 s, 70 s at the 99th percentile, and 266 s at most
+# (ipad-undo-chapter, job 142534597958, whose runner wrote its first line 249 s in). 360 s clears that by 111 s.
+START_LIMIT = 360
+ACTIVITY = re.compile(r"^\s+t = +(?:[\d.]+|nan)s ")
+# A line only the test runner writes: its suites and cases, or an XCUITest step.
+RUNNER_LINE = re.compile(r"^Test (?:Suite|Case) '|^\s+t = +(?:[\d.]+|nan)s |^\S+ \S+ \S+-Runner\[\d+:")
+LAUNCH = re.compile(r"^\s+t = +[\d.]+s +Launch bot\.ouro\.gatefold$")
+TERMINATE = re.compile(r"^\s+t = +[\d.]+s +Terminate bot\.ouro\.gatefold:(\d+)$")
 
 
-def run(seconds, argv, settle=SETTLE):
-    seconds = max(1, int(seconds))
-    # Its own process group, so the kill below also ends whatever it started that still holds the pipe open.
-    child = subprocess.Popen(argv, start_new_session=True)
-    forward = lambda sig, _: child.send_signal(sig)  # the runner's own cancel reaches the command
-    signal.signal(signal.SIGINT, forward)
-    signal.signal(signal.SIGTERM, forward)
-    try:
-        return child.wait(timeout=seconds)
-    except subprocess.TimeoutExpired:
-        pass
-    print(f"::error::Still running {seconds // 60} min {seconds % 60} s in: stopping it so its results can be written and uploaded (gatefold#126)", flush=True)
+def app_pattern(udid):
+    """pgrep -f's pattern for the app's own process on this device: its binary, with or without arguments."""
+    return re.escape(udid) + r"/.*/Gatefold\.app/Gatefold( |$)"
+
+
+def runner_pattern(udid):
+    """pgrep -f's pattern for the UI test runner's process on this device: the binary in its `-Runner.app`, named for
+    the test target or XCTRunner."""
+    return re.escape(udid) + r"/.*-Runner\.app/[^/ ]+( |$)"
+
+
+def pgrep(udid, pattern=app_pattern):
+    found = subprocess.run(["pgrep", "-f", pattern(udid)], capture_output=True, text=True, timeout=10).stdout
+    return [int(p) for p in found.split()]
+
+
+class LaunchWatch:
+    """Reads the ui.log at `path` as it grows. poll(now) returns the error line once the latest XCUITest step has been
+    "Launch bot.ouro.gatefold" for `limit` seconds and `pids()` has shown no app process since, else None. A pid that
+    XCUITest terminated before the launch is the old app's, not the launch's. It also returns one when `start` seconds
+    have passed since its first poll (the test step's start) and the test runner has neither written a line nor had a
+    process (`runners()`), nor the app a process: the step stalled before any test could run."""
+
+    def __init__(self, path, udid, pids=None, limit=LAUNCH_LIMIT, runners=None, start=START_LIMIT):
+        self.path, self.limit, self.start = path, limit, start
+        self.pids = pids or (lambda: pgrep(udid))
+        self.runners = runners or (lambda: pgrep(udid, runner_pattern))
+        self.offset, self.partial = 0, ""
+        self.since, self.came_up, self.gone = None, False, set()
+        self.began, self.runner_up = None, False
+
+    def poll(self, now):
+        if self.began is None:
+            self.began = now
+        try:
+            with open(self.path, errors="replace") as log:
+                log.seek(self.offset)
+                text = log.read()
+                self.offset = log.tell()
+        except FileNotFoundError:
+            text = ""
+        *lines, self.partial = (self.partial + text).split("\n")
+        for line in lines:
+            if RUNNER_LINE.match(line):
+                self.runner_up = True
+            if TERMINATE.match(line):
+                self.gone.add(int(TERMINATE.match(line)[1]))
+            if ACTIVITY.match(line):
+                self.since, self.came_up = (now, False) if LAUNCH.match(line) else (None, False)
+        if not self.runner_up:
+            return self.unstarted(now)
+        if self.since is None or self.came_up:
+            return None
+        try:
+            self.came_up = bool(set(self.pids()) - self.gone)
+        except (OSError, subprocess.SubprocessError):
+            return None  # can't tell: leave it to the step's limit
+        if self.came_up or now - self.since < self.limit:
+            return None
+        return (f"XCUITest's \"Launch bot.ouro.gatefold\" made no app process in {self.limit} s, so xcodebuild would "
+                "have waited for it until the step's limit. Stopped; the shard runs once more (scripts/ci-within.py)")
+
+    def unstarted(self, now):
+        """The start watch: the line once `start` s have passed with no runner line and no runner or app process."""
+        if now - self.began < self.start:
+            return None
+        try:
+            self.runner_up = bool(self.runners()) or bool(self.pids())
+        except (OSError, subprocess.SubprocessError):
+            return None  # can't tell: leave it to the step's limit
+        if self.runner_up:
+            return None
+        return (f"The test step started no test runner or app process in {self.start} s, so xcodebuild would have "
+                "waited until the step's limit. No app code ran. Stopped; the shard runs once more, on a fresh "
+                "runner (scripts/ci-within.py)")
+
+
+def stop(child, settle):
+    """SIGINT, so xcodebuild closes its result bundle; its process group killed if it hasn't ended `settle` s later."""
     child.send_signal(signal.SIGINT)
     try:
         child.wait(timeout=settle)
@@ -53,6 +150,30 @@ def run(seconds, argv, settle=SETTLE):
         except ProcessLookupError:
             pass
         child.wait()
+
+
+def run(seconds, argv, settle=SETTLE, watch=None, poll=POLL):
+    seconds = max(1, int(seconds))
+    # Its own process group, so the kill below also ends whatever it started that still holds the pipe open.
+    child = subprocess.Popen(argv, start_new_session=True)
+    forward = lambda sig, _: child.send_signal(sig)  # the runner's own cancel reaches the command
+    signal.signal(signal.SIGINT, forward)
+    signal.signal(signal.SIGTERM, forward)
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            return child.wait(timeout=max(0, min(poll if watch else seconds, deadline - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            pass
+        line = watch.poll(time.monotonic()) if watch else None
+        if line:
+            print(f"::error title={LAUNCH_TITLE}::{line}", flush=True)
+            stop(child, settle)
+            return LAUNCH_HUNG
+        if time.monotonic() >= deadline:
+            break
+    print(f"::error::Still running {seconds // 60} min {seconds % 60} s in: stopping it so its results can be written and uploaded (gatefold#126)", flush=True)
+    stop(child, settle)
     return 124
 
 
@@ -91,6 +212,139 @@ def gone(pid):
     return stat == "" or stat.startswith("Z")
 
 
+# The ui.log of probe run 46591457255's Duo (dwt) job 142470485551, as xcodebuild wrote it (its Xcode noise lines cut):
+# the test launched the app, closed it and launched it again, and that second launch made no app process. xcodebuild
+# waited for "-runningDidFinish" until ci-within stopped it 33 min in.
+RECORDED = """\
+Test Case '-[GatefoldUITests.WarmPageArmsUITests testFirstChapterAfterATap]' started.
+    t =     0.02s Start Test at 2026-12-01 07:33:17.787
+    t =     1.24s Set Up
+    t =     1.24s     Setting device orientation to Portrait
+    t =     1.30s         Device orientation changed to Portrait
+    t =     1.40s         Wait for com.apple.springboard to idle
+    t =     1.72s Open bot.ouro.gatefold
+    t =     1.72s     Launch bot.ouro.gatefold
+2026-12-01 07:33:20.474 xcodebuild[20171:65489] [MT] IDELaunchParametersSnapshot: no debugger version
+    t =    18.68s         Setting up automation session
+    t =    27.15s         Wait for bot.ouro.gatefold to idle
+    t =    31.81s Waiting 120.0s for "library.grid" Any to exist
+    t =    32.83s     Checking `Expect predicate `existsNoRetry == 1` for object "library.grid" Any`
+    t =    32.83s         Checking existence of `"library.grid" Any`
+    t =    40.43s Terminate bot.ouro.gatefold:21873
+    t =    41.52s Open bot.ouro.gatefold
+    t =    41.52s     Launch bot.ouro.gatefold
+2026-12-01 07:33:59.304 xcodebuild[20171:65489] [MT] IDELaunchParametersSnapshot: no debugger version
+"""
+
+
+def replay(text, pids_at, until, step=1.0, limit=None, runners_at=None):
+    """Feeds `text` (or a list of its chunks) to a LaunchWatch a line per `step` seconds of a fake clock, then waits to `until`; `pids_at(now)` is
+    what pgrep finds then, and `runners_at(now)` the test runner's processes (none when not given). Returns (the time it
+    fired or None, its line)."""
+    with tempfile.TemporaryDirectory() as scratch:
+        path = os.path.join(scratch, "ui.log")
+        now = [0.0]
+        extra = {"limit": limit} if limit else {}
+        if runners_at:
+            extra["runners"] = lambda: runners_at(now[0])
+        watch = LaunchWatch(path, "UDID", pids=lambda: pids_at(now[0]), **extra)
+        assert watch.poll(0.0) is None, "a log not yet written is no launch"
+        lines = text.splitlines(keepends=True) if isinstance(text, str) else list(text)  # or its chunks
+        with open(path, "w") as log:
+            while now[0] <= until:
+                if lines:
+                    log.write(lines.pop(0))
+                    log.flush()
+                line = watch.poll(now[0])
+                if line:
+                    return now[0], line
+                now[0] += step
+    return None, None
+
+
+def launch_selftest():
+    n = RECORDED.count("\n")
+    # The first launch's process came up (pid 21873) and the test went on; the second made none.
+    up = lambda now: [21873] if 8 <= now < 14 else []
+    at, line = replay(RECORDED, up, 300)
+    assert at is not None, "the recorded launch that never made a process is stopped"
+    assert n - 2 + LAUNCH_LIMIT <= at <= n + LAUNCH_LIMIT + 1, f"{LAUNCH_LIMIT} s after the launch, not before: {at}"
+    assert "Launch bot.ouro.gatefold" in line and f"{LAUNCH_LIMIT} s" in line, line
+    # The closed app's pid still listed (its process not yet reaped): it is not the new launch's.
+    at, _ = replay(RECORDED, lambda now: [21873] if now >= 8 else [], 300)
+    assert at is not None, "the terminated pid doesn't count as the relaunch's process"
+    # The second launch's process came up 30 s late: no stop, however long the test then runs.
+    at, _ = replay(RECORDED, lambda now: [21873] if 8 <= now < 14 else [30001] if now >= n + 30 else [], 600)
+    assert at is None, "a launch whose process came up is never stopped"
+    # A process seen once is enough: the app may then exit, and XCUITest reports that itself.
+    at, _ = replay(RECORDED, lambda now: [21873] if 8 <= now < 14 else [30001] if n + 5 <= now < n + 6 else [], 600)
+    assert at is None, "a launch whose process came up and went is not this hang"
+    # XCUITest went on past the launch (pgrep found nothing, say): no stop.
+    went_on = RECORDED + "    t =    58.02s         Setting up automation session\n"
+    at, _ = replay(went_on, lambda now: [21873] if 8 <= now < 14 else [], 600)
+    assert at is None, "an activity after the launch ends the watch"
+    # No launch at all (a test that hangs elsewhere): ci-within's time limit is the only stop.
+    at, _ = replay(RECORDED.replace("Launch bot.ouro.gatefold", "Find the Target Application"), lambda now: [], 600)
+    assert at is None, "no launch, no stop"
+    # A launch line not yet written out in full is not read.
+    at, _ = replay(RECORDED[:RECORDED.rindex("Launch bot") + 6], lambda now: [21873] if 8 <= now < 14 else [], 300)
+    assert at is None, "half a line is not a launch"
+    cut = RECORDED.rindex("Launch bot") + 10  # the launch line written in two parts, read between them
+    chunks = RECORDED[:cut].splitlines(keepends=True) + [RECORDED[cut:]]
+    at, _ = replay(chunks, lambda now: [21873] if 8 <= now < 14 else [], 300)
+    assert at is not None, "a line read in two parts is one line"
+    # The test step stalls before the test runner starts (the reader lane's run 46635577401, job 142625879189: an
+    # in-place rerun on a simulator whose Duo relaunch had hung; at 96 s its ps showed xcodebuild and testmanagerd, no
+    # test runner and no app, and it sat until the step's limit, 24 min on). No "Launch" line is ever written, so the
+    # launch watch alone never fires. The log here is a made-up preamble: no test case line, no XCUITest step.
+    preamble = ("2026-12-01 10:58:02.120 xcodebuild[5120:31104] Writing error result bundle to /tmp/ResultBundle.xcresult\n"
+                "Command line invocation:\n    /Applications/Xcode_27.1.app/Contents/Developer/usr/bin/xcodebuild test-without-building\n"
+                "2026-12-01 10:58:05.871 xcodebuild[5120:31104] [MT] IDETestOperationsObserverDebug: (01D1) Beginning test session\n")
+    at, line = replay(preamble, lambda now: [], 2 * START_LIMIT)
+    assert at is not None, "a test step whose runner never started is stopped"
+    assert START_LIMIT <= at <= START_LIMIT + 1, f"{START_LIMIT} s after the step began, not before: {at}"
+    assert "no test runner" in line and "No app code ran" in line and f"{START_LIMIT} s" in line, line
+    # The runner started late, but inside the limit: its first test case's line ends this watch for good.
+    late = preamble + "\n" * (START_LIMIT - 20) + "Test Suite 'All tests' started at 2026-12-01 11:01:01.002.\n"
+    at, _ = replay(late, lambda now: [], 4 * START_LIMIT)
+    assert at is None, "a runner that started inside the limit is never stopped by it"
+    # Its process is up but has written nothing yet: not this.
+    at, _ = replay(preamble, lambda now: [], 2 * START_LIMIT, runners_at=lambda now: [4242] if now >= 30 else [])
+    assert at is None, "a runner process on the device, not yet logging: no stop"
+    # The app is up (a runner that launched it before logging): not this either.
+    at, _ = replay(preamble, lambda now: [4243] if now >= 30 else [], 2 * START_LIMIT)
+    assert at is None, "an app process on the device: no stop"
+    # The recorded hang started its runner: only the launch watch stops it, at the same time as before.
+    at, line = replay(RECORDED, lambda now: [21873] if 8 <= now < 14 else [], 300)
+    assert at is not None and "Launch bot.ouro.gatefold" in line, line
+    # The runner's pgrep: this device's test runner, by either name its binary has had.
+    run_pat = re.compile(runner_pattern("AED89D91-4DBD-4298-9008-9236525E87AC"))
+    runner = ("/Users/runner/Library/Developer/CoreSimulator/Devices/AED89D91-4DBD-4298-9008-9236525E87AC/data/Containers/"
+              "Bundle/Application/77AB/GatefoldUITests-Runner.app/")
+    assert run_pat.search(runner + "GatefoldUITests-Runner") and run_pat.search(runner + "XCTRunner -NSTreatUnknown 1")
+    assert not run_pat.search((runner + "XCTRunner").replace("AED89D91", "11111111")), "another device's runner"
+    assert not run_pat.search(runner + "PlugIns/GatefoldUITests.xctest/GatefoldUITests"), "its test bundle is no process"
+    # The pgrep: this device's app, the binary itself with or without arguments.
+    pat = re.compile(app_pattern("AED89D91-4DBD-4298-9008-9236525E87AC"))
+    app = ("/Users/runner/Library/Developer/CoreSimulator/Devices/AED89D91-4DBD-4298-9008-9236525E87AC/data/Containers/"
+           "Bundle/Application/0F5C/Gatefold.app/Gatefold")
+    assert pat.search(app) and pat.search(app + " -GatefoldWarm 1"), "the app, launched with arguments or none"
+    assert not pat.search(app.replace("AED89D91", "11111111")), "another device's app"
+    assert not pat.search(app + "Tests-Runner") and not pat.search(app.replace("Gatefold.app/Gatefold", "Gatefold.app/PlugIns/x"))
+    # Through run(): a command that writes the launch and hangs is stopped with LAUNCH_HUNG and the line.
+    with tempfile.TemporaryDirectory() as scratch, redirect_stdout(io.StringIO()) as said:
+        log = os.path.join(scratch, "ui.log")
+        hang = f"import sys, time; open(sys.argv[1], 'w').write({RECORDED!r}); time.sleep(60)"
+        began = time.monotonic()
+        status = run(30, [sys.executable, "-c", hang, log], settle=5,
+                     watch=LaunchWatch(log, "UDID", pids=lambda: [], limit=1), poll=0.2)
+        assert status == LAUNCH_HUNG and time.monotonic() - began < 15, (status, time.monotonic() - began)
+        ok = f"import sys; open(sys.argv[1], 'w').write({RECORDED!r})"
+        status = run(30, [sys.executable, "-c", ok, log], watch=LaunchWatch(log, "UDID", pids=lambda: [], limit=60), poll=0.2)
+        assert status == 0, "a command that ends keeps its own status"
+    assert f"::error title={LAUNCH_TITLE}::" in said.getvalue(), said.getvalue()
+
+
 def selftest():
     start = time.monotonic()
     assert run(30, [sys.executable, "-c", "pass"]) == 0
@@ -112,6 +366,7 @@ def selftest():
     # A deadline already past still gives the command a moment, then stops it.
     assert main(["--until", str(int(time.time())), "--", sys.executable, "-c", "pass"]) == 0
     assert time.monotonic() - start < 20, "a stop waited out the command"
+    launch_selftest()
     # left: job_start 0; a 48 min limit, 30 for setup, 12 for logs: 6 min of tests.
     m, u, _ = left(0, 48, 30, 12, 12, 600, now=11 * 60)  # gatefold#353's ipad-place-counting: setup 11 min
     assert u - GRACE == 18 * 60, "the tests end their whole budget after the 12 min setup allowance"
@@ -163,10 +418,14 @@ def main(argv):
             with open(out, "a") as f:
                 f.write(f"minutes={minutes}\nuntil={until}\n")
         return 0
+    watch = None
+    if argv[2:3] == ["--launch-watch"] and len(argv) >= 5:
+        watch = LaunchWatch(argv[3], argv[4])
+        argv = argv[:2] + argv[5:]
     if len(argv) < 4 or argv[0] != "--until" or argv[2] != "--" or not argv[1].isdigit():
         print(__doc__, file=sys.stderr)
         return 2
-    return run(int(argv[1]) - time.time() - GRACE, argv[3:])
+    return run(int(argv[1]) - time.time() - GRACE, argv[3:], watch=watch)
 
 
 if __name__ == "__main__":

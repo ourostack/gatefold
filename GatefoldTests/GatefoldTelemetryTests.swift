@@ -44,16 +44,60 @@ struct GatefoldTelemetryTests {
         #expect(sent.count == 0)
     }
 
-    @Test func aConfiguredSenderPostsTheEventWithARandomInstallID() throws {
+    /// Every copy sends the same client ID, so no report can be told apart by phone, and App Privacy has no Device ID.
+    @Test func everyCopySendsTheSameClientIDAndKeepsNoneOfItsOwn() throws {
+        var ids: [String] = []
+        for _ in 0..<2 {
+            let sent = Box()
+            let suite = "telemetry-test-\(UUID().uuidString)"
+            let defaults = try #require(UserDefaults(suiteName: suite))
+            let telemetry = GatefoldTelemetry(configuration: .init(apiKey: "phc_test", captureURL: URL(string: "https://example.invalid/e/")!),
+                                              defaults: defaults, send: { sent.requests.append($0) })
+            telemetry.capture(DownloadReport(stage: .transfer))
+            let body = try #require(sent.requests.first?.httpBody)
+            let json = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+            #expect(json["event"] as? String == "gatefold_download")
+            ids.append(json["distinct_id"] as? String ?? "")
+            #expect(defaults.persistentDomain(forName: suite)?.isEmpty ?? true)
+        }
+        #expect(ids == [GatefoldTelemetry.sharedClientID, GatefoldTelemetry.sharedClientID])
+    }
+
+    /// Every report says whether a phone, an iPad or a foldable sent it, so device numbers can be split (build 77's
+    /// opens said only iOS 27.2.1); never which model.
+    @Test func everyReportSaysWhatKindOfDeviceSentIt() throws {
         let sent = Box()
-        let defaults = try #require(UserDefaults(suiteName: "telemetry-test-\(UUID().uuidString)"))
+        let defaults = try #require(UserDefaults(suiteName: "telemetry-class-\(UUID().uuidString)"))
         let telemetry = GatefoldTelemetry(configuration: .init(apiKey: "phc_test", captureURL: URL(string: "https://example.invalid/e/")!),
                                           defaults: defaults, send: { sent.requests.append($0) })
+        telemetry.deviceClass = .foldable
         telemetry.capture(DownloadReport(stage: .transfer))
         let body = try #require(sent.requests.first?.httpBody)
         let json = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
-        #expect(json["event"] as? String == "gatefold_download")
-        #expect(UUID(uuidString: json["distinct_id"] as? String ?? "") != nil)
+        let props = try #require(json["properties"] as? [String: Any])
+        #expect(props["device_class"] as? String == "foldable")
+    }
+
+    /// The fold is known only once the screen shows it. Once seen, the device is a foldable from then on, at the
+    /// next launch too, so reports sent before the screen appears say so.
+    @MainActor @Test func aFoldOnceSeenMakesTheDeviceAFoldableAtTheNextLaunchToo() throws {
+        let defaults = try #require(UserDefaults(suiteName: "telemetry-fold-\(UUID().uuidString)"))
+        let first = GatefoldTelemetry(configuration: nil, defaults: defaults, send: { _ in })
+        first.learnDeviceClass()
+        #expect(first.deviceClass != .foldable)
+        first.noteFold()
+        #expect(first.deviceClass == .foldable)
+        let next = GatefoldTelemetry(configuration: nil, defaults: defaults, send: { _ in })
+        next.learnDeviceClass()
+        #expect(next.deviceClass == .foldable)
+    }
+
+    /// TestFlight builds kept a random install ID; the first launch after this forgets it.
+    @Test func theRandomInstallIDOlderBuildsKeptIsForgotten() throws {
+        let defaults = try #require(UserDefaults(suiteName: "telemetry-test-\(UUID().uuidString)"))
+        defaults.set(UUID().uuidString, forKey: "GatefoldTelemetryInstallID")
+        _ = GatefoldTelemetry(configuration: nil, defaults: defaults, send: { _ in })
+        #expect(defaults.string(forKey: "GatefoldTelemetryInstallID") == nil)
     }
 }
 
@@ -234,6 +278,28 @@ struct GatefoldPlaceTelemetryTests {
         #expect(event.properties["app_phase"] as? String == "background")
     }
 
+    /// Turns counted when he leaves the app are kept and sent at the next launch or return, once; none counted, none kept.
+    @Test func turnsCountedWhenHeLeavesAreSentAtTheNextLaunch() throws {
+        let sent = Box()
+        let defaults = try #require(UserDefaults(suiteName: "telemetry-turns-\(UUID().uuidString)"))
+        let telemetry = GatefoldTelemetry(configuration: Self.config, defaults: defaults, send: { sent.requests.append($0) })
+        var frames = TurnFrames()
+        telemetry.captureLater(frames.take(), sent: .left)
+        #expect(defaults.data(forKey: GatefoldTelemetry.deferredKey) == nil, "no turns, nothing kept")
+        frames.add(.swipe, longestMs: 230)
+        telemetry.captureLater(frames.take(), sent: .left)
+        #expect(sent.requests.isEmpty)
+
+        let nextLaunch = GatefoldTelemetry(configuration: Self.config, defaults: defaults, send: { sent.requests.append($0) })
+        nextLaunch.sendDeferred()
+        nextLaunch.sendDeferred()
+        #expect(sent.requests.count == 1)
+        let event = try Self.event(sent.requests.first)
+        #expect(event.name == "gatefold_turn_frames")
+        #expect(event.properties["first_200_400"] as? Int == 1)
+        #expect(event.properties["sent"] as? String == "left")
+    }
+
     /// A jump's and an open's timing go out bucketed, under a fixed set of names, with nothing about the book.
     @Test func aJumpSendsOnlyItsBucketedTimes() {
         let p = GatefoldTelemetry.jumpProperties(riffled: false, msToArrive: 180, msToLift: 7593)
@@ -257,7 +323,8 @@ struct GatefoldPlaceTelemetryTests {
     @Test func aChapterArrivalSendsOnlyItsBucketAndItsWebView() {
         let p = GatefoldTelemetry.chapterArrivalProperties(.init(via: .turn, bucket: ChapterArrival.bucket(ms: 1400), webView: .reused),
                                                            firstSinceLaunch: false)
-        #expect(Set(p.keys) == ["via", "time_to_words", "web_view", "first_since_launch"])
+        #expect(Set(p.keys) == ["via", "time_to_words", "web_view", "first_since_launch", "outcome"])
+        #expect(p["outcome"] == .string("arrived"))
         #expect(p["via"] == .string("turn"))
         #expect(p["time_to_words"] == .string("<2s"))
         #expect(p["web_view"] == .string("reused"))
@@ -269,10 +336,46 @@ struct GatefoldPlaceTelemetryTests {
     @Test func aJumpSaysWhereHeTappedAndWhetherItWasTheFirstSinceLaunch() {
         let p = GatefoldTelemetry.chapterArrivalProperties(.init(via: .jump, bucket: ChapterArrival.bucket(ms: 6_000), webView: .new,
                                                                  from: .contents), firstSinceLaunch: true)
-        #expect(Set(p.keys) == ["via", "time_to_words", "web_view", "first_since_launch", "jump_from"])
+        #expect(Set(p.keys) == ["via", "time_to_words", "web_view", "first_since_launch", "jump_from", "outcome"])
         #expect(p["jump_from"] == .string("contents"))
         #expect(p["time_to_words"] == .string(">=5s"))
         #expect(p["first_since_launch"] == .bool(true))
+    }
+
+    /// A chapter that never placed and was recovered says how: by its reload, or by the last resort (gatefold#821).
+    /// One that wasn't recovered sends no such key.
+    @Test func aRecoveredChapterSaysHowAndOnlyThen() {
+        let reloaded = GatefoldTelemetry.chapterArrivalProperties(.init(via: .jump, bucket: ">=5s", webView: .new, from: .contents,
+                                                                        recovered: .reload), firstSinceLaunch: false)
+        #expect(reloaded["recovered"] == .string("reload"))
+        let lastResort = GatefoldTelemetry.chapterArrivalProperties(.init(via: .jump, bucket: ">=5s", webView: .reused, from: .link,
+                                                                          recovered: .lastResort), firstSinceLaunch: false)
+        #expect(lastResort["recovered"] == .string("last_resort"))
+        #expect(Set(lastResort.keys) == ["via", "time_to_words", "web_view", "first_since_launch", "jump_from", "recovered", "outcome"])
+        // A reload whose page another took the standby slot from, shown by the last resort: not a reload that was slow.
+        let replaced = GatefoldTelemetry.chapterArrivalProperties(.init(via: .jump, bucket: ">=5s", webView: .new, from: .contents,
+                                                                        recovered: .lastResortReplaced), firstSinceLaunch: false)
+        #expect(replaced["recovered"] == .string("last_resort_replaced"))
+    }
+
+    /// A chapter whose load stood still after its answer and was replaced by a fresh page says so, and how long that page
+    /// took to load, bucketed (gatefold#858, #861, #880). Nothing about the book or the place.
+    @Test func aChapterReplacedSaysHowLongItsFreshPageTook() {
+        let p = GatefoldTelemetry.chapterArrivalProperties(.init(via: .turn, bucket: ">=5s", webView: .reused, recovered: .loadStandby,
+                                                                 standbyToLoaded: "<2s"), firstSinceLaunch: false)
+        #expect(p["recovered"] == .string("load_standby"))
+        #expect(p["standby_to_loaded"] == .string("<2s"))
+        #expect(Set(p.keys) == ["via", "time_to_words", "web_view", "first_since_launch", "recovered", "standby_to_loaded", "outcome"])
+    }
+
+    /// Every arrival says how its watch ended: its words showed, it was still waiting when sent as slow, or he left first.
+    @Test func aChapterHeLeftBeforeItArrivedSaysSo() {
+        let left = GatefoldTelemetry.chapterArrivalProperties(.init(via: .jump, bucket: "<5s", webView: .new, from: .contents,
+                                                                    outcome: .left), firstSinceLaunch: false)
+        #expect(left["outcome"] == .string("left"))
+        let waiting = GatefoldTelemetry.chapterArrivalProperties(.init(via: .turn, bucket: ">=5s", webView: .reused, outcome: .waiting),
+                                                                 firstSinceLaunch: false)
+        #expect(waiting["outcome"] == .string("waiting"))
     }
 
     /// Cold or warm is judged against the last run, which each launch then replaces.
@@ -293,6 +396,142 @@ struct GatefoldPlaceTelemetryTests {
         #expect(Set(p.keys) == ["longest_hold", "launch"])
         #expect(p["longest_hold"] == .string("<1s"))
         #expect(p["launch"] == .string("cold"))
+    }
+
+    /// An open's holds (gatefold#832): a count for each bucket from 100 ms, the longest's bucket, and whether it was the
+    /// first open since launch. Nothing about the book.
+    @Test func anOpensHoldsSendOnlyCounts() {
+        var holds = OpenHolds(asked: 0)
+        holds.frame(at: 2.2)
+        holds.frame(at: 2.73)
+        for twentieth in 1...560 { holds.frame(at: 2.73 + Double(twentieth) / 20) }
+        let report = try! #require(holds.report)
+        let p = GatefoldTelemetry.openHoldsProperties(report, firstSinceLaunch: true)
+        #expect(Set(p.keys) == ["holds", "longest_hold", "first_since_launch", "holds_100_250", "holds_250_500",
+                                "holds_500_1000", "holds_1000_2000", "holds_ge2000"])
+        #expect(p["holds"] == .int(2))
+        #expect(p["holds_ge2000"] == .int(1))
+        #expect(p["holds_500_1000"] == .int(1))
+        #expect(p["holds_100_250"] == .int(0))
+        #expect(p["longest_hold"] == .string("ge2000"))
+        #expect(p["first_since_launch"] == .bool(true))
+    }
+
+    /// An open with no hold says so: its longest gap is under 100 ms.
+    @Test func anOpenWithNoHoldSendsItsLongestAsUnder100ms() {
+        var holds = OpenHolds(asked: 0)
+        for twentieth in 1...620 { holds.frame(at: Double(twentieth) / 20) }
+        let p = GatefoldTelemetry.openHoldsProperties(try! #require(holds.report), firstSinceLaunch: false)
+        #expect(p["holds"] == .int(0))
+        #expect(p["longest_hold"] == .string("lt100"))
+        #expect(p["first_since_launch"] == .bool(false))
+    }
+
+    /// The page count's time (gatefold#832): in wide steps, with its chapters, its counters, whether it finished and
+    /// whether it gave way to his turns. Nothing about the book.
+    @Test func thePageCountSendsOnlyItsTimeInSteps() {
+        let p = GatefoldTelemetry.pageCountProperties(ms: 6_800, chapters: 16, counted: 16, counters: 3, waitedForTurns: false)
+        #expect(Set(p.keys) == ["count_time", "per_chapter", "chapters", "counters", "complete", "waited_for_turns"])
+        #expect(p["count_time"] == .string("5_10s"))
+        #expect(p["per_chapter"] == .string("250_500ms"))
+        #expect(p["chapters"] == .string("10_20"))
+        #expect(p["counters"] == .int(3))
+        #expect(p["complete"] == .bool(true))
+        #expect(p["waited_for_turns"] == .bool(false))
+    }
+
+    /// A count with a chapter left uncounted says so.
+    @Test func aCountWithAChapterLeftIsNotComplete() {
+        let p = GatefoldTelemetry.pageCountProperties(ms: 41_000, chapters: 52, counted: 51, counters: 3, waitedForTurns: true)
+        #expect(p["count_time"] == .string("40_80s"))
+        #expect(p["per_chapter"] == .string("500_1000ms"))
+        #expect(p["chapters"] == .string("40_80"))
+        #expect(p["complete"] == .bool(false))
+        #expect(p["waited_for_turns"] == .bool(true))
+    }
+
+    /// The waits before the reader's server (gatefold#832): a count for each kind and bucket, the loads in all, and why
+    /// it was sent. Nothing about the book or the chapter.
+    @Test func theServerWaitsSendOnlyCounts() {
+        var waits = ServerWaits()
+        waits.add(.first, ms: 5_800)
+        waits.add(.later, ms: 128)
+        let p = GatefoldTelemetry.serverWaitsProperties(waits.take(), sent: .closed)
+        var keys: Set<String> = ["loads", "sent"]
+        for kind in ["first", "later"] {
+            for bucket in ["lt250", "250_500", "500_1000", "1000_2000", "2000_4000", "4000_8000", "ge8000"] {
+                keys.insert("\(kind)_\(bucket)")
+            }
+        }
+        #expect(Set(p.keys) == keys)
+        #expect(p["first_4000_8000"] == .int(1))
+        #expect(p["later_lt250"] == .int(1))
+        #expect(p["loads"] == .int(2))
+        #expect(p["sent"] == .string("closed"))
+    }
+
+    /// A turn's longest frame lands in the bucket whose range holds it: <50, 50-100, 100-200, 200-400, >=400 ms.
+    @Test func aTurnsLongestFrameIsBucketedByItsRange() {
+        #expect(TurnFrames.bucket(ms: 0) == .under50)
+        #expect(TurnFrames.bucket(ms: 49) == .under50)
+        #expect(TurnFrames.bucket(ms: 50) == .to100)
+        #expect(TurnFrames.bucket(ms: 99) == .to100)
+        #expect(TurnFrames.bucket(ms: 100) == .to200)
+        #expect(TurnFrames.bucket(ms: 199) == .to200)
+        #expect(TurnFrames.bucket(ms: 200) == .to400)
+        #expect(TurnFrames.bucket(ms: 399) == .to400)
+        #expect(TurnFrames.bucket(ms: 400) == .over400)
+        #expect(TurnFrames.bucket(ms: 5_000) == .over400)
+    }
+
+    /// The first turn after the book opens is its own kind, whether tapped or swiped; the turns after it go by input.
+    @Test func theFirstTurnAfterTheOpenIsItsOwnKind() {
+        var frames = TurnFrames()
+        #expect(frames.add(.swipe, longestMs: 450) == nil)
+        #expect(frames.add(.tap, longestMs: 30) == nil)
+        #expect(frames.add(.swipe, longestMs: 120) == nil)
+        #expect(frames.add(.tap, longestMs: 60) == nil)
+        let p = GatefoldTelemetry.turnFramesProperties(frames.take(), sent: .closed)
+        #expect(p["first_ge400"] == .int(1))
+        #expect(p["swipe_ge400"] == .int(0), "the first turn isn't counted again as a swipe")
+        #expect(p["tap_lt50"] == .int(1))
+        #expect(p["tap_50_100"] == .int(1))
+        #expect(p["swipe_100_200"] == .int(1))
+        #expect(p["turns"] == .int(4))
+        #expect(p["sent"] == .string("closed"))
+    }
+
+    /// One summary for every 50 turns, not one event a turn: the 50th turn hands back the batch and starts the next.
+    /// A batch after the first has no first turn in it.
+    @Test func everyFiftyTurnsMakeOneSummary() {
+        var frames = TurnFrames()
+        for n in 1..<TurnFrames.batch { #expect(frames.add(.tap, longestMs: 20) == nil, "turn \(n)") }
+        let batch = frames.add(.tap, longestMs: 20)
+        #expect(batch?.turns == 50)
+        let p = GatefoldTelemetry.turnFramesProperties(batch!, sent: .batch)
+        #expect(p["first_lt50"] == .int(1))
+        #expect(p["tap_lt50"] == .int(49))
+        #expect(p["sent"] == .string("batch"))
+        #expect(frames.add(.tap, longestMs: 20) == nil)
+        let rest = frames.take()
+        #expect(rest.turns == 1)
+        #expect(GatefoldTelemetry.turnFramesProperties(rest, sent: .left)["first_lt50"] == .int(0))
+        #expect(frames.take().turns == 0, "taken: nothing left to send")
+    }
+
+    /// Counts only: a count for each kind and bucket, the turns in all, and why it was sent. Nothing about the book.
+    @Test func aTurnSummarySendsOnlyCounts() {
+        var frames = TurnFrames()
+        frames.add(.tap, longestMs: 80)
+        let p = GatefoldTelemetry.turnFramesProperties(frames.take(), sent: .left)
+        var keys: Set<String> = ["turns", "sent"]
+        for kind in ["first", "tap", "swipe"] {
+            for bucket in ["lt50", "50_100", "100_200", "200_400", "ge400"] { keys.insert("\(kind)_\(bucket)") }
+        }
+        #expect(Set(p.keys) == keys)
+        for (key, value) in p where key != "sent" {
+            guard case .int = value else { Issue.record("\(key) is a count"); continue }
+        }
     }
 
     @Test func aBucketIsTheBoundJustAbove() {

@@ -126,6 +126,7 @@ final class ReaderModel {
         guard isWarming else { return }
         isWarming = false
         askedAt = Date()
+        OpenHoldWatch.asked()
         readerLog.notice("open: tapped a warm book; page ready \(self.pageReady, privacy: .public)")
         hostController?.becameTheOpenBook()
         if pageReady { readerLog.notice("first page ready after 0 s (opened ahead of the tap)") }
@@ -221,7 +222,35 @@ final class ReaderModel {
     var turnSettle = "none"
 
     var keeper = AnchorKeeper()
-    private var anchorLocator: Locator?
+    private var anchorLocator: Locator? {
+        didSet {
+            anchorReadOn = anchorLocator == nil ? nil : page?.screenNow()
+            wordsInNewLayout = nil
+        }
+    }
+    /// The scroll view as his words were taken as `anchorLocator`: a progression is a place in one layout only.
+    @ObservationIgnored private var anchorReadOn: ScreenNow?
+    /// His words' place in the page as laid out again since they were read (`laidOutSinceWordsRead`), once looked for:
+    /// what a jump of his remembers for Back until they are put back.
+    @ObservationIgnored private var wordsInNewLayout: Locator?
+    /// His words seen on the page as it is laid out now (a restore's, a late look's or a put-back's read): that layout
+    /// is the one they were read on from here.
+    private func wordsSeenInThisLayout(_ visible: VisibleRange?) {
+        guard anchorLocator != nil, let anchor = keeper.anchor, visible?.contains(anchor) == true else { return }
+        anchorReadOn = page?.screenNow()
+        wordsInNewLayout = nil
+    }
+    /// The page was laid out again under his words since they were read: the scroll view's width changed and its offset
+    /// didn't (columns that landed late). Their progression and the page's are then places in two layouts, and neither
+    /// says which comes first: main's run 46820264138 at e70c37de read his words at 0.162162 of a 50912 pt layout, took
+    /// them as before a page at 0.2 of 41280 pt, and read his anchor again from the next page's words. A page whose
+    /// offset moved too was moved by Readium, not by the layout under it: its end hold took a turn back into a chapter
+    /// still laying out from the end it had so far to its real end (#911's head, ipad-rotate-midturn :462), and words
+    /// read on the half-laid end are not his.
+    private var laidOutSinceWordsRead: Bool {
+        guard let then = anchorReadOn, let now = page?.screenNow(), then.path == now.path else { return false }
+        return abs(then.scrollWidth - now.scrollWidth) >= 1 && abs(then.scrollLeft - now.scrollLeft) < 1
+    }
     private var pendingReflowReason: ReflowReason?
     weak var host: ReaderHostController?
     /// A picture of the page taken as the hinge started to move (`ReaderHostController.holdPageForUnfold`).
@@ -430,12 +459,17 @@ final class ReaderModel {
         if let held = heldRunningHead { return held }
         return chapterTitle
     }
+    /// The words of the running head: its chapter, or the book's title on a page in none (the cover).
+    var runningHeadWords: String { runningHead ?? title }
     /// The chapter, as the book's contents name it; the page's heading only when there are no contents.
     var chapterTitle: String? {
         if let href = location?.href.string, let title = contents.title(href: href, precedingFragment: contentsFragment) {
             return ReaderJS.tidyHeading(title)
         }
-        return heading ?? chapterMap.chapter(at: totalProgression)?.title ?? location?.title
+        if let heading { return heading }
+        // Before the first chapter (a cover the contents don't list) the page is in no chapter: the head names the
+        // book. Readium's own title for the page stands in only for a book with no contents at all.
+        return chapterMap.chapters.isEmpty ? location?.title : chapterMap.chapter(at: totalProgression)?.title
     }
     /// The contents entry the reader is in: the one whose anchor is above the first line on screen,
     /// else the file's own entry, else the chapter by progression.
@@ -694,6 +728,7 @@ final class ReaderModel {
     func load() async {
         guard !loadStarted else { activate(); return }
         loadStarted = true
+        if !isWarming { OpenHoldWatch.asked() }
         // Every open has the same bound on its cover, the placeholder's or a reopen's picture (which
         // has no placeholder behind it): a page that hasn't shown by then is forced, counted in looks.
         // Only looks while he has the book open count: a book warming behind the shelf has no cover he
@@ -781,23 +816,35 @@ final class ReaderModel {
             // with no progression in its file can't be checked, so it is sent once and not called landed.
             let target = locator.locations.totalProgression ?? goTo
             let landed: Bool
+            // Past the cap.
+            var capped = false
+            let capAt = ContinuousClock.now + landingCap
             if let inFile = locator.locations.progression {
+                let aim = ReadingAnchor(href: locator.href.string, progression: inFile, text: nil)
                 landed = await JumpLanding.land(
-                    target: ReadingAnchor(href: locator.href.string, progression: inFile, text: nil),
+                    target: aim,
                     go: { [weak self] in await self?.page?.go(to: locator) == true },
                     visible: { [weak self] in await self?.page?.pageRange() },
-                    reported: { [weak self] in
-                        self?.page?.currentLocation.map { ReadingAnchor(href: $0.href.string, progression: $0.locations.progression ?? 0, text: nil) }
-                    },
+                    // Where the page is: Readium's report, or the scroll view when it shows the jump's page and Readium's
+                    // report hasn't caught up (main run 46790996619, duo-position-rest: the page at 4660 of 32154 pt for
+                    // 15 s while Readium stayed on the cover's file, and the jump never ended). The screen is what he sees.
+                    reported: { [weak self] in self?.reportOrScreen(locator) },
                     // A turn of his ends it: a page forced into view while the jump still reads as loading
                     // takes his tap, and a resend then put the page back over his turn (CI's Duo at c57dfcd).
-                    stillWanted: { [weak self] in self.map { $0.moves == jumpMove && !$0.isClosed } ?? false },
+                    // So does the cap: past it the landing is finished from the screen.
+                    stillWanted: { [weak self] in
+                        guard let self, self.moves == jumpMove, !self.isClosed else { return false }
+                        if ContinuousClock.now >= capAt { capped = true; return false }
+                        return true
+                    },
                     beat: jumpBeat)
             } else {
                 await page?.go(to: locator)
                 landed = false
             }
-            readerLog.notice("open: the launch jump to \(target, privacy: .public) \(landed ? "landed" : locator.locations.progression == nil ? "was sent once (no place in its file to check)" : "ran out of reads", privacy: .public) at \(self.page?.currentLocation?.locations.totalProgression ?? -1, privacy: .public)")
+            // Landed by the screen while Readium's report still names another page.
+            let byScreen = landed && readiumBehindScreen(locator)
+            readerLog.notice("open: the launch jump to \(target, privacy: .public) \(landed ? byScreen ? "landed on the screen (Readium's report not caught up)" : "landed" : capped ? "wasn't judged done by its \(self.landingCap) cap" : locator.locations.progression == nil ? "was sent once (no place in its file to check)" : "ran out of reads", privacy: .public) at \(self.page?.currentLocation?.locations.totalProgression ?? -1, privacy: .public)")
             launchJumpInFlight = false
             // The jump is one move, kept where it ended: Readium's reports on the way (its file's first page)
             // were not places, and a report can't be counted on after it (gatefold#83).
@@ -806,12 +853,17 @@ final class ReaderModel {
             if moves != jumpMove {
                 // He moved while the jump was on its way (its reports were dropped): his page is the place.
                 if let here = page?.currentLocation { await locationDidChange(here) }
-            } else if landed {
+            } else if landed, !byScreen {
                 if let here = page?.currentLocation { await locationDidChange(here) }
+            } else if capped, let shown = placeAsShown(naming: locator) {
+                // Not judged done by the cap, and the screen shows another page: that page is his, as he sees it, and the
+                // cover lifts on it.
+                readerLog.notice("open: the launch jump finished from the screen at its cap: the scroll view shows \(Self.placeTag(shown), privacy: .public), not the jump's \(Self.placeTag(locator), privacy: .public)")
+                await locationDidChange(shown, placeOnly: true)
             } else {
-                // Not landed (the page never showed it, or Readium's own report never caught up): the place
-                // kept is where he was sent, never the file start it passed through. Only the place: the
-                // running head and the end check stay with what Readium names until it reports again.
+                // Not landed (the page never showed it, or Readium's own report never caught up), or landed on the screen
+                // ahead of Readium's report: the place kept is where he was sent, never the file start it passed through.
+                // Only the place: the running head and the end check stay with what Readium names until it reports again.
                 owedJumpTarget = (locator, jumpMove)
                 await locationDidChange(locator, placeOnly: true)
                 if !placeOwed { owedJumpTarget = nil }
@@ -973,6 +1025,48 @@ final class ReaderModel {
     /// Looks (one every 50 ms) the cover's forced reveal waits for a test's launch jump still on its way: 900,
     /// about 45 s. The jump ends itself in reads (`JumpLanding`); this only bounds one whose page never answers.
     static let launchJumpLooks = 900
+    /// Whether the web view's own scroll view shows `place`'s page now: false when it can't be read (a reflow or a load).
+    private func screenShows(_ place: Locator) -> Bool {
+        guard keeper.reflowing == nil, let screen = page?.screenNow(), let progression = place.locations.progression,
+              ScreenPageGeometry.document(screen.path, isChapter: place.href.string) else { return false }
+        return ScreenPageGeometry.shows(progression: progression, scrollWidth: screen.scrollWidth,
+                                        scrollLeft: screen.scrollLeft, viewportWidth: screen.viewportWidth)
+    }
+
+    /// Readium's report is behind the screen: the web view's own scroll view shows `target`'s page, and Readium's report
+    /// names another page (one it hasn't caught up from). What he sees is the page, so a landing judged by Readium's
+    /// report alone waited on it, resent the jump and kept the report's page (main run 46790996619: a launch jump shown at
+    /// 4660 of 32154 pt for 15 s while Readium stayed on the cover's file).
+    private func readiumBehindScreen(_ target: Locator) -> Bool {
+        guard screenShows(target) else { return false }
+        return !(page?.currentLocation.map(screenShows) ?? false)
+    }
+
+    /// The page the scroll view shows `target` on, with the screen's first words, read off the page at the moment it is
+    /// kept: its place is the read's own (the page's start, as Readium names a page once its report catches up), never
+    /// the entry's place inside the page. A place write carries the screen's words or doesn't write: #913's head on
+    /// ipad-place-rest (run 46848609081) kept CHAPTER XL at 0.779565, the entry's own place on the page starting 0.777778,
+    /// with no words, and the reopen restored a bare place off screen at the file's start. Nil when the words can't be
+    /// read on that page.
+    private func screensWords(_ target: Locator) async -> Locator? {
+        guard let words = await page?.wordsOnPage(), words.text.highlight?.isEmpty == false,
+              screenShows(words), screenShows(target) else { return nil }
+        return words
+    }
+
+    /// Where the page is, for a jump's landing (`JumpLanding.land`'s `reported`): Readium's report, or `target` itself
+    /// when the scroll view shows it and Readium's report is behind (`readiumBehindScreen`). The screen rule, one for
+    /// every jump that waits on Readium's report: the launch jump, a contents jump inside its file and Back.
+    private func reportOrScreen(_ target: Locator) -> ReadingAnchor? {
+        if readiumBehindScreen(target), let inFile = target.locations.progression {
+            return ReadingAnchor(href: target.href.string, progression: inFile, text: nil)
+        }
+        return page?.currentLocation.map { ReadingAnchor(href: $0.href.string, progression: $0.locations.progression ?? 0, text: nil) }
+    }
+
+    /// How long a landing may take to be judged done before it is finished from the screen and says why: 15 s, as the
+    /// reflow's cover waits for his words (gatefold#868). Past it the page shown stays shown, and the cover lifts.
+    @ObservationIgnored var landingCap: Duration = .seconds(15)
 
     /// The cover gives way to the page. A reopen's picture of the page stays over it a moment longer,
     /// while the running head and footer come up beneath, then goes at once: the two are the same
@@ -993,6 +1087,11 @@ final class ReaderModel {
         if landingGuardPlace != nil { Task { [weak self] in await self?.guardLanding() } }
         withAnimation(.easeOut(duration: 0.3)) { pageReady = true } completion: { [weak self] in self?.coverLifted = true }
         if LaunchOptions.isUITest { host?.notePageWebView() }
+        // The open put the page on its place itself, with no restore to check Readium's place as its cover lifted: a
+        // load's move Readium never heard of leaves it naming the file's start under his page (App run 46762668411:
+        // h-5 shown at 0.154, Readium at 0.0), and the running head, the page number and the Cloud's "here" with it.
+        // Checked once the cover has lifted, never before: the cover never waits on it.
+        if keeper.reflowing == nil, let page { Task { await page.checkReadiumAtOpenLift() } }
         if anchorPutOff { anchorPutOff = false; Task { await captureAnchor() } }
         if let owed = standbyOwed, !isClosed { standbyOwed = nil; page?.prepareStandby(at: owed) }
         foldOnceSeen()
@@ -1261,8 +1360,12 @@ final class ReaderModel {
 
     /// The first words of the sentence at a place in the book, read from the book itself, and a
     /// locator that finds them.
+    /// Unit tests: a percent place whose words aren't found (a page with no sentence there), so the landing goes by the
+    /// percent alone (`keepPercentLanding`).
+    @ObservationIgnored var findsSentences = true
+
     private func sentence(atTotalProgression total: Double) async -> (text: String, locator: Locator?)? {
-        guard let index = resourceStarts.lastIndex(where: { $0 <= total }), index < publication.readingOrder.count else { return nil }
+        guard findsSentences, let index = resourceStarts.lastIndex(where: { $0 <= total }), index < publication.readingOrder.count else { return nil }
         let start = resourceStarts[index]
         let end = index + 1 < resourceStarts.count ? resourceStarts[index + 1] : 1
         let within = end > start ? (total - start) / (end - start) : 0
@@ -1619,6 +1722,8 @@ final class ReaderModel {
                 watch.backOnLateLanding = target
                 return
             }
+            // The jump's page on the screen before its veil lifts (gatefold#793's path).
+            if let here, self.steps == jump, !self.isClosed { await self.jumpOnScreen(here, jump: jump) }
             self.landed(jump, at: here)
             // The newest jump, back after its veil let go, with no move of his since: its page is his
             // place, whatever a late report of an overtaken jump kept meanwhile (Readium can report a
@@ -1668,7 +1773,7 @@ final class ReaderModel {
                 // Once per move: a re-sent target that outlives its own veil lands as any jump does.
                 resentTargetForMove = movesAtStart
                 readerLog.notice("veil: jump \(jump, privacy: .public) came back onto an overtaken jump's late page; its own target is sent again")
-                await putBack(to: target)
+                await putBack(to: target, forMove: movesAtStart)
             }
             return jump
         }
@@ -1678,15 +1783,39 @@ final class ReaderModel {
         guard watch.letGo, hisSteps != his else { return jump }
         overtakenJumps.insert(jump)
         if newestHasLanded, host?.isTurning != true, !isClosed, let newest = lastLanded {
+            // Its go never moved the page (a page swapped in under it, `landedBySwap`): nothing to put back.
+            if let here = page?.currentLocation, Self.samePage(here, newest) {
+                readerLog.notice("veil: jump \(jump, privacy: .public) came back after a move of his; the page is still on his newest landing")
+                return jump
+            }
             readerLog.notice("veil: jump \(jump, privacy: .public) came back after a move of his; page put back")
-            await putBack(to: newest)
+            await putBack(to: newest, forMove: moves)
         }
         return jump
     }
-    /// Sends the page to `place` under its own veil and keeps where it lands as his.
-    private func putBack(to place: Locator) async {
+
+    /// A jump ends on the screen (gatefold#793's path; the sweep after main runs 46762668411 and 46780060763): the page it
+    /// landed on, and the web view's own scroll view on that spread. Judged first off the scroll view alone, with no
+    /// script and no wait: a scroll view on Readium's place is the common case and costs nothing. Off it, the page's
+    /// script says which lags. The script on the scroll view's page: Readium's report is the stale one, and the screen is
+    /// right (#860's stand-in answers that). The script on Readium's: the scroll view lags, and is put there and waited for.
+    private func jumpOnScreen(_ here: Locator, jump: Int) async {
+        guard placeAsShown(naming: here) != nil, let page else { return }
+        let move = moves, his = hisSteps
+        guard let range = await page.pageRange(), range.href == here.href.string, moves == move, hisSteps == his,
+              steps == jump, !isClosed else { return }
+        let scripts = shownLocator(here, at: range.start)
+        guard placeAsShown(naming: scripts) != nil else {
+            readerLog.notice("jump \(jump, privacy: .public): the scroll view shows the page's own \(Self.placeTag(scripts), privacy: .public), off Readium's \(Self.placeTag(here), privacy: .public); the screen stands")
+            return
+        }
+        _ = await landingOnScreen(here, move: move, his: his)
+    }
+
+    /// Sends the page to `place` under its own veil, for his move `move`, and keeps where it lands as his.
+    private func putBack(to place: Locator, forMove move: Int) async {
         jumpsPutBack += 1
-        let restore = await veiled { _ = await self.page?.go(to: place) }
+        let restore = await veiled { _ = await self.send(place, forMove: move, "a put-back") }
         overtakenJumps.remove(restore)
         if steps == restore, !isClosed, let here = page?.currentLocation { await locationDidChange(here, hisMove: true) }
     }
@@ -1747,6 +1876,14 @@ final class ReaderModel {
         readerLog.notice("veil: jump \(jump, privacy: .public) ended quietly by a move of his; no way back for it")
         return true
     }
+    /// A veil at its limit lets go only onto words or the spinner, never a bare page (`JumpLanding.letsGo`), unless it
+    /// has held one for `JumpLanding.veilHoldsAtMost`. With no page in front (tests' fake pages), it lets go as it
+    /// always has.
+    private func veilMayLetGo(_ limit: JumpLanding.VeilLimit) -> Bool {
+        guard let host else { return true }
+        return JumpLanding.letsGo(onto: host.pageShowsNow, heldFor: limit.held)
+    }
+
     private func watchVeil(jump: Int, toward: AnyURL?, _ watch: VeilWatch) {
         // On the clock as well as in beats (`JumpLanding.VeilLimit`): a beat stretches under load, and 150
         // of them took 31.9 s on CI's iPad at load 360 (main run 46165507672).
@@ -1759,6 +1896,19 @@ final class ReaderModel {
                 beats += 1
             }
             guard let self, !watch.lifted, !self.isClosed else { return }
+            // Its limit (or his tap) has come, but it lets go only onto words or the spinner, never a bare page: it
+            // holds, the loading sign over it, until the page shows something: this jump's chapter, the reload's or the
+            // last resort's, or a newer jump's. His tap meanwhile brings up the controls. A page that never shows
+            // anything is let go at `JumpLanding.veilHoldsAtMost`, onto the loading sign.
+            var heldBare = false
+            while !self.veilMayLetGo(limit) {
+                if !heldBare {
+                    heldBare = true
+                    readerLog.notice("veil: jump \(jump, privacy: .public) at its limit over a bare page; held until the page shows something")
+                }
+                await self.jumpBeat()
+                guard !watch.lifted, !self.isClosed else { return }
+            }
             if watch.back {
                 // Back, its page still being pictured under the veil (a chapter still loading): the veil lets go
                 // and the page shows its own loading. The jump has landed, so nothing is still on its way.
@@ -1788,6 +1938,27 @@ final class ReaderModel {
     }
     /// The page is on the newest move's landing (none still on its way).
     private var newestHasLanded: Bool { landedStep == steps }
+
+    /// A jump of his landed by a page swapped in at its place (`ReaderHostController.reloadNeverPlaced`), not by its
+    /// own go: that go may have given up first and been taken for a landing on the page that stood there then (main
+    /// run 46775851771: the book's start, where an overtaken jump coming back late then put the page). The swap's
+    /// place is the newest move's landing.
+    func landedBySwap(at place: Locator) {
+        guard !isClosed else { return }
+        landed(steps, at: place)
+        readerLog.notice("place: his jump landed by a page swapped in at \(Self.placeTag(place), privacy: .public); that is his newest landing")
+    }
+
+    /// Sends the page to `locator` for his move `move`. Once a newer move of his has overtaken it, it is dropped and
+    /// never moves the page: an overtaken jump's late steps are not his (gatefold#888).
+    @discardableResult
+    private func send(_ locator: Locator, forMove move: Int, _ what: String) async -> Bool {
+        guard moves == move, !isClosed else {
+            readerLog.notice("go: \(what, privacy: .public) for move \(move, privacy: .public) dropped, never sent: his move \(self.moves, privacy: .public) overtook it (\(Self.placeTag(locator), privacy: .public))")
+            return false
+        }
+        return await page?.go(to: locator) == true
+    }
 
     /// Goes to another device's place: the exact spot when its CFI resolved, else its percent.
     /// Records the place once, when the page has settled, and never earlier than `target`.
@@ -1877,19 +2048,53 @@ final class ReaderModel {
         }
         let settled = Self.ms(since: started)
         guard moves == move, hisSteps == hisAtStart, !isClosed else { return back }
+        let takenBefore = anchorsTaken
         if let wordsOnTop {
             await captureLandingsWords(wordsOnTop, landing: locator, move: move, his: hisAtStart)
         } else {
             await captureAnchor()
         }
         let anchored = Self.ms(since: started)
-        guard moves == move, hisSteps == hisAtStart, !isClosed, let here = page?.currentLocation else { return back }
+        guard moves == move, hisSteps == hisAtStart, !isClosed, let readium = page?.currentLocation else { return back }
+        // The landing's place is the read that gave its words: its place, its words and its spread from one measure,
+        // never Readium's report beside another spread's words (main run 46762668411, Words3 round 3: the script read
+        // the words at 8256 pt while Readium's last report and the scroll view were the spread before, and the write
+        // paired the two). Readium's place only when no read gave words.
+        let named = landingRead(since: takenBefore, readium: readium)
+        // Done when the screen is there (gatefold#793): the spread the web view's scroll view shows, not the script's.
+        let onScreen = await landingOnScreen(named, move: move, his: hisAtStart)
+        guard moves == move, hisSteps == hisAtStart, !isClosed else { return back }
+        let here = onScreen ?? named
         // Landed on the other device's page: that's the reader's place now.
         landed(step, at: here)
-        await recordLanding(here, target: target, cloud: cloud, wordsOnTop: wordsOnTop)
+        // The spread on screen when the scroll view never came: no words of its own to take again.
+        await recordLanding(here, target: target, cloud: cloud, retake: onScreen == nil, wordsOnTop: onScreen == nil ? wordsOnTop : nil)
         readerLog.notice("landing timing (standby \(ready, privacy: .public)): go \(went, privacy: .public) ms, settled \(settled, privacy: .public) ms, anchored \(anchored, privacy: .public) ms, recorded \(Self.ms(since: started), privacy: .public) ms")
         return back
     }
+
+    /// A landing is done when the screen is there (gatefold#793). A Cloud catch-up's settle put the words on the left page
+    /// of the spread at 8256 pt; the page's script, Readium and the landing's write all named it while the web view's own
+    /// scroll view stayed at 6880, a spread back, for as long as he stayed (main run 46709687455), and the reopen came
+    /// back a spread later than the page he left. Judged off the scroll view (`placeAsShown`): when it doesn't show
+    /// Readium's place, it is put there and waited for (`ReaderPage.bringScreen`). Nil when the screen shows the landing,
+    /// at once or once put there; the screen's own place when it never came, which is what he sees and what is kept.
+    private func landingOnScreen(_ named: Locator, move: Int, his: Int) async -> Locator? {
+        guard let lagging = placeAsShown(naming: named), let page else { return nil }
+        let started = ContinuousClock.now
+        let came = await page.bringScreen(to: named)
+        guard moves == move, hisSteps == his, !isClosed else { return nil }
+        landingScreenLags += 1
+        let shown = came ? nil : placeAsShown(naming: named)
+        readerLog.notice("landing_screen_lag \(self.landingScreenLags, privacy: .public): the scroll view showed \(Self.placeTag(lagging), privacy: .public), off the landing's \(Self.placeTag(named), privacy: .public); \(came ? "put there, it showed it" : "it never came", privacy: .public) after \(Self.ms(since: started), privacy: .public) ms\(shown.map { "; the screen's \(Self.placeTag($0)) is kept" } ?? "", privacy: .public)")
+        GatefoldTelemetry.shared.capture("gatefold_landing_screen_lag", properties: ["came": .bool(came)])
+        guard let shown else { return nil }
+        keeper.userSettled(on: ReadingAnchor(href: shown.href.string, progression: shown.locations.progression ?? 0, text: nil))
+        anchorLocator = nil
+        return shown
+    }
+    /// Landings whose scroll view didn't show the landing's place (gatefold#793), counted for tests and the log.
+    @ObservationIgnored private(set) var landingScreenLags = 0
 
     /// The settle put the landing's words at the top of the left page with a column break, so the page's first words
     /// begin with them now. A read that finds other words read the page as it was before that move: on a starved
@@ -1909,9 +2114,14 @@ final class ReaderModel {
             return
         }
         guard let here = page?.currentLocation else { return }
-        readerLog.notice("place: \(taken.reads, privacy: .public) reads of the first words never found the words the landing's settle put on top; its own words are kept")
-        keeper.userSettled(on: ReadingAnchor(href: here.href.string, progression: here.locations.progression ?? 0, text: words))
-        anchorLocator = here.copy(text: { $0 = Locator.Text(highlight: landing.text.highlight ?? words) })
+        // The words keep their own place, the landing's, where the settle put them: never Readium's report or the spread
+        // the reads found beside them (main run 46790996619, Words5: the settle's words on top at 8256, eight reads and
+        // Readium at 6880, and the write paired 6880 with the words, so the reopen went a spread on). The landing then
+        // brings the screen to it (`landingOnScreen`).
+        let wordsAt = landing.href == here.href && landing.locations.progression != nil ? landing : here
+        readerLog.notice("place: \(taken.reads, privacy: .public) reads of the first words never found the words the landing's settle put on top; its own words are kept at their own place, \(Self.placeTag(wordsAt), privacy: .public) (Readium names \(Self.placeTag(here), privacy: .public))")
+        keeper.userSettled(on: ReadingAnchor(href: wordsAt.href.string, progression: wordsAt.locations.progression ?? 0, text: words))
+        anchorLocator = wordsAt.copy(text: { $0 = Locator.Text(highlight: landing.text.highlight ?? words) })
     }
 
     /// The standby page swapped in was laid out at the size the open reflow brought; the page that
@@ -1926,13 +2136,26 @@ final class ReaderModel {
         reflowShown(reflowCount)
     }
 
-    /// Keeps the page a percent landing settled on, unless he has moved since.
+    /// A landing's place from the read that gave its words (main run 46762668411, Words3): its words, its place and its
+    /// spread from one measure, never Readium's report beside another spread's words. Readium's place only when no read
+    /// since `takenBefore` gave words in its file.
+    private func landingRead(since takenBefore: Int, readium: Locator) -> Locator {
+        let read = anchorsTaken != takenBefore ? anchorLocator : nil
+        return read.flatMap { $0.href == readium.href && $0.text.highlight != nil ? $0 : nil } ?? readium
+    }
+
+    /// Keeps the page a percent landing settled on, unless he has moved since: its read's place, once the screen shows it
+    /// (gatefold#793's path, as a landing on words ends).
     private func keepPercentLanding(move: Int, his: Int, target: ReadingPosition?, cloud: Double?) async {
         defer { if landingMove == move { landingMove = nil } }
         guard moves == move, hisSteps == his, !isClosed else { return }
+        let takenBefore = anchorsTaken
         await captureAnchor()
-        guard moves == move, hisSteps == his, !isClosed, let here = page?.currentLocation else { return }
-        await recordLanding(here, target: target, cloud: cloud)
+        guard moves == move, hisSteps == his, !isClosed, let readium = page?.currentLocation else { return }
+        let named = landingRead(since: takenBefore, readium: readium)
+        let onScreen = await landingOnScreen(named, move: move, his: his)
+        guard moves == move, hisSteps == his, !isClosed else { return }
+        await recordLanding(onScreen ?? named, target: target, cloud: cloud, retake: onScreen == nil)
     }
 
     /// A place in the log without its words: the file, the progression in it and in the book.
@@ -2033,11 +2256,13 @@ final class ReaderModel {
                 captures += 1
                 await captureAnchor()
                 guard !isClosed, moves == move else { return }
-                if keeper.reflowing == nil, let now = page?.currentLocation, let a = anchorLocator,
-                   a.href == now.href, a.locations.progression == now.locations.progression,
+                // The read's own place with its words (one read, as a landing's), in Readium's file; then the screen.
+                if keeper.reflowing == nil, let now = page?.currentLocation, let a = anchorLocator, a.href == now.href,
                    wordsOnTop.map({ PlacedWords.begin(a.text.highlight, with: $0) }) != false {
                     readerLog.notice("place: the landing's first words taken once the layout was still (try \(captures, privacy: .public))")
-                    return await recordLanding(now, target: target, cloud: cloud, retake: false)
+                    let onScreen = await landingOnScreen(a, move: move, his: hisSteps)
+                    guard !isClosed, moves == move else { return }
+                    return await recordLanding(onScreen ?? a, target: target, cloud: cloud, retake: false)
                 }
             }
             try? await Task.sleep(for: .milliseconds(500))
@@ -2089,7 +2314,7 @@ final class ReaderModel {
                 return
             }
             if offerOnceInView { openSettleGoing = true }
-            _ = await page?.go(to: locator.copy(locations: { $0.progression = exact }, text: { $0 = Locator.Text() }))
+            _ = await send(locator.copy(locations: { $0.progression = exact }, text: { $0 = Locator.Text() }), forMove: move, "a settle's go")
             if offerOnceInView { openSettleGoing = false }
             readerLog.notice("settle \(round, privacy: .public): read \(read, privacy: .public), found \(found, privacy: .public), went \(Self.ms(since: t0), privacy: .public) ms")
         }
@@ -2577,6 +2802,43 @@ final class ReaderModel {
     /// The restore found his words in a layout that wasn't yet the reader's (its new columns landed after): they are
     /// looked for again in the page as it is now, placed the way the restore would have, and what's on screen is
     /// recorded from it (gatefold#482).
+    /// How long a late look keeps putting his words back on screen before the reflow's cover lifts anyway (gatefold#868's
+    /// cap): main run 46780060763's iPad lifted its cover on the spread before his.
+    @ObservationIgnored var wordsOnScreenCap: Duration = .seconds(15)
+    /// Why the last late look let the cover lift without his words on screen; empty when they were.
+    @ObservationIgnored private(set) var wordsOnScreenGaveUp = ""
+
+    /// The late look's end, judged on the screen (gatefold#793's path): his words on the spread the scroll view shows.
+    /// The page is asked once, which costs nothing when the screen already shows them, and again while they're off it,
+    /// up to `wordsOnScreenCap`; the reflow's cover waits meanwhile, then lifts and the log says why.
+    private func wordsOnScreen(_ anchor: ReadingAnchor, after moved: VisibleRange?,
+                               stillWanted: @escaping @MainActor () -> Bool) async -> VisibleRange? {
+        wordsOnScreenGaveUp = ""
+        guard let page else { return moved }
+        let began = ContinuousClock.now
+        var shown = await page.wordsOnScreen(anchor, stillWanted: stillWanted)
+        // A page with no screen of its own to bring (a test's): the page as the look left it.
+        guard shown != nil else {
+            if let moved { return moved }
+            return stillWanted() ? await page.visibleRange() : nil
+        }
+        var asks = 1
+        while stillWanted(), shown?.text != nil, shown?.contains(anchor) != true, ContinuousClock.now - began < wordsOnScreenCap {
+            try? await Task.sleep(for: .milliseconds(250))
+            guard stillWanted() else { return shown }
+            shown = await page.wordsOnScreen(anchor, stillWanted: stillWanted)
+            asks += 1
+        }
+        guard stillWanted() else { return shown }
+        if let shown, shown.text != nil, !shown.contains(anchor) {
+            wordsOnScreenGaveUp = "his words off the screen after \(asks) put-backs in \(Self.ms(since: began)) ms"
+            readerLog.notice("late look: \(self.wordsOnScreenGaveUp, privacy: .public); the cover lifts at its cap (Readium's report \(shown.start, privacy: .public), his place \(anchor.progression, privacy: .public))")
+        } else if asks > 1 {
+            readerLog.notice("late look: his words on screen after \(asks, privacy: .public) put-backs in \(Self.ms(since: began), privacy: .public) ms")
+        }
+        return shown ?? moved
+    }
+
     func lookAgainInNewColumns() async {
         guard let anchor = keeper.anchor, anchor.text != nil, !isClosed, keeper.reflowing == nil else { return }
         let movesNow = moves
@@ -2588,8 +2850,7 @@ final class ReaderModel {
         }
         let moved = await page?.keepWordsOnPage(anchor, placing: true, stillWanted: stillWanted)
         guard stillWanted() else { return }
-        let shown: VisibleRange?
-        if let moved { shown = moved } else { shown = await page?.visibleRange() }
+        let shown = await wordsOnScreen(anchor, after: moved, stillWanted: stillWanted)
         guard stillWanted() else { return }
         rejudgeReflow(shown, reflow: reflow)
         refreshBookmarkState(shown)
@@ -2609,8 +2870,12 @@ final class ReaderModel {
                 && !self.touchedSinceLocation && self.keeper.reflowing == nil && self.keeper.anchor == anchor
         }
         Task { [weak self] in
-            guard let after = await self?.page?.keepWordsOnPage(anchor, placing: afterRestore, stillWanted: stillWanted),
+            guard let moved = await self?.page?.keepWordsOnPage(anchor, placing: afterRestore, stillWanted: stillWanted),
                   let self, stillWanted() else { return }
+            // A put-back that moved the page ends on the screen too (gatefold#793's path), once: no cover waits here.
+            let after = await self.page?.wordsOnScreen(anchor, stillWanted: stillWanted) ?? moved
+            guard stillWanted() else { return }
+            self.wordsSeenInThisLayout(after)
             // The page as the look left it: its last move (a verso put in or taken out) may bring no report, and the
             // bookmark and what's on screen stayed the page from before it (gatefold#482, probe 44389433156).
             self.refreshBookmarkState(after)
@@ -2649,8 +2914,28 @@ final class ReaderModel {
             readerLog.notice("reflow check (late columns): page text not read; the restore's verdict stands")
             return
         }
+        wordsSeenInThisLayout(visible)
         let ownVerdict = anchorCheck.hasPrefix("anchor-") && anchorCheck.hasSuffix(" \(reflow)")
         judgeReflow(visible, anchor: anchor, when: "late columns", probe: ownVerdict)
+    }
+
+    /// The end of a reflow's restore, once it has placed the page (`visible`, as it read it). `lateColumns` waits for
+    /// the new columns when the restore judged the page before they had landed, and says whether they landed late; nil
+    /// when the restore was overtaken meanwhile, and nothing more is done. False then.
+    /// The reflow stays open until the columns have landed: everything that takes the page as his once no reflow is
+    /// running (his place taken from its first words, its place written, the landing guard's look) would read the old
+    /// layout. Main's App run 46525758732: told the restore had finished, the reopen's first capture took the first
+    /// words of a page still in one column, 963 characters before his, as his place. And #759's :297 (job
+    /// 142033627884): a report the layout brought while the columns were late started a look of the landing guard's,
+    /// still moving the page when the cover lifted. Columns that landed late are looked in once, by
+    /// `lookAgainInNewColumns`.
+    func finishRestore(visible: VisibleRange?, lateColumns: @MainActor () async -> Bool?) async -> Bool {
+        guard let late = await lateColumns() else { return false }
+        if !late { wordsSeenInThisLayout(visible) }
+        keeper.restoreDidComplete()
+        reflowDidFinish(visible: visible)
+        if late { await lookAgainInNewColumns() }
+        return true
     }
 
     func reflowDidFinish(visible: VisibleRange?) {
@@ -2779,9 +3064,16 @@ final class ReaderModel {
     /// The open's saved place when it had no words (`init`), for the landing guard. Kept past the restore's own
     /// put-back, which clears `openedOnBarePlace`; taken by the guard's one run.
     @ObservationIgnored private var landingGuardPlace: Locator?
+    /// The place the landing guard is judging, while its run lasts (`guardLanding`).
+    @ObservationIgnored private var guardingPlace: Locator?
     /// The landing guard's looks once the cover lifts, and the beat between them (gatefold#780): about 3 s.
     @ObservationIgnored var landingGuardLooks = 12
     @ObservationIgnored var landingGuardBeat: Duration = .milliseconds(250)
+    /// How long the landing guard waits for a page it can judge (gatefold#868): App run 46612571034's chapter was still
+    /// loading 9 s after the cover lifted on a starved runner.
+    @ObservationIgnored var landingGuardCap: Duration = .seconds(15)
+    /// Why the landing guard last ended without judging the page, empty when it judged it.
+    @ObservationIgnored private(set) var landingGuardGaveUp = ""
     /// How many times this reader's landing guard has put the page back: 0 or 1.
     @ObservationIgnored private(set) var landingGuardPutBacks = 0
 
@@ -2796,6 +3088,8 @@ final class ReaderModel {
     func guardLanding() async {
         guard let place = landingGuardPlace, let page else { return }
         landingGuardPlace = nil
+        guardingPlace = place
+        defer { guardingPlace = nil }
         let anchor = ReadingAnchor(href: place.href.string, progression: place.locations.progression ?? 0, text: nil)
         let still: @MainActor () -> Bool = { [weak self] in
             guard let self, let page = self.page else { return false }
@@ -2805,12 +3099,46 @@ final class ReaderModel {
             return !self.isClosed && self.hisSteps == 0 && !self.hasMoved && !self.touchedSinceLocation && !page.isTurning
                 && self.app.reopenQueuedTurn == nil
         }
-        for look in 0..<landingGuardLooks {
+        // His place is judged on `landingGuardLooks` looks at the page, each a beat apart: about 3 s of a page that can be
+        // judged. A look while a reflow or a load is under way, or one the page doesn't answer, judges nothing and isn't
+        // counted (gatefold#868: a load 9 s past the cover's lift spent every look, and the slip stayed). The wait is
+        // capped: at the cap a page still loading is judged as it answers; a reflow still running owns the page, and a
+        // page that never answers can't be judged, so the guard ends there and says why.
+        let began = ContinuousClock.now
+        let deadline = began + landingGuardCap
+        var judged = 0, look = 0, waitedOn = ""
+        landingGuardGaveUp = ""
+        func giveUp(_ why: String) {
+            landingGuardGaveUp = why
+            readerLog.notice("landing guard: gave up after \(Self.ms(since: began), privacy: .public) ms and \(judged, privacy: .public) looks judged: \(why, privacy: .public)")
+        }
+        while judged < landingGuardLooks {
             if look > 0 { try? await Task.sleep(for: landingGuardBeat) }
+            look += 1
             guard still() else { return }
-            if keeper.reflowing != nil || page.isLoadingChapter { continue }
-            guard let shown = await page.pageRange(), still(), keeper.reflowing == nil else { continue }
-            guard !shown.contains(anchor) else { continue }
+            let atCap = ContinuousClock.now >= deadline
+            if keeper.reflowing != nil {
+                if atCap { giveUp("a reflow still lays the page out"); return }
+                waitedOn = "a reflow"
+                continue
+            }
+            if page.isLoadingChapter, !atCap { waitedOn = "a load"; continue }
+            guard let shown = await page.pageRange(), still() else {
+                if !still() { return }
+                if atCap { giveUp(page.isLoadingChapter ? "the page never answered under a load" : "the page never answered"); return }
+                waitedOn = "the page's answer"
+                continue
+            }
+            guard keeper.reflowing == nil else { continue }
+            judged += 1
+            if !waitedOn.isEmpty {
+                readerLog.notice("landing guard: judged the page after waiting \(Self.ms(since: began), privacy: .public) ms on \(waitedOn, privacy: .public)\(atCap ? ", at the cap" : "", privacy: .public)")
+                waitedOn = ""
+            }
+            guard !shown.contains(anchor) else {
+                if atCap { return }
+                continue
+            }
             readerLog.notice("landing guard: page at \(shown.href, privacy: .public) \(shown.start, privacy: .public)..\(shown.end, privacy: .public), his place \(Self.placeTag(place), privacy: .public), put back")
             // Words read off his place are not his: taken as his anchor as the cover lifted, the next report kept them
             // and its landing check put the page back on them (probe run 46475584623, round 3). His place stands in
@@ -2825,8 +3153,8 @@ final class ReaderModel {
             if still() { landed = await page.pageRange()?.contains(anchor) == true }
             await page.releaseLandingPicture(landed: landed && still(), current: still)
             landingGuardPutBacks += 1
-            readerLog.notice("landing guard: look \(look + 1, privacy: .public), \(held ? "under a picture" : "with nothing over the page", privacy: .public), \(landed ? "on his place" : "not on it", privacy: .public) after the put-back")
-            GatefoldTelemetry.shared.capture("gatefold_landing_guard", properties: ["landed": .bool(landed), "look": .int(look + 1)])
+            readerLog.notice("landing guard: look \(look, privacy: .public), \(held ? "under a picture" : "with nothing over the page", privacy: .public), \(landed ? "on his place" : "not on it", privacy: .public) after the put-back")
+            GatefoldTelemetry.shared.capture("gatefold_landing_guard", properties: ["landed": .bool(landed), "look": .int(look)])
             host?.noteLandingGuard(landingGuardPutBacks)
             if landed, still() {
                 _ = await captureAnchor()
@@ -2865,6 +3193,52 @@ final class ReaderModel {
         // its own report is the reflow's, with its landing check counted.
         if locationReports == reportsBefore + 1, keeper.reflowing == nil, !isClosed { reportedAsItStands = (here, reflowCount, moves) }
     }
+    /// The page as the screen shows it (`at`: the screen's left edge over the chapter's width, in `named`'s file), taken
+    /// in place of a report Readium owes: Readium named another page under it (`askAgainIfReadiumNamesAnotherPage`).
+    /// Its words and Readium's position are left out, as they were the other page's. Not his move: nothing is written.
+    func reportPageAsShown(_ named: Locator, at progression: Double) async {
+        guard !isClosed else { return }
+        // The open's place with no words, still the landing guard's to judge or being put back by it: a page shown off it
+        // is the guard's to put back, never a place to stand in. Main's App run 46882017676 (RotationRepro:329, round 1):
+        // the reopen's page slipped to its file's start as Readium named his spread, the slipped page stood in, its first
+        // words became his anchor, and the spread put them back over the guard's put-back, at the file's start.
+        if let guarded = landingGuardPlace ?? guardingPlace, let shown = await page?.pageRange(), !isClosed,
+           !shown.contains(ReadingAnchor(href: guarded.href.string, progression: guarded.locations.progression ?? 0, text: nil)) {
+            readerLog.notice("place: the page shown (\(shown.href, privacy: .public) \(shown.start, privacy: .public)..\(shown.end, privacy: .public)) is off the open's place the landing guard holds (\(Self.placeTag(guarded), privacy: .public)); no stand-in, the guard puts it back")
+            return
+        }
+        let shown = shownLocator(named, at: progression)
+        readerLog.notice("place: the page as shown stands in for Readium's report (\(Self.placeTag(shown), privacy: .public))")
+        host?.takeReport()
+        await locationDidChange(shown, duringTurn: page?.isTurning == true)
+    }
+
+    /// The page on screen as a place to save or remember, when Readium names another (gatefold#866, #867): the screen's
+    /// own place, read off the web view at once (`ReaderPage.screenNow`), in the file the web view shows. Nil when `named`
+    /// is on that screen, so Readium's place stands with its words, and nil when the screen can't be read so (a load or a
+    /// reflow under way, whose restore owns the page). The one rule for every place taken from the page as shown:
+    /// a leave's write (`keepTurnNow`), Back's memory (`rememberPlace`) and a restore's stand-in (#860's
+    /// `askAgainIfReadiumNamesAnotherPage`, which measures by the page's script at the cover's lift).
+    func placeAsShown(naming named: Locator?) -> Locator? {
+        guard keeper.reflowing == nil, let screen = page?.screenNow() else { return nil }
+        let inFile = named.map { ScreenPageGeometry.document(screen.path, isChapter: $0.href.string) } ?? false
+        guard let at = ScreenPageGeometry.placeAsShown(named: named?.locations.progression, inShownFile: inFile,
+                                                      scrollWidth: screen.scrollWidth, scrollLeft: screen.scrollLeft,
+                                                      viewportWidth: screen.viewportWidth) else { return nil }
+        if let named, inFile { return shownLocator(named, at: at) }
+        guard let link = publication.readingOrder.first(where: {
+            ScreenPageGeometry.document(screen.path, isChapter: $0.url().removingFragment().string)
+        }) else { return nil }
+        return shownLocator(Locator(href: link.url().removingFragment(), mediaType: link.mediaType ?? .xhtml), at: at)
+    }
+
+    /// `named`'s file at `progression`: the place of a screen Readium didn't name. Its words and Readium's position are
+    /// left out, as they were another page's; its place in the book is worked out again.
+    func shownLocator(_ named: Locator, at progression: Double) -> Locator {
+        let shown = named.copy(locations: { $0.progression = progression; $0.position = nil }, text: { $0 = Locator.Text() })
+        return shown.copy(locations: { $0.totalProgression = self.totalProgression(of: shown) ?? $0.totalProgression })
+    }
+
     /// The page last reported as it stands, the reflow it stood in and the move it was taken at, until the next report.
     /// Readium's own report of the same page next, with no reflow begun and no move made since (any move clears it), and
     /// no turn, leave or touch of his, is that report late: it is taken in full, every refresh in it the same again, but
@@ -2970,7 +3344,7 @@ final class ReaderModel {
         } else if resentTargetForMove != jump.move, host?.isTurning != true {
             resentTargetForMove = jump.move
             readerLog.notice("place: a jump back with only its file's start reported, its place not on screen (\(shown.map { "\($0.href) \(String(format: "%.5f", $0.start))-\(String(format: "%.5f", $0.end))" } ?? "unmeasured", privacy: .public)); sent again to \(Self.placeTag(jump.target), privacy: .public)")
-            await putBack(to: jump.target)
+            await putBack(to: jump.target, forMove: jump.move)
         }
     }
 
@@ -3137,8 +3511,18 @@ final class ReaderModel {
             // landing check would take the page back to them, so they are read again from his page.
             // Not after a restore that put them on screen: then the layout moved the page off them, and
             // reading them again from the page took the layout's page as his (gatefold#482).
+            // His anchor is never read again from a page laid out differently from the one his words were read on: the
+            // layout moved the page off them, and they are put back the way a restore places them.
+            let relaid = !afterRestore && laidOutSinceWordsRead
             if afterRestore {
                 readerLog.notice("location without a move, after a restore put his words on screen; anchor kept, his words looked for again (reported \(Self.placeTag(locator), privacy: .public))")
+            } else if relaid {
+                // Where his words are in the new layout, for a jump of his before they are put back (Back lands by
+                // progression, and theirs from the old layout names another spread in this one).
+                if let words = anchorLocator, let text = keeper.anchor?.text, let at = await page?.progression(of: text) {
+                    wordsInNewLayout = words.copy(locations: { $0.progression = at; $0.position = nil })
+                }
+                readerLog.notice("location without a move, the page laid out again since his words were read; anchor kept, his words put back (reported \(Self.placeTag(locator), privacy: .public))")
             } else if keeper.reflowing == nil, !openSettling, let words = anchorLocator, Self.lies(words, before: locator) {
                 await captureAnchor()
                 let taken = anchorLocator.map { !Self.lies($0, before: locator) } == true
@@ -3146,7 +3530,7 @@ final class ReaderModel {
             } else {
                 readerLog.notice("location without a move; anchor and place kept, anchor at \(self.anchorLocator.map(Self.placeTag) ?? "none", privacy: .public) (reported \(Self.placeTag(locator), privacy: .public))")
             }
-            recheckLanding(afterRestore: afterRestore, counts: landingCheckCounts)
+            recheckLanding(afterRestore: afterRestore || relaid, counts: landingCheckCounts)
         } else {
             let held = keeper.anchor, heldLocator = anchorLocator
             await captureAnchor()
@@ -3191,9 +3575,10 @@ final class ReaderModel {
         // his words were read on the chapter's start and his page came up with no move of his; the head,
         // the scrubber and the Cloud's "here" all named the start). Mid-reflow or while the open settles,
         // Readium's place is a guess, and from the layout his words were just seen first on screen (their
-        // place is the old layout's): his words stand.
+        // place is the old layout's): his words stand. So do words read on a page since laid out again: the two
+        // progressions are places in two layouts.
         if notHisMove, !placeOnly, let words = anchorLocator, keeper.anchor?.text != nil,
-           layoutReport || keeper.reflowing != nil || openSettling || !Self.lies(words, before: locator) { location = words }
+           layoutReport || keeper.reflowing != nil || openSettling || laidOutSinceWordsRead || !Self.lies(words, before: locator) { location = words }
         let fromLayout = layoutReport
         layoutReport = false
         // A swipe or a scroll of his that moved the page is reading on, as a turn is (slide and scroll
@@ -3628,13 +4013,18 @@ final class ReaderModel {
         guard !isClosed, !isWarming, !placeOwed, leavingOnShownPage == nil, keeper.reflowing == nil,
               goingBack == nil, endLeaf == nil else { return }
         let unwritten = lastTurnMove == moves && placeWrittenFor < moves
-        guard turnFalling || unwritten else { return }
+        // His tap's turn has moved Readium onto the page beneath and its leaf has yet to fall (the page beneath still
+        // painting): the turn is his from the move (`ReaderHostController.prepareTurn`), as a falling leaf's is. Left
+        // then, nothing was written and the reopen came back on the page before (CI App run 46719097486).
+        let movedBeneath = beneathOpen && !turnFalling && page?.isTurning == true
+        guard turnFalling || movedBeneath || unwritten else { return }
         func words(_ l: Locator?, on here: Locator) -> Locator? {
             l.flatMap { $0.href == here.href && $0.locations.progression == here.locations.progression && $0.text.highlight != nil ? $0 : nil }
         }
-        let place: Locator, bare: Locator, move: Int
-        if turnFalling, let here = page?.currentLocation {
-            // The leaf has let go: Readium is on the page beneath, the turn's page. It counts when it lands.
+        var place: Locator, bare: Locator, move: Int
+        if turnFalling || movedBeneath, let here = page?.currentLocation {
+            // The leaf has let go, or his tap moved the page beneath: Readium is on it, the turn's page. It counts when
+            // it lands.
             (place, bare, move) = (words(anchorLocator, on: here) ?? words(fallingWords, on: here) ?? here, here, moves + 1)
         } else if let onItsWay = turnPlaceOnItsWay, onItsWay.move == moves {
             // His landed turn's own write, still on its way: its place, not the page now under a drag of his.
@@ -3644,6 +4034,13 @@ final class ReaderModel {
             (place, bare, move) = (words(anchorLocator, on: here) ?? here, here, moves)
         } else {
             return
+        }
+        // Readium naming a page the screen doesn't show (gatefold#866: its report after his last turn named the page before,
+        // and the turn's write and this one both took it): the screen's own place, the page his turn shows. Not under a
+        // drag of his, whose screen is a page on its way.
+        if turnFalling || movedBeneath || page?.isTurning != true, let shown = placeAsShown(naming: bare) {
+            readerLog.notice("place: Readium names \(Self.placeTag(bare), privacy: .public) as he leaves, off the screen; the screen's \(Self.placeTag(shown), privacy: .public) is kept")
+            (place, bare) = (shown, shown)
         }
         if let kept = keptPlace, kept.href == bare.href, kept.locations.progression == bare.locations.progression { return }
         guard let json = try? place.jsonString() else { return }
@@ -3656,7 +4053,7 @@ final class ReaderModel {
             savedPlaceProbe = Self.probeTag(bare)
             savedWordsProbe = place.text.highlight.map(ReaderJS.normalize) ?? ""
         }
-        readerLog.notice("place write [r\(self.readerNumber, privacy: .public)]: his turn, on leaving, at once (\(self.turnFalling ? "the leaf still falling" : "its write still on its way", privacy: .public), \(place.text.highlight == nil ? "Readium's boundary" : "his first words", privacy: .public)) \(Self.placeTag(bare), privacy: .public); move \(move, privacy: .public)")
+        readerLog.notice("place write [r\(self.readerNumber, privacy: .public)]: his turn, on leaving, at once (\(self.turnFalling ? "the leaf still falling" : movedBeneath ? "moved beneath, the leaf yet to fall" : "its write still on its way", privacy: .public), \(place.text.highlight == nil ? "Readium's boundary" : "his first words", privacy: .public)) \(Self.placeTag(bare), privacy: .public); move \(move, privacy: .public)")
         app.library.recordPlace(bookID: bookID, locatorJSON: json, totalProgression: bare.locations.totalProgression ?? 0,
                                 progression: bare.locations.progression ?? 0, at: Date())
     }
@@ -3671,7 +4068,7 @@ final class ReaderModel {
               !deferAnchorWhileBareOwed() else { return nil }
         readerLog.notice("anchor \(anchor.text ?? "nil", privacy: .private)")
         keeper.userSettled(on: anchor)
-        if keeper.anchor == anchor { anchorLocator = anchorLoc }
+        if keeper.anchor == anchor { anchorLocator = anchorLoc; anchorsTaken += 1 }
         // The first place taken says "ready", whether or not a reflow (an unfolded Duo's first layout)
         // came before it.
         if !anchorReady, anchor.text != nil {
@@ -3680,6 +4077,9 @@ final class ReaderModel {
         }
         return anchor
     }
+
+    /// Reads taken as `anchorLocator`, so a landing knows its read is its own, not one from before its move.
+    @ObservationIgnored private var anchorsTaken = 0
 
     /// The cover is putting the open's place with no words back (`putBackBarePlaceUnderCover`) and he hasn't moved:
     /// the page beneath is where Readium first put it, the chapter's start on CI's starved iPad, not his place.
@@ -3867,7 +4267,7 @@ final class ReaderModel {
             read += 1
             // Looked at every read, so its look before (`VeilLimit.letGo`) is the read before.
             let reached = limit.reached(beats: read - 1)
-            if !letGo, budget.waited > 0 || limit.byTap, reached {
+            if !letGo, budget.waited > 0 || limit.byTap, reached, veilMayLetGo(limit) {
                 letGo = true
                 readerLog.notice("contents: the jump to \(fragment, privacy: .public) still on its way after \(read - 1, privacy: .public) reads (\(limit.heldSeconds, privacy: .public) s\(limit.byTap ? ", his tap" : "", privacy: .public)); the veil lets go, the jump goes on")
                 host?.abandonVeil(jump: jump, after: limit.letGo)
@@ -3883,14 +4283,22 @@ final class ReaderModel {
                     } else { lastRead = p }
                 } else { lastRead = nil }
             } else if read % JumpLanding.resendEvery == 0 {
-                // Refused while a web view loaded (the page never reached the file): asked again.
-                await page?.go(to: link)
+                // Refused while a web view loaded (the page never reached the file): asked again, unless a newer move
+                // of his overtook it.
+                if moves == move { await page?.go(to: link) } else {
+                    readerLog.notice("go: a Contents resend for move \(move, privacy: .public) dropped, never sent: his move \(self.moves, privacy: .public) overtook it")
+                }
             }
             if target == nil, !absent { await jumpBeat() }
         }
         var landed = false
+        // Landed by the screen while Readium's report is behind it: the place kept is the page on screen.
+        var byScreen: Locator?
+        // Landed by the screen, but its words couldn't be read there: nothing is written from it.
+        var byScreenUnread = false
         if let target, wanted(), let at = page?.currentLocation {
             let place = ReadingAnchor(href: at.href.string, progression: target, text: nil)
+            let locator = at.copy(locations: { $0.fragments = []; $0.progression = target }, text: { $0 = Locator.Text() })
             // On its page already, as Readium placed the fragment while the file loaded, once Readium's report names
             // that page too: the place written is the report, and a report still naming the file's start kept the
             // file's start under the chapter he saw (main run 46178410452, 2 of 112 such landings in five runs).
@@ -3901,30 +4309,42 @@ final class ReaderModel {
             }
             var onPage = false
             if let shown = await page?.pageRange(), shown.contains(place) {
-                var reads = 0
-                while !reportShows(shown), reads < JumpLanding.reportReads, wanted() {
-                    await jumpBeat()
-                    reads += 1
-                }
-                onPage = reportShows(shown)
-                if reads > 0 {
-                    readerLog.notice("contents: the jump to \(fragment, privacy: .public) was on its page; its report \(onPage ? "named it after \(reads) reads" : "never did, so the jump is sent there", privacy: .public)")
+                if readiumBehindScreen(locator) {
+                    // On its page and on the screen, with Readium's report behind: landed, nothing sent, no wait.
+                    onPage = true
+                    byScreen = await screensWords(locator)
+                    byScreenUnread = byScreen == nil
+                    readerLog.notice("contents: the jump to \(fragment, privacy: .public) was on its page and the screen shows it; Readium's report (\(self.page?.currentLocation.map(Self.placeTag) ?? "none", privacy: .public)) is behind, so nothing is sent")
+                } else {
+                    var reads = 0
+                    while !reportShows(shown), reads < JumpLanding.reportReads, wanted() {
+                        await jumpBeat()
+                        reads += 1
+                    }
+                    onPage = reportShows(shown)
+                    if reads > 0 {
+                        readerLog.notice("contents: the jump to \(fragment, privacy: .public) was on its page; its report \(onPage ? "named it after \(reads) reads" : "never did, so the jump is sent there", privacy: .public)")
+                    }
                 }
             }
             if onPage {
                 landed = true
             } else {
-                let locator = at.copy(locations: { $0.fragments = []; $0.progression = target }, text: { $0 = Locator.Text() })
                 landed = await JumpLanding.land(
                     target: place,
-                    go: { [weak self] in await self?.page?.go(to: locator) == true },
+                    // This jump's own chapter at its measured place: a correction, not a newer jump of his.
+                    // Asked again here, on the main actor as it sends: a newer jump of his that came in since
+                    // `land`'s own check never gets this one's correction sent to its navigator.
+                    go: { [weak self] in wanted() ? await self?.page?.go(correcting: locator) == true : false },
                     visible: { [weak self] in await self?.page?.pageRange() },
-                    reported: { [weak self] in
-                        self?.page?.currentLocation.map { ReadingAnchor(href: $0.href.string, progression: $0.locations.progression ?? 0, text: nil) }
-                    },
+                    reported: { [weak self] in self?.reportOrScreen(locator) },
                     stillWanted: wanted,
                     loading: loading,
                     beat: jumpBeat)
+                if landed, readiumBehindScreen(locator) {
+                    byScreen = await screensWords(locator)
+                    byScreenUnread = byScreen == nil
+                }
             }
         }
         if heTookOver(), moves == move {
@@ -3937,11 +4357,22 @@ final class ReaderModel {
         // One move, one place: kept where the jump ended. Overtaken (another move of his, or the close),
         // it writes nothing: reports were held only while this jump was the newest move, so the newer one
         // keeps its own place.
-        guard moves == move, !isClosed, let here = page?.currentLocation else { return }
-        layoutOnly = false
+        guard moves == move, !isClosed else { return }
         // Left on its way (the app gone inactive), its target was written as he left: the landing is his
         // move all the same, never "already kept" by that write, and writes over it.
         let leftOnItsWay = contentsLeftMove == move
+        if byScreenUnread {
+            // A place write carries the screen's words or doesn't write: Readium's report (behind) isn't his page, and
+            // the page on screen with no words would reopen as a bare place. His next report or move writes it.
+            readerLog.notice("contents: the jump to \(fragment, privacy: .public) is on the screen, but its words couldn't be read there; no place written from it")
+            if leftOnItsWay {
+                if owedJumpTarget?.1 == move { owedJumpTarget = nil }
+                contentsLeftMove = nil
+            }
+            return
+        }
+        guard let here = byScreen ?? page?.currentLocation else { return }
+        layoutOnly = false
         if leftOnItsWay {
             if owedJumpTarget?.1 == move { owedJumpTarget = nil }
             // A landed page, checked on screen, still claims its write, as a report's would (#82): another
@@ -4205,7 +4636,7 @@ final class ReaderModel {
                 // up says so instead. On the clock as well as in beats (`JumpLanding.VeilLimit`): a beat stretches
                 // under load, so 30 s can come with plain reads still to go.
                 if !letGo, budget.waited > 0 || budget.spent < JumpLanding.reads, self.goingBack == trip,
-                   limit.reached(beats: beats) {
+                   limit.reached(beats: beats), self.veilMayLetGo(limit) {
                     letGo = true
                     readerLog.notice("back: trip \(trip, privacy: .public) still on its way after \(beats, privacy: .public) beats (\(limit.heldSeconds, privacy: .public) s\(limit.byTap ? ", his tap" : "", privacy: .public)); the veil lets go, the trip goes on")
                     self.tripsPastTheVeil += 1
@@ -4237,7 +4668,7 @@ final class ReaderModel {
         // first page and drops the place inside it (CI's iPad at 8c5f294: Back came back to the chapter's
         // start). Never once he has moved on or the trip was given up.
         // A swipe under the veil (slide mode) is a step of his, not a move: that also ends the re-sends.
-        var sends = 0, backLanded = false
+        var sends = 0, backLanded = false, backByScreen = false
         await veiled(step: jump, keepsItsOwnWatch: true) {
             guard let inFile = back.locations.progression, inFile > 0 else {
                 // Not over a move of his made while the old page was pictured.
@@ -4257,12 +4688,11 @@ final class ReaderModel {
                     return went
                 },
                 visible: { [weak self] in await self?.page?.pageRange() },
-                reported: { [weak self] in
-                    self?.page?.currentLocation.map { ReadingAnchor(href: $0.href.string, progression: $0.locations.progression ?? 0, text: nil) }
-                },
+                reported: { [weak self] in self?.reportOrScreen(back) },
                 stillWanted: { [weak self] in self.map { $0.goingBack == trip && $0.moves == move && $0.steps == jump && !$0.isClosed } ?? false },
                 loading: { [weak self] in self?.page?.isLoadingChapter == true },
                 beat: { [weak self] in await self?.backBeat() })
+            backByScreen = backLanded && self.readiumBehindScreen(back)
         }
         // Freed by its count: whatever its reports did meanwhile (Readium can report before the jump
         // returns), the place is settled here, once, from what the page shows.
@@ -4320,6 +4750,11 @@ final class ReaderModel {
             backGaveUp = false
             await locationDidChange(here, hisMove: true)
         }
+        // Landed by the screen while Readium's report is still the page he left: his page, as he sees it, is kept here.
+        else if !freed, backLanded, backByScreen, steps == jump, !isClosed {
+            readerLog.notice("back: trip \(trip, privacy: .public) is on the screen at \(Self.placeTag(back), privacy: .public); Readium's report (\(self.page?.currentLocation.map(Self.placeTag) ?? "none", privacy: .public)) is behind")
+            await locationDidChange(back, hisMove: true)
+        }
         // Sent more than once: the dropped try's report (the chapter's start) claimed Back's move and was
         // kept, and the landing's own report then read as layout. His page is kept here, once.
         else if !freed, backLanded, sends > 1, steps == jump, !isClosed, let here = page?.currentLocation { await locationDidChange(here, hisMove: true) }
@@ -4361,10 +4796,11 @@ final class ReaderModel {
     @ObservationIgnored var veilClock: () -> ContinuousClock.Instant = { .now }
     /// His taps on a jump's veil (`ReaderHostController`): a veil whose watch began before one lets go at once.
     @ObservationIgnored private var veilTaps = 0
-    /// A tap of his on a jump's veil: it lets go within a beat, and the jump goes on behind it.
+    /// A tap of his on a jump's veil: it lets go within a beat onto words or the spinner (over a bare page it holds, and
+    /// the host brings up the controls), and the jump goes on behind it.
     func veilTapped() {
         veilTaps += 1
-        readerLog.notice("veil: tapped; it lets go, the jump goes on")
+        readerLog.notice("veil: tapped; it lets go onto words or the spinner, the jump goes on")
     }
     /// A veil's limit from now: `JumpLanding.veilLimit` on `veilClock`, or his tap. A UI test's own limit
     /// (`-GatefoldVeilLimitSeconds`) is on the clock only, never reached by a count of beats however slow the runner.
@@ -4411,15 +4847,22 @@ final class ReaderModel {
     /// had already happened. An earlier jump's way back goes down meanwhile; it isn't this jump's.
     private func rememberPlace(at here: Locator? = nil, keepingTheWayBack: Bool = false) -> Int {
         backJumps += 1
-        let stale = here == nil ? lagsBehindThePage() : nil
-        let remembered = here ?? stale ?? location
+        // A page laid out again since his words were read (late columns, before they are put back): his words, never
+        // the page the new layout left on screen. Their progression and the page's are places in two layouts, so
+        // neither check below can judge them.
+        let relaid = here == nil && laidOutSinceWordsRead && keeper.anchor?.text != nil ? (wordsInNewLayout ?? anchorLocator) : nil
+        let stale = here == nil && relaid == nil ? lagsBehindThePage() : nil
+        // Readium naming a place the screen doesn't show (gatefold#867: an open's move it never heard of left it on the
+        // file's start, and Back took him there): the screen's own place.
+        let screen = here == nil && relaid == nil && stale == nil ? placeAsShown(naming: location) : nil
+        let remembered = here ?? relaid ?? stale ?? screen ?? location
         // No page number: the counted one can still be the page before a jump within the chapter, and
         // Readium's positions aren't his pages. The pill says where it goes in words.
         pendingBack = (backJumps, remembered)
         // Where each way back starts, beside the page on screen and the place kept (gatefold#143: a Back
         // saved its chapter's start because the place it remembered was already that start). Tags only.
         let tag: (Locator?) -> String = { $0.map(Self.placeTag) ?? "none" }
-        readerLog.notice("back: jump \(self.backJumps, privacy: .public) remembers \(tag(remembered), privacy: .public) (from \(here != nil ? "the page on screen" : stale != nil ? "the page on screen; where he is lagged at \(tag(self.location))" : "where he is", privacy: .public)); on screen \(tag(self.page?.currentLocation), privacy: .public); kept \(tag(self.app.library.book(self.bookID)?.locatorJSON.flatMap { try? Locator(jsonString: $0) }), privacy: .public)")
+        readerLog.notice("back: jump \(self.backJumps, privacy: .public) remembers \(tag(remembered), privacy: .public) (from \(here != nil ? "the page on screen" : relaid != nil ? "his words; the page was laid out again since they were read" : stale != nil ? "the page on screen; where he is lagged at \(tag(self.location))" : screen != nil ? "the screen; Readium named \(tag(self.location))" : "where he is", privacy: .public)); on screen \(tag(self.page?.currentLocation), privacy: .public); kept \(tag(self.app.library.book(self.bookID)?.locatorJSON.flatMap { try? Locator(jsonString: $0) }), privacy: .public)")
         if !keepingTheWayBack { backLocator = nil; backGaveUp = false }
         return backJumps
     }
@@ -4528,6 +4971,13 @@ final class ReaderModel {
     /// Each measure's turn: only the newest look writes the probe, so an older one finishing late never
     /// overwrites it.
     private var columnsLook = 0
+
+    /// The page on screen read again with no report of it: its words, and whether a bookmark marks it (a brush's
+    /// laid-back page, `ReaderHostController.remeasureLaidBack`).
+    func remeasureShownPage() async {
+        guard !isClosed else { return }
+        refreshBookmarkState(await page?.visibleRange())
+    }
 
     private func refreshBookmarkState(_ visible: VisibleRange?) {
         if LaunchOptions.isUITest, reopenPicture == nil, let text = visible?.text { pageWordsProbe = String(text.prefix(2400)) }

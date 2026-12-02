@@ -8,12 +8,17 @@ import UIKit
 /// that never reaches the e-reader tells us where and why (P0, 2026-11-13: "can you see the error? if not,
 /// you gotta add telemetry"; 2026-11-20: the InkPad didn't pick up where Gatefold left off).
 ///
-/// It sends stages, status codes, error domains and codes, and yes/no facts. Never a title, author,
-/// file name, hash, link, email or error message. The install is a random ID, and PostHog is told not to place the event by IP.
+/// It sends stages, status codes, error domains and codes, and yes/no facts, and whether a phone, an iPad or a
+/// foldable sent it. Never a title, author, file name, hash, link, email, error message or device model. Every copy of Gatefold sends the same client ID, so no report can be
+/// told apart by phone (App Privacy then has no Device ID, as for Drift Remote), and PostHog is told not to place the
+/// event by IP or build a profile.
 /// Off in DEBUG builds, UI tests and the fake Cloud; on in TestFlight and release builds.
 final class GatefoldTelemetry: @unchecked Sendable {
     static let shared = GatefoldTelemetry()
-    static let distinctIDKey = "GatefoldTelemetryInstallID"
+    /// The one ID every copy sends as PostHog's `distinct_id`. It names the app, never a phone or a person.
+    static let sharedClientID = "gatefold-app"
+    /// Where TestFlight builds before 1.0 kept a random install ID. Removed at launch so none lingers.
+    static let retiredInstallIDKey = "GatefoldTelemetryInstallID"
     /// Events from a moment the app can't send in (iOS ending its background time), sent at the next launch or return.
     static let deferredKey = "GatefoldTelemetryDeferred"
     static let deferredLimit = 20
@@ -36,16 +41,35 @@ final class GatefoldTelemetry: @unchecked Sendable {
         set { lock.withLock { _appPhase = newValue } }
     }
 
+    /// Set once this device's screen has shown a hinge or a fold (`noteFold`).
+    static let hasFoldKey = "GatefoldDeviceHasFold"
+    private var _deviceClass = DeviceClass.phone
+
+    /// What kind of device sends the reports (phone, pad or foldable, never a model): learned on main at launch
+    /// (`learnDeviceClass`) and sent with every report.
+    var deviceClass: DeviceClass {
+        get { lock.withLock { _deviceClass } }
+        set { lock.withLock { _deviceClass = newValue } }
+    }
+
+    /// The class at launch: the interface idiom, and whether this device's screen has ever shown a fold.
+    @MainActor func learnDeviceClass() {
+        deviceClass = .of(pad: UIDevice.current.userInterfaceIdiom == .pad, hasFold: defaults.bool(forKey: Self.hasFoldKey))
+    }
+
+    /// The screen showed a hinge or a fold: this device is a foldable, at this launch and the next.
+    @MainActor func noteFold() {
+        if !defaults.bool(forKey: Self.hasFoldKey) { defaults.set(true, forKey: Self.hasFoldKey) }
+        learnDeviceClass()
+    }
+
     init(configuration: Configuration? = GatefoldTelemetry.loadConfiguration(),
          defaults: UserDefaults = .standard,
          send: @escaping @Sendable (URLRequest) -> Void = GatefoldTelemetry.sendWithBackgroundTime) {
         self.configuration = configuration
         self.defaults = defaults
         self.send = send
-        // Made once, before any download can race to make a second one.
-        if configuration != nil, defaults.string(forKey: Self.distinctIDKey) == nil {
-            defaults.set(UUID().uuidString, forKey: Self.distinctIDKey)
-        }
+        defaults.removeObject(forKey: Self.retiredInstallIDKey)
     }
 
     static func loadConfiguration(bundle: Bundle = .main) -> Configuration? {
@@ -127,9 +151,13 @@ final class GatefoldTelemetry: @unchecked Sendable {
     /// Keeps a place report to send at the next launch or return to the app: for a moment when nothing
     /// can be sent (iOS ending the background time). Keeps the latest `deferredLimit`.
     func captureLater(_ report: PlaceReport, phase: String = "background") {
+        keep(Deferred(event: Self.eventName(of: report), properties: Self.properties(of: report, phase: phase)))
+    }
+
+    private func keep(_ event: Deferred) {
         guard configuration != nil else { return }
         var kept = (defaults.data(forKey: Self.deferredKey)).flatMap { try? JSONDecoder().decode([Deferred].self, from: $0) } ?? []
-        kept.append(Deferred(event: Self.eventName(of: report), properties: Self.properties(of: report, phase: phase)))
+        kept.append(event)
         if kept.count > Self.deferredLimit { kept.removeFirst(kept.count - Self.deferredLimit) }
         defaults.set(try? JSONEncoder().encode(kept), forKey: Self.deferredKey)
     }
@@ -228,12 +256,21 @@ final class GatefoldTelemetry: @unchecked Sendable {
     /// A jump also says where he tapped for it (a Contents entry, a link in the book, or neither), and each arrival
     /// whether it was the first since launch: CI's 5 to 12 s jump waits look made by the test rig, so devices' numbers,
     /// first or not, are the answer.
+    /// A chapter that never placed and was brought after all says how (`recovered`: its reload, or the last resort,
+    /// gatefold#821); one that placed by itself sends no such key. A chapter whose load stood still after its answer and
+    /// was replaced by a fresh page says `load_standby`, and once that page has loaded, how long it took
+    /// (`standby_to_loaded`, bucketed; gatefold#858, #861, #880).
+    /// Each says how its watch ended (`outcome`): its words showed, it was still waiting when sent as slow, or he left
+    /// before they showed (asked again, closed the book, left the app).
     static func chapterArrivalProperties(_ report: ChapterArrival.Report, firstSinceLaunch: Bool) -> [String: Value] {
         var p: [String: Value] = ["via": .string(report.via.rawValue),
                                   "time_to_words": .string(report.bucket),
                                   "web_view": .string(report.webView.rawValue),
                                   "first_since_launch": .bool(firstSinceLaunch)]
         if let from = report.from { p["jump_from"] = .string(from.rawValue) }
+        if let recovered = report.recovered { p["recovered"] = .string(recovered.rawValue) }
+        if let standby = report.standbyToLoaded { p["standby_to_loaded"] = .string(standby) }
+        p["outcome"] = .string(report.outcome.rawValue)
         return p
     }
 
@@ -241,6 +278,82 @@ final class GatefoldTelemetry: @unchecked Sendable {
     /// in the buckets `LaunchHold.bucket(ms:)` names, and whether the launch was cold or warm. Nothing about the shelf.
     static func launchHoldProperties(ms: Int, kind: LaunchHold.Kind) -> [String: Value] {
         ["longest_hold": .string(LaunchHold.bucket(ms: ms)), "launch": .string(kind.rawValue)]
+    }
+
+    /// An open's holds (`OpenHolds`): in the 30 s after he asked for the book, how many gaps between frames fell in each
+    /// bucket from 100 ms, the longest gap's bucket, and whether it was the first open since launch. Counts only,
+    /// nothing about the book.
+    static func openHoldsProperties(_ report: OpenHolds.Report, firstSinceLaunch: Bool) -> [String: Value] {
+        var p: [String: Value] = [
+            "holds": .int(report.holds),
+            "longest_hold": .string(OpenHolds.bucket(ms: report.longestMs)?.rawValue ?? "lt100"),
+            "first_since_launch": .bool(firstSinceLaunch),
+        ]
+        for bucket in OpenHolds.Bucket.allCases { p["holds_\(bucket.rawValue)"] = .int(report.count(bucket)) }
+        return p
+    }
+
+    /// The page count behind an open book (`PageCountTime`): its time in all and per chapter and the book's chapters,
+    /// each in wide steps; its counters; whether every chapter was counted; and whether it gave way to his turns, which
+    /// adds their time to its own. Counts only, nothing about the book.
+    static func pageCountProperties(ms: Int, chapters: Int, counted: Int, counters: Int, waitedForTurns: Bool) -> [String: Value] {
+        [
+            "count_time": .string(PageCountTime.bucket(ms: ms).rawValue),
+            "per_chapter": .string(PageCountTime.perChapter(ms: ms, chapters: chapters)?.rawValue ?? "none"),
+            "chapters": .string(PageCountTime.chapters(chapters).rawValue),
+            "counters": .int(counters),
+            "complete": .bool(counted >= chapters),
+            "waited_for_turns": .bool(waitedForTurns),
+        ]
+    }
+
+    /// The waits before the reader's server (`ServerWaits`): for a web view's first document and a later one, how many
+    /// chapter requests reached the server in each bucket after their load was first seen; the loads in all; and why it
+    /// was sent. Counts only, nothing about the book.
+    static func serverWaitsProperties(_ counts: ServerWaits.Counts, sent: TurnFrames.Sent) -> [String: Value] {
+        var p: [String: Value] = ["loads": .int(counts.loads), "sent": .string(sent.rawValue)]
+        for kind in ServerWaits.Kind.allCases {
+            for bucket in ServerWaits.Bucket.allCases {
+                p["\(kind.rawValue)_\(bucket.rawValue)"] = .int(counts.count(kind, bucket))
+            }
+        }
+        return p
+    }
+
+    /// The waits before the server, sent now (`serverWaitsProperties`). Nothing when no load is counted.
+    func capture(_ counts: ServerWaits.Counts, sent: TurnFrames.Sent) {
+        guard counts.loads > 0 else { return }
+        capture("gatefold_server_waits", properties: Self.serverWaitsProperties(counts, sent: sent))
+    }
+
+    /// The waits before the server, kept for the next launch or return: he left the app, and iOS may end it first.
+    func captureLater(_ counts: ServerWaits.Counts, sent: TurnFrames.Sent) {
+        guard counts.loads > 0 else { return }
+        keep(Deferred(event: "gatefold_server_waits", properties: Self.serverWaitsProperties(counts, sent: sent)))
+    }
+
+    /// Turns' longest frames, counted (`TurnFrames`): for each kind (the first after the open, a tap's, a swipe's) and
+    /// bucket of longest frame, how many turns; the turns in all; and why it was sent. Counts only, nothing about the book.
+    static func turnFramesProperties(_ counts: TurnFrames.Counts, sent: TurnFrames.Sent) -> [String: Value] {
+        var p: [String: Value] = ["turns": .int(counts.turns), "sent": .string(sent.rawValue)]
+        for kind in TurnFrames.Kind.allCases {
+            for bucket in TurnFrames.Bucket.allCases {
+                p["\(kind.rawValue)_\(bucket.rawValue)"] = .int(counts.count(kind, bucket))
+            }
+        }
+        return p
+    }
+
+    /// Turns' longest frames, sent now (`turnFramesProperties`). Nothing when no turn is counted.
+    func capture(_ counts: TurnFrames.Counts, sent: TurnFrames.Sent) {
+        guard counts.turns > 0 else { return }
+        capture("gatefold_turn_frames", properties: Self.turnFramesProperties(counts, sent: sent))
+    }
+
+    /// Turns' longest frames, kept for the next launch or return: he left the app, and iOS may end it before a send.
+    func captureLater(_ counts: TurnFrames.Counts, sent: TurnFrames.Sent) {
+        guard counts.turns > 0 else { return }
+        keep(Deferred(event: "gatefold_turn_frames", properties: Self.turnFramesProperties(counts, sent: sent)))
     }
 
     /// A book's first page as he saw it: how long from his tap (or, behind the shelf, from the open) until it
@@ -288,16 +401,16 @@ final class GatefoldTelemetry: @unchecked Sendable {
 
     func capture(_ event: String, properties: [String: Value]) {
         guard let configuration else { return }
-        let distinctID = defaults.string(forKey: Self.distinctIDKey) ?? "unknown"
         var props = properties
         let info = Bundle.main.infoDictionary
         props["app"] = .string("gatefold")
         props["app_version"] = .string(info?["CFBundleShortVersionString"] as? String ?? "?")
         props["app_build"] = .string(info?["CFBundleVersion"] as? String ?? "?")
         props["os_version"] = .string(ProcessInfo.processInfo.operatingSystemVersionString)
+        props["device_class"] = .string(deviceClass.rawValue)
         props["$process_person_profile"] = .bool(false)
         props["$geoip_disable"] = .bool(true)
-        let payload = Payload(api_key: configuration.apiKey, event: event, distinct_id: distinctID,
+        let payload = Payload(api_key: configuration.apiKey, event: event, distinct_id: Self.sharedClientID,
                               properties: props, timestamp: ISO8601DateFormatter().string(from: Date()))
         guard let body = try? JSONEncoder().encode(payload) else { return }
         var request = URLRequest(url: configuration.captureURL)

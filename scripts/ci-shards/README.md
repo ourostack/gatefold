@@ -5,11 +5,27 @@ One file per UI test, `<Class>/<test>`, so two pull requests that each add a tes
 
 A test's file has:
 
-- `tier|device` for each tier (`main`, or `pr` for a pull request's lists) and device a shard runs it in
-  (gatefold#39). `python3 -I scripts/ci-shards.py write` writes these from the shards in `.github/workflows/app.yml`,
-  so a test leaves CI only by a visible change here. `check --expect` fails unless they match the shards.
+- `tier|device|shard` for each tier (`main`, or `pr` for a pull request's lists) and device a shard runs it in, and
+  which shard (gatefold#39). Older lines read `tier|device`: the shard lists in `.github/workflows/app.yml` say where
+  that test runs. `check --expect` fails unless these lines match where the tests run.
 - `device<TAB>seconds` for its slowest pass in CI on that device, then any notes (gatefold#260). A new test needs one
   for each device it runs on: its slowest pass so far, or an estimate until CI has run it.
+
+To add a test to a shard, add its file here and nothing else. For a test that runs on main in `duo-turnback`:
+
+```
+main|iPhone Duo|duo-turnback
+iPhone Duo	120	# an estimate until CI has run it
+```
+
+A `pr|device|shard` line puts it on that shard's pull-request list too; a shard that had `pr_tests: none` then needs
+a `pr_when`. A shard with no `pr_tests` runs its main list on a pull request, so there give it both lines. Each shard
+runs app.yml's lists merged with these (`python3 -I scripts/ci-shards.py lists` prints them, and App's `changes` job
+passes them to each shard). app.yml's lists are deprecated; a pull request made before this change that adds a test to
+one still merges and still counts. `check` fails when this file and app.yml's lists put one test in two shards on the
+same device and tier. To move a test that app.yml's lists still name, change the list there:
+`python3 -I scripts/ci-shards.py write` follows app.yml and rewrites the shard here. A later `write --fold` moves
+app.yml's lists into these files and deletes them.
 
 A shard's limit is 30 min of setup, twice what its tests' slowest passes add up to, 5 for the test run's start and
 stop, and 12 for the logs. `python3 -I scripts/ci-shards.py timeouts` derives it from these files, and App's `changes`

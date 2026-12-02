@@ -12,6 +12,16 @@ public struct ChapterArrival: Sendable {
     public enum WebView: String, Sendable { case new, reused, unknown }
     /// Where he tapped for a jump.
     public enum From: String, Sendable { case contents, link, other }
+    /// How a jump's chapter that never placed was brought after all: by its reload, or by the last resort (gatefold#821);
+    /// or how a chapter whose load stood still after its document was answered was: replaced by a fresh page for the same
+    /// place, loaded behind it (gatefold#858, #880).
+    /// `lastResortReplaced`: by the last resort after another page took its reload's standby slot, so not a reload that
+    /// was slow (`LastResort.ReloadMiss`).
+    public enum Recovered: String, Sendable {
+        case reload, lastResort = "last_resort", lastResortReplaced = "last_resort_replaced", loadStandby = "load_standby"
+    }
+    /// How the watch ended: its words showed, it was still waiting when reported as slow, or he left before they showed.
+    public enum Outcome: String, Sendable { case arrived, waiting, left }
 
     /// The page in view at one moment, `ms` after his ask.
     public struct Look: Sendable {
@@ -39,11 +49,21 @@ public struct ChapterArrival: Sendable {
         public var webView: WebView
         /// Where he tapped for a jump; nil for a turn.
         public var from: From?
-        public init(via: Via, bucket: String, webView: WebView, from: From? = nil) {
+        /// How its chapter was brought after it never placed; nil when it placed by itself.
+        public var recovered: Recovered?
+        /// A chapter replaced by a fresh page (`Recovered.loadStandby`): how long from the fresh page's start until it
+        /// loaded, in `bucket(ms:)`'s buckets; nil before it has, and for any other chapter.
+        public var standbyToLoaded: String?
+        public var outcome: Outcome
+        public init(via: Via, bucket: String, webView: WebView, from: From? = nil, recovered: Recovered? = nil,
+                    standbyToLoaded: String? = nil, outcome: Outcome = .arrived) {
             self.via = via
             self.bucket = bucket
             self.webView = webView
             self.from = from
+            self.recovered = recovered
+            self.standbyToLoaded = standbyToLoaded
+            self.outcome = outcome
         }
     }
 
@@ -60,6 +80,10 @@ public struct ChapterArrival: Sendable {
         var moved = false
         /// The documents the new chapter's web view had at the last look.
         var documents = 1
+        /// Its chapter never placed and is being recovered: it waits for the words its recovery shows.
+        var recovering = false
+        var recovered: Recovered?
+        var standbyToLoaded: String?
     }
     private var asked: Asked?
 
@@ -119,25 +143,64 @@ public struct ChapterArrival: Sendable {
         if look.words, look.view != nil, look.document != nil, look.document != now.document {
             asked = nil
             return Report(via: now.via, bucket: Self.bucket(ms: look.ms), webView: Self.webView(documents: look.documents, words: true),
-                          from: now.from)
+                          from: now.from, recovered: now.recovered, standbyToLoaded: now.standbyToLoaded)
         }
-        guard look.ms >= Self.slowMs else { return nil }
+        guard look.ms >= Self.slowMs, !now.recovering || look.ms >= Self.limitMs else { return nil }
         let kind = Self.webView(documents: look.documents, words: false)
         guard kind != .unknown || look.ms >= Self.limitMs else { return nil }
         asked = nil
-        return Report(via: now.via, bucket: Self.bucket(ms: look.ms), webView: kind, from: now.from)
+        return Report(via: now.via, bucket: Self.bucket(ms: look.ms), webView: kind, from: now.from, recovered: now.recovered,
+                      standbyToLoaded: now.standbyToLoaded, outcome: .waiting)
+    }
+
+    /// Asked, and the navigator not yet seen to move.
+    public var awaitsMove: Bool { asked.map { !$0.moved } ?? false }
+
+    /// Whether `look` shows another web view or document than the one he asked from, while the move is still awaited. A
+    /// jump's move can run on well after its page has changed (a landing's settle, then his words put on top of the left
+    /// page): the host looks while it runs, and says `moved` once this is true, so the jump is timed to its words.
+    public func leftAsked(_ look: Look) -> Bool {
+        guard let now = asked, !now.moved else { return false }
+        return look.view != now.view || look.document != now.document
+    }
+
+    /// The chapter on its way never placed, and is being recovered: it is no longer reported as slow at 5 s, but when
+    /// the words its recovery shows are seen (or at the watch's limit), so the report can say how it was recovered.
+    /// The verdict is itself the move, `look` the page as it was judged: a jump whose move (Readium's go) never returns
+    /// is watched from here, where it was never watched at all before.
+    public mutating func recovering(_ look: Look) {
+        guard var now = asked else { return }
+        if !now.moved {
+            now.moved = true
+            now.documents = look.documents
+        }
+        now.recovering = true
+        asked = now
+    }
+
+    /// The chapter on its way was brought by `how`. Kept only while a chapter is on its way.
+    public mutating func recovered(_ how: Recovered) {
+        guard asked?.moved == true else { return }
+        asked?.recovered = how
+    }
+
+    /// The chapter on its way, replaced (`Recovered.loadStandby`), its fresh page loaded `ms` after it began.
+    public mutating func standbyLoaded(ms: Int) {
+        guard asked?.moved == true, asked?.recovered == .loadStandby else { return }
+        asked?.standbyToLoaded = Self.bucket(ms: ms)
     }
 
     /// The move was taken back (a curl's leaf laid back down): there is no arrival to count.
     public mutating func drop() { asked = nil }
 
-    /// He asked again or closed the book `ms` after this ask. Past 5 s it is reported as slow, its web view as the last
-    /// look knew it; before, it is not known.
+    /// He left before its words showed, `ms` after this ask: he asked again, closed the book or left the app. Past 5 s,
+    /// or while its chapter was recovering, it is reported as left, its web view as the last look knew it; a quick one
+    /// before 5 s is not known.
     public mutating func end(ms: Int) -> Report? {
         guard let now = asked else { return nil }
         asked = nil
-        guard now.moved, ms >= Self.slowMs else { return nil }
+        guard now.moved, ms >= Self.slowMs || now.recovering else { return nil }
         return Report(via: now.via, bucket: Self.bucket(ms: ms), webView: Self.webView(documents: now.documents, words: false),
-                      from: now.from)
+                      from: now.from, recovered: now.recovered, standbyToLoaded: now.standbyToLoaded, outcome: .left)
     }
 }

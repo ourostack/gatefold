@@ -71,6 +71,17 @@ final class ScriptedPage: ReaderPage {
             if let model, reportsJumps, reportsOnGo, let here = currentLocation { Task { await model.locationDidChange(here) } }
             return true
         }
+        if readiumStaysPut {
+            // The page goes to the jump and the script reads it there, but Readium's report stays where it was and no
+            // report comes (main run 46790996619, duo-position-rest: a launch jump's page at 4660 of 32154 pt, Readium
+            // still on the cover's file). The scroll view shows the jump's page unless it stays put too.
+            let before = pageStartsBefore
+            shownLocation = locator.copy(locations: {
+                $0.progression = max(0, ($0.progression ?? 0) - before); $0.position = nil
+            }, text: { $0 = Locator.Text() })
+            if !screenStaysPut { screen = screenShowing(locator) }
+            return true
+        }
         let before = pageStartsBefore
         let landed = locator.copy(
             locations: {
@@ -80,6 +91,7 @@ final class ScriptedPage: ReaderPage {
             text: { $0 = Locator.Text() }
         )
         currentLocation = landed
+        if screenFollowsJumps { screen = screenShowing(landed) }
         if let words = locator.text.highlight {
             visibleText = showsWords(locator) ? "the lines above the place. " + words + " and on down the page" : "a page of something else entirely"
         }
@@ -88,6 +100,13 @@ final class ScriptedPage: ReaderPage {
         }
         return true
     }
+
+    /// The scroll view goes where each jump lands, as it does on a quiet device.
+    var screenFollowsJumps = false
+    /// A jump moves the page and its script, but Readium never reports it: its report stays on the page before.
+    var readiumStaysPut = false
+    /// With `readiumStaysPut`, the scroll view stays put too: only the page's script reads the jump's page.
+    var screenStaysPut = false
 
     /// Readium reports where a jump took it on its own (off: a test sends the reports itself, in order).
     var reportsOnGo = true
@@ -195,7 +214,92 @@ final class ScriptedPage: ReaderPage {
         anchorText = words
         namesAnchorWords = true
         staleReads = staleReadsAfterSettle
+        if screenLagsLanding, let here = currentLocation {
+            // The scroll view stays a spread before the one the settle put the words on (gatefold#793).
+            screen = screenShowing(here)
+            screen?.scrollLeft -= Self.viewport
+        }
+        if readiumStaysASpreadBack, let here = currentLocation {
+            // The page's script reads the settle's spread, its words on top; Readium's last report and the scroll view
+            // are still the spread before (3dff020c's Words3: script at 8256, Readium 0.16667, scroll view 6880).
+            anchorReadsAt = here
+            let back = max(0, (here.locations.progression ?? 0) - Self.viewport / Self.chapterWidth)
+            currentLocation = here.copy(locations: { $0.progression = back; $0.position = nil }, text: { $0 = Locator.Text() })
+            screen = screenShowing(currentLocation!)
+        }
+        if readiumNamesFileStart, let here = currentLocation {
+            // The page's script reads the settle's spread and the scroll view shows it; Readium's last report is still
+            // the file's start (main a2fd797e, duo-reviewer-numbers: Readium 0.000000, script and scroll view at 4660 of
+            // 28426, #882's landing put the scroll view on 0.0 and wrote the start with the read's words).
+            anchorReadsAt = here
+            screen = screenShowing(here)
+            currentLocation = here.copy(locations: { $0.progression = 0; $0.position = nil }, text: { $0 = Locator.Text() })
+        }
+        if readsNeverFindTheSettlesWords, let here = currentLocation {
+            // The settle put its words on top of the spread at `here`, but every read finds the spread before, where
+            // Readium's report and the scroll view are too (main run 46790996619, ipad-reviewer-controls-more, Words5:
+            // the settle's words on top at 8256, eight reads at 6880, Readium 0.16129).
+            settledWordsAt = here
+            let back = here.copy(locations: {
+                $0.progression = max(0, ($0.progression ?? 0) - Self.viewport / Self.chapterWidth); $0.position = nil
+            }, text: { $0 = Locator.Text() })
+            anchorReadsAt = back
+            currentLocation = back
+            screen = screenShowing(back)
+            staleReads = Int.max
+        }
         return true
+    }
+
+    /// After a landing's settle, the page's reads never find the words it put on top: each read finds the spread
+    /// before, as Readium and the scroll view do (Words5 at 8bff0e19).
+    var readsNeverFindTheSettlesWords = false
+    /// The place the settle put its words on top of, when the reads never find them.
+    private(set) var settledWordsAt: Locator?
+
+    /// After a landing's settle, Readium names the spread before and the scroll view shows it, while the page's script
+    /// reads the settle's spread and its words (main run 46762668411, ipad-reviewer-controls-more, Words3 round 3).
+    var readiumStaysASpreadBack = false
+    /// After a landing's settle, Readium still names the file's start while the page's script reads the settle's spread
+    /// and the scroll view shows it (main a2fd797e, duo-reviewer-numbers, job 143122033660).
+    var readiumNamesFileStart = false
+    /// The spread the page's script reads its first words on, when it isn't the one Readium names: the host takes the
+    /// place of the read that gave the words, never Readium's report (`ReaderHostController.readAnchor`).
+    var anchorReadsAt: Locator?
+
+    /// After a landing's settle, the web view's own scroll view stays one spread back while the page's script and
+    /// Readium name the settle's spread (gatefold#793, main run 46709687455: 6880 pt against 8256).
+    var screenLagsLanding = false
+    /// Whether putting the scroll view on the place again brings it there.
+    var screenComesWhenPlacedAgain = true
+    /// The web view's own scroll view (`screenNow`): nil, none read.
+    var screen: ScreenNow?
+    func screenNow() -> ScreenNow? { screen }
+    /// Every place the scroll view was put on again.
+    private(set) var screenPlacements: [Locator] = []
+    func bringScreen(to place: Locator) async -> Bool {
+        if let screen, Self.shows(place, on: screen) { return true }
+        screenPlacements.append(place)
+        guard screenComesWhenPlacedAgain else { return false }
+        screen = screenShowing(place)
+        return true
+    }
+    /// Times the page was asked, as an open's cover lifted, to check Readium's place against the page shown.
+    private(set) var openLiftChecks = 0
+    func checkReadiumAtOpenLift() async { openLiftChecks += 1 }
+    static let chapterWidth = 36_000.0
+    static let viewport = 900.0
+    /// The scroll view on the spread `place` is on.
+    func screenShowing(_ place: Locator) -> ScreenNow {
+        let left = ((place.locations.progression ?? 0) * Self.chapterWidth / Self.viewport).rounded() * Self.viewport
+        return ScreenNow(path: "/" + place.href.string, scrollLeft: left, scrollWidth: Self.chapterWidth, viewportWidth: Self.viewport)
+    }
+    /// Whether the scroll view shows `place`, as the host judges it.
+    static func shows(_ place: Locator?, on screen: ScreenNow) -> Bool {
+        guard let place, let progression = place.locations.progression,
+              ScreenPageGeometry.document(screen.path, isChapter: place.href.string) else { return false }
+        return ScreenPageGeometry.shows(progression: progression, scrollWidth: screen.scrollWidth,
+                                        scrollLeft: screen.scrollLeft, viewportWidth: screen.viewportWidth)
     }
 
     /// The landing settle puts its words at the top of the left page, as the host's column break does.
@@ -206,7 +310,7 @@ final class ScriptedPage: ReaderPage {
     var wordsBeforeTheMove = "stand-in words at the top of the left page before the move"
     private var staleReads = 0
     /// The anchor's locator carries its words, as the host's does.
-    private var namesAnchorWords = false
+    var namesAnchorWords = false
 
     /// Reflows the host ended because a standby swap retired the page they were laying out.
     private(set) var reflowsEndedBySwap = 0
@@ -242,8 +346,8 @@ final class ScriptedPage: ReaderPage {
 
     func currentAnchor() async -> (ReadingAnchor, Locator)? {
         anchorReads += 1
-        // As the host does: Readium's place is taken before the wait for the words on screen.
-        let taken = currentLocation
+        // As the host does: the place of the read that gives the words, Readium's when it names that spread.
+        let taken = anchorReadsAt ?? currentLocation
         if holdNextAnchor {
             holdNextAnchor = false
             await withCheckedContinuation { heldAnchor = $0 }
@@ -561,6 +665,84 @@ final class ScriptedPage: ReaderPage {
     /// One jump, one place: once his jump is kept, a later report with no turn, jump or touch since
     /// (Readium naming the chapter's first page as the web view finishes loading) is the layout's.
     /// Build 20's real-unfold run wrote it as a second move and lost his words on the next unfold.
+    /// A jump ends on the screen (gatefold#793's path, the sweep's item 6): its page as Readium and the page's script
+    /// have it, and the web view's scroll view on that spread before the veil lifts. A scroll view that stayed on the
+    /// page before the jump is put there and waited for.
+    @Test func aJumpWhoseScreenStaysBehindIsBroughtToItsPage() async throws {
+        let f = try await Self.make(remote: { _, _ in nil })
+        await f.model.load()
+        let opened = try #require(f.page.currentLocation)
+        f.page.screen = f.page.screenShowing(opened)
+        await f.model.go(toProgression: 0.5, rememberBack: false)
+        let landed = try #require(f.page.currentLocation)
+        #expect(f.page.screenPlacements.count == 1, "the scroll view was put on the jump's page \(f.page.screenPlacements.count) times")
+        let screen = try #require(f.page.screen)
+        #expect(ScriptedPage.shows(landed, on: screen),
+                "the screen shows \(screen.path) at \(screen.scrollLeft) of \(screen.scrollWidth) pt; the jump landed on \(ReaderModel.placeTag(landed))")
+        f.model.close()
+    }
+
+    /// The common case costs nothing: a scroll view already on the jump's page is never put there or waited for.
+    @Test func aJumpWhoseScreenFollowsIsLeftAlone() async throws {
+        let f = try await Self.make(remote: { _, _ in nil })
+        await f.model.load()
+        f.page.screen = f.page.screenShowing(try #require(f.page.currentLocation))
+        f.page.screenFollowsJumps = true
+        await f.model.go(toProgression: 0.5, rememberBack: false)
+        #expect(f.page.screenPlacements.isEmpty, "a scroll view already on the page was put there \(f.page.screenPlacements.count) times")
+        f.model.close()
+    }
+
+    /// Back is a jump too: its page on the screen before its veil lifts.
+    @Test func backWhoseScreenStaysBehindIsBroughtToHisPage() async throws {
+        let f = try await Self.make(remote: { _, _ in nil }, startAt: 0.05)
+        await f.model.load()
+        await f.model.locationDidChange(try #require(f.page.currentLocation))
+        f.page.screenFollowsJumps = true
+        f.page.screen = f.page.screenShowing(try #require(f.page.currentLocation))
+        await f.model.go(toProgression: 0.7, rememberBack: true)
+        // Back: the scroll view stays on the jump's page.
+        f.page.screenFollowsJumps = false
+        await f.model.goBack()
+        let back = try #require(f.page.currentLocation)
+        #expect(f.page.screenPlacements.count == 1, "the scroll view was put on his page \(f.page.screenPlacements.count) times")
+        let screen = try #require(f.page.screen)
+        #expect(ScriptedPage.shows(back, on: screen),
+                "the screen shows \(screen.path) at \(screen.scrollLeft) of \(screen.scrollWidth) pt; Back landed on \(ReaderModel.placeTag(back))")
+        f.model.close()
+    }
+
+    /// The screen rule for Back (the sweep after main run 46790996619): Back whose page the scroll view shows, while
+    /// Readium's report stays on the jump's page and never catches up, is landed with its first send, and his page is
+    /// the place kept. Before, it waited on Readium's report, resent until its reads ran out, and kept the jump's page.
+    @Test func backTheScreenShowsIsLandedThoughReadiumStaysOnTheJumpsPage() async throws {
+        let f = try await Self.make(remote: { _, _ in nil }, startAt: 0.05)
+        await f.model.load()
+        let his = try #require(f.page.currentLocation)
+        await f.model.locationDidChange(his)
+        f.page.screenFollowsJumps = true
+        await f.model.go(toProgression: 0.7, rememberBack: true)
+        let jumped = try #require(f.page.currentLocation)
+        func saved() -> Locator? {
+            f.app.library.book(Self.frankenstein.fastHash)?.locatorJSON.flatMap { try? Locator(jsonString: $0) }
+        }
+        for _ in 0..<60 where saved()?.locations.progression != jumped.locations.progression {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        // Back: the page and the scroll view go to his page; Readium's report stays on the jump's.
+        f.page.readiumStaysPut = true
+        let sentBefore = f.page.jumps.count
+        await f.model.goBack()
+        for _ in 0..<60 where saved()?.href.string != his.href.string { try await Task.sleep(for: .milliseconds(20)) }
+        let kept = try #require(saved(), "Back kept no place")
+        let screen = try #require(f.page.screen)
+        #expect(kept.href.string == his.href.string && ScriptedPage.shows(kept, on: screen),
+                "kept \(ReaderModel.placeTag(kept)); the screen shows his page, \(ReaderModel.placeTag(his))")
+        #expect(f.page.jumps.count - sentBefore == 1, "Back was sent \(f.page.jumps.count - sentBefore) times for a page the screen showed")
+        #expect(!f.model.backGaveUp, "Back said it didn't go, over a page the screen shows")
+        f.model.close()
+    }
+
     @Test func aSecondReportAfterAKeptJumpLeavesThePlace() async throws {
         let f = try await Self.make(remote: { _, _ in nil })
         await f.model.load()
@@ -973,6 +1155,195 @@ final class ScriptedPage: ReaderPage {
         f.model.close()
     }
 
+    /// gatefold#793 (main run 46709687455, ReopenAfterControls round 1): a Cloud catch-up's settle put the words on the
+    /// left page of the spread at 8256 pt, and the page's script, Readium and the landing's write all named it, while the
+    /// web view's own scroll view stayed at 6880, a spread back. He saw that spread, left on it, and the reopen came back
+    /// on the next. The landing is done when the scroll view is there: it is put on the place again and waited for.
+    @Test func aCatchUpWhoseScreenStaysASpreadBackIsPutThereAgain() async throws {
+        let f = try await Self.make(remote: { pub, mapper in
+            try await Self.inkPadPlace(pub, mapper, index: 12, percent: 40)
+        }, book: { $0.totalProgression = 0.05; $0.lastOpened = Date().addingTimeInterval(-600) }, startAt: 0.05)
+        await f.model.load()
+        f.page.placesLandingWordsOnTop = true
+        f.page.screenLagsLanding = true
+        await f.model.acceptSuggestion()
+        try #require(f.page.landingSettles.count == 1, "the Cloud's place had words for the landing to settle")
+        let saved = try #require(f.app.library.book(Self.frankenstein.fastHash)?.locatorJSON.flatMap { try? Locator(jsonString: $0) },
+                                 "the landing kept nothing")
+        #expect(f.page.screenPlacements.count == 1, "the scroll view was put on the landing \(f.page.screenPlacements.count) times")
+        let screen = try #require(f.page.screen)
+        #expect(ScriptedPage.shows(saved, on: screen),
+                "the screen shows \(screen.scrollLeft) of \(screen.scrollWidth) pt; the place written is \(ReaderModel.placeTag(saved))")
+        f.model.close()
+    }
+
+    /// The same, with a scroll view that won't come: the place written is the spread he sees, never the one only the
+    /// script and Readium name, and his words are not the landing's.
+    @Test func aCatchUpWhoseScreenNeverComesKeepsTheSpreadOnScreen() async throws {
+        let f = try await Self.make(remote: { pub, mapper in
+            try await Self.inkPadPlace(pub, mapper, index: 12, percent: 40)
+        }, book: { $0.totalProgression = 0.05; $0.lastOpened = Date().addingTimeInterval(-600) }, startAt: 0.05)
+        await f.model.load()
+        f.page.placesLandingWordsOnTop = true
+        f.page.screenLagsLanding = true
+        f.page.screenComesWhenPlacedAgain = false
+        await f.model.acceptSuggestion()
+        let placed = try #require(f.page.anchorText, "the settle placed the landing's words")
+        let probe = String(placed.prefix(24))
+        let saved = try #require(f.app.library.book(Self.frankenstein.fastHash)?.locatorJSON.flatMap { try? Locator(jsonString: $0) },
+                                 "the landing kept nothing")
+        let screen = try #require(f.page.screen)
+        #expect(ScriptedPage.shows(saved, on: screen),
+                "the screen shows \(screen.scrollLeft) of \(screen.scrollWidth) pt; the place written is \(ReaderModel.placeTag(saved))")
+        #expect(saved.text.highlight.map(ReaderJS.normalize)?.hasPrefix(probe) != true, "the place kept the landing's words, a spread on")
+        #expect(f.model.keeper.anchor?.text?.hasPrefix(probe) != true, "his anchor is the landing's words, a spread on")
+        f.model.close()
+    }
+
+    /// One read gives a landing its words, its place and its spread (main run 46762668411, ipad-reviewer-controls-more,
+    /// Words3 round 3): the settle put the words on the spread at 8256 pt and the page's script read them there, while
+    /// Readium's last report (0.16667) and the scroll view (6880) were the spread before. The write took Readium's place
+    /// and the script's words, two spreads; he saw the one before, and the reopen came back on the words'. The place
+    /// written is the read's, with its words, and the screen is brought to it.
+    @Test func aLandingsPlaceAndWordsComeFromOneRead() async throws {
+        let f = try await Self.make(remote: { pub, mapper in
+            try await Self.inkPadPlace(pub, mapper, index: 12, percent: 40)
+        }, book: { $0.totalProgression = 0.05; $0.lastOpened = Date().addingTimeInterval(-600) }, startAt: 0.05)
+        await f.model.load()
+        f.page.placesLandingWordsOnTop = true
+        f.page.readiumStaysASpreadBack = true
+        await f.model.acceptSuggestion()
+        let placed = try #require(f.page.anchorText, "the settle placed the landing's words")
+        let read = try #require(f.page.anchorReadsAt, "the script read the settle's spread")
+        let saved = try #require(f.app.library.book(Self.frankenstein.fastHash)?.locatorJSON.flatMap { try? Locator(jsonString: $0) },
+                                 "the landing kept nothing")
+        #expect(saved.text.highlight.map(ReaderJS.normalize)?.hasPrefix(String(placed.prefix(24))) == true,
+                "the place written has no words of the read, or another's: \(saved.text.highlight ?? "none")")
+        #expect(saved.locations.progression == read.locations.progression,
+                "the place written is \(ReaderModel.placeTag(saved)), not the read's \(ReaderModel.placeTag(read)) that gave its words")
+        let screen = try #require(f.page.screen)
+        #expect(ScriptedPage.shows(saved, on: screen),
+                "the screen shows \(screen.scrollLeft) of \(screen.scrollWidth) pt; the place written is \(ReaderModel.placeTag(saved))")
+        f.model.close()
+    }
+
+    /// The same rule when Readium is the one behind (main a2fd797e, duo-reviewer-numbers, job 143122033660, ReviewerChecks
+    /// :405/:411): the script read the words at 4660 of 28426 pt and the scroll view showed that spread, while Readium's
+    /// report was still the file's start. #882's landing judged the screen against Readium's 0.0, put the scroll view on
+    /// the file's start and wrote it with the read's words. The place written is the read's, and a screen already on it
+    /// is never moved.
+    @Test func aLandingWhoseReadiumNamesTheFileStartKeepsTheReadsPlaceAndScreen() async throws {
+        let f = try await Self.make(remote: { pub, mapper in
+            try await Self.inkPadPlace(pub, mapper, index: 12, percent: 40)
+        }, book: { $0.totalProgression = 0.05; $0.lastOpened = Date().addingTimeInterval(-600) }, startAt: 0.05)
+        await f.model.load()
+        f.page.placesLandingWordsOnTop = true
+        f.page.readiumNamesFileStart = true
+        await f.model.acceptSuggestion()
+        let placed = try #require(f.page.anchorText, "the settle placed the landing's words")
+        let read = try #require(f.page.anchorReadsAt, "the script read the settle's spread")
+        let saved = try #require(f.app.library.book(Self.frankenstein.fastHash)?.locatorJSON.flatMap { try? Locator(jsonString: $0) },
+                                 "the landing kept nothing")
+        #expect(saved.locations.progression == read.locations.progression,
+                "the place written is \(ReaderModel.placeTag(saved)), not the read's \(ReaderModel.placeTag(read)) that gave its words")
+        #expect(saved.text.highlight.map(ReaderJS.normalize)?.hasPrefix(String(placed.prefix(24))) == true,
+                "the place written has no words of the read, or another's: \(saved.text.highlight ?? "none")")
+        #expect(f.page.screenPlacements.isEmpty,
+                "a scroll view already on the read's spread was put on \(f.page.screenPlacements.map(ReaderModel.placeTag))")
+        let screen = try #require(f.page.screen)
+        #expect(ScriptedPage.shows(saved, on: screen),
+                "the screen shows \(screen.scrollLeft) of \(screen.scrollWidth) pt; the place written is \(ReaderModel.placeTag(saved))")
+        f.model.close()
+    }
+
+    /// A catch-up to a place the Cloud holds only as a percent, with no words found there, ends on the screen too
+    /// (gatefold#793's path): its write waited on Readium's report and the page's script only, so a scroll view left on
+    /// the page he opened was never checked, and the place written was a page he wasn't shown. With words found, the
+    /// offer has an exact place and lands as words do (its page loaded behind, then swapped in).
+    @Test func aPercentLandingEndsOnTheScreen() async throws {
+        let f = try await Self.make(remote: { _, _ in
+            ReadingPosition(cfi: nil, totalProgression: 0.40, updated: Date(), source: .pocketBookNative)
+        }, book: { $0.totalProgression = 0.05; $0.lastOpened = Date().addingTimeInterval(-600) }, startAt: 0.05)
+        f.model.findsSentences = false
+        await f.model.load()
+        try #require(f.model.suggestion != nil, "the percent place is offered")
+        let opened = try #require(f.page.currentLocation)
+        // The scroll view stays on the page he opened while the landing's page comes.
+        f.page.screen = f.page.screenShowing(opened)
+        await f.model.acceptSuggestion()
+        try #require(f.page.jumps.count >= 1 && f.page.promoted.isEmpty, "the percent place was landed on by its percent: \(f.page.jumps.count) jumps, \(f.page.promoted.count) pages swapped in")
+        let saved = try #require(f.app.library.book(Self.frankenstein.fastHash)?.locatorJSON.flatMap { try? Locator(jsonString: $0) },
+                                 "the landing kept nothing")
+        #expect(f.page.screenPlacements.count == 1, "the scroll view was put on the landing \(f.page.screenPlacements.count) times")
+        let screen = try #require(f.page.screen)
+        #expect(ScriptedPage.shows(saved, on: screen),
+                "the screen shows \(screen.path) at \(screen.scrollLeft) of \(screen.scrollWidth) pt; the place written is \(ReaderModel.placeTag(saved))")
+        f.model.close()
+    }
+
+    /// A landing whose first words came only later (its capture cut short) is taken again once the layout is still. That
+    /// retake kept a read only when Readium named its very place, so a read whose spread Readium didn't name was never
+    /// kept and Readium's boundary stayed; and it never checked the screen. The retake keeps the read's own place, with
+    /// its words, and the screen is brought to it.
+    @Test func aLandingsRetakeKeepsItsReadAndEndsOnTheScreen() async throws {
+        let f = try await Self.make(remote: { pub, mapper in
+            try await Self.inkPadPlace(pub, mapper, index: 12, percent: 40)
+        }, book: { $0.totalProgression = 0.05; $0.lastOpened = Date().addingTimeInterval(-600) }, startAt: 0.05)
+        await f.model.load()
+        f.page.withholdAnchor = true
+        await f.model.acceptSuggestion()
+        let landed = try #require(f.page.currentLocation, "the landing went")
+        // The words come: read a spread on from the place Readium names, the scroll view on Readium's.
+        let read = landed.copy(locations: {
+            $0.progression = ($0.progression ?? 0) + ScriptedPage.viewport / ScriptedPage.chapterWidth
+            $0.position = nil
+        })
+        f.page.screen = f.page.screenShowing(landed)
+        f.page.anchorText = "the first words the retake reads on the spread after Readium's"
+        f.page.anchorReadsAt = read
+        f.page.withholdAnchor = false
+        func saved() -> Locator? {
+            f.app.library.book(Self.frankenstein.fastHash)?.locatorJSON.flatMap { try? Locator(jsonString: $0) }
+        }
+        for _ in 0..<120 where saved()?.locations.progression != read.locations.progression {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let kept = try #require(saved(), "the landing kept nothing")
+        #expect(kept.locations.progression == read.locations.progression,
+                "the retake kept \(ReaderModel.placeTag(kept)), not the read's \(ReaderModel.placeTag(read))")
+        let screen = try #require(f.page.screen)
+        #expect(ScriptedPage.shows(kept, on: screen),
+                "the screen shows \(screen.scrollLeft) of \(screen.scrollWidth) pt; the place written is \(ReaderModel.placeTag(kept))")
+        f.model.close()
+    }
+
+    /// A landing whose reads never find the words its settle put on top (main run 46790996619, ipad-reviewer-controls-more,
+    /// `testAReturnAfterTheControlsAndNumbersShowsTheSameWords5`): the settle put them on the spread at 8256 pt, eight reads
+    /// found the spread at 6880, and the fallback kept the settle's words with Readium's 6880 place. The reopen went to the
+    /// words, a spread on from the page he left. The fallback's place is the one its words are on, and the screen is
+    /// brought there.
+    @Test func aLandingWhoseReadsNeverFindTheSettlesWordsKeepsThemWithTheirOwnPlace() async throws {
+        let f = try await Self.make(remote: { pub, mapper in
+            try await Self.inkPadPlace(pub, mapper, index: 12, percent: 40)
+        }, book: { $0.totalProgression = 0.05; $0.lastOpened = Date().addingTimeInterval(-600) }, startAt: 0.05)
+        await f.model.load()
+        f.page.placesLandingWordsOnTop = true
+        f.page.readsNeverFindTheSettlesWords = true
+        await f.model.acceptSuggestion()
+        let placed = try #require(f.page.anchorText, "the settle placed the landing's words")
+        let wordsAt = try #require(f.page.settledWordsAt, "the settle put its words on a spread")
+        let saved = try #require(f.app.library.book(Self.frankenstein.fastHash)?.locatorJSON.flatMap { try? Locator(jsonString: $0) },
+                                 "the landing kept nothing")
+        #expect(saved.text.highlight.map(ReaderJS.normalize)?.hasPrefix(String(placed.prefix(24))) == true,
+                "the place written has other words than the settle's: \(saved.text.highlight ?? "none")")
+        #expect(saved.locations.progression == wordsAt.locations.progression,
+                "the place written is \(ReaderModel.placeTag(saved)), not \(ReaderModel.placeTag(wordsAt)) where the settle put its words")
+        let screen = try #require(f.page.screen)
+        #expect(ScriptedPage.shows(saved, on: screen),
+                "the screen shows \(screen.scrollLeft) of \(screen.scrollWidth) pt; the place written is \(ReaderModel.placeTag(saved))")
+        f.model.close()
+    }
+
     @Test func theCatchUpPageLoadsWhileTheSlipIsUpSoTheTapOnlySwapsItIn() async throws {
         let opened = Date().addingTimeInterval(-600)
         var target: ReadingPosition?
@@ -1192,6 +1563,17 @@ final class ScriptedPage: ReaderPage {
         // One landing: a second check found the reader already there instead of landing again.
         let landings = f.page.jumps.filter { $0.text.highlight != nil }.count
         #expect(landings == 1)
+    }
+
+    /// The cover, before the first chapter in the contents (Pride and Prejudice's wrap0000 has no entry): the head
+    /// names the book, not the chapter after it (Moby-Dick's cover read "Chapter 1. Loomings", probe run 46609675351).
+    @Test func theHeadOverTheCoverNamesTheBook() async throws {
+        let f = try await Self.make(remote: { _, _ in nil }, startAt: 0)
+        await f.model.load()
+        let at = try #require(f.model.location, "the reader has a place")
+        try #require(at.href.string.contains("wrap0000"), "opened on the cover, at \(at.href.string)")
+        #expect(f.model.chapterTitle == nil, "the cover named a chapter: \(f.model.chapterTitle ?? "")")
+        #expect(f.model.runningHeadWords == f.model.title)
     }
 
     @Test func theRunningHeadStaysWithThePageOnScreenUntilTheNewOneIsRevealed() async throws {

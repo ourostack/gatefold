@@ -23,12 +23,26 @@ warning (scripts/ci-runner-faults.py's STARVED_TITLE: every failure in its resul
 terminate" or an XCUITest query that timed out) and no error but those and the step's exit code (`starved` below).
 Main's App run 46191591093 failed ipad-place-loading that way at load 354 to 406 with the app healthy throughout, and
 nothing ran it again, so TestFlight waited hours. So is a failed shard whose simulator never booted, or whose test
-runner never launched (`no_app_code`): its errors say "No app code ran" and are otherwise only exit codes or a step
-out of time. Main's run 46413958149 failed duo-reviewer-numbers that way (its cache-key step timed out, then
-boot-sim.sh exited 97), nothing retried it, and main went red with no test run. Any other failure, an assertion above
-all, is not retried and keeps its gate red. A shard or place whose runner was lost ("The hosted runner lost
+runner never launched or never connected (`no_app_code`): its errors say "No app code ran" and are otherwise only
+exit codes, a step out of time, or the result bundle's record of that runner fault. Main's run 46413958149 failed duo-reviewer-numbers that way (its cache-key step timed out, then
+boot-sim.sh exited 97), nothing retried it, and main went red with no test run. So is a Real unfold place whose first
+launch found the simulator shut down, before any unfold began (`shut_down`): main's run 46371783539 failed 0.12 that
+way. One whose launch failed after app code ran (SpringBoard crashed after 5 of 6 unfolds) stays red. So is a place
+whose app log stream died twice, or wouldn't restart (`log_lost`, scripts/unfold-stream.sh): main's run 46657121020
+failed 0.83 "no unfold reached a spread" with the app at a spread, simctl's stream aborted. So is a place whose simulator fell over
+under it after unfolds began (`host_crashed`): a launch found it shut down, SimLaunchHost had crashed, and its crash list
+has no Gatefold or SpringBoard report; main's run 46847953337 failed 0.12 that way after 4 of 6 unfolds. Any other failure, an assertion above
+all, is not retried and keeps its gate red. A failed shard is retried once too when a "Launch bot.ouro.gatefold" made
+no app process (`launch_hung`): ci-within.py stops it 90 s on with "The app never launched", where xcodebuild would
+have waited for it until the step's limit, 37 and 47 min in App jobs 142073107496 and 141332681399 (the 7 days to
+2026-12-01), or 6 min into a test step whose runner never started. Its other errors must be exit codes, the result
+bundle's "Testing was canceled" or a line saying no app code ran. A launch that hangs again on its retry is bad: one
+that repeats is the test's or the app's (probe run 46591457255's Duo dwt hung in each of its attempts). A shard or
+place whose runner was lost ("The hosted runner lost
 communication with the server", with no other error but exit codes) is retried like a cancelled one, once: main's
-Real unfold run 46419964540 failed 0.12 that way and nothing retried it. A runner starved of memory can drop, so `plan`
+Real unfold run 46419964540 failed 0.12 that way and nothing retried it. So is one whose runner couldn't reach GitHub
+(`unreachable`: every error is an artifact action's "Unable to make request: ENOTFOUND" or another network code, and
+no step of ours failed): main's run 46831022123 failed duo-pagenumber that way, both downloads of the build, no test run. A runner starved of memory can drop, so `plan`
 prints how many jobs in the run lost their runner, retries and builds included. A cancelled or lost shard is not
 retried either when its log already shows a test case that failed (`failed_test`):
 main's run 46354781409 at 30d4fa79 failed RotationMidTransitionUITests.swift:462 in ipad-rotate-midturn, GitHub then
@@ -86,13 +100,95 @@ STEP_TIMED_OUT = re.compile(r"^The (action|step) '.+' has timed out after \d+ mi
 
 def no_app_code(annotations):
     """`annotations`: [{annotation_level, title, message}] of one failed job. True when one of its errors says no app
-    code ran and every other is a step's exit code or a step that ran out of time: the simulator never booted, or the
-    test runner never launched, so no test ran. A test case that failed, an assertion, a crash or a job out of time
+    code ran and every other is a step's exit code, a step that ran out of time, or the result bundle's own record of
+    why the runner never got going (scripts/ci-failures.py prints it; NEVER_STARTED's words, excused only beside the
+    mark, which ui-tests.yml writes only when no test started): the simulator never booted, or the test runner never
+    launched or never connected, so no test ran. A test case that failed, an assertion, a crash or a job out of time
     keeps it failed."""
     errors = [a.get("message", "") for a in annotations if a.get("annotation_level") == "failure"]
     return (any(NO_APP_CODE.search(m) for m in errors)
-            and all(NO_APP_CODE.search(m) or FAULTS.EXIT_CODE.search(m) or STEP_TIMED_OUT.search(m) for m in errors)
+            and all(NO_APP_CODE.search(m) or FAULTS.EXIT_CODE.search(m) or STEP_TIMED_OUT.search(m)
+                    or FAULTS.fault(m, FAULTS.NEVER_STARTED) for m in errors)
             and not any(FAULTS.TEST_FAILED.search(m) for m in errors))
+
+
+# ci-within.py's line for a launch that made no app process (its LAUNCH_TITLE), and the result bundle's word for the
+# test run it then stopped (scripts/ci-failures.py prints it under the test's name).
+LAUNCH_HUNG_TITLE = "The app never launched"
+NO_PROCESS = re.compile(r"made no app process in \d+ s|started no test runner or app process in \d+ s")
+CANCELED = re.compile(r"^Testing was canceled$")
+
+
+def launch_hung(annotations):
+    """`annotations` of one failed job. True when ci-within.py stopped a "Launch bot.ouro.gatefold" that made no app
+    process, or a test step that started no test runner, and every other error is a step's exit code, the result
+    bundle's "Testing was canceled" or a line saying no app code ran: an assertion, a failed test case, a crash or a job
+    out of time beside it keeps it failed. Its retry is a new job (app.yml's `retry-*`), so a fresh runner and a new
+    simulator: never the one whose launch hung."""
+    errors = [a for a in annotations if a.get("annotation_level") == "failure"]
+    hung = lambda a: a.get("title") == LAUNCH_HUNG_TITLE and NO_PROCESS.search(a.get("message", ""))
+    # Beside a step that never started its runner, ui-tests.yml's own "No test started ... No app code ran" may stand.
+    beside = lambda m: FAULTS.EXIT_CODE.search(m) or CANCELED.search(m) or NO_APP_CODE.search(m)
+    return any(hung(a) for a in errors) and all(hung(a) or beside(a.get("message", "")) for a in errors)
+
+
+# A Real unfold place whose first launch found the simulator shut down, before any unfold began: no app code ran, so it
+# is retried once, as a shard that ran none is. Main's run 46371783539 at a06546c7 failed 0.12 that way (job
+# 141701960614: 0 of 6 begun, no Gatefold crash report among the 7 system ones) and nothing retried it. Our own words,
+# from scripts/unfold-verdicts.sh: the launch's error with the device's state and its cause, and the verdict's count of
+# unfolds begun. SpringBoard crashing at a later launch, after app code ran (0.31 at 6954efb7, 5 of 6 begun), stays red.
+SHUT_DOWN = re.compile(r"^the app's launch at [\d.]+ failed: device: Shutdown; [^;]+; the simulator had shut down$")
+NONE_BEGUN = re.compile(r"^a launch failed, so the unfolds after it never ran \(0 of \d+ begun\)$")
+
+
+def shut_down(annotations):
+    """`annotations` of one failed place. True when its launch failed with the simulator shut down and nothing else named,
+    no unfold had begun, and every other error is a step's exit code."""
+    errors = [a.get("message", "") for a in annotations if a.get("annotation_level") == "failure"]
+    return (sum(bool(SHUT_DOWN.search(m)) for m in errors) == 1 and any(NONE_BEGUN.search(m) for m in errors)
+            and all(SHUT_DOWN.search(m) or NONE_BEGUN.search(m) or FAULTS.EXIT_CODE.search(m) for m in errors))
+
+
+# A Real unfold place whose simulator fell over under it after unfolds began: a launch found it shut down, the
+# simulator's own launch host (SimLaunchHost) had crashed, and neither Gatefold nor SpringBoard left a crash report. The
+# host's fault, not the app's, so it is retried once. Main's run 46847953337 at 0c8349bf failed "Unfold at 0.12" (job
+# 143377265258) that way: 4 of 6 begun, a 5-minute load of 244 and 103 MB free. A SpringBoard crash (0.31 at 6954efb7)
+# or any Gatefold crash report keeps it red. The crash list is the place's own (real-unfold-place.yml's last step).
+BEGUN_SOME = re.compile(r"^a launch failed, so the unfolds after it never ran \(([1-9]\d*) of \d+ begun\)$")
+CRASH_COUNT = re.compile(r"^(?:\S+Z )?(\d+) crash reports since the job started$", re.M)
+CRASH_REPORT = re.compile(r"^(?:\S+Z )?(\S+)\.(?:ips|crash|diag) \|", re.M)
+
+
+def fell_over(annotations):
+    """`annotations` of one failed place. True when its launch found the simulator shut down and nothing else named
+    (shut_down's words, never SpringBoard's), some unfolds had begun, and every other error is a step's exit code."""
+    errors = [a.get("message", "") for a in annotations if a.get("annotation_level") == "failure"]
+    return (sum(bool(SHUT_DOWN.search(m)) for m in errors) == 1 and any(BEGUN_SOME.search(m) for m in errors)
+            and all(SHUT_DOWN.search(m) or BEGUN_SOME.search(m) or FAULTS.EXIT_CODE.search(m) for m in errors))
+
+
+def host_crashed(log):
+    """True when a place's job log (None: unread) lists every crash report since the job started, one of them
+    SimLaunchHost's and none Gatefold's or SpringBoard's. A list cut short, or no list, keeps it red."""
+    count = CRASH_COUNT.search(log or "")
+    names = [n.split("-")[0] for n in CRASH_REPORT.findall(log or "")]
+    return (bool(count) and int(count.group(1)) == len(names) and any(n.startswith("SimLaunchHost") for n in names)
+            and not any(n.startswith(("Gatefold", "SpringBoard")) for n in names))
+
+
+# A Real unfold place whose app log stream died twice, or wouldn't restart (scripts/unfold-stream.sh): its unfolds
+# can't be judged, so it is the runner's fault, retried once. Main's run 46657121020 at 141f5565 failed "Unfold at 0.83"
+# (job 142687060666) "no unfold reached a spread (5 of 5 begun)" with the app at a spread: simctl's log stream aborted
+# ("Invalid parameter not satisfying: devicePair"). Our own words, from scripts/unfold-verdicts.sh.
+LOG_LOST = re.compile(r"^the app's log stream died .*, so the unfolds after it were never judged \(\d+ of \d+ begun\)$")
+
+
+def log_lost(annotations):
+    """`annotations` of one failed place. True when one error says its log stream died for good and every other is a
+    step's exit code."""
+    errors = [a.get("message", "") for a in annotations if a.get("annotation_level") == "failure"]
+    return (sum(bool(LOG_LOST.search(m)) for m in errors) == 1
+            and all(LOG_LOST.search(m) or FAULTS.EXIT_CODE.search(m) for m in errors))
 
 
 # GitHub's words for a runner that dropped mid-job: a runner starved of memory can drop this way, so the plan counts them.
@@ -104,6 +200,14 @@ def lost_runner(annotations):
     exit code: an assertion, a failed test case or a crash beside it means a test failed first, and keeps it failed."""
     errors = [a.get("message", "") for a in annotations if a.get("annotation_level") == "failure"]
     return any(LOST.search(m) for m in errors) and all(LOST.search(m) or FAULTS.EXIT_CODE.search(m) for m in errors)
+
+
+def unreachable(annotations):
+    """`annotations` of one failed job. True when every error is GitHub's artifact action failing to reach GitHub
+    (scripts/ci-runner-faults.py's UNREACHABLE): no step of ours failed, so no test can have. A step's exit code beside
+    it, an assertion or a failed test case keeps it failed."""
+    errors = [a.get("message", "") for a in annotations if a.get("annotation_level") == "failure"]
+    return bool(errors) and all(FAULTS.fault(m, FAULTS.UNREACHABLE) for m in errors)
 
 
 def lost_jobs(jobs):
@@ -128,11 +232,15 @@ def _shards():
     return module
 
 
-def app_shards(text):
-    """([{shard, device, sim, tests, skip, cold, lane}], {job id: its name's prefix, "iPad place"}). A retry's limit is
-    its shard's, which its caller reads from `changes` (scripts/ci-shards.py `timeouts`), as the first try's does."""
+def app_shards(text, placed=None):
+    """([{shard, device, sim, tests, skip, pr_tests, pr_when, cold, lane}], {job id: its name's prefix, "iPad place"}). A retry's limit is
+    its shard's, which its caller reads from `changes` (scripts/ci-shards.py `timeouts`), as the first try's does. Its
+    lists are its shard's merged ones, app.yml's with the tests scripts/ci-shards/ places in it (ci-shards.py `shards`;
+    `placed` as there), the ones its first try ran (`changes`' `lists`)."""
     ci = _shards()
-    entries, prefixes = [], {}
+    entries, prefixes, merged = [], {}, {}
+    for job, _device, e in ci.shards(text, placed):
+        merged.setdefault(job, []).append(e)
     for job, lines in ci.jobs(text).items():
         body = "\n".join(lines)
         if "uses: ./.github/workflows/ui-tests.yml" not in body or job.startswith("retry"):
@@ -141,10 +249,11 @@ def app_shards(text):
         sim = re.search(r"^\s+sim:\s*(.+)$", body, re.M)
         device = re.search(r"^\s+device:\s*(.+)$", body, re.M)
         prefixes[job] = name.group(1)
-        for e in ci.matrix_entries(lines):
+        for e in merged.get(job, []):
             entries.append({
                 "shard": e["shard"], "device": ci.scalar(device.group(1)), "sim": ci.scalar(sim.group(1)),
                 "tests": e.get("tests", "").strip(), "skip": e.get("skip", "").strip(),
+                "pr_tests": e.get("pr_tests", "").strip(), "pr_when": e.get("pr_when", "").strip(),
                 "cold": e.get("cold") == "true", "lane": int(e["lane"]),
             })
     return entries, prefixes
@@ -163,22 +272,28 @@ def real_places(text):
 
 
 def classify(jobs, prefixes, group=None):
-    """`jobs`: [{name, conclusion, starved?, no_app_code?, lost_runner?, failed_test?}] of one run (`starved`,
-    `no_app_code`, `lost_runner`: a failed job's annotations pass that test; `failed_test`: a cancelled job's or a lost
-    one's log passes `failed_test`, and such a shard counts as failed). Returns ({job id: "ok" | "bad"}, [shards to
-    retry]): a cancelled shard or place, one whose runner was lost, or a failed shard that is starved or ran no app
-    code; with
+    """`jobs`: [{name, conclusion, starved?, no_app_code?, launch_hung?, shut_down?, log_lost?, host_crashed?, lost_runner?, failed_test?}]
+    of one run (`starved`, `no_app_code`, `launch_hung`, `shut_down`, `log_lost`, `lost_runner`: a failed job's
+    annotations pass that test; `failed_test`: a cancelled job's or a lost one's log passes `failed_test`, and such a
+    shard counts as failed). Returns ({job id: "ok" | "bad"}, [shards to retry]): a cancelled shard or place, one whose
+    runner was lost, a failed shard that is starved, ran no app code or whose launch hung, or a failed place whose
+    simulator had shut down before any unfold, whose log stream died for good, or whose simulator's launch host
+    crashed under it after unfolds began (`host_crashed`, from its annotations and its log); with
     `group` (a job id of `prefixes`), only that group's shards are listed to retry."""
     first, retried = {}, {}
     for j in jobs:
         m = FIRST.match(j["name"]) or FIRST_PLACE.match(j["name"])
         if m and m["inner"] in ("Tests", "Place"):
             cancelled = j["conclusion"] == "cancelled"
-            lost = j["conclusion"] == "failure" and j.get("lost_runner") is True
+            lost = j["conclusion"] == "failure" and (j.get("lost_runner") is True or j.get("unreachable") is True)
             if (cancelled or lost) and j.get("failed_test") is True:
                 first[m["shard"]] = (m["prefix"], "failure")
                 continue
-            again = cancelled or lost or (j["conclusion"] == "failure" and (j.get("starved") is True or j.get("no_app_code") is True))
+            again = cancelled or lost or (j["conclusion"] == "failure" and (j.get("starved") is True or j.get("no_app_code") is True
+                                                                          or j.get("launch_hung") is True
+                                                                          or (m["inner"] == "Place" and (j.get("shut_down") is True
+                                                                                                         or j.get("log_lost") is True
+                                                                                                         or j.get("host_crashed") is True))))
             first[m["shard"]] = (m["prefix"], "retry" if again else j["conclusion"])
             continue
         m = RETRY.match(j["name"])
@@ -217,8 +332,10 @@ def proof_job(text):
 
 
 # Unit tests' one retry (app.yml's `unit-retry`): only when the first try's tests never started, for a reason in the
-# machine (scripts/ci-bootstrap.py `why`), never after any test started. Main's App run 46238422178 (job 141273691229)
-# failed Unit tests on "Mach error -308 - (ipc/mig) server died" as GatefoldTests launched, and nothing ran it again.
+# machine (scripts/ci-bootstrap.py `why`), or our own stop ended them at the time limit with no test failed (`stopped`),
+# never after a test failed or crashed. Main's App run 46238422178 (job 141273691229) failed Unit tests on "Mach error
+# -308 - (ipc/mig) server died" as GatefoldTests launched, and 46689373993 (job 142809689532) when they ran out of time
+# with every test passed; nothing ran either again.
 UNIT_RETRY_IF = "${{ !cancelled() && needs.unit.result == 'failure' && needs.unit.outputs.launch == 'true' }}"
 UNIT_GATE = "UNIT: ${{ needs.unit.result == 'failure' && needs.unit-retry.result || needs.unit.result }}"
 
@@ -232,19 +349,60 @@ def unit_retry_problems(text):
         problems.append("unit must output `launch` from its step `launch`")
     if "    steps: &unit-steps" not in unit or "    steps: *unit-steps" not in retry:
         problems.append("unit-retry must run unit's own steps (`steps: *unit-steps`)")
-    step = re.search(r"^      - name: Did any test start\?.*\n((?:        .*\n)+)", unit + "\n", re.M)
+    step = re.search(r"^      - name: Did the tests fail, or only never start or run out of time\?.*\n((?:        .*\n)+)", unit + "\n", re.M)
     body = step.group(1) if step else ""
     if not re.search(r"^        id: launch$", body, re.M) or not re.search(
             r'if why=\$\(python3 -I scripts/ci-bootstrap\.py why "\$RUNNER_TEMP/unit\.log"\); then\n\s+echo "launch=true"', body):
         problems.append("unit's step `launch` must write launch=true only when ci-bootstrap.py finds no test started")
-    if body.count("launch=true") != 1:
-        problems.append("unit's step `launch` writes launch=true in one place only")
+    if not re.search(r'\n\s+elif stopped=\$\(python3 -I scripts/ci-bootstrap\.py stopped "\$RUNNER_TEMP/unit\.log"\); then\n'
+                     r'\s+echo "launch=true"', body):
+        problems.append("unit's step `launch` must write launch=true when ci-bootstrap.py finds our own stop with no test "
+                        "failed")
+    if body.count("launch=true") != 2:
+        problems.append("unit's step `launch` writes launch=true in those two places only")
     cond = re.search(r"^    if: (.*)$", retry, re.M)
     if not cond or cond.group(1) != UNIT_RETRY_IF:
         problems.append(f"unit-retry's `if` must be {UNIT_RETRY_IF}: {cond.group(1) if cond else 'none'}")
     needs = re.search(r"^    needs: \[(.*)\]$", gate, re.M)
     if not needs or "unit-retry" not in [n.strip() for n in needs.group(1).split(",")] or UNIT_GATE not in gate:
         problems.append(f"the gate `app` must need unit-retry and read {UNIT_GATE}")
+    return problems
+
+
+# A UI shard's retry (app.yml's `retry-<job>`) runs what its first try (`<job>`) ran: both tiers' lists from its plan's
+# entry (app_shards), and the inputs that choose between them (`full`, and on a pull request `fired` and `extra`) as its
+# first try passes them. Without `pr_tests`, ui-tests.yml's default `none` makes a retry on a pull request report from
+# its no-op job, so the verdict never sees it pass and the shard stays red.
+RETRY_LISTS = {k: "${{ matrix.%s }}" % k for k in ("tests", "skip", "pr_tests", "pr_when")}
+RETRY_SAME = ("full", "fired", "extra")
+
+
+def retry_caller_problems(text):
+    """What is wrong with app.yml's UI shard retries, as written: [] when each passes RETRY_LISTS, and RETRY_SAME as its
+    first try does."""
+    jobs = _shards().jobs(text)
+
+    def inputs(job):
+        body = "\n".join(jobs.get(job, []))
+        block = body.split("\n    with:\n", 1)[1] if "\n    with:\n" in body else ""
+        return dict(re.findall(r"^      (\w+): (.*)$", re.split(r"^    \S", block, maxsplit=1, flags=re.M)[0], re.M))
+
+    problems = []
+    for job, lines in jobs.items():
+        if not job.startswith("retry-") or "    uses: ./.github/workflows/ui-tests.yml" not in lines:
+            continue
+        first = job[len("retry-"):]
+        mine, theirs = inputs(job), inputs(first)
+        if not theirs:
+            problems.append(f"{job} retries {first}, which app.yml doesn't have")
+            continue
+        for key, want in RETRY_LISTS.items():
+            if mine.get(key) != want:
+                problems.append(f"{job} must pass `{key}: {want}`, not {mine.get(key, 'nothing')}")
+        for key in RETRY_SAME:
+            if mine.get(key) != theirs.get(key):
+                problems.append(f"{job} must pass `{key}` as {first} does ({theirs.get(key, 'nothing')}), "
+                                f"not {mine.get(key, 'nothing')}")
     return problems
 
 
@@ -400,7 +558,7 @@ def gh_lines(path, jq):
 
 def gh_jobs(run_id):
     """The run's latest jobs; every failed job gets `lost_runner`, and a shard's first try that failed also gets
-    `starved` and `no_app_code`, from its annotations (needs checks: read). A lost shard or place gets `failed_test`
+    `starved`, `no_app_code` and `launch_hung`, from its annotations (needs checks: read). A lost shard or place gets `failed_test`
     from its log."""
     jobs = gh_lines(f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/jobs?filter=latest", ".jobs[]|{id, name, conclusion}|tojson")
     for j in jobs:
@@ -410,9 +568,15 @@ def gh_jobs(run_id):
             # Every failed job's, so the plan can count the runners lost in the run (`lost_jobs`).
             annotations = gh_lines(f"repos/{{owner}}/{{repo}}/check-runs/{j['id']}/annotations", ".[]|tojson")
             j["lost_runner"] = lost_runner(annotations)
+            j["unreachable"] = unreachable(annotations)
             if m and m["inner"] == "Tests":
                 j["starved"] = starved(annotations)
                 j["no_app_code"] = no_app_code(annotations)
+                j["launch_hung"] = launch_hung(annotations)
+            if place:
+                j["shut_down"] = shut_down(annotations)
+                j["log_lost"] = log_lost(annotations)
+                j["host_crashed"] = fell_over(annotations) and host_crashed(gh_log(j["id"]))
             if j["lost_runner"] and ((m and m["inner"] == "Tests") or place):
                 j["failed_test"] = failed_test(gh_log(j["id"]))
         if j["conclusion"] == "cancelled" and m and m["inner"] == "Tests":
@@ -459,7 +623,12 @@ def main(mode):
             m = FIRST.match(j["name"]) or FIRST_PLACE.match(j["name"])
             if m and m["shard"] in again:
                 why[m["shard"]] = ("cancelled" if j["conclusion"] == "cancelled" else "its runner was lost"
-                                   if j.get("lost_runner") else "no app code ran" if j.get("no_app_code")
+                                   if j.get("lost_runner") else "its runner couldn't reach GitHub" if j.get("unreachable")
+                                   else "no app code ran" if j.get("no_app_code")
+                                   else "its launch made no app process" if j.get("launch_hung")
+                                   else "the simulator had shut down before any unfold" if j.get("shut_down")
+                                   else "its app log stream died for good" if j.get("log_lost")
+                                   else "the simulator's launch host crashed under it" if j.get("host_crashed")
                                    else "a starved runner failed it")
         print(f"Shards to retry{f' in {group}' if group else ''}: "
               f"{', '.join(f'{s} ({why.get(s)})' for s in again) or 'none'}")
@@ -492,6 +661,46 @@ def selftest():
     check(set(prefixes.values()) >= {"iPad place", "iPad taps", "Duo"}, f"job names: {prefixes}")
     check(all(e["device"] and e["sim"] and e["tests"] or e["skip"] for e in entries), "each shard has its inputs")
     check(any(e["cold"] for e in entries) and any(not e["cold"] for e in entries), "cold is read as a boolean")
+    # A retry runs its shard's merged lists, as the first try does: app.yml's and the tests scripts/ci-shards/ places
+    # in it (a `tier|device|shard` line in a test's file).
+    try:
+        placed = {("main", "iPhone Duo", "NewUITests/testNew"): "duo-turnback"}
+        merged = {e["shard"]: e for e in app_shards(text, placed)[0]}
+        plain = {e["shard"]: e for e in app_shards(text, {})[0]}
+        check(merged["duo-turnback"]["tests"].split()[-1] == "NewUITests/testNew"
+              and merged["duo-turnback"]["tests"].split()[:-1] == plain["duo-turnback"]["tests"].split(),
+              f"a retried shard runs the test the store places in it: {merged['duo-turnback']['tests']}")
+        check(all(merged[s] == plain[s] for s in plain if s != "duo-turnback"), "every other shard's lists as they were")
+    except Exception as err:  # noqa: BLE001 - counted, so the selftest names it
+        check(False, f"a retried shard runs the test the store places in it: {type(err).__name__}: {err}")
+    # A retry on a pull request runs the pull-request list its first try ran: the plan's entry carries it, merged with
+    # the store's, and each retry caller passes it and the inputs that choose it.
+    try:
+        jumps = next(e for e in entries if e["shard"] == "ipad-rotate-midturn")
+        check(jumps.get("pr_when") == "place-jumps" and jumps.get("pr_tests", "").split()
+              == ["NavigationPlaceUITests/testAContentsJumpKeepsThePlace", "RotationMidTransitionUITests/testTurningDuringAPageTurn"],
+              f"a retry's entry carries its shard's pull-request list and pr_when: {jumps}")
+        check(all(e.get("pr_tests") == "none" and e.get("pr_when", "") == "" for e in entries
+                  if e["shard"] == "duo-turnback"), "a shard that runs on main only carries `none`")
+        placed = {("pr", "iPad Pro 13-inch", "NewUITests/testNew"): "ipad-rotate-midturn"}
+        moved = next(e for e in app_shards(text, placed)[0] if e["shard"] == "ipad-rotate-midturn")
+        check(moved.get("pr_tests", "").split()[-1:] == ["NewUITests/testNew"],
+              f"a retry's pull-request list has the test the store places in it: {moved.get('pr_tests')}")
+    except Exception as err:  # noqa: BLE001 - counted, so the selftest names it
+        check(False, f"a retry's entry carries its shard's pull-request list: {type(err).__name__}: {err}")
+    check(retry_caller_problems(text) == [], f"each UI shard's retry passes what its first try ran: {retry_caller_problems(text)}")
+    caller = "\n".join(_shards().jobs(text)["retry-ipad-place"])
+    retry_breaks = {
+        "a retry with no pull-request list": ("      pr_tests: ${{ matrix.pr_tests }}\n", ""),
+        "a retry with no pr_when": ("      pr_when: ${{ matrix.pr_when }}\n", ""),
+        "a retry that doesn't know what fired": ("      fired: ${{ needs.changes.outputs.fired }}\n", ""),
+        "a retry with another group's extra": ("      extra: ${{ needs.changes.outputs.edited-ipad }}",
+                                               "      extra: ${{ needs.changes.outputs.edited-duo }}"),
+        "a retry of the main list only": ("      full: ${{ needs.changes.outputs.full }}", "      full: \"true\""),
+    }
+    for what, (old, new) in retry_breaks.items():
+        broken = text.replace(caller, caller.replace(old, new))
+        check(broken != text and retry_caller_problems(broken), f"{what} is caught")
     places, groups = real_places(text)
     check([p["place"] for p in places] == ["0.12", "0.31", "0.47", "0.66", "0.83"] and groups == {"unfold": "Unfold"}, f"places: {places}")
     check(all(p["early"] and p["timeout"] == 77 and 1 <= p["lane"] <= 2 and 1 <= p["main_lane"] <= 3 for p in places), f"each place has its inputs: {places}")
@@ -581,6 +790,20 @@ def selftest():
     check(not no_app_code(unbooted + [assertion]), "an assertion next to the mark: a test ran, so not retried")
     failed_case = {"annotation_level": "failure", "title": "", "message": "Test Case '-[GatefoldUITests.A testB]' failed (12.0 seconds)."}
     check(not no_app_code(unbooted + [failed_case]), "a test case that failed next to the mark: not retried")
+    # Main's run 46676547102 at a5c05bf4, ipad-taps-edges (job 142749966827): XCTest's runner never connected and no test
+    # began, but ci-failures.py's error for the result bundle's record of it kept the shard from its retry. These are its
+    # annotations as GitHub gave them, with the mark ui-tests.yml now writes.
+    channel = {"annotation_level": "failure", "title": "System Failures/GatefoldUITests-Runner encountered an error",
+               "message": "Failed to establish communication with the test runner. (Underlying Error: Channel disconnected)"}
+    exit65 = {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 65."}
+    never = {"annotation_level": "failure", "title": "The runner, not the app", "message": "No test started: the test "
+             "runner never connected. No app code ran; rerun it on a fresh runner (gatefold#135)."}
+    check(no_app_code([unbooted[0], channel, never, exit65]), "a test runner that never connected: no app code ran")
+    check(no_app_code([unbooted[0], {**channel, "message": "Failed to install or launch the test runner."}, launch, exit65]),
+          "the result bundle's record of a runner that never launched, beside the mark: no app code ran")
+    check(not no_app_code([unbooted[0], channel, exit65]), "a disconnect after a test began (no mark): not retried")
+    check(not no_app_code([channel, never, exit65, failed_case]), "a test case that failed beside a disconnect: not retried")
+    check(not no_app_code([channel, never, exit65, assertion]), "an assertion beside a disconnect: not retried")
     check(not no_app_code(unbooted + [crash]), "an app crash next to the mark: not retried")
     check(not no_app_code(unbooted + [late]), "a job out of time next to the mark: not retried")
     check(not no_app_code(loading + [mark]), "a starved runner's failures are not this (they ran the app)")
@@ -594,6 +817,65 @@ def selftest():
     check(r[0]["duo"] == "bad", "one whose retry failed too is bad, and its retry is never retried")
     r = classify([n("Duo", "a", False), j("Retry (a) / Tests", "success")], prefixes, "duo")
     check(r[0]["duo"] == "bad" and r[1] == [], "a failed shard that ran the app is never retried or excused")
+    # A launch that made no app process, which ci-within.py now stops at 90 s: probe run 46591457255's Duo (dwt) job
+    # 142470485551 kept these but for its 33-min stop, which the launch line and exit 125 replace.
+    never = [
+        {"annotation_level": "warning", "title": "", "message": "Node.js 20 is deprecated. The following actions ..."},
+        {"annotation_level": "failure", "title": "WarmPageArmsUITests/testFirstChapterAfterATap()", "message": "Testing was canceled"},
+        {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 125."},
+        {"annotation_level": "failure", "title": "The app never launched", "message": "XCUITest's \"Launch "
+         "bot.ouro.gatefold\" made no app process in 90 s, so xcodebuild would have waited for it until the step's "
+         "limit. Stopped; the shard runs once more (scripts/ci-within.py)"},
+    ]
+    check(launch_hung(never), "a launch that never made an app process, stopped by ci-within: retried")
+    check(launch_hung(never[1:]), "its warning is not an error")
+    check(not launch_hung(never[:3]), "the shard's own cancel without ci-within's line: not this")
+    stopped = {"annotation_level": "failure", "title": "", "message": "Still running 33 min 13 s in: stopping it so "
+               "its results can be written and uploaded (gatefold#126)"}
+    check(not launch_hung(never[:3] + [stopped]), "the same job as it ran, stopped at its limit: not this, a test may hang")
+    check(not launch_hung(never + [assertion]), "an assertion before the launch: a test failed, so not retried")
+    check(not launch_hung(never + [failed_case]), "a test case that failed before it: not retried")
+    check(not launch_hung(never + [crash]), "an app crash (ci-crashes.sh): it launched and crashed, so not retried")
+    check(not launch_hung(never + [late]), "a job out of time beside it: not retried")
+    other = {**never[1], "message": "Failed to launch app with identifier: bot.ouro.gatefold"}
+    check(not launch_hung(never + [other]), "a failure of its own from the result bundle: not retried")
+    check(not launch_hung(never[:3] + [{**never[3], "title": ""}]), "its words without ci-within's title: not this")
+    # A test step whose runner never started (the reader lane's run 46635577401, job 142625879189, stalled so for 24 min):
+    # ci-within.py stops it under the same title, and ui-tests.yml may add its own "No test started" line. Retried, as a
+    # new job on a fresh runner, never on that simulator.
+    unstarted = [never[2], {"annotation_level": "failure", "title": "The app never launched", "message": "The test step "
+                 "started no test runner or app process in 180 s, so xcodebuild would have waited until the step's limit. "
+                 "No app code ran. Stopped; the shard runs once more, on a fresh runner (scripts/ci-within.py)"}]
+    bootstrap = {"annotation_level": "failure", "title": "The runner, not the app", "message": "No test started: the "
+                 "test runner never launched. No app code ran; rerun it on a fresh runner (gatefold#135)."}
+    check(launch_hung(unstarted), "a test runner that never started, stopped by ci-within: retried")
+    check(launch_hung(unstarted + [bootstrap]), "...with ui-tests.yml's own no-test-started line beside it: retried")
+    check(launch_hung(unstarted + [never[1]]), "...with the result bundle's \"Testing was canceled\": retried")
+    check(not launch_hung(unstarted + [assertion]), "...but an assertion beside it: not retried")
+    check(not launch_hung([never[2], bootstrap]), "ui-tests.yml's line alone is no_app_code's, not this")
+    # Main's App run 46254509934, duo-justify (job 141332681399): SpringBoard crashed as the app launched, as the
+    # result bundle says. Not retried: a crash beside the launch is judged as a crash, not as a launch that hung.
+    board = {**never[1], "title": "JustifyPlaceUITests/testJustifyKeepsHisPageAtAnEighth()", "message": "com.apple.springboard crashed"}
+    check(not launch_hung(never + [board]), "SpringBoard crashed as it launched: not retried")
+    # gh_jobs marks a failed shard from its annotations.
+    real, answers = gh_lines, {"jobs": [{"id": 7, "name": "Duo shard (duo-justify) / Tests", "conclusion": "failure"}],
+                               "annotations": never}
+    globals()["gh_lines"] = lambda path, jq: answers["jobs" if "/jobs?" in path else "annotations"]
+    try:
+        got = gh_jobs(1)
+    finally:
+        globals()["gh_lines"] = real
+    check(got[0].get("launch_hung") is True, f"gh_jobs reads a hung launch from a failed shard's annotations: {got}")
+    h = lambda p, name, v: {**t(p, name, "failure"), "launch_hung": v}
+    r = classify([h("Duo", "duo-justify", True), t("Duo", "b", "success")], prefixes, "duo")
+    check(r == ({**{k: "ok" for k in prefixes}, "duo": "bad"}, ["duo-justify"]),
+          f"a shard whose launch hung is planned for retry, and is bad until it passes: {r}")
+    r = classify([h("Duo", "duo-justify", True), j("Retry (duo-justify) / Tests", "success")], prefixes)
+    check(r == ({k: "ok" for k in prefixes}, ["duo-justify"]), f"one that passed its retry is ok: {r}")
+    r = classify([h("Duo", "duo-justify", True), j("Retry (duo-justify) / Tests", "failure")], prefixes)
+    check(r[0]["duo"] == "bad", "one whose launch hung again on its retry is bad: a hang that repeats is the app's")
+    r = classify([h("Duo", "duo-justify", False), j("Retry (duo-justify) / Tests", "success")], prefixes, "duo")
+    check(r[0]["duo"] == "bad" and r[1] == [], "a failed shard whose launch didn't hang is never retried for it")
     # A shard cancelled after a test had failed (main's run 46354781409 at 30d4fa79, ipad-rotate-midturn, job
     # 141637903358): RotationMidTransitionUITests.swift:462 failed at 05:16, then GitHub cancelled the job from outside
     # at 05:23:54, 18 min into its 97-min step. Its annotations kept only "The operation was canceled.", and it was
@@ -634,10 +916,146 @@ def selftest():
     check(r == ({"unfold": "bad"}, ["0.12"]), "a cancelled place with no retry is bad")
     r = classify([u("0.12", "failure"), j("Retry (0.12) / Place", "success")], groups)
     check(r == ({"unfold": "bad"}, []), "a failed place is never retried or excused")
+    # A place whose first launch found the simulator shut down, before any unfold began (live list 5a: main's run
+    # 46371783539 at a06546c7, "Unfold at 0.12", job 141701960614: 0 of 6 begun, no Gatefold crash report). No app code
+    # ran, so it is retried once, as a shard that ran none is. Its annotations as GitHub gave them, with the words
+    # scripts/unfold-verdicts.sh has printed since #809 (then the step ended before saying why).
+    exit1 = {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 1."}
+    err = lambda m: {"annotation_level": "failure", "title": "", "message": m}
+    down = [exit1, err("the app's launch at 0.12 failed: device: Shutdown; no Gatefold in launchctl; the simulator had shut down"),
+            err("a launch failed, so the unfolds after it never ran (0 of 6 begun)")]
+    check(shut_down(down), "0.12 at a06546c7: the simulator had shut down at the first launch, 0 of 6 begun")
+    # SpringBoard crashed at the early unfold's relaunch, after 5 of 6 unfolds (live list 5b: main's run 46285673975 at
+    # 6954efb7, "Unfold at 0.31", job 141426625889). App code ran, so it stays red.
+    springboard = [exit1, err("the app's launch at 0.31 failed: device: Booted; Gatefold not running, last exit 0; the "
+                              "simulator's system shell (SpringBoard) crashed"),
+                   err("a launch failed, so the unfolds after it never ran (5 of 6 begun)")]
+    check(not shut_down(springboard), "0.31 at 6954efb7: SpringBoard crashed after 5 of 6 unfolds, so it stays red")
+    check(not shut_down([exit1, down[1], err("a launch failed, so the unfolds after it never ran (2 of 6 begun)")]),
+          "shut down after 2 of 6 unfolds began: app code ran, so it stays red")
+    check(not shut_down([exit1, err(down[1]["message"] + "; the simulator's system shell (SpringBoard) crashed"), down[2]]),
+          "shut down with SpringBoard crashed too: not retried")
+    check(not shut_down([exit1, err("the app's launch at 0.12 failed")]), "the words from before #809, with no cause: not retried")
+    check(not shut_down(down[:2]), "no count of unfolds begun: not retried")
+    check(not shut_down(down + [assertion]), "an assertion beside it: not retried")
+    check(not shut_down(down + [err("press Open stalled twice")]), "another error beside it: not retried")
+    check(not shut_down(unbooted), "a shard's no-app-code words: not this")
+    # The words come from scripts/unfold-verdicts.sh itself, run on a shut-down device (a fake xcrun) with nothing begun.
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        fake = os.path.join(d, "xcrun")
+        with open(fake, "w") as f:
+            f.write('#!/bin/sh\ncase "$*" in\n  "simctl list devices") echo "    Fold (U-1) (Shutdown)" ;;\n'
+                    '  *) echo "Unable to lookup in current state: Shutdown" >&2; exit 149 ;;\nesac\n')
+        os.chmod(fake, 0o755)
+        verdicts = os.path.join(HERE, "unfold-verdicts.sh")
+        env = {**os.environ, "XCRUN": fake}
+        said = lambda *a: subprocess.run(["bash", verdicts, *a], capture_output=True, text=True, env=env).stdout
+        launch = f"the app's launch at 0.12 failed: {said('state', d, 'U-1', 'launch').strip()}"
+        verdict = [line[len("::error::"):] for line in said("verdicts", d, "6", "1", "0", "0", "U-1").splitlines()
+                   if line.startswith("::error::")]
+    check(shut_down([exit1, err(launch)] + [err(v) for v in verdict]),
+          f"scripts/unfold-verdicts.sh's own words for a shut-down first launch are read as one: {launch!r}, {verdict!r}")
+    d = lambda p, v: {**u(p, "failure"), "shut_down": v}
+    r = classify([d("0.12", True), u("0.31", "success")], groups)
+    check(r == ({"unfold": "bad"}, ["0.12"]), f"a place whose simulator had shut down is planned for retry, and is bad until it passes: {r}")
+    r = classify([d("0.12", True), j("Retry (0.12) / Place", "success")], groups)
+    check(r == ({"unfold": "ok"}, ["0.12"]), f"one that passed its retry is ok: {r}")
+    r = classify([d("0.12", True), j("Retry (0.12) / Place", "failure")], groups)
+    check(r[0] == {"unfold": "bad"}, "one whose retry failed too is bad, and its retry is never retried")
+    r = classify([d("0.31", False), j("Retry (0.31) / Place", "success")], groups)
+    check(r == ({"unfold": "bad"}, []), "a failed place whose app ran is never retried or excused")
+    r = classify([{**t("Duo", "a", "failure"), "shut_down": True}], prefixes, "duo")
+    check(r[1] == [], "the rule is a place's: a shard's failure isn't read for it")
+    # A place whose simulator fell over under it after unfolds began: the simulator's own launch host crashed and it
+    # shut down, with no Gatefold or SpringBoard crash report. Main's run 46847953337 at 0c8349bf, "Unfold at 0.12" (job
+    # 143377265258): 4 of 6 begun at a 5-minute load of 244 and 103 MB free, SimLaunchHost.arm64 crashed at 10:16:27,
+    # and the next launch found the device shut down. Its annotations and its log's crash list, as GitHub gave them.
+    fell = [exit1, err("a launch failed, so the unfolds after it never ran (4 of 6 begun)"),
+            err("the app's launch at 0.12 failed: device: Shutdown; no Gatefold in launchctl; the simulator had shut down")]
+    listed = lambda names: "\n".join(
+        [f"2026-12-02T10:21:58.1Z {len(names)} crash reports since the job started",
+         "2026-12-02T10:21:58.1Z == /Users/runner/Library/Logs/DiagnosticReports"]
+        + [f'2026-12-02T10:21:58.1Z {n} | {{"app_name":"{n.split("-2026")[0]}","timestamp":"2026-12-02 10:16:27.00 +0000"}}'
+           for n in names]
+        + ["2026-12-02T10:21:58.1Z == /Users/runner/Library/Developer/CoreSimulator/Devices/A3CB/data/Library/Logs/CrashReporter",
+           "2026-12-02T10:21:58.1Z (no folder)"]) + "\n"
+    seen = ["activitysharingd-2026-12-02-101628.000.ips", "AppIntentsLiveEntityService-2026-12-02-101247.ips",
+            "AppIntentsLiveEntityService-2026-12-02-101257.ips", "assistantd-2026-12-02-1012323.ips",
+            "chronod-2026-12-02-101232.0003.ips", "financed-2026-12-02-1012323.ips", "maild-2026-12-02-101233.ips",
+            "ScreenTimeSettingsAgent-2026-12-02-101628.ips", "SimLaunchHost.arm64-2026-12-02-101627.ips",
+            "siriknowledged-2026-12-02-1012323.ips"]
+    try:
+        check(fell_over(fell), "0.12 at 0c8349bf: shut down after 4 of 6 unfolds began, and nothing else named")
+        check(not fell_over(down), "0 of 6 begun is shut_down's, not this")
+        check(not fell_over(springboard), "SpringBoard crashed: stays red")
+        check(not fell_over([exit1, fell[1], err(fell[2]["message"] + "; the simulator's system shell (SpringBoard) crashed")]),
+              "shut down with SpringBoard crashed too: stays red")
+        check(not fell_over(fell + [assertion]) and not fell_over(fell + [err("press Open stalled twice")]),
+              "another error beside it: stays red")
+        check(not fell_over(fell[:2]), "no shutdown named: stays red")
+        check(host_crashed(listed(seen)), "its crash list: SimLaunchHost crashed and Gatefold didn't")
+        check(not host_crashed(listed(seen + ["Gatefold-2026-12-02-101630.ips"])), "a Gatefold crash report too: stays red")
+        check(not host_crashed(listed(seen + ["SpringBoard-2026-12-02-101630.ips"])), "a SpringBoard crash report too: stays red")
+        check(not host_crashed(listed([n for n in seen if not n.startswith("SimLaunchHost")])),
+              "no SimLaunchHost report: stays red, whatever else crashed")
+        cut = listed(seen).replace("10 crash reports", "70 crash reports")
+        check(not host_crashed(cut), "a list cut short (head -60) could hide a Gatefold report: stays red")
+        check(not host_crashed(None) and not host_crashed(""), "a log GitHub won't give: stays red")
+        h = lambda p, v: {**u(p, "failure"), "host_crashed": v}
+        r = classify([h("0.12", True), u("0.31", "success")], groups)
+        check(r == ({"unfold": "bad"}, ["0.12"]), f"a place whose launch host crashed is retried, bad until it passes: {r}")
+        r = classify([h("0.12", True), j("Retry (0.12) / Place", "success")], groups)
+        check(r == ({"unfold": "ok"}, ["0.12"]), f"one that passed its retry is ok: {r}")
+        r = classify([h("0.12", True), {**j("Retry (0.12) / Place", "failure"), "host_crashed": True}], groups)
+        check(r[0] == {"unfold": "bad"}, "a retry whose host crashed too is bad: one retry only")
+        r = classify([{**t("Duo", "a", "failure"), "host_crashed": True}], prefixes, "duo")
+        check(r[1] == [], "the rule is a place's: a shard's failure isn't read for it")
+        src = open(os.path.abspath(__file__)).read()
+        check('j["host_crashed"] = fell_over(annotations) and host_crashed(gh_log(j["id"]))' in src,
+              "gh_jobs reads a place's log only when its annotations show it fell over")
+        check("the simulator's launch host crashed under it" in src, "the plan says why it retries one")
+    except NameError as err_:
+        check(False, f"a place whose simulator's launch host crashed is retried: {err_}")
     r = classify([u("0.12", "cancelled"), j("Retry (0.12) / Place", "cancelled")], groups)
     check(r[0] == {"unfold": "bad"}, "a retry that was cancelled too is bad")
     r = classify([u("0.12", "success"), u("0.31", "success")], groups)
     check(r == ({"unfold": "ok"}, []), "every place passed")
+    # A place whose log stream died twice, or wouldn't restart (scripts/unfold-stream.sh): its unfolds can't be judged,
+    # so it is a runner fault, retried once on a fresh runner. Main's run 46657121020 at 141f5565 failed "Unfold at 0.83"
+    # (job 142687060666) "no unfold reached a spread (5 of 5 begun)" with the app at a spread: simctl's log stream had
+    # aborted ("Invalid parameter not satisfying: devicePair") and nothing retried it. The words are
+    # scripts/unfold-verdicts.sh's own, from the fault scripts/unfold-stream.sh writes.
+    lost_log = log_lost
+    with tempfile.TemporaryDirectory() as d:
+        with open(os.path.join(d, "marks.log"), "w") as f:
+            f.write("UNFOLD place 0.83 round 1\nUNFOLD place 0.83 round 2\n")
+        with open(os.path.join(d, "stream.fault"), "w") as f:
+            f.write("the app's log stream died a second time (simctl abort: Invalid parameter not satisfying: devicePair)\n")
+        said = subprocess.run(["bash", verdicts, "verdicts", d, "6", "0", "0", "0"], capture_output=True, text=True).stdout
+        died = [err(line[len("::error::"):]) for line in said.splitlines() if line.startswith("::error::")]
+    check(len(died) == 1 and "simctl abort" in died[0]["message"] and "devicePair" in died[0]["message"],
+          f"scripts/unfold-verdicts.sh names the stream's fault with its signature: {died}")
+    check(lost_log([exit1] + died), f"0.83 at 141f5565, its log stream dead twice: a runner fault: {died}")
+    nostart = err("the app's log stream died at its start (simctl abort: Invalid parameter not satisfying: devicePair), "
+                  "so the unfolds after it were never judged (0 of 6 begun)")
+    norestart = err("the app's log stream died (simctl abort: Invalid parameter not satisfying: devicePair) and didn't "
+                    "restart (simctl exit 1: no message), so the unfolds after it were never judged (1 of 6 begun)")
+    check(lost_log([exit1, nostart]) and lost_log([exit1, norestart]), "one that never started, or didn't restart: a runner fault")
+    check(not lost_log([exit1] + died + [assertion]), "an assertion beside it: not retried")
+    check(not lost_log([exit1] + died + [err("press Open stalled twice")]), "another error beside it: not retried")
+    check(not lost_log([exit1, err("a posture change lost the reader's words")]), "the app's own failure: not retried")
+    check(not lost_log([exit1, err("no unfold reached a spread (5 of 5 begun)")]), "no spread, the stream alive: not retried")
+    check(not lost_log(down), "a shut-down simulator's words: not this")
+    ll = lambda p, v: {**u(p, "failure"), "log_lost": v}
+    r = classify([ll("0.83", True), u("0.31", "success")], groups)
+    check(r == ({"unfold": "bad"}, ["0.83"]), f"a place whose log stream died is planned for retry, bad until it passes: {r}")
+    r = classify([ll("0.83", True), j("Retry (0.83) / Place", "success")], groups)
+    check(r == ({"unfold": "ok"}, ["0.83"]), f"one that passed its retry is ok: {r}")
+    r = classify([ll("0.83", True), {**j("Retry (0.83) / Place", "failure"), "log_lost": True}], groups)
+    check(r[0] == {"unfold": "bad"}, "a retry whose stream died too is bad: one retry only")
+    r = classify([{**t("Duo", "a", "failure"), "log_lost": True}], prefixes, "duo")
+    check(r[1] == [], "the rule is a place's: a shard's failure isn't read for it")
     # A job whose runner dropped: main's Real unfold run 46419964540 at 5b2df8b6, "Unfold at 0.12" (job 141865828626),
     # whose one annotation this is, as GitHub gave it. It counts as failed, not cancelled, so it wasn't retried, and
     # rerun-runner skips a run a newer push replaced. A runner starved of memory can drop this way.
@@ -663,6 +1081,43 @@ def selftest():
            {**j("Duo shard (d) / Tests", "failure"), "lost_runner": False}]
     check(lost_jobs(run) == ["Unfold at 0.12 / Place", "Retry (0.12) / Place", "Build for testing"],
           f"each job that lost its runner is counted, first tries, retries and builds: {lost_jobs(run)}")
+    # A shard whose runner couldn't reach GitHub's artifact service: main's App run 46831022123 at daaffe45,
+    # duo-pagenumber (job 143287943571). Both tries to download the build failed on a DNS lookup, so no test ran, and the
+    # plan said "Shards to retry in duo: none". Its annotations, as GitHub gave them.
+    hint = ("\nIf you are using self-hosted runners, please make sure your runner has access to all GitHub endpoints: "
+            "https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/"
+            "about-self-hosted-runners#communication-between-self-hosted-runners-and-github")
+    listing = {"annotation_level": "failure", "title": "",
+               "message": "Unable to download artifact(s): Failed to ListArtifacts: Unable to make request: ENOTFOUND" + hint}
+    offline = [{"annotation_level": "warning", "title": "", "message": "No files were found with the provided path: "
+                "/Users/runner/work/_temp/ui.xcresult. No artifacts will be uploaded."},
+               {"annotation_level": "failure", "title": "", "message": "Failed to CreateArtifact: Unable to make request: ENOTFOUND" + hint},
+               listing, listing]
+    exit65 = {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 65."}
+    try:
+        check(unreachable(offline), "duo-pagenumber's annotations: its runner couldn't reach GitHub")
+        check(not unreachable(offline + [exit65]), "a step of ours that failed beside it: a test may have failed, so not retried")
+        check(not unreachable(offline + [assertion]), "an assertion beside it: not retried")
+        check(not unreachable(offline + [failed_case]), "a failed test case beside it: not retried")
+        check(not unreachable(offline[:1]) and not unreachable([]), "no error at all: not this")
+        missing = {"annotation_level": "failure", "title": "",
+                   "message": "Unable to download artifact(s): Artifact not found for name: gatefold-tests-abc"}
+        check(not unreachable([missing]), "an artifact that isn't there: the build's, not the network's, so not retried")
+        check(not unreachable(dropped) and not unreachable(unbooted), "a lost runner or no app code: their own rules")
+        un = lambda name: {**j(name, "failure"), "unreachable": True}
+        r = classify([un("Duo shard (duo-pagenumber) / Tests"), t("Duo", "duo-contents", "success")], prefixes, "duo")
+        check(r[1] == ["duo-pagenumber"] and r[0]["duo"] == "bad", f"a shard that couldn't reach GitHub is retried, bad until it passes: {r}")
+        r = classify([un("Duo shard (duo-pagenumber) / Tests"), j("Retry (duo-pagenumber) / Tests", "success")], prefixes, "duo")
+        check(r == ({k: "ok" for k in prefixes}, ["duo-pagenumber"]), f"one that passed its retry is ok: {r}")
+        r = classify([un("Duo shard (duo-pagenumber) / Tests"), un("Retry (duo-pagenumber) / Tests")], prefixes, "duo")
+        check(r[0]["duo"] == "bad", "a retry that couldn't reach GitHub either is bad: one retry only")
+        r = classify([{**j("Unfold at 0.12 / Place", "failure"), "unreachable": True}], groups)
+        check(r == ({"unfold": "bad"}, ["0.12"]), f"so is a Real unfold place: {r}")
+        src = open(os.path.abspath(__file__)).read()
+        check('j["unreachable"] = unreachable(annotations)' in src, "gh_jobs reads it from every failed job's annotations")
+        check('"its runner couldn\'t reach GitHub"' in src, "the plan says why it retries one")
+    except NameError as err:
+        check(False, f"a shard whose runner couldn't reach GitHub is retried: {err}")
     # App's proof job: judged by its needs, the required checks, never by the shard jobs under them.
     green = {n: "success" for n in PROOF_NEEDS}
     r = classify([t("iPad place", "a", "cancelled"), j("Retry (a) / Tests", "success")], prefixes)[0]
@@ -680,6 +1135,8 @@ def selftest():
         "a gate that ignores the retry": text.replace(UNIT_GATE, "UNIT: ${{ needs.unit.result }}"),
         "launch on any failure": text.replace('if why=$(python3 -I scripts/ci-bootstrap.py why "$RUNNER_TEMP/unit.log"); then\n            echo "launch=true" >> "$GITHUB_OUTPUT"',
                                               'echo "launch=true" >> "$GITHUB_OUTPUT"\n          if why=$(python3 -I scripts/ci-bootstrap.py why "$RUNNER_TEMP/unit.log"); then'),
+        "a stop with a failed test retried": text.replace('elif stopped=$(python3 -I scripts/ci-bootstrap.py stopped "$RUNNER_TEMP/unit.log"); then',
+                                                           'elif grep -q "Still running" "$RUNNER_TEMP/unit.log"; then'),
         "a retry with steps of its own": text.replace("    steps: *unit-steps", "    steps:\n      - run: true"),
         "no retry at all": re.sub(r"^  unit-retry:\n(?:(?:    .*|\s*)\n)+?(?=^  \S)", "", text, flags=re.M),
     }
@@ -720,6 +1177,22 @@ def selftest():
     check(job_runs(text, "unit", {}, main, "push"), "main runs the unit tests")
     code, out, env = app_gate(text, {"build": "success", "release": "success", "unit": "skipped", "unit-retry": "skipped"}, main, "push")
     check(code != 0, f"main with its unit tests skipped: the gate is red: {out.strip()}")
+    # A canary pull request (CI only, not how a shard runs) runs the Release build and the unit tests only when the
+    # change reaches them: `changes` says `release`/`unit` false, and the gate takes the skip as theirs to judge on main.
+    canary = {"app": "true", "native": "true", "compile": "true", "proven": "", "unit": "false", "release": "false"}
+    built = {"build": "success", "release": "skipped", "unit": "skipped", "unit-retry": "skipped"}
+    code, out, env = app_gate(text, built, canary, "pull_request")
+    check(code == 0 and "runs on main" in out, f"a canary that reaches neither: green, saying so: {env} {out.strip()}")
+    check(not job_runs(text, "unit", {}, canary, "pull_request") and not job_runs(text, "release", {}, canary, "pull_request"),
+          "...and runs neither")
+    reached = {**canary, "unit": ""}
+    check(job_runs(text, "unit", {}, reached, "pull_request"), "a canary that reaches the unit tests runs them")
+    code, out, env = app_gate(text, built, reached, "pull_request")
+    check(code != 0, f"...and a skip of them there is red: {out.strip()}")
+    code, out, env = app_gate(text, built | {"unit": "success"}, {**canary, "release": ""}, "pull_request")
+    check(code != 0, f"a canary that reaches the Release build, skipped: red: {out.strip()}")
+    code, out, env = app_gate(text, built, canary, "push")
+    check(code != 0, f"`unit`/`release` false lets no skip pass on main: {out.strip()}")
     # Real unfold, App's own since 32ca994a's Real unfold run was replaced while it waited and TestFlight never published
     # it: it unfolds on main pushes that touch the reader and on demand, never on a pull request or in the merge queue,
     # and its gate is red unless every place passed (or passed its retry). A failed `changes` (no `reader`) unfolds.

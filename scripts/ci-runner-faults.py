@@ -23,6 +23,17 @@ XCODEBUILD = [
     ("the simulator was gone from xcodebuild's devices", re.compile(r"Unable to find a device matching the provided destination")),
 ]
 
+# What xcodebuild says when XCTest's runner launched but never answered it. A fault only in a log where no test started:
+# the same words after a test began are that test's failure. So ci-bootstrap.py reads them, through NEVER_STARTED, and
+# they are not in FAULTS, whose readers cannot tell whether a test began. Main's run 46676547102, ipad-taps-edges (job
+# 142749966827): "Channel disconnected" 31 s in, no test started, and nothing retried it.
+UNSTARTED = [
+    ("the test runner never connected", re.compile(r"Failed to establish communication with the test runner")),
+]
+# Every reason a UI test run can fail before any test started (ci-bootstrap.py's why). ci-retry.py also excuses the
+# result bundle's own record of one of these, beside the mark ui-tests.yml writes for it.
+NEVER_STARTED = XCODEBUILD + UNSTARTED
+
 # The lines our own steps write when they find a runner fault, and GitHub's own for a lost runner (ci-rerun-runner.py
 # reads them from a failed job's error lines and annotations).
 MARKS = [
@@ -42,9 +53,22 @@ MORE = [
     # gatefold#135: "(Mach error -308 - (ipc/mig) server died)" as the test runner launched.
     ("Mach error -308 (the simulator's server died)", re.compile(r"Mach error -308")),
     ("no test started", re.compile(r"No test started")),
+    # #632's run 46579994536, duo-place-finetune (job 142411994393): simctl died of SIGABRT (-6) listing the runtimes
+    # as ci-simulator.py began the boot, so boot-sim.sh exited 97 and no app code ran.
+    ("simctl aborted listing the simulator runtimes",
+     re.compile(r"CalledProcessError\(-6, \['xcrun', 'simctl', 'list', 'runtimes'")),
 ]
 
 FAULTS = XCODEBUILD + MARKS + MORE
+
+# What GitHub's artifact actions say when the runner can't reach GitHub at all: Node's network error code, before any
+# HTTP answer (ENOTFOUND is a failed DNS lookup). Main's App run 46831022123 at daaffe45, duo-pagenumber (job
+# 143287943571): both tries to download the build said "Unable to make request: ENOTFOUND", so no test ran. Not in
+# FAULTS: an upload after a failed test can say the same, so only scripts/ci-retry.py reads it, from a job whose every
+# error is one of these.
+UNREACHABLE = [
+    ("the runner couldn't reach GitHub", re.compile(r"Unable to make request: E[A-Z]+\b")),
+]
 
 # What XCUITest says when a test fails on a starved runner with no assertion (gatefold#363): main's App run
 # 46191591093 failed ipad-place-loading (job 141138175635) on these two alone, at load 354 to 406, while the app's own
@@ -126,7 +150,15 @@ def selftest():
         ("##[error]Gatefold-2026-11-28-190032.ips: Apple's accessibility code (AXBinaryMonitor) crashed on its own "
          "queue, with no app frame. Apple's accessibility code crashed, not the app; rerun it (gatefold#695).",
          "Apple's accessibility code crashed"),
+        # #632's run 46579994536, duo-place-finetune (job 142411994393): simctl aborted listing the runtimes, as boot
+        # began.
+        ("2026-12-01T06:54:15.0753740Z ci-simulator start failed: CalledProcessError(-6, ['xcrun', 'simctl', 'list', "
+         "'runtimes', '-j'])", "simctl aborted listing the simulator runtimes"),
+        ("ci-simulator start failed: CalledProcessError(1, ['xcrun', 'simctl', 'list', 'runtimes', '-j'])", None),
         ("##[error]The app crashed during the tests: Gatefold-2026-11-15-233401.ips", None),
+        # A runner that never connected is a fault only in a log where no test started (ci-bootstrap.py), so it is not
+        # one here: the readers of FAULTS cannot tell whether a test began.
+        ("##[error]Failed to establish communication with the test runner. (Underlying Error: Channel disconnected)", None),
         ("##[error]Process completed with exit code 65.", None),
         ("", None),
     ]
@@ -173,7 +205,32 @@ def selftest():
         if bool(EXIT_CODE.search(text)) != want:
             bad += 1
             print(f"FAIL: EXIT_CODE on {text!r} is not {want}")
-    total = len(cases) + len(tests) + len(names) + len(starving) + len(exits)
+    never = NEVER_STARTED
+    unstarted = [
+        ("Failed to establish communication with the test runner. (Underlying Error: Channel disconnected)",
+         "the test runner never connected"),
+        ("xcodebuild: error: Failed to install or launch the test runner.", "the test runner could not be installed or launched"),
+        ("Process completed with exit code 65.", None),
+    ]
+    for text, want in unstarted:
+        if fault(text, never) != want:
+            bad += 1
+            print(f"FAIL: NEVER_STARTED on {text[:70]!r}: got {fault(text, never)!r}, want {want!r}")
+    offline = [
+        ("Unable to download artifact(s): Failed to ListArtifacts: Unable to make request: ENOTFOUND",
+         "the runner couldn't reach GitHub"),
+        ("Failed to CreateArtifact: Unable to make request: ENOTFOUND", "the runner couldn't reach GitHub"),
+        ("Unable to download artifact(s): Artifact not found for name: gatefold-tests-abc", None),
+        ("Failed to CreateArtifact: Received non-retryable error: Failed request: (409) Conflict", None),
+    ]
+    for text, want in offline:
+        if fault(text, UNREACHABLE) != want:
+            bad += 1
+            print(f"FAIL: UNREACHABLE on {text[:70]!r}: got {fault(text, UNREACHABLE)!r}, want {want!r}")
+        if fault(text) is not None:
+            bad += 1
+            print(f"FAIL: {text[:70]!r} is in FAULTS, whose readers can't tell it from an upload after a failed test")
+    total = len(cases) + len(unstarted) + len(tests) + len(names) + len(starving) + len(exits) + 2 * len(offline)
     print(f"{total - bad} of {total} passed")
     return 1 if bad else 0
 

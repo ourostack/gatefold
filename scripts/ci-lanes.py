@@ -72,16 +72,18 @@ def _shards():
 # of timeouts against a mean of 227 (2.1x), and 113 min of main's measured shard time against 53; after moving six
 # shards the busiest is 285 (1.26x), 60 min measured.
 LANE_SHARE = 1.4
-# Real unfold's five places: `lane` 1 to 2 on a pull request and `main_lane` 1 to 3 on a main push, from its caller's
+# Real unfold's five places: `lane` 1 on a pull request (unused: no pull request unfolds; it had 2 until the CI-only
+# unit lane took one) and `main_lane` 1 to 3 on a main push, from its caller's
 # matrix (app.yml's `unfold`; real-unfold-place.yml waits in them).
-PLACE_LANES = 2
+PLACE_LANES = 1
 MAIN_PLACE_LANES = 3
 # The 50 slots, split so main never waits behind pull requests for a Mac. GitHub's hosted queue has no priority and
 # never takes a Mac back, so from 2026-11-27 17:30 to 11-28 18:02 main's shards waited a median of 32 min for one,
 # behind pull-request shards that held them, while pull requests' 51 lanes alone could fill all 50 and main's (one per
 # job) were uncapped. Main's App run is in flight 95% of the day, so a fixed split costs little: main's pool is
-# MAIN_POOL lanes (16 shards, Release build, Unit tests, Real unfold's 3), the pull requests' PR_POOL (19 shards, 1 of them retries', 2 Unit
-# tests, Release build, the shared misc lane, Real unfold's 2), and HEADROOM is for what isn't laned: Builds for testing
+# MAIN_POOL lanes (16 shards, Release build, Unit tests, Real unfold's 3), the pull requests' PR_POOL (19 shards, 1 of
+# them retries', 3 Unit tests: 2 by number and 1 for CI-only pull requests, Release build, the shared misc lane, Real
+# unfold's 1), and HEADROOM is for what isn't laned: Builds for testing
 # (EXEMPT; one per run being pushed), main's warm-sim and App Intents jobs, merge-queue and dispatch runs, and the
 # other ourostack repos (a median of 5 Macs that day). If spoonjoy rejoins the enterprise, shrink PR_POOL first.
 SLOTS = 50
@@ -119,6 +121,7 @@ MATRIX_RUNS_ON = re.compile(r"^\s{4}runs-on:.*\bmatrix\.", re.M)
 PR_NUMBER = r"endsWith\(format\('\{0\}', github\.event\.pull_request\.number\), '(\d)'\)"
 # One link of the last-digit chain: (endsWith(..., 'd') || endsWith(..., 'd')) && 'k' ||
 LINK = re.compile(r"\(" + PR_NUMBER + r"(?: \|\| " + PR_NUMBER.replace("(\\d)", "\\d") + r")*\) && '(\d)' \|\| ")
+CI_LANE = re.compile(r"needs\.changes\.outputs\.ci-only == 'true' && '(\d)' \|\| ")
 GROUP = re.compile(r"^\$\{\{ github\.event_name == 'pull_request' && (?P<pr>.+) \|\| (?P<off>format\('[^']*', .+\)) \}\}$")
 PUSH = " || github.event_name == 'push' && "
 # Workflows whose laned jobs must lane main pushes too: main's runs share one group per workflow, and a lane per job
@@ -131,6 +134,18 @@ MAIN_LANED = {"app.yml", "ui-tests.yml", "real-unfold-place.yml"}
 # reads a red range of commits (ourostack/.github tools/red-main). Real unfold is part of App's run (its `unfold`), so
 # a main commit's every required check comes from one run; see scripts/ci-green-gate.py's one_run_per_commit.
 PER_COMMIT = {"app.yml": "app-"}
+
+
+def _gate():
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ci-green-gate.py")
+    spec = importlib.util.spec_from_file_location("ci_green_gate", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+GATE = _gate()
 # A main push's lane: this job's own name, one lane; the shards' and places' are a pool of main's own (MAIN_POOLS).
 # Never a pull request's lane.
 MAIN_LANE = re.compile(r"'gatefold-macos-main-lane-(?P<a>[a-z0-9-]+)'")
@@ -225,6 +240,11 @@ def lane(pr, block=None):
     if not m:
         return None, "the pull-request branch must be a lane name: 'gatefold-macos-pr-lane-<name>-0', or a format of one"
     rest, picked = m.group(2), {"0"}
+    # A CI-only pull request's own lane, ahead of the number's (see product_first).
+    ci = CI_LANE.match(rest)
+    if ci:
+        picked.add(ci.group(1))
+        rest = rest[ci.end():]
     while True:
         link = LINK.match(rest)
         if not link:
@@ -316,15 +336,27 @@ def check(files, limits, totals=None):
         text = files.get(fname)
         if text is None:
             continue
-        top = re.search(r"^concurrency:\n  group: >-\n((?:    .*\n)+)", text, re.M)
-        group = " ".join(l.strip() for l in top.group(1).splitlines()) if top else ""
-        if f"{prefix}${{{{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && 'main' ||" not in group:
+        # The group as GitHub evaluates it (scripts/ci-green-gate.py's evaluator): a main push's first attempt waits
+        # in '<prefix>main' and a pull request in its ref's group; a main push's rerun waits in a group of its own run,
+        # so a newer push can't replace it before it starts (2026-12-01, c402c9b5's rerun).
+        try:
+            ctx = {"github.ref": "refs/pull/7/merge", "github.sha": "abc123", "github.run_id": "42"}
+            group = lambda event, attempt: GATE.run_group(text, {**ctx, "github.event_name": event, "github.run_attempt": attempt})
+            shared = group("push", "1") == f"{prefix}main" and group("pull_request", "1") == f"{prefix}refs/pull/7/merge"
+            rerun = group("push", "2") not in (f"{prefix}main", None)
+        except Exception:  # noqa: BLE001 - a group the evaluator can't read is no group
+            shared = rerun = False
+        if not shared:
             errors.append(f"{fname}: the run's group must have main's pushes share one group, 'main', so one runs, "
                           "one waits and a newer push replaces the waiting one")
+        elif not rerun:
+            errors.append(f"{fname}: a rerun of a main push must wait in a group of its own run, or a newer push "
+                          "replaces it before it starts")
         cancel = re.search(r"^  cancel-in-progress: (.+)$", text, re.M)
         if not cancel or cancel.group(1).strip() != "${{ github.event_name == 'pull_request' }}":
             errors.append(f"{fname}: cancel-in-progress must be ${{{{ github.event_name == 'pull_request' }}}}, so a "
                           "newer push never cancels main's run in progress")
+    errors += product_first(files.get("app.yml", ""))
     errors += check_shards(files.get("app.yml", ""), files.get("ui-tests.yml", ""), limits)
     errors += check_places(files.get("app.yml", ""), files.get("real-unfold-place.yml", ""))
     for fname in ("app.yml", "real-unfold-place.yml"):
@@ -345,6 +377,56 @@ def check(files, limits, totals=None):
     if MAIN_POOL + PR_POOL + HEADROOM > SLOTS:
         errors.append(f"main's {MAIN_POOL} lanes, the pull requests' {PR_POOL} and {HEADROOM} to spare add up to "
                       f"{MAIN_POOL + PR_POOL + HEADROOM}, over the {SLOTS} slots: main would wait behind pull requests")
+    return errors
+
+
+# Product pull requests' unit tests come first (2026-12-02: CI pull requests #792 and #840 waited ahead of product
+# #898 and #896 in unit lane 0, and only cancelling their runs by hand moved the product tests up, until the next push).
+# A lane is first come, first served, so a CI-only pull request (`changes` output `ci-only`: every file it changes is
+# one the app's build never reads) waits in a unit lane of its own, never one of the product lanes.
+UNIT_JOBS = ("unit", "unit-retry")
+
+
+def unit_group(app, job, number, ci_only):
+    """The lane a pull request's `job` waits in, as GitHub evaluates app.yml's group; None when there is no such job."""
+    block = dict(jobs(app)).get(job)
+    conc = concurrency(block) if block else None
+    expr = group_of(conc) if conc else None
+    if not expr:
+        return None
+    ctx = {"github.event_name": "pull_request", "github.event.pull_request.number": number,
+           "needs.changes.outputs.ci-only": "true" if ci_only else ""}
+    return re.sub(r"\$\{\{(.*?)\}\}", lambda m: str(GATE.evaluate(m.group(1), ctx)), expr)
+
+
+def first_come(queue):
+    """When each job in `queue` [(name, lane, queued at, minutes)] starts, one job at a time per lane, in queue order."""
+    free, starts = {}, {}
+    for name, lane_name, at, minutes in sorted(queue, key=lambda q: q[2]):
+        starts[name] = max(at, free.get(lane_name, at))
+        free[lane_name] = starts[name] + minutes
+    return starts
+
+
+def product_first(app):
+    """[problems]: a product pull request's unit tests, queued a minute after a CI-only pull request's, must start at
+    once (the CI job holds no lane of theirs), whichever lane either's number gives it."""
+    errors = []
+    for job in UNIT_JOBS:
+        for ci, product in ((c, 890 + d) for c in range(840, 850) for d in range(10)):
+            try:
+                ci_lane, product_lane = unit_group(app, job, ci, True), unit_group(app, job, product, False)
+            except Exception as e:  # noqa: BLE001 - a group the evaluator can't read can't be judged
+                errors.append(f"app.yml: {job}: its lane can't be read ({e})")
+                break
+            if ci_lane is None or product_lane is None:
+                break
+            starts = first_come([("ci", ci_lane, 0, 25), ("product", product_lane, 1, 25)])
+            if starts["product"] != 1:
+                errors.append(f"app.yml: {job}: CI-only #{ci}'s unit tests, queued first in {ci_lane}, hold product "
+                              f"#{product}'s until minute {starts['product']}: a CI-only pull request needs a unit lane "
+                              "of its own (`needs.changes.outputs.ci-only`)")
+                break
     return errors
 
 
@@ -435,17 +517,19 @@ def read():
 def top(prefix):
     """A run-level group that main's pushes share, never cancelling the one in progress."""
     return (f"concurrency:\n  group: >-\n    {prefix}${{{{ github.event_name == 'pull_request' && github.ref\n"
+            "    || github.event_name == 'push' && github.run_attempt != '1' && format('main-rerun-{0}', github.run_id)\n"
             "    || github.event_name == 'push' && 'main' || github.sha }}\n"
             "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n")
 
 
+CI_LINK = "needs.changes.outputs.ci-only == 'true' && '2' || "
 GOOD_JOB = """jobs:
   unit:
     runs-on: xcode-27
     concurrency:
       group: >-
         ${{ github.event_name == 'pull_request'
-        && format('gatefold-macos-pr-lane-unit-{0}', (endsWith(format('{0}', github.event.pull_request.number), '1') || endsWith(format('{0}', github.event.pull_request.number), '4')) && '1' || '0')
+        && format('gatefold-macos-pr-lane-unit-{0}', needs.changes.outputs.ci-only == 'true' && '2' || (endsWith(format('{0}', github.event.pull_request.number), '1') || endsWith(format('{0}', github.event.pull_request.number), '4')) && '1' || '0')
         || github.event_name == 'push' && 'gatefold-macos-main-lane-unit'
         || format('app-unit-{0}-{1}', github.run_id, github.run_attempt) }}
       queue: max
@@ -512,7 +596,7 @@ jobs:
       LIMIT: ${{ inputs.timeout }} # the timeout
 """
 GOOD_PLACES = "jobs:\n  unfold:\n    strategy:\n      matrix:\n        include:\n" + "".join(
-    f'          - place: "p{i}"\n            lane: {1 + i % 2}\n            main_lane: {1 + i % 3}\n' for i in range(1, 6)) + (
+    f'          - place: "p{i}"\n            lane: 1\n            main_lane: {1 + i % 3}\n' for i in range(1, 6)) + (
     "    uses: ./.github/workflows/real-unfold-place.yml\n    with:\n      lane: ${{ matrix.lane }}\n"
     "      main_lane: ${{ matrix.main_lane }}\n")
 GOOD_CALLER = """
@@ -638,6 +722,7 @@ def selftest():
         "place workflow": ({**good, "app.yml": places(GOOD_PLACES), "real-unfold-place.yml": GOOD_PLACE}, None),
         # 2026-11-27: one run per main commit queued 13 App runs of about 430 Mac minutes each, and TestFlight, which
         # publishes the newest green commit, waited from build 67 on 2026-11-23.
+        "a rerun waits in main's group": ({**good, "app.yml": good["app.yml"].replace("format('main-rerun-{0}', github.run_id)", "'main'")}, "a rerun of a main push must wait in a group of its own run"),
         "main gets a run per commit": ({**good, "app.yml": good["app.yml"].replace("&& 'main' ||", "&& format('main-{0}', github.sha) ||")}, "share one group, 'main'"),
         "main cancels in progress": ({**good, "app.yml": good["app.yml"].replace("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", "cancel-in-progress: true")}, "never cancels main's run in progress"),
         "main skips the lanes": ({**good, "app.yml": good["app.yml"].replace(unit_push, "")}, "must wait in a main lane too"),
@@ -655,10 +740,16 @@ def selftest():
         "main lane per run is no lane": ({**good, "app.yml": good["app.yml"].replace("'gatefold-macos-main-lane-unit'\n", "format('gatefold-macos-main-lane-unit-{0}', github.sha)\n")}, "own main lane"),
         "other workflows need no main lane": ({**good, "duo-tour.yml": "jobs:\n  tour:\n    runs-on: xcode-27\n    concurrency:\n      group: >-\n        ${{ github.event_name == 'pull_request'\n        && 'gatefold-macos-pr-lane-duo-tour-0'\n        || format('duo-tour-{0}-{1}', github.run_id, github.run_attempt) }}\n      queue: max\n"}, None),
         "place drops lane": ({**good, "app.yml": places(GOOD_PLACES.replace("      lane: ${{ matrix.lane }}\n", "")), "real-unfold-place.yml": GOOD_PLACE}, "must pass"),
-        "place lane missing": ({**good, "app.yml": places(GOOD_PLACES.replace("            lane: 2\n", "            lane: 1\n")), "real-unfold-place.yml": GOOD_PLACE}, "every one of them used"),
+        "place lane out of range": ({**good, "app.yml": places(GOOD_PLACES.replace("            lane: 1\n", "            lane: 2\n", 1)), "real-unfold-place.yml": GOOD_PLACE}, "every one of them used"),
         "place retries share a group": ({**good, "app.yml": places(GOOD_PLACES), "real-unfold-place.yml": GOOD_PLACE.replace("{2}{3}', github.run_id, github.run_attempt, inputs.place, inputs.try", "{2}', github.run_id, github.run_attempt, inputs.place")}, "group of their own"),
         "place limit drifts": ({**good, "app.yml": places(GOOD_PLACES), "real-unfold-place.yml": GOOD_PLACE.replace("LIMIT: ${{ inputs.timeout }}", "LIMIT: 60")}, "must equal"),
         "linux": ({**good, "app.yml": app + GOOD_JOB + "  core:\n    runs-on: ubuntu-latest\n" + GOOD_CALLER}, None),
+        # A CI-only pull request queued a minute before a product one: the product's unit tests must start at once.
+        "CI-only in the product lanes": ({**good, "app.yml": app + GOOD_JOB.replace(CI_LINK, "") + GOOD_CALLER}, "hold product"),
+        "CI-only in a product lane by number": ({**good, "app.yml": app + GOOD_JOB.replace(CI_LINK, CI_LINK.replace("'2'", "'1'")) + GOOD_CALLER},
+                                                "hold product"),
+        "CI-only lane must not be a product lane": ({**good, "app.yml": app + GOOD_JOB.replace(CI_LINK, CI_LINK.replace("'2'", "'0'")) + GOOD_CALLER},
+                                                    "hold product"),
     }
     failed = 0
     for name, (files, want, *limits) in cases.items():
@@ -675,12 +766,13 @@ def selftest():
             for i in range(n))
     totals = {}
     errs = check(good, LIMITS, totals)
-    ok = not errs and totals == {"main": 1 + MAIN_SHARD_POOL, "pr": 2 + SHARD_POOL}
+    ok = not errs and totals == {"main": 1 + MAIN_SHARD_POOL, "pr": 3 + SHARD_POOL}
     print(("ok   " if ok else "FAIL ") + f"each pool counts its lanes once: {totals}")
     failed += not ok
-    # The fixture's shard pool, unit's 2 and r0.. fill the pull requests' pool; one more is over it.
-    over = check({**good, "other.yml": "jobs:\n" + many(PR_POOL - SHARD_POOL - 1, False)}, LIMITS)
-    under = check({**good, "other.yml": "jobs:\n" + many(PR_POOL - SHARD_POOL - 2, False)}, LIMITS)
+    # The fixture's shard pool, unit's 3 (two by number, one for CI-only pull requests) and r0.. fill the pull requests'
+    # pool; one more is over it.
+    over = check({**good, "other.yml": "jobs:\n" + many(PR_POOL - SHARD_POOL - 2, False)}, LIMITS)
+    under = check({**good, "other.yml": "jobs:\n" + many(PR_POOL - SHARD_POOL - 3, False)}, LIMITS)
     ok = not under and any("over their pool" in e for e in over)
     print(("ok   " if ok else "FAIL ") + f"the pull requests' pool holds {PR_POOL}, not one more: {over}")
     failed += not ok

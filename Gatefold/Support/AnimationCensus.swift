@@ -1,4 +1,5 @@
 #if DEBUG
+import GatefoldCore
 import ObjectiveC
 import SwiftUI
 import UIKit
@@ -35,19 +36,58 @@ enum ViewAnimationLedger {
     static func startIfUITest() {
         guard LaunchOptions.isUITest else { return }
         install()
+        // An animation's age counts only while main was answering (`heldLong`): its frames are followed for good.
+        Task { @MainActor in HeldMain.shared.follow() }
+        let holds = HoldsFile.open(at: ProcessInfo.processInfo.environment["GATEFOLD_IDLE_HOLDS"])
         Task { @MainActor in
             var last = ""
             var lastAt = CACurrentMediaTime()
             while true {
                 try? await Task.sleep(for: .seconds(5))
-                guard let held = AnimationCensus.heldLong(over: 10) else { last = ""; continue }
-                // Again when what is held changes, else once a minute.
-                let key = held.replacing(/\d+\.\d s/, with: "")
-                guard key != last || CACurrentMediaTime() - lastAt >= 60 else { continue }
-                last = key
-                lastAt = CACurrentMediaTime()
-                readerLog.notice("xctest hold: \(held, privacy: .public)")
+                reportHolds(over: 10, to: holds, last: &last, lastAt: &lastAt)
             }
+        }
+    }
+
+    /// What the census loop does each time it looks: logs any animation open `seconds` or more ("xctest hold:") and
+    /// writes it to the holds file, again when what is held changes, else once a minute. `last` and `lastAt` carry
+    /// what it last logged, and when.
+    @MainActor
+    static func reportHolds(over seconds: CFTimeInterval, to holds: HoldsFile?, last: inout String,
+                            lastAt: inout CFTimeInterval) {
+        guard let held = AnimationCensus.heldLong(over: seconds) else { last = ""; return }
+        let key = held.replacing(/\d+\.\d s/, with: "")
+        guard key != last || CACurrentMediaTime() - lastAt >= 60 else { return }
+        last = key
+        lastAt = CACurrentMediaTime()
+        readerLog.notice("xctest hold: \(held, privacy: .public)")
+        holds?.write(IdleHolds.prefix + held)
+    }
+
+    /// Where the app writes the holds it logs (`IdleHolds`), named by the UI test in `GATEFOLD_IDLE_HOLDS`: the test
+    /// reads it as it ends, and fails on any.
+    final class HoldsFile: @unchecked Sendable {
+        private let handle: FileHandle
+
+        private init(handle: FileHandle) { self.handle = handle }
+
+        static func open(at path: String?) -> HoldsFile? {
+            guard let path, !path.isEmpty else { return nil }
+            if !FileManager.default.fileExists(atPath: path) {
+                FileManager.default.createFile(atPath: path, contents: nil)
+            }
+            guard let handle = FileHandle(forWritingAtPath: path) else {
+                readerLog.notice("xctest hold: can't write the idle holds file at \(path, privacy: .public)")
+                return nil
+            }
+            let file = HoldsFile(handle: handle)
+            file.write(IdleHolds.started)
+            return file
+        }
+
+        func write(_ line: String) {
+            handle.seekToEndOfFile()
+            handle.write(Data((line + "\n").utf8))
         }
     }
 
@@ -92,16 +132,19 @@ enum ViewAnimationLedger {
     }
 
     /// What the swizzles call for each start and stop; a unit test calls them itself.
-    static func started(_ animation: CAAnimation) { note(animation, open: true) }
-    static func stopped(_ animation: CAAnimation) { note(animation, open: false) }
+    /// `at`: when it started, a media time (`CACurrentMediaTime`), for a unit test's own.
+    static func started(_ animation: CAAnimation, at: CFTimeInterval = CACurrentMediaTime()) {
+        note(animation, open: true, at: at)
+    }
+    static func stopped(_ animation: CAAnimation) { note(animation, open: false, at: CACurrentMediaTime()) }
 
-    private static func note(_ animation: CAAnimation, open isOpen: Bool) {
+    private static func note(_ animation: CAAnimation, open isOpen: Bool, at: CFTimeInterval) {
         lock.lock()
         defer { lock.unlock() }
         let id = ObjectIdentifier(animation)
         if isOpen {
             counted += 1
-            var entry = open[id] ?? (animation, CACurrentMediaTime(), 0, 0)
+            var entry = open[id] ?? (animation, at, 0, 0)
             entry.starts += 1
             open[id] = entry
             return
@@ -230,8 +273,13 @@ enum AnimationCensus {
     }
 
     /// The UIKit animations open `over` seconds or more, each with the view it is on (or "on no layer"), else nil.
+    /// An age counts only the time main was answering (`HeldMain`, gatefold#885): while main is held, as when a runner
+    /// stops the app's process, an animation's stop can't be told, and it stops as soon as the app runs again.
     static func heldLong(over seconds: CFTimeInterval) -> String? {
-        let held = ViewAnimationLedger.opened().filter { $0.age >= seconds }
+        let now = CACurrentMediaTime()
+        let held = ViewAnimationLedger.opened().map { entry in
+            (animation: entry.animation, age: entry.age - HeldMain.shared.heldSeconds(from: now - entry.age, to: now))
+        }.filter { $0.age >= seconds }
         guard !held.isEmpty else { return nil }
         var places: [ObjectIdentifier: String] = [:]
         for scene in UIApplication.shared.connectedScenes {

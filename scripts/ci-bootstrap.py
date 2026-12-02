@@ -2,6 +2,8 @@
 """CI only: did a UI test run fail before any test started, for a reason in the machine, not the app?
 
     python3 -I scripts/ci-bootstrap.py why <ui.log>   # prints the reason and exits 0 if so; exits 1 if not
+    python3 -I scripts/ci-bootstrap.py stopped <unit.log>   # exits 0 if our own stop (ci-within.py) ended the run
+                                                            # with no test failed (below); 1 if not
     python3 -I scripts/ci-bootstrap.py crash <.ips>   # exits 0 if the crash is the runner's disk or Apple's
                                                       # accessibility monitor (below); 1 if not
     python3 -I scripts/ci-bootstrap.py lost <simdiskimaged.log> <.ips>   # exits 0 if the iOS runtime's disk went
@@ -10,7 +12,8 @@
 
 The hosted simulators often fail to start XCTest's runner: "Failed to install or launch the test runner" (Mach error
 -308, "server died", or SpringBoard refusing the launch), the runner crashing or stalling "while preparing to run
-tests", or the device gone from xcodebuild's list ("Unable to find a device matching the provided destination").
+tests", the device gone from xcodebuild's list ("Unable to find a device matching the provided destination"), or the
+runner launched but never answered ("Failed to establish communication with the test runner"; run 46676547102).
 gatefold#135 has a dozen of them since 2026-11-09, and main's App run at 15fe8ab lost 3 of its 7 red shards this way
 (run 43799490331). None of them runs a line of the app. Erasing the device or booting another on the same host did not
 help (#429's first run: the boot hung or the erase ran out of time), so the shard's step fails with a line that
@@ -27,7 +30,7 @@ import sys
 # A test that started: XCTest's case line, or Swift Testing's, which the unit tests (GatefoldTests) use.
 STARTED = re.compile(r"^(?:Test Case '-\[\S+ \S+\]' started\.|\u25c7 (?:Test|Suite) .+ started\.)", re.M)
 
-# What xcodebuild says when the runner never got going: scripts/ci-runner-faults.py's XCODEBUILD, the one list.
+# What xcodebuild says when the runner never got going: scripts/ci-runner-faults.py's NEVER_STARTED, the one list.
 def _faults():
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ci-runner-faults.py")
     spec = importlib.util.spec_from_file_location("ci_runner_faults", path)
@@ -36,7 +39,7 @@ def _faults():
     return module
 
 
-REASONS = _faults().XCODEBUILD
+REASONS = _faults().NEVER_STARTED
 
 
 def why(log):
@@ -47,6 +50,24 @@ def why(log):
         if pattern.search(log):
             return reason
     return None
+
+
+# ci-within.py's line when it stops a test run at the step's time limit (gatefold#126), and a test that failed or crashed
+# before it: XCTest's failed case or assertion, Swift Testing's failure lines (each starts with its cross), or xcodebuild
+# restarting the tests after a crash.
+STOPPED = re.compile(r"^::error::Still running (\d+ min \d+ s) in: stopping it", re.M)
+FAILED = re.compile(r"Test Case '-\[\S+ \S+\]' failed|: error: -\[\S+ \S+\] :|^\u2718 |Restarting after unexpected exit", re.M)
+
+
+def stop_reason(log):
+    """The reason, when our own stop (ci-within.py) ended the run and no test had failed or crashed before it; else None.
+    Main's run 46689373993 (job 142809689532) lost its Unit tests this way: its first test began 4 min 16 s into the
+    step, not the usual 1 to 1.5 min, and the suite ran out of time mid-test with every test so far passed. The test in
+    flight is only "canceled", which says nothing of its own. Any failure before the stop keeps the run the tests'."""
+    m = STOPPED.search(log)
+    if not m or FAILED.search(log):
+        return None
+    return f"our own stop ended the tests {m.group(1)} in, with no test failed"
 
 
 def disk_fault(report):
@@ -148,7 +169,18 @@ def selftest():
     swift = "\u25c7 Test aTurnIntoTheNextChapterWithNoWordsReadPutsBackItsStart() started.\n"
     swift_failed = ("\u2718 Test aTurnIntoTheNextChapterWithNoWordsReadPutsBackItsStart() recorded an issue at "
                     "PlaceTests.swift:40:9: Expectation failed\n\u2718 Test run with 1 test failed\n")
+    # Main's App run 46676547102 at a5c05bf4, ipad-taps-edges (job 142749966827): the end of its ui.log. XCTest's runner
+    # launched but never answered xcodebuild, 31 s in, before any test began.
+    channel = ("2026-12-01 15:31:09.890 xcodebuild[10961:41751] [MT] IDETestOperationsObserverDebug: 31.475 elapsed -- "
+               "Testing started completed.\n\nTest session results, code coverage, and logs:\n\t/Users/runner/work/_temp/"
+               "ui.xcresult\n\nTesting failed:\n\tGatefoldUITests-Runner encountered an error (Failed to establish "
+               "communication with the test runner. (Underlying Error: Channel disconnected))\n\n** TEST EXECUTE FAILED "
+               "**\n\nTesting started\n")
     cases = [
+        (channel, "the test runner never connected"),
+        # A disconnect after a test began stays the test's failure.
+        (started + channel, None),
+        (swift + channel, None),
         (unit, "the test runner could not be installed or launched"),
         # The unit tests' strict rule: once any test has started, whether XCTest's or Swift Testing's, a failure is the
         # test's and is never retried, whatever follows it.
@@ -172,6 +204,36 @@ def selftest():
         if got != want:
             bad += 1
             print(f"FAIL: {log[:70]!r}: got {got!r}, want {want!r}")
+    # Main's App run 46689373993 at f37bcb36, Unit tests (job 142809689532): ci-within.py's stop fired 19 min 22 s in,
+    # mid-suite, with every test so far passed. Its unit.log, trimmed to the lines that are read.
+    stop = "::error::Still running 19 min 22 s in: stopping it so its results can be written and uploaded (gatefold#126)\n"
+    passed = ("\u25c7 Test aReflowWhileTheSlipIsUpLoadsTheWaitingPageAgain() started.\n\u2714 Test "
+              "aReflowWhileTheSlipIsUpLoadsTheWaitingPageAgain() passed after 0.351 seconds.\n")
+    inflight = "\u25c7 Test theSwapIsTheLandingAndTheOpeningSettleNeverPullsBack() started.\n"
+    interrupted = ("Testing started\n2026-12-01 17:11:20.800 xcodebuild[5026:22708] [MT] IDETestOperationsObserverDebug: "
+                   "1221.360 elapsed -- Testing started completed.\n\n** TEST EXECUTE INTERRUPTED **\n")
+    xctest_failed = "Test Case '-[GatefoldTests.ChromeSymbolTests testA]' failed (0.2 seconds).\n"
+    crashed = "Restarting after unexpected exit, crash, or test timeout in GatefoldTests; summary will include totals from previous launches.\n"
+    halted = stop_reason
+    stops = [
+        (swift + passed + stop + inflight + interrupted, "our own stop ended the tests 19 min 22 s in, with no test failed"),
+        (stop + interrupted, "our own stop ended the tests 19 min 22 s in, with no test failed"),
+        # A test that failed or crashed before the stop: the failure is the test's.
+        (swift + swift_failed + passed + stop + inflight + interrupted, None),
+        (started + failed + stop + interrupted, None),
+        (xctest_failed + stop + interrupted, None),
+        (swift + crashed + stop + interrupted, None),
+        # No stop of ours: the step's other failures are not this.
+        (swift + passed + inflight + interrupted, None),
+        (swift + swift_failed, None),
+        (unit, None),
+        ("", None),
+    ]
+    for log, want in stops:
+        got = halted(log)
+        if got != want:
+            bad += 1
+            print(f"FAIL: stop_reason {log[-90:]!r}: got {got!r}, want {want!r}")
     def ips(exception, arrow):
         body = {"exception": exception, "vmRegionInfo": "0x105430000 is in 0x105430000-0x105440000;\n"
                 "      REGION TYPE   START - END\n      __LINKEDIT   105420000-105430000 [ 64K] r--/rwx\n" + arrow}
@@ -270,7 +332,7 @@ def selftest():
         if bool(accessibility_fault(report)) != want:
             bad += 1
             print(f"FAIL: accessibility {report[-120:]!r}: want {want}")
-    total = len(cases) + len(crashes) + len(losses) + len(monitors)
+    total = len(cases) + len(stops) + len(crashes) + len(losses) + len(monitors)
     print(f"{total - bad} of {total} passed")
     return 1 if bad else 0
 
@@ -282,6 +344,17 @@ def main(argv):
         try:
             with open(argv[1], errors="replace") as f:
                 reason = why(f.read())
+        except OSError as e:
+            print(f"no log to read ({e})", file=sys.stderr)
+            return 1
+        if reason:
+            print(reason)
+            return 0
+        return 1
+    if len(argv) == 2 and argv[0] == "stopped":
+        try:
+            with open(argv[1], errors="replace") as f:
+                reason = stop_reason(f.read())
         except OSError as e:
             print(f"no log to read ({e})", file=sys.stderr)
             return 1

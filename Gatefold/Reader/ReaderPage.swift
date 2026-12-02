@@ -10,10 +10,26 @@ protocol ReaderPage: AnyObject {
     /// A page turn is animating: he chose it, though it hasn't landed yet.
     var isTurning: Bool { get }
     @discardableResult func go(to locator: Locator) async -> Bool
+    /// The jump on its way, sent again to a corrected place (a Contents jump's chapter, at the place it was measured
+    /// at): the same jump, not a newer one of his.
+    @discardableResult func go(correcting locator: Locator) async -> Bool
     /// The chapter on its way is still loading (Readium's spinner up, or a web view still loading): a jump
     /// there is waited for, not given up on.
     var isLoadingChapter: Bool { get }
     func go(to link: ReadiumShared.Link) async
+    /// The screen the web view shows, read off its own scroll view at once, with no script (gatefold#866, #867): the
+    /// file's path and where the screen sits in it. Nil while nothing can be read so (no web view in view, a load or a
+    /// reflow under way, a right-to-left book).
+    func screenNow() -> ScreenNow?
+    /// Puts the web view's scroll view on the spread `place` is on, and waits on the scroll view's own offset (KVO), not
+    /// the page's script or Readium, until it shows it (gatefold#793: after a catch-up landing the script, Readium and the
+    /// place all named the settle's spread while the scroll view stayed a spread back). True once it does, at once when it
+    /// already did; false at its deadline.
+    func bringScreen(to place: Locator) async -> Bool
+    /// An open's cover has lifted with no restore under it, the open having put the page on its place itself: Readium's
+    /// place is checked against the page as shown, and the page stands in and is asked to report again when Readium names
+    /// another (#860's stand-in, as at a restore's lift).
+    func checkReadiumAtOpenLift() async
     /// What's on screen now: the resource, its progression range and the visible text.
     func visibleRange() async -> VisibleRange?
     /// The page on screen, start and end from one live read, in the document it names (a jump's landing).
@@ -47,6 +63,11 @@ protocol ReaderPage: AnyObject {
     /// restore placed his words in has only now landed, so the look may do the restore's placing (a column break at
     /// his words) the way a reopen at this size would. Returns the page on screen after a move, nil when nothing moved.
     func keepWordsOnPage(_ anchor: ReadingAnchor, placing: Bool, stillWanted: @escaping @MainActor () -> Bool) async -> VisibleRange?
+    /// After moves judged from the page's script: `anchor`'s words on the spread the web view's scroll view shows. Put
+    /// back in the page as it is laid out now when the script finds them gone, then the scroll view brought to them
+    /// (`bringScreen`), at once when it already shows them. The page as read then: it holds his words, or the put-back
+    /// failed and the caller decides how long to try again. Nil from a page with no screen of its own to bring.
+    func wordsOnScreen(_ anchor: ReadingAnchor, stillWanted: @escaping @MainActor () -> Bool) async -> VisibleRange?
     /// A jump's landing put on the spread a restore of its place would show (`SpreadSettler`, `.restore`). True when
     /// its moves put the words at the top of the left page (a column break at them), so the page's first words begin
     /// with them from then on (gatefold#562).
@@ -68,8 +89,10 @@ protocol ReaderPage: AnyObject {
 }
 
 extension ReaderPage {
+    @discardableResult func go(correcting locator: Locator) async -> Bool { await go(to: locator) }
     func keepKeys() {}
     func keepWordsOnPage(_ anchor: ReadingAnchor, placing: Bool, stillWanted: @escaping @MainActor () -> Bool) async -> VisibleRange? { nil }
+    func wordsOnScreen(_ anchor: ReadingAnchor, stillWanted: @escaping @MainActor () -> Bool) async -> VisibleRange? { nil }
     func settleLanding(_ anchor: ReadingAnchor, stillWanted: @escaping @MainActor () -> Bool) async -> Bool { false }
     var isLoadingChapter: Bool { false }
     var isTurning: Bool { false }
@@ -79,6 +102,9 @@ extension ReaderPage {
     func dropStandby() {}
     func promoteStandby(for locator: Locator) async -> Bool { false }
     func screenGeometry() async -> (href: String, geometry: ScreenPageGeometry)? { nil }
+    func screenNow() -> ScreenNow? { nil }
+    func bringScreen(to place: Locator) async -> Bool { true }
+    func checkReadiumAtOpenLift() async {}
     func pageRange() async -> VisibleRange? { await visibleRange() }
     func progression(ofFragment id: String) async -> Double? { nil }
     func countPages(_ hrefs: [String], record: @escaping @MainActor (String, Int) -> Void, finished: @escaping @MainActor () -> Void) {}
@@ -88,4 +114,13 @@ extension ReaderPage {
     func spanOnScreenNow(of named: Locator) -> ClosedRange<Double>? { nil }
     func holdLandingPicture() -> Bool { false }
     func releaseLandingPicture(landed: Bool, current: @escaping @MainActor () -> Bool) async {}
+}
+
+/// The screen as the web view's scroll view has it (`ReaderPage.screenNow`): its file's path as the web view loaded it,
+/// and the screen's left edge, the chapter's width and the screen's width, in points.
+struct ScreenNow: Equatable {
+    var path: String
+    var scrollLeft: Double
+    var scrollWidth: Double
+    var viewportWidth: Double
 }
