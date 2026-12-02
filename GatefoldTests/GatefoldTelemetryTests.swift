@@ -427,6 +427,29 @@ struct GatefoldPlaceTelemetryTests {
         #expect(p["first_since_launch"] == .bool(false))
     }
 
+    /// The page count's time (gatefold#832): in wide steps, with its chapters, its counters, whether it finished and
+    /// whether it gave way to his turns. Nothing about the book.
+    @Test func thePageCountSendsOnlyItsTimeInSteps() {
+        let p = GatefoldTelemetry.pageCountProperties(ms: 6_800, chapters: 16, counted: 16, counters: 3, waitedForTurns: false)
+        #expect(Set(p.keys) == ["count_time", "per_chapter", "chapters", "counters", "complete", "waited_for_turns"])
+        #expect(p["count_time"] == .string("5_10s"))
+        #expect(p["per_chapter"] == .string("250_500ms"))
+        #expect(p["chapters"] == .string("10_20"))
+        #expect(p["counters"] == .int(3))
+        #expect(p["complete"] == .bool(true))
+        #expect(p["waited_for_turns"] == .bool(false))
+    }
+
+    /// A count with a chapter left uncounted says so.
+    @Test func aCountWithAChapterLeftIsNotComplete() {
+        let p = GatefoldTelemetry.pageCountProperties(ms: 41_000, chapters: 52, counted: 51, counters: 3, waitedForTurns: true)
+        #expect(p["count_time"] == .string("40_80s"))
+        #expect(p["per_chapter"] == .string("500_1000ms"))
+        #expect(p["chapters"] == .string("40_80"))
+        #expect(p["complete"] == .bool(false))
+        #expect(p["waited_for_turns"] == .bool(true))
+    }
+
     /// The waits before the reader's server (gatefold#832): a count for each kind and bucket, the loads in all, and why
     /// it was sent. Nothing about the book or the chapter.
     @Test func theServerWaitsSendOnlyCounts() {
