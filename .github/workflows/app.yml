@@ -1185,9 +1185,10 @@ jobs:
           - shard: ipad-reviewer-contents
             # Main only: Contents closes on a swipe down from its header or its list's top, and on a pull past the list's
             # top, and never on flicks through the list, and opens on a tap as the controls come up, and a jump to
-            # another chapter keeps its web view (estimates until CI has run them)
+            # another chapter keeps its web view, and the search sheet ends editing before it closes (estimates until CI
+            # has run them)
             tests: >-
-              ContentsCloseUITests ControlsTapUITests ChapterJumpProcessUITests
+              ContentsCloseUITests ControlsTapUITests ChapterJumpProcessUITests SearchCloseUITests
             skip: ""
             pr_tests: none
             cold: false
