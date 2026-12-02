@@ -500,6 +500,7 @@ struct SearchSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .onAppear { model.host?.panelOpening() }
     }
 
     private func search() async {

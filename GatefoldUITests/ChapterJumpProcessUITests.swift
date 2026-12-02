@@ -103,12 +103,52 @@ final class ChapterJumpProcessUITests: XCTestCase {
         print("CHAPTERJUMP screen through the jump: \(shown)")
         XCTAssertTrue(judged.ok, "the screen through the jump was judged: \(shown)")
         XCTAssertTrue(shown.contains("clean yes"), "a search within the chapter showed what its veil hid: \(shown)")
+        // The page's web view held the keys as the sheet opened (the tap that brought up the controls gave them to it).
+        // Handed back to it as the sheet closed, it took them in the middle of the jump, a WebKit round trip under main's
+        // hold. The reader takes them as the sheet closes and keeps them until his next touch on the page: every key
+        // the page answers is the reader's own (`ReaderKeys`), and a touch gives the page the keys itself.
+        keysKeptByTheReader("a search within the chapter", pageHeldThem: true)
         keyTurns(.rightArrow, "an arrow after a search within the chapter")
         keyTurns(.leftArrow, "an arrow back")
+        keyTurns(.space, "space after a search within the chapter")
+        keyTurns(.space, "shift-space after a search within the chapter", modifiers: .shift)
+        keyKeepsThePage("f", "command-F after a search within the chapter", modifiers: .command)
         XCTAssertEqual(el("reader.jumpVeiled").value as? String, "unveiled", "a search within the chapter on screen put up a veil")
         searchJump(inChapter: shownFile(), within: false, "a search into another chapter")
+        keysKeptByTheReader("a search into another chapter", pageHeldThem: false)
         keyTurns(.rightArrow, "an arrow after a search into another chapter")
         XCTAssertEqual(el("reader.jumpVeiled").value as? String, "veiled", "a search into another chapter put up no veil")
+        // A long press selects words, which gives the page the keys, and command-C copies them.
+        el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5)).press(forDuration: 1.2)
+        XCTAssertTrue(readsUntil(reads: 100) { app.menuItems["Highlight"].exists || app.buttons["Highlight"].exists }.ok,
+                      "a long press after the search selected words")
+        XCTAssertEqual(el("reader.keysHolder").value as? String, "page", "the long press gave the page the keys")
+        let copies = el("reader.copies")
+        let before = Int(copies.value as? String ?? "") ?? 0
+        app.typeKey("c", modifierFlags: .command)
+        XCTAssertTrue(readsUntil(reads: 25) { (Int(copies.value as? String ?? "") ?? 0) > before }.ok,
+                      "command-C copied the selection: \(copies.value as? String ?? ""), had \(before)")
+    }
+
+    /// Who held the keys through a search jump: the page as its sheet opened (`pageHeldThem`: after a search the reader
+    /// holds them until his next touch on the page), the reader as it was done, and still the reader once its page has
+    /// settled.
+    private func keysKeptByTheReader(_ what: String, pageHeldThem: Bool) {
+        let before = el("reader.keysBeforeSearch").value as? String ?? ""
+        let atArrival = el("reader.keysAtArrival").value as? String ?? ""
+        let now = el("reader.keysHolder").value as? String ?? ""
+        print("CHAPTERJUMP keys, \(what): as the sheet opened \(before), as the jump was done \(atArrival), settled \(now)")
+        if pageHeldThem { XCTAssertEqual(before, "page", "\(what): the page held the keys as the search sheet opened") }
+        XCTAssertEqual(atArrival, "reader", "\(what): the reader held the keys through the jump, not the page")
+        XCTAssertEqual(now, "reader", "\(what): the reader still holds the keys once the page has settled")
+    }
+
+    /// Sends one key and checks no turn follows it.
+    private func keyKeepsThePage(_ key: String, _ what: String, modifiers: XCUIElement.KeyModifierFlags = []) {
+        let before = landed()
+        let turning = { (self.el("reader.turning").value as? String) == "1" }
+        app.typeKey(key, modifierFlags: modifiers)
+        XCTAssertFalse(readsUntil(reads: 30) { landed() > before || turning() }.ok, "\(what): the page stays")
     }
 
     /// The file on screen, from the app's report (`reader.shownPlace`: "file@progression").
@@ -124,10 +164,10 @@ final class ChapterJumpProcessUITests: XCTestCase {
 
     /// Sends one key and waits for its turn to land and the page to settle: exactly one turn. A key that starts no turn
     /// fails within 300 reads; a turn under way gets as long as its own wait for the page beneath.
-    private func keyTurns(_ key: XCUIKeyboardKey, _ what: String) {
+    private func keyTurns(_ key: XCUIKeyboardKey, _ what: String, modifiers: XCUIElement.KeyModifierFlags = []) {
         let before = landed()
         let turning = { (self.el("reader.turning").value as? String) == "1" }
-        app.typeKey(key, modifierFlags: [])
+        app.typeKey(key, modifierFlags: modifiers)
         XCTAssertTrue(readsUntil(reads: 300) { landed() > before || turning() }.ok, "\(what): no turn began, landed \(landed()), had \(before)")
         XCTAssertTrue(readsUntil(reads: ReaderReads.turnLandReads) { landed() > before && !turning() }.ok, "\(what): landed \(landed()), had \(before)")
         _ = ReaderReads.settle(app, what) { print("CHAPTERJUMP \($0)") }

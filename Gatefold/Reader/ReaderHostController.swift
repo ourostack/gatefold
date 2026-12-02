@@ -1297,6 +1297,36 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         readerLog.notice("keys: nothing held first responder; the reader took it \(took ? "" : "(refused)", privacy: .public)")
     }
 
+    /// Who holds the keys (first responder): the page (its web view), the reader (this host), a field he types in, or
+    /// nobody.
+    enum KeysHolder: String { case page, reader, typing, none, other }
+
+    func keysHolder() -> KeysHolder {
+        if ReaderKeys.typingResponder != nil { return .typing }
+        guard let responder = ReaderKeys.firstResponder() else { return .none }
+        if responder === self { return .reader }
+        if let view = responder as? UIView, let page = navigator.viewIfLoaded, view.isDescendant(of: page) { return .page }
+        return .other
+    }
+
+    /// Who held the keys as the newest search sheet opened, before its field took them.
+    private(set) var keysBeforePanel: KeysHolder?
+    /// UI tests: who held the keys as the newest search jump was done (`reader.keysAtArrival`).
+    private var keysAtArrivalProbe = ""
+
+    /// A search sheet opens over the page.
+    func panelOpening() {
+        keysBeforePanel = keysHolder()
+        readerLog.notice("keys: a search sheet opens; the keys were the \(self.keysBeforePanel?.rawValue ?? "", privacy: .public)'s")
+    }
+
+    /// A search jump is done: its veil lifted, or with no veil its page arrived.
+    func searchJumpDone() {
+        let holder = keysHolder()
+        if LaunchOptions.isUITest { keysAtArrivalProbe = holder.rawValue }
+        readerLog.notice("keys: the search jump is done; the keys are the \(holder.rawValue, privacy: .public)'s")
+    }
+
     override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
         // `size` is the window's; the page's own new size is known only at its next layout.
@@ -4621,21 +4651,39 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var testMarkers: [String: UIView] = [:]
 
     #if DEBUG
+    /// UI tests: `reader.searchClose`, whether the search sheet's newest close found its field still editing
+    /// (`SearchClose.probe`), on the reader, which stays up after the sheet has gone. And who holds the keys:
+    /// `reader.keysHolder` now, `reader.keysBeforeSearch` as the newest search sheet opened, and `reader.keysAtArrival`
+    /// as its jump was done (`KeysHolder`).
+    /// And `reader.copies`: how many times the pasteboard has changed in this launch (counts only, never what).
+    private static var copiesForTest = 0
+    private var copiesWatch: NSObjectProtocol?
+    private func markSearchCloseForTest() {
+        let reads: [(String, () -> String)] = [
+            ("reader.searchClose", { SearchClose.probe }),
+            ("reader.keysHolder", { [weak self] in self?.keysHolder().rawValue ?? "" }),
+            ("reader.keysBeforeSearch", { [weak self] in self?.keysBeforePanel?.rawValue ?? "" }),
+            ("reader.keysAtArrival", { [weak self] in self?.keysAtArrivalProbe ?? "" }),
+            ("reader.copies", { String(Self.copiesForTest) }),
+        ]
+        copiesWatch = NotificationCenter.default.addObserver(forName: UIPasteboard.changedNotification, object: nil,
+                                                             queue: .main) { _ in
+            MainActor.assumeIsolated { Self.copiesForTest += 1 }
+        }
+        for (id, read) in reads {
+            let marker = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+            marker.isAccessibilityElement = true
+            marker.isUserInteractionEnabled = false
+            marker.accessibilityIdentifier = id
+            marker.read = read
+            view.addSubview(marker)
+        }
+    }
+
     /// UI tests: the times the app stopped being active (`TouchCount.resignedActive`), on a marker that stays up with the
     /// reader, so a test reads it after Contents has closed as well as before. A swipe iOS takes for its own (a pull from
     /// the screen's top edge) makes the app resign active, whether or not Contents also closed (App run 46762668411).
     /// Kept current by observing the count, not by reading it on a timer.
-    /// UI tests: `reader.searchClose`, whether the search sheet's newest close found its field still editing
-    /// (`SearchClose.probe`), on the reader, which stays up after the sheet has gone.
-    private func markSearchCloseForTest() {
-        let marker = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
-        marker.isAccessibilityElement = true
-        marker.isUserInteractionEnabled = false
-        marker.accessibilityIdentifier = "reader.searchClose"
-        marker.read = { SearchClose.probe }
-        view.addSubview(marker)
-    }
-
     private func markResignedActiveForTest() {
         withObservationTracking {
             markForTest("reader.resignedActive", String(TouchCount.shared.resignedActive))
