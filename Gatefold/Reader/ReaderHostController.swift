@@ -470,9 +470,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         standby = (next, locator, ready)
         standbyLoads = ChapterLoads<Int>()
         // Its loads are looked at as they move, as the page in front's are (gatefold#859).
-        next.spreadLoadChanged = { [weak self] _, _ in self?.lookSoon() }
+        // Only its own: the page in front's loads are looked at when they move or a mark of theirs is due, not on every
+        // move of the page behind them (gatefold#896).
+        next.spreadLoadChanged = { [weak self] _, _ in self?.lookSoon([.standby]) }
         readerLog.notice("standby: loading the Cloud place's page behind this one")
-        lookSoon()
+        lookSoon([.standby])
     }
 
     /// For tests: the standby page and its load, while one is behind the page.
@@ -4663,7 +4665,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var stillMarks: [String] = []
     private var foregroundObservers: [NSObjectProtocol] = []
     /// A look is on its way: one, on the main actor's next turn, however many moves ask for it.
-    private var lookQueued = false
+    /// The pages a look is queued for.
+    private var lookQueued: Set<LoadsPage> = []
+    /// The page in front, or the standby page behind it: which one's loads a look reads.
+    private enum LoadsPage { case front, standby }
     /// The next look when nothing moves first: the earliest still mark of any load watched (`ChapterLoads.nextDueMs`).
     private var loadsDeadline: Task<Void, Never>?
     /// Each watched spread's web view, followed for a change to its load that Readium tells no event for: whether it
@@ -4674,35 +4679,39 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// Looks at the spreads' loads on the main actor's next turn: a load moved, or spreads may be laid out anew
     /// (gatefold#859). Nothing looks on a timer: a load that stands still is looked at when its next still mark is due.
-    private func lookSoon() {
+    /// `pages`, the ones whose loads moved or may have: a move of the standby page behind looks at its loads only.
+    private func lookSoon(_ pages: Set<LoadsPage> = [.front, .standby]) {
         if foregroundObservers.isEmpty, !closed { watchForeground() }
-        guard !lookQueued, !closed else { return }
-        lookQueued = true
+        guard !closed, !pages.isSubset(of: lookQueued) else { return }
+        let first = lookQueued.isEmpty
+        lookQueued.formUnion(pages)
+        guard first else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
-            self.lookQueued = false
-            self.lookNow()
+            let pages = self.lookQueued
+            self.lookQueued = []
+            self.lookNow(pages)
         }
     }
 
-    /// One look at the page's loads and the standby page's, then the web views to follow and the next deadline.
-    private func lookNow() {
+    /// One look at `pages`' loads, then the web views to follow and the next deadline.
+    private func lookNow(_ pages: Set<LoadsPage> = [.front, .standby]) {
         guard !closed, !loadsPaused else { return }
         loadLooksForTest += 1
-        lookAtLoads()
-        if let standby = standby?.navigator { lookAtLoads(of: standby, into: &standbyLoads, as: "standby load") }
+        if pages.contains(.front) { lookAtLoads() }
+        if pages.contains(.standby), let standby = standby?.navigator { lookAtLoads(of: standby, into: &standbyLoads, as: "standby load") }
         followWebViews()
         armLoadsDeadline()
     }
 
     /// Follows the web view of each spread still loading, and lets go of the rest.
     private func followWebViews() {
-        let pages = [navigator] + (standby.map { [$0.navigator] } ?? [])
-        let loading = pages.flatMap(\.spreadLoads).filter { !$0.isLoaded }.map(\.webView)
-        let keep = Set(loading.map(ObjectIdentifier.init))
+        let pages: [(EPUBNavigatorViewController, LoadsPage)] = [(navigator, .front)] + (standby.map { [($0.navigator, .standby)] } ?? [])
+        let loading = pages.flatMap { page, which in page.spreadLoads.filter { !$0.isLoaded }.map { ($0.webView, which) } }
+        let keep = Set(loading.map { ObjectIdentifier($0.0) })
         for id in webViewWatches.keys where !keep.contains(id) { webViewWatches[id] = nil }
-        for web in loading where webViewWatches[ObjectIdentifier(web)] == nil {
-            let moved: @Sendable () -> Void = { [weak self] in Task { @MainActor [weak self] in self?.lookSoon() } }
+        for (web, which) in loading where webViewWatches[ObjectIdentifier(web)] == nil {
+            let moved: @Sendable () -> Void = { [weak self] in Task { @MainActor [weak self] in self?.lookSoon([which]) } }
             webViewWatches[ObjectIdentifier(web)] = [
                 web.observe(\.isLoading) { _, _ in moved() },
                 web.observe(\.estimatedProgress) { _, _ in moved() },
@@ -4721,7 +4730,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             try? await Task.sleep(for: .milliseconds(wait))
             guard !Task.isCancelled, let self else { return }
             self.loadsDeadline = nil
-            self.lookNow()
+            // The page whose mark is due: a standby's mark doesn't look at the page in front, nor the other way round.
+            let now = ReaderModel.ms(since: self.loadsClock)
+            var pages: Set<LoadsPage> = []
+            if let front = self.chapterLoads.nextDueMs, front <= now { pages.insert(.front) }
+            if let behind = self.standbyLoads.nextDueMs, behind <= now { pages.insert(.standby) }
+            self.lookNow(pages.isEmpty ? [.front, .standby] : pages)
         }
     }
 

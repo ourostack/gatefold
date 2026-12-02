@@ -163,9 +163,10 @@ final class PageResponderUITests: XCTestCase {
     /// nothing saying where it was stuck (gatefold#94). One key turns to it; nothing beside the page is laid out before
     /// a turn. At 15 s still its load says its request reached the server and has no answer. The reader looks at a
     /// load when it moves and when its next still mark is due, not every second (gatefold#859): a load held still
-    /// takes a few looks to its 15 s mark, where a look each second took fifteen. From 3 s a fresh page for the place
-    /// loads behind it (a request at the server with no answer is replaced, gatefold#896), and each look at that page's
-    /// moves looks at the held load too: 10 looks with it (verify run 46803140197) against 7 without (run 46799234013).
+    /// takes a few looks to its 15 s mark, where a look each second took fourteen or fifteen. From 3 s a fresh page for
+    /// the place loads behind it (a request at the server with no answer is replaced, gatefold#896); its moves are
+    /// looked at on that page alone. While each looked at the held load too, it took 10 looks (verify run 46803140197)
+    /// against 7 on main (run 46799234013).
     func testAStalledChapterSaysWhereItStands() {
         openBook(["-GatefoldHoldNextChapterSeconds", "600", "-GatefoldCounters", "0"], pastTheCover: false)
         // Not `keyTurns`: its turn would wait out the held chapter.
@@ -188,7 +189,7 @@ final class PageResponderUITests: XCTestCase {
         XCTAssertTrue((15_000 ... 17_000).contains(still), "the load said so at 15 s still: \(still)")
         XCTAssertEqual(first[1], "1", "its request reached the server")
         XCTAssertEqual(first[2], "0", "and was never answered")
-        XCTAssertLessThan(looks, 15, "looked at when it or its fresh page moved and when its mark was due, not every second")
+        XCTAssertLessThan(looks, 10, "looked at when it moved and when its mark was due, not every second nor on its fresh page's moves")
     }
 
     /// A chapter whose document request reached the server and is never answered is replaced 3 s on, like one answered
