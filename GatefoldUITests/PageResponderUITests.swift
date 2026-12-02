@@ -208,9 +208,13 @@ final class PageResponderUITests: XCTestCase {
         XCTAssertTrue(said.hasPrefix("replaced 1, still"), "the chapter was replaced once, and its fresh page stood still: \(said)")
         XCTAssertEqual(message.label, "This page didn't load.")
         XCTAssertTrue(el("reader.loadTryAgain").exists, "the message offers Try again")
-        // What he sees where the page was blank before: kept for the pull request's picture.
-        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        shot.name = "never-answered-message"; shot.lifetime = .keepAlways; add(shot)
+        // What he sees where the page was blank before: kept with the shard's logs for the pull request's picture
+        // (a passing shard uploads no result bundle, so an attachment would be lost).
+        if let dir = ProcessInfo.processInfo.environment["GATEFOLD_PROOF_SHOTS"] {
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            try? XCUIScreen.main.screenshot().pngRepresentation
+                .write(to: URL(fileURLWithPath: dir).appendingPathComponent("never-answered-message.png"))
+        }
     }
 
     /// A chapter whose load stands still after its document was answered is replaced, once, 3 s after the answer
