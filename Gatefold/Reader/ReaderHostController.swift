@@ -449,6 +449,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     if let read, let last, abs(last - read) < 0.001 {
                         _ = await next.go(to: locator.copy(locations: { $0.fragments = []; $0.progression = read }, text: { $0 = Locator.Text() }), options: .init(animated: false))
                         readerLog.notice("standby: put on its anchor \(id, privacy: .public) at \(read, privacy: .public) before it is shown")
+                        if LaunchOptions.standbyScrollAtHead, let scroll = next.viewIfLoaded.flatMap(Self.webViewOnScreen(in:))?.scrollView {
+                            scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentOffset.y), animated: false)
+                            readerLog.notice("UI test: the standby page's scroll view is back at its file's head (GatefoldStandbyScrollAtHead)")
+                        }
                         break
                     }
                     last = read

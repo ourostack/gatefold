@@ -63,6 +63,9 @@ final class ChapterNeverPlacedUITests: XCTestCase {
             "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES",
             "-GatefoldSignedIn", "YES", "-GatefoldAllowReopen", "YES", "-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
             "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.52", "-GatefoldLoseChapterLoad", "YES",
+            // The reload's scroll view is at its file's head after it is put on the anchor, as on main's Duo (job
+            // 143287943078): the swap must still show the anchor.
+            "-GatefoldStandbyScrollAtHead", "YES",
         ]
         app.launch()
         _ = ReaderReads.settle(app, "the opened page") { print("NEVERPLACED \($0)") }
