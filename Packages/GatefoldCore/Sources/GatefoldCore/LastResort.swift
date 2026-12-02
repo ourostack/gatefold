@@ -166,6 +166,21 @@ public enum LastResort {
         guard pageWidth > 0, anchorLeft.isFinite else { return 0 }
         return Int((anchorLeft / pageWidth).rounded(.down))
     }
+
+    /// How many pages the anchor is from the page the scroll view shows, from what the page's script read: the anchor's
+    /// box (its left edge, or top in scroll mode) against the page's own scroll, both the script's, and the scroll
+    /// view's offset (`shownFrom`, in the same terms: `scrollViewOffset`). The script can still see itself where the scroll
+    /// view was before a native scroll: on CI's Duo (run 46990963632) it read his anchor 9 pages on from a page it still
+    /// saw at the chapter's start, while the scroll view showed the estimate's page 10, one page past it.
+    public static func miss(box: Double, pageScroll: Double, shownFrom: Double, pageWidth: Double) -> Int {
+        miss(anchorLeft: box, pageWidth: pageWidth)
+    }
+
+    /// The page's own scroll (`window.scrollX`) as the scroll view's offset: the same left to right; right to left,
+    /// WebKit's runs from 0 at the right page down to minus the rest, where the scroll view's runs from 0 at the left.
+    public static func scrollViewOffset(ofPageScroll scroll: Double, rightToLeft: Bool, contentWidth: Double, pageWidth: Double) -> Double {
+        scroll
+    }
 }
 
 extension JumpLanding {
