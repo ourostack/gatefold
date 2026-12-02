@@ -4646,6 +4646,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// `StalledLoads.messageAfter` has its page say it didn't load, in place of Readium's spinner with no end. Waited on by the load's own events (`spreadLoadChanged`), never by looking again.
     private var stalledLoads = StalledLoads<Int>()
     private var stalledWaits: [Int: Task<Void, Never>] = [:]
+    /// Main's frames are followed (`HeldMain`) while any load is waited on: a wait counts only the time main answered.
+    private var followingHolds = false
     /// The page's words that it didn't load and its Try again button, while a page in view says so, and whose load it is.
     private var loadMessage: UIView?
     private var loadMessageFor: Int?
@@ -4681,7 +4683,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             guard !Task.isCancelled, let self else { return }
             self.stalledWaits[id] = nil
             self.stalledWaitRanOut(id)
+            self.followHoldsWhileWaiting()
         }
+        followHoldsWhileWaiting()
+    }
+
+    private func followHoldsWhileWaiting() {
+        guard followingHolds == stalledWaits.isEmpty else { return }
+        followingHolds.toggle()
+        if followingHolds { HeldMain.shared.follow() } else { HeldMain.shared.unfollow() }
     }
 
     /// A wait on load `id` ran out with no event to end it: its load stands still.
@@ -4692,11 +4702,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard !load.isLoaded else { return endStalled(id, .loaded, ms: ms) }
         // Off the foreground its load is throttled, not stalled: it is waited on again.
         if loadsPaused { return waitOnStalled(id, for: StalledLoads<Int>.replaceAfter) }
-        guard let due = stalledLoads.due(id, ms: ms) else { return }
+        guard let due = stalledLoads.due(id, ms: ms, heldMs: { HeldMain.shared.heldMs(fromMs: $0, toMs: $1, also: $2, nowMs: ms) }) else { return }
         let inView = navigator.viewIfLoaded.flatMap { Self.webViewOnScreen(in: $0) } === load.webView
         switch due.step {
         case .wait:
-            readerLog.notice("chapter load: load \(id, privacy: .public)'s wait ran out more than \(StalledLoads<Int>.lateMs, privacy: .public) ms late, the main thread held; it waits again (gatefold#858)")
+            readerLog.notice("chapter load: load \(id, privacy: .public)'s wait had the main thread held more than \(StalledLoads<Int>.heldMs, privacy: .public) ms; it waits again, since only time main answered counts (gatefold#858)")
             if let next = due.next { waitOnStalled(id, for: next) }
         case .replace:
             replaceStalled(load, inView: inView)
@@ -4714,6 +4724,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// page, that page is dropped.
     private func endStalled(_ id: Int, _ end: StalledLoads<Int>.End, ms: Int) {
         stalledWaits.removeValue(forKey: id)?.cancel()
+        followHoldsWhileWaiting()
         if end != .replaced { dropStallStandby(for: id) }
         guard let report = stalledLoads.ended(id, end, ms: ms) else { return }
         logStalled(report)
@@ -4845,6 +4856,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private func endStalledLoads() {
         stalledWaits.values.forEach { $0.cancel() }
         stalledWaits = [:]
+        followHoldsWhileWaiting()
         stallStandby = nil
         stalledLoads.end().forEach(logStalled)
         hideLoadMessage()

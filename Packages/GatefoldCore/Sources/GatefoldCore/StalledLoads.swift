@@ -18,13 +18,15 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
     /// A load being replaced gets `replaceAfter` and this much longer, for it or its fresh page to load, before the page
     /// says it didn't load: a spinner any longer than that is too long a wait to give him nothing.
     public static var messageAfter: Duration { .seconds(10) }
-    /// A wait that runs out later than this ran out on a main thread that was held, with the load's own events held
-    /// behind it: it waits again (`Step.wait`) rather than count the held time as standing still. Why 1 s: a 3 s wait
-    /// that is a second late has already been held a third of its length.
-    public static var lateMs: Int { 1_000 }
+    /// A wait counts only the time main was answering: the load's own events wait behind a held main thread. Main held
+    /// more than this inside a wait, by its frames (`MainHolds`) or by the wait running out that late, the wait is
+    /// waited again (`Step.wait`) rather than count the held time as standing still. Why 1 s: a 3 s wait held a second
+    /// has lost a third of its length.
+    public static var heldMs: Int { MainHolds.overMs }
 
     /// What is due when a wait runs out.
-    /// `wait`: the wait ran out late (`lateMs`), so it is waited again, `replaceAfter`, before the step it was waiting for.
+    /// `wait`: main was held more than `heldMs` in the wait, so it is waited again, `replaceAfter`, before the step it
+    /// was waiting for.
     public enum Step: Equatable, Sendable { case wait, replace, message }
     public struct Due: Equatable, Sendable {
         public var step: Step
@@ -56,10 +58,10 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
         }
     }
 
-    /// Where a load stands, and when its wait runs out.
+    /// Where a load stands, and when its wait began and runs out.
     private enum Stage: Sendable {
-        case answered(dueMs: Int)
-        case replacing(ms: Int, dueMs: Int)
+        case answered(fromMs: Int, dueMs: Int)
+        case replacing(ms: Int, fromMs: Int, dueMs: Int)
         case told(replacedMs: Int)
     }
     private var loads: [ID: Stage] = [:]
@@ -69,26 +71,32 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
     /// Load `id`'s document was answered at `ms`: the wait before it is replaced, or nil when it is already waited on.
     public mutating func answered(_ id: ID, ms: Int) -> Duration? {
         guard loads[id] == nil else { return nil }
-        loads[id] = .answered(dueMs: ms + Self.replaceAfter.ms)
+        loads[id] = .answered(fromMs: ms, dueMs: ms + Self.replaceAfter.ms)
         return Self.replaceAfter
     }
 
     /// The wait on load `id` ran out at `ms`, with the load still standing still: what is due. Nil for a load no
-    /// longer waited on.
-    public mutating func due(_ id: ID, ms: Int) -> Due? {
+    /// longer waited on. `heldMs`: how long main was held between two of these ms, each moment once with `also`
+    /// (`MainHolds.heldMs`); the host asks main's frames (`HeldMain`).
+    public mutating func due(_ id: ID, ms: Int, heldMs: (_ fromMs: Int, _ toMs: Int, _ also: [MainHolds.Span]) -> Int) -> Due? {
         let again = Due(step: .wait, next: Self.replaceAfter)
+        /// Held in the wait: by main's frames, and from its due time on if it ran out more than `heldMs` late.
+        func held(fromMs: Int, dueMs: Int) -> Bool {
+            let late = ms - dueMs > Self.heldMs ? [MainHolds.Span(fromMs: dueMs, toMs: ms)] : []
+            return heldMs(fromMs, ms, late) > Self.heldMs
+        }
         switch loads[id] {
-        case let .answered(dueMs):
-            if ms - dueMs > Self.lateMs {
-                loads[id] = .answered(dueMs: ms + Self.replaceAfter.ms)
+        case let .answered(fromMs, dueMs):
+            if held(fromMs: fromMs, dueMs: dueMs) {
+                loads[id] = .answered(fromMs: ms, dueMs: ms + Self.replaceAfter.ms)
                 return again
             }
             let next = Self.replaceAfter + Self.messageAfter
-            loads[id] = .replacing(ms: ms, dueMs: ms + next.ms)
+            loads[id] = .replacing(ms: ms, fromMs: ms, dueMs: ms + next.ms)
             return Due(step: .replace, next: next)
-        case let .replacing(replacedMs, dueMs):
-            if ms - dueMs > Self.lateMs {
-                loads[id] = .replacing(ms: replacedMs, dueMs: ms + Self.replaceAfter.ms)
+        case let .replacing(replacedMs, fromMs, dueMs):
+            if held(fromMs: fromMs, dueMs: dueMs) {
+                loads[id] = .replacing(ms: replacedMs, fromMs: ms, dueMs: ms + Self.replaceAfter.ms)
                 return again
             }
             loads[id] = .told(replacedMs: replacedMs)
@@ -96,6 +104,11 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
         case .told, nil:
             return nil
         }
+    }
+
+    /// `due(_:ms:heldMs:)` with no frames followed: only a wait running out late tells main was held.
+    public mutating func due(_ id: ID, ms: Int) -> Due? {
+        due(id, ms: ms) { MainHolds().heldMs(fromMs: $0, toMs: $1, also: $2) }
     }
 
     /// Whether load `id`'s page says it didn't load: neither it nor its fresh page loaded in both waits.
@@ -113,7 +126,7 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
     public mutating func ended(_ id: ID, _ end: End, ms: Int) -> Report? {
         let loaded = end == .loaded || end == .replaced
         switch loads.removeValue(forKey: id) {
-        case let .replacing(replacedMs, _):
+        case let .replacing(replacedMs, _, _):
             return Report(id: id, end: end, msAfterReplacement: loaded ? ms - replacedMs : nil, messageShown: false)
         case let .told(replacedMs):
             return Report(id: id, end: end, msAfterReplacement: loaded ? ms - replacedMs : nil, messageShown: true)
