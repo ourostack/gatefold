@@ -389,6 +389,10 @@ enum LaunchOptions {
     /// as it does on a slow device or a stuck load (#94), and a test can tap through it (#104).
     /// Tests only: seconds after the open a standby page comes up under the page (`-GatefoldStandbyAfter 2`).
     static var standbyAfter: Double? { defaults.object(forKey: "GatefoldStandbyAfter") == nil ? nil : defaults.double(forKey: "GatefoldStandbyAfter") }
+    /// UI tests only: a standby page put on its anchor has its scroll view back at its file's head straight after, as
+    /// main's Duo had it (job 143287943078): the page's script said the anchor, 0.3828, while the scroll view stayed at 0
+    /// until 755 ms after the put, and the swap 58 ms after the put showed the file's head (gatefold#847).
+    static var standbyScrollAtHead: Bool { isUITest && defaults.bool(forKey: "GatefoldStandbyScrollAtHead") }
     /// Tests only: a standby page, once loaded, goes and comes back under the page, appearing again.
     static var standbyReappears: Bool { defaults.bool(forKey: "GatefoldStandbyReappears") }
     static var holdOpeningLoadLooks: Int? { defaults.object(forKey: "GatefoldHoldOpeningLoad") == nil ? nil : defaults.integer(forKey: "GatefoldHoldOpeningLoad") }

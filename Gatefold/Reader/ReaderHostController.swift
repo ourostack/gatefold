@@ -449,6 +449,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     if let read, let last, abs(last - read) < 0.001 {
                         _ = await next.go(to: locator.copy(locations: { $0.fragments = []; $0.progression = read }, text: { $0 = Locator.Text() }), options: .init(animated: false))
                         readerLog.notice("standby: put on its anchor \(id, privacy: .public) at \(read, privacy: .public) before it is shown")
+                        if LaunchOptions.standbyScrollAtHead, let scroll = next.viewIfLoaded.flatMap(Self.webViewOnScreen(in:))?.scrollView {
+                            scroll.setContentOffset(CGPoint(x: 0, y: scroll.contentOffset.y), animated: false)
+                            readerLog.notice("UI test: the standby page's scroll view is back at its file's head (GatefoldStandbyScrollAtHead)")
+                        }
+                        // The page's script answers the anchor before its scroll view, the screen, gets there: main's Duo
+                        // (job 143287943078) swapped this page in 58 ms after the put, its scroll view still at 0 until
+                        // 755 ms after it. The swap waits until the scroll view itself holds the anchor.
+                        let t0 = ContinuousClock.now
+                        let there = await Self.bringScrollView(of: next, toHold: read, within: Self.landingScreenWait)
+                        readerLog.notice("standby: its scroll view \(there ? "holds" : "never reached", privacy: .public) the anchor \(ReaderModel.ms(since: t0), privacy: .public) ms after the put")
                         break
                     }
                     last = read
@@ -738,6 +748,48 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// How long a landing's scroll view is given to reach its spread once put there.
     private static let landingScreenWait: Duration = .seconds(2)
+
+    /// Puts `page`'s scroll view on the page that holds `progression` of its file, and waits on the scroll view's own
+    /// offset (KVO) until it is there, within `limit`. For a page out of sight (a standby): the script's answer is the
+    /// web content's, the scroll view's is the screen's, and a swap shows the scroll view's.
+    private static func bringScrollView(of page: EPUBNavigatorViewController, toHold progression: Double,
+                                        within limit: Duration) async -> Bool {
+        guard let scroll = page.viewIfLoaded.flatMap(webViewOnScreen(in:))?.scrollView else { return false }
+        let holds: @MainActor () -> Bool = {
+            let width = scroll.bounds.width, content = scroll.contentSize.width
+            guard width > 0, content > width else { return false }
+            let at = CGFloat(progression) * content
+            return at >= scroll.contentOffset.x - 0.5 && at < scroll.contentOffset.x + width - 0.5
+        }
+        // Put there once its width is known: a page whose layout hasn't reached its scroll view has none yet.
+        var put = false
+        let putIfDue: @MainActor () -> Void = {
+            let width = scroll.bounds.width, content = scroll.contentSize.width
+            guard !put, !holds(), width > 0, content > width else { return }
+            put = true
+            let x = min(max(0, (CGFloat(progression) * content / width).rounded(.down) * width), content - width)
+            scroll.setContentOffset(CGPoint(x: x, y: scroll.contentOffset.y), animated: false)
+        }
+        if holds() { return true }
+        let once = AnswerOnce<Bool>()
+        let offset = scroll.observe(\.contentOffset, options: [.new]) { _, _ in
+            MainActor.assumeIsolated { if holds() { once.resume(true) } }
+        }
+        let size = scroll.observe(\.contentSize, options: [.new]) { _, _ in
+            MainActor.assumeIsolated { putIfDue(); if holds() { once.resume(true) } }
+        }
+        let deadline = Task { @MainActor in
+            try? await Task.sleep(for: limit)
+            once.resume(holds())
+        }
+        putIfDue()
+        if holds() { once.resume(true) }
+        let came = await withCheckedContinuation { once.wait($0) } ?? false
+        offset.invalidate()
+        size.invalidate()
+        deadline.cancel()
+        return came
+    }
 
     func screenGeometry() async -> (href: String, geometry: ScreenPageGeometry)? {
         await Self.geometry(of: navigator, columns: columns)
