@@ -142,5 +142,12 @@ final class JumpStalledLoadUITests: XCTestCase {
         XCTAssertTrue(said().hasPrefix("replaced 1, loaded"), "the jump's stalled chapter was replaced and its fresh page loaded: \(said())")
         XCTAssertFalse(message.exists, "no message: the fresh page loaded")
         XCTAssertFalse(words.isEmpty, "the jump's chapter shows its words")
+        // What he sees where the page said it didn't load before: kept with the shard's logs for the pull request's
+        // picture (a passing shard uploads no result bundle, so an attachment would be lost).
+        if let dir = ProcessInfo.processInfo.environment["GATEFOLD_PROOF_SHOTS"] {
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(
+                to: URL(fileURLWithPath: dir).appendingPathComponent("jump-stalled-\(what.replacingOccurrences(of: " ", with: "-")).png"))
+        }
     }
 }
