@@ -54,6 +54,65 @@ struct StalledLoadsTests {
         #expect(loads.due(1, ms: 30_000) == nil)
     }
 
+    /// Main run 47094027092 (ipad-place-jumps): the fresh page's page process took 6.3 s to start and its document
+    /// request reached the server 11.2 s after it began (gatefold#94), was answered 18 ms later, and 1.6 s after that,
+    /// 13 s into the replacement, the page said it didn't load while the fresh page was still loading. Its request at the
+    /// server, its answer and its commit are each the fresh page moving on: each gives it `replaceAfter` from then, as a
+    /// load gets after its own request, and the message waits for that.
+    @Test func aFreshPageThatMovesOnLateGetsItsOwnWaitBeforeThePageSaysItDidntLoad() {
+        var loads = Loads()
+        _ = loads.reached(3, ms: 0)
+        _ = loads.due(3, ms: 3_000)
+        #expect(loads.freshPageMoved(3, .requested, ms: 14_181) == .milliseconds(3_000), "the message, due at 16 s, waits to 17.2 s")
+        #expect(loads.freshPageMoved(3, .answered, ms: 14_199) == .milliseconds(3_000))
+        #expect(loads.due(3, ms: 17_199) == .init(step: .message, next: nil), "standing still 3 s past its answer, it says so")
+    }
+
+    @Test func aFreshPageThatLoadsInItsOwnWaitIsSwappedInWithNoMessage() {
+        var loads = Loads()
+        _ = loads.reached(3, ms: 0)
+        _ = loads.due(3, ms: 3_000)
+        _ = loads.freshPageMoved(3, .answered, ms: 14_199)
+        #expect(loads.ended(3, .replaced, ms: 15_400) == .init(id: 3, end: .replaced, msAfterReplacement: 12_400, messageShown: false))
+    }
+
+    /// Only a step the fresh page hasn't taken before counts, and only one that leaves it less than `replaceAfter`: no
+    /// repeated report of the same step moves the message on, nor does an early step.
+    @Test func aFreshPagesStepCountsOnceAndOnlyNearTheMessage() {
+        var loads = Loads()
+        _ = loads.reached(3, ms: 0)
+        _ = loads.due(3, ms: 3_000)
+        #expect(loads.freshPageMoved(3, .requested, ms: 4_000) == nil, "7 s after it is still well before the message at 16 s")
+        #expect(loads.freshPageMoved(3, .committed, ms: 15_000) == .milliseconds(3_000))
+        #expect(loads.freshPageMoved(3, .committed, ms: 17_500) == nil, "a commit told again is no new step")
+        #expect(loads.freshPageMoved(3, .requested, ms: 17_600) == nil, "nor a request asked again")
+        #expect(loads.due(3, ms: 18_000) == .init(step: .message, next: nil))
+    }
+
+    /// The longest he waits with nothing after the fresh page begins: 13 s, and 3 s more for each of its three steps, the
+    /// last just before its time ran out: 22 s. The host waits on the fresh page no longer (`freshPageLimit`).
+    @Test func theLongestWaitForAFreshPageIsTwentyTwoSeconds() {
+        var loads = Loads()
+        _ = loads.reached(3, ms: 0)
+        _ = loads.due(3, ms: 3_000)
+        _ = loads.freshPageMoved(3, .requested, ms: 15_999)
+        _ = loads.freshPageMoved(3, .answered, ms: 18_998)
+        #expect(loads.freshPageMoved(3, .committed, ms: 21_997) == .milliseconds(3_000))
+        #expect(loads.due(3, ms: 24_997) == .init(step: .message, next: nil))
+        #expect(Loads.freshPageLimit == .seconds(22))
+        #expect(24_997 - 3_000 <= 22_000)
+    }
+
+    @Test func aStepOfAPageNotBeingReplacedCountsForNothing() {
+        var loads = Loads()
+        #expect(loads.freshPageMoved(3, .answered, ms: 1_000) == nil, "no load")
+        _ = loads.reached(3, ms: 0)
+        #expect(loads.freshPageMoved(3, .answered, ms: 2_900) == nil, "not replaced yet")
+        _ = loads.due(3, ms: 3_000)
+        _ = loads.due(3, ms: 16_000)
+        #expect(loads.freshPageMoved(3, .answered, ms: 16_100) == nil, "the page already said it didn't load")
+    }
+
     @Test func aLoadThatLoadsBeforeItsWaitIsNeverReplacedNorReported() {
         var loads = Loads()
         _ = loads.answered(1, ms: 1_000)
