@@ -95,15 +95,17 @@ enum ReaderJS {
           sel.removeAllRanges();
           sel.addRange(range);
           window.gatefoldRecovered = { node: node, start: at[0], end: at[1] };
-          // WebKit sends a press it didn't take as a tap, just after the word is selected (10-42 ms, probe run
-          // 47177731474), and that click's mousedown would clear the word: the first mousedown in the window is kept off.
-          window.gatefoldRecoveredClick = { at: performance.now() };
+          // WebKit sends a press it dropped as a tap, just after the word is selected (10-42 ms, probe run 47177731474),
+          // and that click's mousedown would clear the word: the first mousedown in the window, at the press, is kept off.
+          window.gatefoldRecoveredClick = \#(clickToCome ? "true" : "false") ? { at: performance.now(), x: x, y: y } : null;
           if (!window.gatefoldRecoveredClickWatch) {
             window.gatefoldRecoveredClickWatch = true;
             document.addEventListener("mousedown", function (e) {
               const c = window.gatefoldRecoveredClick;
               window.gatefoldRecoveredClick = null;
-              if (c && performance.now() - c.at <= \#(Int(RecoveredPress.ownClickWindow * 1000))) { e.preventDefault(); }
+              const near = \#(Double(RecoveredPress.ownClickRadius));
+              if (c && performance.now() - c.at <= \#(Int(RecoveredPress.ownClickWindow * 1000))
+                  && Math.abs(e.clientX - c.x) <= near && Math.abs(e.clientY - c.y) <= near) { e.preventDefault(); }
             }, true);
           }
           if (!window.gatefoldRecoveredWatch) {
