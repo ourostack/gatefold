@@ -1035,7 +1035,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// How many chapters are counted at once. With 6, a quiet simulator's main was held 100 ms or more after the page
     /// was ready in 2 of 8 opens (the worst 938 ms: the counters' page processes took most of its cores); with 3, in
     /// none, the count of 16 chapters taking 6.7 to 7.3 s against 4.5 to 5.7 (gatefold#832, `PageCountersTests`).
-    static let counters = 3
+    static let counters = 0  // MEASUREMENT ONLY (never merged): the B arm of the counter A/B, no counting behind the page
 
     /// How a chapter's count ended.
     private enum Counted { case counted, unsettled, unanswered }
