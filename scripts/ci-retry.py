@@ -1105,6 +1105,35 @@ def selftest():
     check(r[0] == {"unfold": "bad"}, "a retry whose stream died too is bad: one retry only")
     r = classify([{**t("Duo", "a", "failure"), "log_lost": True}], prefixes, "duo")
     check(r[1] == [], "the rule is a place's: a shard's failure isn't read for it")
+    # A place whose DeviceHub lost a control this place had pressed before: DeviceHub's or the runner's doing, retried
+    # once. Main's run 47040260751, 0.31 (job 144040931322): Open answered 0 four times, then at the early unfold
+    # DeviceHub had no "Open" control, 5 of 6 unfolds begun, and nothing retried it. The words are
+    # scripts/unfold-verdicts.sh's own, from its `press` record of the controls this place pressed.
+    hub_gone = globals().get("hub_lost", lambda annotations: False)
+    with tempfile.TemporaryDirectory() as d:
+        for status, control in [("0", "Closed"), ("0", "Open"), ("0", "Closed"), ("0", "Open"), ("0", "Closed"), ("2", "Open")]:
+            subprocess.run(["bash", verdicts, "press", status, control, d], capture_output=True, text=True)
+        with open(os.path.join(d, "marks.log"), "w") as f:
+            f.write("".join(f"mark {i}\n" for i in range(5)))
+        said = subprocess.run(["bash", verdicts, "verdicts", d, "6", "0", "0", "0"], capture_output=True, text=True).stdout
+        lost_hub = [err(line[len("::error::"):]) for line in said.splitlines() if line.startswith("::error::")]
+    check(len(lost_hub) == 1 and 'lost its "Open" control' in lost_hub[0]["message"], f"0.31's verdict names the lost control: {lost_hub}")
+    check(hub_gone([exit1, err('press Open: DeviceHub lost its "Open" control, which this place had pressed before')] + lost_hub),
+          f"0.31 at d03d8590, a control it had pressed then lost: a runner fault: {lost_hub}")
+    # Job 144040931322's own words, from before the press record: DeviceHub has no such control. Without the record that
+    # it was there, it could be our own tooling looking for the wrong thing, so it stays red.
+    never = [err('press Open: DeviceHub has no "Open" control'),
+             err('press Open: DeviceHub has no "Open" control, so the unfolds after it never ran (5 of 6 begun)')]
+    check(not hub_gone([exit1] + never), "a control never pressed before: not retried")
+    check(not hub_gone([exit1] + lost_hub + [assertion]), "an assertion beside it: not retried")
+    check(not hub_gone([exit1] + lost_hub + [err("press Open stalled twice")]), "another error beside it: not retried")
+    hl = lambda p, v: {**u(p, "failure"), "hub_lost": v}
+    r = classify([hl("0.31", True), u("0.12", "success")], groups)
+    check(r == ({"unfold": "bad"}, ["0.31"]), f"a place whose DeviceHub lost a control is planned for retry: {r}")
+    r = classify([hl("0.31", True), {**j("Retry (0.31) / Place", "failure"), "hub_lost": True}], groups)
+    check(r[0] == {"unfold": "bad"}, "a retry that lost it too is bad: one retry only")
+    r = classify([{**t("Duo", "a", "failure"), "hub_lost": True}], prefixes, "duo")
+    check(r[1] == [], "the rule is a place's: a shard's failure isn't read for it")
     # A shard whose app log stream gave nothing while its tests ran (scripts/ci-app-log.sh --check): its proof can't be
     # read, so it is the runner's fault, retried once. Run 46871562341's ipad-place-rest (job 143426904527) passed 9
     # tests with reader.log, place.log and rb.log empty, and nothing said so. The words are ci-app-log.sh's own.

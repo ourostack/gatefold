@@ -206,6 +206,30 @@ expect nocontrol "exit code" "$(cat "$work/nocontrol/code")" 1
 expect nocontrol "the verdict is the press's cause" "$(says nocontrol "::error::press Closed: DeviceHub has no \"Closed\" control, so the unfolds after it never ran (1 of 6 begun)")" 1
 expect nocontrol "one error" "$(says nocontrol "::error::")" 1
 
+# 15. A control DeviceHub had, then lost: main's run 47040260751, 0.31 (job 144040931322) pressed Open at 05:52:07,
+# 05:52:51, 05:53:20 and 05:54:22, each answered 0; at the early unfold (05:55:55) the press found no "Open" control and
+# the place was red, "press Open: DeviceHub has no "Open" control, so the unfolds after it never ran (5 of 6 begun)", not
+# retried. A control this place pressed before and then lost is DeviceHub's or the runner's doing, so the cause says so,
+# in the words scripts/ci-retry.py retries once. A control never pressed before keeps the old words: our own tooling
+# may be looking for the wrong thing, so it stays red.
+press lost 0 Closed; press lost 0 Open; press lost 0 Closed; press lost 0 Open; press lost 0 Closed
+press lost 2 Open
+expect lost "a lost control fails the press" "$(cat "$work/lost/code")" 1
+expect lost "names it as lost, pressed earlier" \
+  "$(says lost '::error::press Open: DeviceHub lost its "Open" control, which this place had pressed before')" 1
+MARKS=$'one\ntwo\nthree\nfour\nfive\n' place lost < /dev/null
+verdicts lost 6 0 0 0
+expect lost "the verdict carries it" \
+  "$(says lost '::error::press Open: DeviceHub lost its "Open" control, which this place had pressed before, so the unfolds after it never ran (5 of 6 begun)')" 1
+press never 0 Closed
+press never 2 "Partially Open"
+expect never "a control this place never pressed keeps the old words" \
+  "$(says never '::error::press Partially Open: DeviceHub has no "Partially Open" control')" 1
+# DeviceHub's whole window, once, when a press can't find its control (.github/scripts/duo/devicehub.swift `press`).
+hub_swift="$here/../.github/scripts/duo/devicehub.swift"
+expect lost "a press that finds no control prints DeviceHub's tree" \
+  "$(awk '/guard let e = all.first/ { on = 1 } on && /printTree\(/ { n++ } on && /exit\(2\)/ { exit } END { print n + 0 }' "$hub_swift")" 1
+
 # 16. The app gone after an unfold (main's run 46964257648, 0.66 at d6ee738a): the simulator's launch host crashed at
 # 21:04:20, the app's log ended at 21:04:11 with no exit line, no Gatefold crash report, and the step's next screenshot
 # hung until the step's 65-min limit. `gone` names it: the device's state, each Gatefold, SpringBoard or SimLaunchHost
