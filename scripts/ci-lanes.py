@@ -510,7 +510,7 @@ def top(prefix):
     return (f"concurrency:\n  group: >-\n    {prefix}${{{{ github.event_name == 'pull_request' && github.ref\n"
             "    || github.event_name == 'push' && github.run_attempt != '1' && format('main-rerun-{0}', github.run_id)\n"
             "    || github.event_name == 'push' && 'main' || github.sha }}\n"
-            "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n")
+            "  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}\n")
 
 
 CI_LINK = "needs.changes.outputs.ci-only == 'true' && '2' || "
@@ -715,7 +715,11 @@ def selftest():
         # publishes the newest green commit, waited from build 67 on 2026-11-23.
         "a rerun waits in main's group": ({**good, "app.yml": good["app.yml"].replace("format('main-rerun-{0}', github.run_id)", "'main'")}, "a rerun of a main push must wait in a group of its own run"),
         "main gets a run per commit": ({**good, "app.yml": good["app.yml"].replace("&& 'main' ||", "&& format('main-{0}', github.sha) ||")}, "share one group, 'main'"),
-        "main cancels in progress": ({**good, "app.yml": good["app.yml"].replace("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", "cancel-in-progress: true")}, "never cancels main's run in progress"),
+        "main cancels in progress": ({**good, "app.yml": good["app.yml"].replace("cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}", "cancel-in-progress: true")}, "never cancels main's run in progress"),
+        # 2026-12-02 23:32:55Z: a rerun of #928's run 46903976244, which 6c13adb8 had replaced, joined the pull
+        # request's group and cancelled its current run 46995324466.
+        "a rerun cancels the pull request's run in progress": ({**good, "app.yml": good["app.yml"].replace(" && github.run_attempt == '1' }}", " }}")}, "a rerun never cancels"),
+        "a pull request's newer push doesn't cancel": ({**good, "app.yml": good["app.yml"].replace("cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}", "cancel-in-progress: false")}, "a newer push to a pull request cancels"),
         "main skips the lanes": ({**good, "app.yml": good["app.yml"].replace(unit_push, "")}, "must wait in a main lane too"),
         "main shard skips the lanes": ({**good, "ui-tests.yml": GOOD_UI.replace("        || github.event_name == 'push' && format('gatefold-macos-main-lane-shard-{0}', inputs.lane)\n", "")}, "must wait in a main lane too"),
         "main in a pull request's lane": ({**good, "app.yml": good["app.yml"].replace("'gatefold-macos-main-lane-unit'\n", "'gatefold-macos-pr-lane-unit-0'\n")}, "own main lane"),

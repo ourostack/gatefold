@@ -214,7 +214,12 @@ def selftest():
         # A pull request's run replaced by a newer push: that newer run is the one.
         (({"id": 1, "conclusion": "cancelled", "event": "pull_request"}, 2), True),
         (({"id": 2, "conclusion": "cancelled", "event": "pull_request"}, 2), False),
-        (({"id": 1, "conclusion": "failure", "event": "pull_request"}, 2), False),
+        # A pull request's run that failed, with a newer run: rerunning it tests an old commit, and before
+        # 2026-12-02 it cancelled the newer run (46903976244's rerun cancelled #928's 46995324466). Only the latest is
+        # ever rerun.
+        (({"id": 1, "conclusion": "failure", "event": "pull_request"}, 2), True),
+        (({"id": 2, "conclusion": "failure", "event": "pull_request"}, 2), False),
+        (({"id": 1, "conclusion": "failure", "event": "pull_request"}, None), False),
     ]
     for (run, newest), want in runs:
         if superseded(run, newest) != want:
