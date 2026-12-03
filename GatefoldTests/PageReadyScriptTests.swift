@@ -239,4 +239,42 @@ struct PageReadyScriptTests {
         #expect(!ask.timedOut)
         #expect(ask.answers.first??.settled == true)
     }
+
+    /// The wait for Readium to show the page has its own share, and the page's time to answer starts once it is shown:
+    /// a show that took 1.4 to 1.6 s left the cover too little of the 2 s to answer, and both reveals fell back (verify
+    /// run 47154069849, ipad-place-rest). Here the page stays hidden longer than its whole time to answer.
+    @Test func aSlowShowLeavesThePageItsWholeTimeToAnswer() async throws {
+        let server = Server()
+        server.pages["/s.html"] = "<!doctype html><html><body><p>Shown late.</p></body></html>"
+        let (web, window, loaded) = try await show("/s.html", server: server)
+        defer { window?.isHidden = true; withExtendedLifetime(loaded) {} }
+        web.scrollView.alpha = 0
+        final class Result { var ask: ReaderHostController.ReadyAsk? }
+        let result = Result()
+        Task { @MainActor in
+            result.ask = await ReaderHostController.askReadyOnceLoaded([web], loadLimit: .seconds(5), deadline: .milliseconds(800))
+        }
+        try? await Task.sleep(for: .milliseconds(1000))
+        web.scrollView.alpha = 1
+        await until(4) { result.ask != nil }
+        let ask = try #require(result.ask)
+        #expect(ask.shown, "shown after 1 s, inside the show's own share")
+        #expect(!ask.timedOut, "answered: the 0.8 s to answer starts once the page is shown")
+        #expect(ask.answers.first??.settled == true)
+    }
+
+    /// A page Readium never shows still falls back: the show's share is capped, and nothing is asked.
+    @Test func aPageNeverShownFallsBackAtTheShowsCap() async throws {
+        let server = Server()
+        server.pages["/n.html"] = "<!doctype html><html><body><p>Never shown.</p></body></html>"
+        let (web, window, loaded) = try await show("/n.html", server: server)
+        defer { window?.isHidden = true; withExtendedLifetime(loaded) {} }
+        web.scrollView.alpha = 0
+        let started = Date()
+        let ask = await ReaderHostController.askReadyOnceLoaded([web], loadLimit: .seconds(5), deadline: .seconds(2))
+        let took = Date().timeIntervalSince(started)
+        #expect(!ask.shown)
+        #expect(ask.timedOut)
+        #expect(took < 4, "falls back by the show's cap, \(took) s")
+    }
 }
