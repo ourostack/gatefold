@@ -299,7 +299,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if LaunchOptions.holdOpeningLoadUntilCatchUp { heldUntilCatchUp = true; holdLoadForTest(looks: 0) }
         if LaunchOptions.isUITest { addLoadingProbe(); addPictureProbe(); addAskedAgainProbe(); addStallProbe(); addJumpVeiledProbe() }
         #if DEBUG
-        if LaunchOptions.isUITest { markResignedActiveForTest(); markSearchCloseForTest() }
+        if LaunchOptions.isUITest { markResignedActiveForTest(); markSearchCloseForTest(); markLastDragForTest() }
         #endif
         view.clipsToBounds = true
         // A book opened ahead of the tap waits behind the shelf, out of accessibility's reach until it is tapped.
@@ -4641,6 +4641,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             markForTest("reader.resignedActive", String(TouchCount.shared.resignedActive))
         } onChange: { [weak self] in
             Task { @MainActor in self?.markResignedActiveForTest() }
+        }
+    }
+
+    /// UI tests: the last drag the app saw (`TouchCount.lastDrag`), on a marker that stays up with the reader, so a swipe
+    /// test can say what became of its swipe in the app whether Contents closed or not.
+    private func markLastDragForTest() {
+        withObservationTracking {
+            markForTest("reader.lastDrag", TouchCount.shared.lastDrag)
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.markLastDragForTest() }
         }
     }
     #endif
