@@ -35,7 +35,7 @@ final class CoverTruthProbeUITests: XCTestCase {
                 attachment.lifetime = .keepAlways
                 add(attachment)
                 shots += 1
-                if Date().timeIntervalSince(lifted!) > 2.5 { break }
+                if Date().timeIntervalSince(lifted!) > 4 { break }
             }
             print("probe-shot round \(round): \(shots) shots, lift read \(lifted.map { stamp.string(from: $0) + "Z" } ?? "never")")
             app.terminate()

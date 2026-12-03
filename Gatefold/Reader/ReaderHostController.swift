@@ -6873,8 +6873,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let loading = isLoadingPage
         // Probe: what the screen shows, copied from the render server before WebKit is asked for a picture.
         let screenPaper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
-        for n in 0..<3 {
+        for n in 0..<40 {
             if n > 0 { try? await Task.sleep(for: .milliseconds(100)) }
+            if CACurrentMediaTime() - started > 4 { break }
             let host = navigator.view!
             let shotAt = CACurrentMediaTime()
             let format = UIGraphicsImageRendererFormat.preferred()
@@ -6884,6 +6885,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             }
             let sig = await PageSignature.of(screen)
             readerLog.notice("probe: screen \(why, privacy: .public) look \(n, privacy: .public) at \(Int(((shotAt - started) * 1000).rounded()), privacy: .public) ms: bare=\(sig.map { "\($0.isBare(paper: screenPaper))" } ?? "no signature", privacy: .public), drawn in \(Int(((CACurrentMediaTime() - shotAt) * 1000).rounded()), privacy: .public) ms")
+            if let sig, !sig.isBare(paper: screenPaper) { break }
         }
         let first = await snapshot(tallied: false)
         try? await Task.sleep(for: .milliseconds(50))
@@ -6902,7 +6904,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// bare page first shows ink (pictured every 100 ms, 3 s at most), and the longest frame gap after the answer.
     /// Runs beside the lift, not before it.
     /// Probe arm: images set to decode in sync from the document's end, before their first paint.
-    static let probeSyncAtStart = false
+    static let probeSyncAtStart = true
 
     private func probeCover(why: String, started: CFTimeInterval, bare: Bool, paper: UInt8) {
         let webs = visibleWebViews()
