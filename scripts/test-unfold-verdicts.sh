@@ -7,12 +7,14 @@ work="$(mktemp -d)"
 mkdir -p "$work/bin"
 fails=0
 
-# Fake xcrun: `simctl list devices` prints $FAKE_DEVICE; `simctl spawn <udid> launchctl list` prints $FAKE_LAUNCHCTL.
+# Fake xcrun: `simctl list devices` prints $FAKE_DEVICE; `simctl spawn <udid> launchctl list` prints $FAKE_LAUNCHCTL;
+# `simctl spawn <udid> log show ...` prints $FAKE_RB (runningboardd's lines).
 cat > "$work/bin/xcrun" <<'FAKE'
 #!/usr/bin/env bash
 case "$*" in
   "simctl list devices") printf '%s\n' "-- iOS 27.1 --" "$FAKE_DEVICE" ;;
   "simctl spawn "*" launchctl list") printf 'PID\tStatus\tLabel\n%s\n' "$FAKE_LAUNCHCTL" ;;
+  "simctl spawn "*" log show "*) printf '%s\n' "${FAKE_RB:-}" ;;
   *) echo "fake xcrun: unexpected: $*" >&2; exit 1 ;;
 esac
 FAKE
@@ -204,6 +206,73 @@ expect nocontrol "exit code" "$(cat "$work/nocontrol/code")" 1
 expect nocontrol "the verdict is the press's cause" "$(says nocontrol "::error::press Closed: DeviceHub has no \"Closed\" control, so the unfolds after it never ran (1 of 6 begun)")" 1
 expect nocontrol "one error" "$(says nocontrol "::error::")" 1
 
+# 16. The app gone after an unfold (main's run 46964257648, 0.66 at d6ee738a): the simulator's launch host crashed at
+# 21:04:20, the app's log ended at 21:04:11 with no exit line, no Gatefold crash report, and the step's next screenshot
+# hung until the step's 65-min limit. `gone` names it: the device's state, each Gatefold, SpringBoard or SimLaunchHost
+# report since the job started by its exception and termination only (never its frames), runningboardd's last words on
+# the app, and the cause for the verdict. SimLaunchHost crashed with no Gatefold or SpringBoard report: the runner's
+# fault, in the words scripts/ci-retry.py retries once.
+ips() {  # ips DIR NAME EXCEPTION_JSON TERMINATION_JSON: a crash report as macOS writes it, with a frame that must not print
+  mkdir -p "$1"
+  printf '%s\n%s\n' "{\"app_name\":\"${2%%-*}\",\"timestamp\":\"2026-12-02 21:04:20.00 +0000\",\"bug_type\":\"309\"}" \
+    "{\"exception\":$3,\"termination\":$4,\"threads\":[{\"frames\":[{\"symbol\":\"secretFrameSymbol\"}]}],\"asi\":{\"x\":[\"his words\"]}}" > "$1/$2"
+}
+gone() {  # gone NAME WHERE: the app found gone in that place, output in out, code in code
+  PATH="$work/bin:$PATH" HOME="$work/$1/home" FAKE_DEVICE="${DEVICE-    Fold (${UDID}) (Booted)}" \
+    FAKE_LAUNCHCTL="${LAUNCHCTL-123	0	UIKitApplication:bot.ouro.gatefold[3f2a][rb-legacy]}" \
+    bash "$here/unfold-verdicts.sh" gone "$work/$1" "$UDID" "$2" > "$work/$1/out" 2>&1
+  echo $? > "$work/$1/code"
+}
+reports() { echo "$work/$1/home/Library/Logs/DiagnosticReports"; }
+since() { touch -t 202001010000 "$work/$1/.since"; }
+MARKS=$'one\ntwo\nthree\nfour\nfive\n' place launchhost < /dev/null
+since launchhost
+ips "$(reports launchhost)" SimLaunchHost.arm64-2026-12-02-210420.ips '{"type":"EXC_CRASH","signal":"SIGABRT"}' \
+  '{"namespace":"SIGNAL","code":6,"indicator":"Abort trap: 6","byProc":"SimLaunchHost.arm64"}'
+ips "$(reports launchhost)" activitysharingd-2026-12-02-210422.ips '{"type":"EXC_CRASH","signal":"SIGKILL"}' '{"namespace":"SIGNAL","code":9}'
+touch -t 201901010000 "$(reports launchhost)/SimLaunchHost.arm64-2019-01-01-000000.ips"
+DEVICE="    Fold (${UDID}) (Shutdown)" LAUNCHCTL="" gone launchhost "the early unfold at 0.66"
+expect launchhost "never fails" "$(cat "$work/launchhost/code")" 0
+expect launchhost "the device's state" "$(says launchhost "device: Shutdown; no Gatefold in launchctl; the simulator had shut down")" 1
+expect launchhost "SimLaunchHost's exception and termination" "$(says launchhost "crash report: SimLaunchHost.arm64-2026-12-02-210420.ips: exception EXC_CRASH (SIGABRT); termination SIGNAL 6 (Abort trap: 6) by SimLaunchHost.arm64")" 1
+expect launchhost "only the reports since the job started" "$(says launchhost "2019-01-01")" 0
+expect launchhost "not the simulator's other daemons" "$(says launchhost "activitysharingd")" 0
+expect launchhost "never a frame or the report's text" "$(says launchhost "secretFrameSymbol")$(says launchhost "his words")" 00
+expect launchhost "the cause, for the verdict" "$(cat "$work/launchhost/gone.fault")" "the simulator's launch host (SimLaunchHost) crashed under the app after the early unfold at 0.66"
+verdicts launchhost 6 0 0 0
+expect launchhost "the verdict, in the words ci-retry.py retries" "$(says launchhost "::error::the simulator's launch host (SimLaunchHost) crashed under the app after the early unfold at 0.66, so the unfolds after it never ran (5 of 6 begun)")" 1
+expect launchhost "one error" "$(says launchhost "::error::")" 1
+
+# 17. A Gatefold crash report beside SimLaunchHost's: the app's crash, red, with its exception and termination.
+MARKS=$'one\n' place appcrash < /dev/null
+since appcrash
+ips "$(reports appcrash)" SimLaunchHost.arm64-2026-12-02-210420.ips '{"type":"EXC_CRASH","signal":"SIGABRT"}' '{"namespace":"SIGNAL","code":6}'
+ips "$(reports appcrash)" Gatefold-2026-12-02-210419.ips '{"type":"EXC_BAD_ACCESS","signal":"SIGSEGV","subtype":"KERN_INVALID_ADDRESS at 0x0000000000000010"}' \
+  '{"namespace":"SIGNAL","code":11,"indicator":"Segmentation fault: 11","byProc":"exc handler"}'
+LAUNCHCTL="-	-11	UIKitApplication:bot.ouro.gatefold[3f2a][rb-legacy]" gone appcrash "unfold 1 at 0.66"
+expect appcrash "Gatefold's exception and termination" "$(says appcrash "crash report: Gatefold-2026-12-02-210419.ips: exception EXC_BAD_ACCESS (SIGSEGV), KERN_INVALID_ADDRESS at 0x0000000000000010; termination SIGNAL 11 (Segmentation fault: 11) by exc handler")" 1
+expect appcrash "the app's own exit" "$(says appcrash "the app exited unexpectedly (crash or jetsam), last exit -11")" 1
+expect appcrash "the app's, not the runner's" "$(cat "$work/appcrash/gone.fault")" "the app was gone after unfold 1 at 0.66"
+
+# 18. No report at all, the device up: runningboardd's last words on the app say why (a jetsam would show here).
+MARKS=$'one\n' place jetsam < /dev/null
+since jetsam
+FAKE_RB="2026-12-02 21:04:12.1 Df runningboardd[77:1a] [app<application.bot.ouro.gatefold.1>:21460] Terminating with context: <RBSTerminateContext| domain:15 code:0xDEAD10CC explanation:jetsam per-process-limit>
+2026-12-02 21:04:12.2 Df runningboardd[77:1a] [app<application.bot.ouro.gatefold.1>:21460] is now visible" \
+  LAUNCHCTL="-	-9	UIKitApplication:bot.ouro.gatefold[3f2a][rb-legacy]" gone jetsam "the half open at 0.66"
+expect jetsam "runningboardd's termination line" "$(says jetsam "runningboardd: 2026-12-02 21:04:12.1 Df runningboardd[77:1a] [app<application.bot.ouro.gatefold.1>:21460] Terminating with context")" 1
+expect jetsam "not its other lines" "$(says jetsam "is now visible")" 0
+expect jetsam "no reports said so" "$(says jetsam "no Gatefold, SpringBoard or SimLaunchHost crash report since the job started")" 1
+expect jetsam "red, the app's" "$(cat "$work/jetsam/gone.fault")" "the app was gone after the half open at 0.66"
+
+# 19. `exited` prints the same, for a stall's dump, and writes no cause: a stall keeps its own.
+MARKS="" place stalldump < /dev/null
+since stalldump
+PATH="$work/bin:$PATH" HOME="$work/stalldump/home" FAKE_DEVICE="    Fold (${UDID}) (Booted)" FAKE_LAUNCHCTL="" \
+  bash "$here/unfold-verdicts.sh" exited "$work/stalldump" "$UDID" > "$work/stalldump/out" 2>&1
+expect stalldump "the device's state" "$(says stalldump "device: Booted; no Gatefold in launchctl")" 1
+expect stalldump "no cause written" "$([ -e "$work/stalldump/gone.fault" ] && echo yes || echo no)" no
+
 # 15. The DeviceHub step: no place compiles the helper when its cache has it, no fixed sleeps, and a wait on the
 # control the unfolds press first, capped at the 20 s it replaces. Main's runs 46831022123 to 46847953337: the step took
 # 88 to 216 s, on every place's critical path (the build had landed: its wait took 2 to 7 s).
@@ -238,6 +307,16 @@ expect devicehub "has and press share one lookup" "$(grep -c 'find(root, query)'
 expect devicehub "which visits each element once" "$(grep -c 'seen.insert(e).inserted' "$hubsrc" | tr -d ' ')" 1
 expect devicehub "and gives up on a call after 1 s" "$(grep -c 'AXUIElementSetMessagingTimeout(root, 1.0)' "$hubsrc" | tr -d ' ')" 1
 expect devicehub "has asks again until its time is up" "$(awk '/case "has":/ { on = 1 } on && /case "press":/ { exit } on' "$hubsrc" | grep -cE 'while find\(root, query\) == nil|now\(\) < deadline' | tr -d ' ')" 2
+
+# Every screenshot in the unfold step has 30 s, then the app must still be running (main's run 46964257648: one hung
+# 61 min after the simulator went down under it), and the stall dumps say why the app is gone.
+unfold="$(awk '/- name: Unfold with a book open/ { on = 1; next } on && /^      - / { exit } on' "$wf")"
+expect shots "every screenshot is capped at 30 s" "$(printf '%s\n' "$unfold" | grep -c 'simctl io' | tr -d ' ')" "$(printf '%s\n' "$unfold" | grep -c "alarm shift; exec @ARGV' 30 xcrun simctl io" | tr -d ' ')"
+expect shots "the three shots go through shot()" "$(printf '%s\n' "$unfold" | grep -cE '^ +shot "' | tr -d ' ')" 3
+expect shots "shot() checks the app is alive" "$(printf '%s\n' "$unfold" | awk '/^ +shot\(\) \{/ { on = 1 } on && /alive / { print; exit }' | grep -c alive | tr -d ' ')" 1
+expect shots "no dump says only 'no process'" "$(grep -c 'else echo "Gatefold: no process"; fi' "$wf" | tr -d ' ')" 0
+expect shots "both dumps say why" "$(grep -c 'unfold-verdicts.sh exited' "$wf" | tr -d ' ')" 2
+expect shots "the crash list keeps each report's why" "$(grep -c 'unfold-verdicts.sh why' "$wf" | tr -d ' ')$(grep -c 'unfold/crash-why.txt' "$wf" | tr -d ' ')" 12
 
 echo "$fails failed"
 [ "$fails" = 0 ]

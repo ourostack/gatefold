@@ -92,6 +92,9 @@ final class ReaderModel {
     /// Opened at launch over his page's picture (stays true after the picture goes): the reader then
     /// came up without the zoom from its cover, and must keep that one presentation throughout.
     private(set) var reopened = false
+    /// Comes up zooming from its cover on the shelf. The root decides once, as it puts the reader up: only a cover
+    /// mostly in view (`AppModel.zoomsFromCover`); with none, UIKit's zoom grew the reader out of the shelf's middle.
+    var zoomsFromCover = false
     /// The page frame the reopen picture was laid out with, if known.
     var reopenPageFrame: CGRect?
     /// The reading view's frame in the picture, and whether it was a spread: the leaf a tap lifts.
@@ -1690,7 +1693,7 @@ final class ReaderModel {
     @discardableResult
     private func veiled(riffle: Bool = false, forward: Bool = true, step: Int? = nil, toward: AnyURL? = nil,
                         from: ChapterArrival.From = .other,
-                        keepsItsOwnWatch: Bool = false, recheck: (() async -> Bool)? = nil,
+                        keepsItsOwnWatch: Bool = false, recheck: (() async -> Bool)? = nil, unveiled: Bool = false,
                         _ body: @escaping () async -> Void) async -> Int {
         let jump = step ?? takeStep()
         // The outermost veil holds the thumb on the page it keeps up, until it lifts.
@@ -1731,11 +1734,16 @@ final class ReaderModel {
             }
             // The jump's page on the screen before its veil lifts (gatefold#793's path).
             if let here, self.steps == jump, !self.isClosed { await self.jumpOnScreen(here, jump: jump) }
-            self.landed(jump, at: here)
+            // Landed by a page swapped in at its place: that place stands. Readium's new navigator names its file's start
+            // first, and taken for the landing, that start is where an overtaken jump coming back late put the page
+            // (gatefold#947).
+            if self.landedBySwapStep != jump { self.landed(jump, at: here) }
             // The newest jump, back after its veil let go, with no move of his since: its page is his
             // place, whatever a late report of an overtaken jump kept meanwhile (Readium can report a
             // jump's page before the jump returns, so the drop above can come too late).
+            // Not one a swap landed: Readium's report then is the swapped page's file start, not its page (gatefold#947).
             if watch.letGo, self.hisSteps == his, self.moves == movesAtStart, self.steps == jump, !self.isClosed,
+               self.landedBySwapStep != jump,
                let here, self.recordedMoves < self.moves || self.keptPage.map({ !Self.samePage($0, here) }) == true {
                 readerLog.notice("veil: jump \(jump, privacy: .public) back past its veil; its page is his place")
                 await self.locationDidChange(here, hisMove: true)
@@ -1755,7 +1763,7 @@ final class ReaderModel {
             // Behind the cover placeholder there's nothing to veil.
             if let host, pageReady {
                 await host.veiledJump(riffle: riffle && !reduceMotion && pageTurn == .curl, forward: forward, jump: jump,
-                                      from: tappedFrom, recheck: recheck, tracked)
+                                      from: tappedFrom, recheck: recheck, unveiled: unveiled, tracked)
             } else {
                 await tracked()
                 await landedPageBeingPictured()
@@ -1795,6 +1803,17 @@ final class ReaderModel {
                 readerLog.notice("veil: jump \(jump, privacy: .public) came back after a move of his; the page is still on his newest landing")
                 return jump
             }
+            // The page shown holds his newest landing: Readium names the start of the page it stands on, which can be
+            // short of the place a swap put it at (gatefold#947: put at 0.8, it named 0.78846, and the put-back took him
+            // to the book's start).
+            let move = moves
+            let landing = ReadingAnchor(href: newest.href.string, progression: newest.locations.progression ?? 0, text: nil)
+            if let range = await page?.pageRange(), range.contains(landing) {
+                readerLog.notice("veil: jump \(jump, privacy: .public) came back after a move of his; the page shown still holds his newest landing")
+                return jump
+            }
+            guard moves == move, newestHasLanded, host?.isTurning != true, !isClosed,
+                  let still = lastLanded, Self.samePage(still, newest) else { return jump }
             readerLog.notice("veil: jump \(jump, privacy: .public) came back after a move of his; page put back")
             await putBack(to: newest, forMove: moves)
         }
@@ -1937,6 +1956,8 @@ final class ReaderModel {
     @ObservationIgnored private var steps = 0
     @ObservationIgnored private var landedStep = 0
     @ObservationIgnored private var lastLanded: Locator?
+    /// The move a page swapped in at its place landed (`landedBySwap`): its own go coming back later keeps that place.
+    @ObservationIgnored private var landedBySwapStep: Int?
     private func takeStep() -> Int { steps += 1; return steps }
     private func landed(_ step: Int, at here: Locator?) {
         guard step == steps, let here else { return }
@@ -1953,6 +1974,7 @@ final class ReaderModel {
     func landedBySwap(at place: Locator) {
         guard !isClosed else { return }
         landed(steps, at: place)
+        landedBySwapStep = steps
         readerLog.notice("place: his jump landed by a page swapped in at \(Self.placeTag(place), privacy: .public); that is his newest landing")
     }
 
@@ -3505,8 +3527,8 @@ final class ReaderModel {
             // has no place to keep (main's run 46206398808: 3 minutes on, still "no-anchor 1").
             if keeper.anchor == nil {
                 await host?.notePageAgainstReport("location after reflow, no anchor")
-                await captureAnchor()
-                readerLog.notice("location after reflow; no anchor to keep, \(self.keeper.anchor == nil ? "none taken" : "his words taken", privacy: .public) (reported \(Self.placeTag(locator), privacy: .public))")
+                let taken = await captureAnchor()
+                readerLog.notice("location after reflow; no anchor to keep, \(taken == nil ? "none taken" : "his words taken", privacy: .public) (reported \(Self.placeTag(locator), privacy: .public))")
             } else {
                 readerLog.notice("location after reflow; anchor kept (reported \(Self.placeTag(locator), privacy: .public))")
             }
@@ -4073,6 +4095,7 @@ final class ReaderModel {
         guard keeper.reflowing == nil, !deferAnchorWhileBareOwed() else { return nil }
         guard let (anchor, anchorLoc) = await page?.currentAnchor(), keeper.reflowing == nil,
               !deferAnchorWhileBareOwed() else { return nil }
+        if await readOffThePlaceTheGuardHolds(anchor) { return nil }
         readerLog.notice("anchor \(anchor.text ?? "nil", privacy: .private)")
         keeper.userSettled(on: anchor)
         if keeper.anchor == anchor { anchorLocator = anchorLoc; anchorsTaken += 1 }
@@ -4083,6 +4106,27 @@ final class ReaderModel {
             anchorCheck = "ready \(reflowCount)"
         }
         return anchor
+    }
+
+    /// The open's place with no words, while the landing guard holds it (still to run, or running) and he hasn't moved: the
+    /// same "he hasn't moved" as the guard's own (`guardLanding`).
+    private var placeTheGuardHolds: Locator? {
+        guard hisSteps == 0, !hasMoved, !touchedSinceLocation, page?.isTurning != true else { return nil }
+        return landingGuardPlace ?? guardingPlace
+    }
+
+    /// While the landing guard holds the open's place, words are his only if they were read on it. A page off it is the
+    /// guard's to put back, and nothing reported of it takes words: not the stand-in (`reportPageAsShown`), and not
+    /// Readium's own late report, whose read of the words can run on after the guard's put-back has begun (PR #929's proof
+    /// run 46904087176, round 3: the report found no anchor, and its read came after the put-back's start). The page is
+    /// read as it shows after the words: it must hold his place and still hold the words, or they were read on a page
+    /// that has since moved. A page that doesn't answer is judged by nothing, and the words are taken as before.
+    private func readOffThePlaceTheGuardHolds(_ words: ReadingAnchor) async -> Bool {
+        guard let guarded = placeTheGuardHolds, let shown = await page?.pageRange() else { return false }
+        let place = ReadingAnchor(href: guarded.href.string, progression: guarded.locations.progression ?? 0, text: nil)
+        guard !shown.contains(place) || !shown.contains(words) else { return false }
+        readerLog.notice("anchor: words read off the open's place the landing guard holds (\(Self.placeTag(guarded), privacy: .public)); the page shows \(shown.href, privacy: .public) \(shown.start, privacy: .public)..\(shown.end, privacy: .public)\(shown.contains(place) ? ", the words no longer on it" : "", privacy: .public); not taken, the guard puts it back")
+        return true
     }
 
     /// Reads taken as `anchorLocator`, so a landing knows its read is its own, not one from before its move.
@@ -4491,7 +4535,11 @@ final class ReaderModel {
         let recheck: (() async -> Bool)? = markingTheMatch ? { [weak self] in
             await self?.goBackToSlippedMatch(match, move: move, his: hisAtStart) ?? false
         } : nil
-        let jump = await veiled(toward: locator.href, recheck: recheck) {
+        // Within the document on screen the page is already laid out: the jump scrolls it, with no veil to picture
+        // (`JumpLanding.veils`; probe run 46685892098: 1.0 to 1.5 s of veil for no reflow).
+        let shown = (lastReported ?? page?.currentLocation)?.href.string
+        let unveiled = !JumpLanding.veils(from: shown, to: locator.href.string)
+        let jump = await veiled(toward: locator.href, recheck: recheck, unveiled: unveiled) {
             _ = await self.page?.go(to: locator)
             // Into another chapter, Readium places the page by progression before the chapter has laid out, so the
             // match can be pages on; once it has, its words are found and gone to, as a landing's are (CI App run
@@ -4501,6 +4549,7 @@ final class ReaderModel {
             if markingTheMatch { await self.settle(on: match, move: move, his: hisAtStart) }
         }
         if endedQuietly(jump, back: back) { return }
+        if markingTheMatch { host?.searchJumpDone() }
         // Its veil let go before its page was pictured (his tap, or its limit: every search on CI's Duo took 5.4 to 12 s
         // to arrive), the look for a match that slipped off its page is still owed. On the folded Duo the page moves on
         // by one once the jump is back, as the chapter finishes its layout; looked for at once, the look raced that slip

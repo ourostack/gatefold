@@ -37,14 +37,15 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.join(HERE, "..", ".github", "workflows", "app.yml")
 # Shared lanes for pull requests' shards, and main's own for its pushes' shards (scripts/ci-lanes.py's SHARD_POOL and
-# MAIN_SHARD_POOL, which check that the groups and the budgets agree). Main gets Macs first: 24 lanes in all for main,
-# 22 for pull requests and 4 for everything else, 50 slots (see BUDGET there).
+# MAIN_SHARD_POOL, which check that the groups and the budgets agree). Main gets Macs first: 21 lanes in all for main,
+# 25 for pull requests and 4 for everything else, 50 slots (see BUDGET there). Main's shards had 19 lanes and pull
+# requests' 16 until main gave 3 up (scripts/ci-lanes.py, PICK_LANES, says why).
 # A pull request's shard retry (app.yml's retry-<group>) waits in the one lane after POOL, of its own: in its first try's
 # lane it queued behind every shard other pull requests had put there since its run began (#632's run 46579994536,
 # duo-place-finetune's retry from 07:27, behind runs from 06:55). The picker never gives it out.
-POOL = 15
-RETRY_LANE = 16
-MAIN_POOL = 19
+POOL = 18
+RETRY_LANE = 19
+MAIN_POOL = 16
 TITLE = "Lanes picked"
 CHANGES = "What this change touches"
 SHARD_JOB = re.compile(r"^(?:.+ shard|Retry) \((?P<shard>[^)]+)\) / Tests$")
@@ -191,7 +192,7 @@ def inflight(api, run_id, timeouts, warn=print, deadline=None):
 
 
 def run_picks(api, run, jobs):
-    """The picks `run`'s `changes` recorded, or None. A rerun's latest attempt carries a copy of `changes` with a new id
+    """The picks `run`'s `changes` recorded (or None), and the attempt that recorded them. A rerun's latest attempt carries a copy of `changes` with a new id
     and no annotations, so they are read back from each earlier attempt, newest first: uncounted, a rerun's shards made
     their lanes look empty (run 46802792614's attempt 3 ran duo-reviewer-reopen in lane 16 while #919's run 46877150526
     picked lane 16 as the emptiest, 2026-12-02)."""
@@ -203,12 +204,12 @@ def run_picks(api, run, jobs):
         earlier = api(f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=100", "jobs")
         changes = next((j for j in earlier if j["name"] == CHANGES), None)
         picks = picks_of(api(f"check-runs/{changes['id']}/annotations?per_page=100", None)) if changes else None
-    return picks
+    return picks, attempt
 
 
 def run_jobs(api, run, timeouts):
     jobs = api(f"actions/runs/{run}/jobs?filter=latest&per_page=100", "jobs")
-    picks = run_picks(api, run, jobs)
+    picks, picked = run_picks(api, run, jobs)
     if not picks:
         return []
     shard_jobs = [(SHARD_JOB.match(j["name"]), j) for j in jobs]
@@ -216,8 +217,11 @@ def run_jobs(api, run, timeouts):
     if not shard_jobs:
         # Picked, but its shard jobs don't exist yet (they appear a few seconds after `changes` ends): all waiting.
         shard_jobs = [(s, {"status": "pending"}) for s in picks]
-    # A retry waits in RETRY_LANE, not the lane its first try was picked.
-    return [{"shard": s, "lane": RETRY_LANE if j.get("name", "").startswith("Retry (") else picks[s],
+    # A retry waits in RETRY_LANE, not the lane its first try was picked; so does a shard rerun by hand in a later
+    # attempt than the one that picked (app.yml's shard callers, `changes` output `attempt`).
+    def retried(j):
+        return j.get("name", "").startswith("Retry (") or (j.get("run_attempt") or 0) > picked
+    return [{"shard": s, "lane": RETRY_LANE if retried(j) else picks[s],
              "status": j["status"], "started_at": j.get("started_at"),
              "timeout": timeouts.get(s, 60)} for s, j in shard_jobs if j["status"] != "completed" and s in picks]
 
@@ -380,6 +384,25 @@ def selftest():
           f"a rerun's shards count in the lanes its first attempt picked: {got}")
     got = inflight(fake([{"id": 5}], rerun, {}, earlier), 9, {})
     check(got == [], f"a rerun no attempt of which recorded picks counts as nothing: {got}")
+
+    # A shard rerun by hand ("Re-run failed jobs") reuses attempt 1's `changes` and its picks, so app.yml sends it to the
+    # retries' lane: in its first try's lane it waited behind every shard queued there since (#932's run 46916889141,
+    # ipad-reviewer-controls in lane 15 from 20:52 behind #795's 56 shards from 18:35). It counts there. "Re-run all
+    # jobs" runs `changes` again, which picks afresh, and its shards count in those picks.
+    later = {6: [{"id": 61, "name": CHANGES, "status": "completed", "run_attempt": 2},
+                 {"id": 62, "name": "iPad reviewer shard (s) / Tests", "status": "pending", "run_attempt": 2},
+                 {"id": 63, "name": "Duo shard (t) / Tests", "status": "in_progress", "run_attempt": 1,
+                  "started_at": "2026-11-28T17:50:00Z"}]}
+    first = {(6, 1): [{"id": 64, "name": CHANGES, "status": "completed", "run_attempt": 1}]}
+    got = inflight(fake([{"id": 6}], later, {64: [{"title": TITLE, "message": '{"s":15,"t":3}'}]}, first), 9,
+                   {"s": 20, "t": 30})
+    check(sorted((j["shard"], j["lane"]) for j in got) == [("s", RETRY_LANE), ("t", 3)],
+          f"a shard rerun by hand counts in the retries' lane, one still in its first attempt in its pick: {got}")
+    again = {7: [{"id": 71, "name": CHANGES, "status": "completed", "run_attempt": 2},
+                 {"id": 72, "name": "Duo shard (u) / Tests", "status": "pending", "run_attempt": 2}]}
+    got = inflight(fake([{"id": 7}], again, {71: [{"title": TITLE, "message": '{"u":5}'}]}), 9, {"u": 20})
+    check([(j["shard"], j["lane"]) for j in got] == [("u", 5)],
+          f"a run rerun whole counts its shards in the lanes its new `changes` picked: {got}")
 
     def flaky(path, key):
         if path.startswith("check-runs/21/"):

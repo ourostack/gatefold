@@ -96,7 +96,9 @@ def select(names, shards, places=False):
         return None, [], "The verify run was given only jobs that judge others: the full suite runs."
     only = sorted(set(picked))
     skip = sorted(s for s in shards if s not in only)
-    return only, skip, f"Verify run: only {' '.join(only) or 'the jobs every run runs'} (red-main's failed jobs); {len(skip)} shards don't run."
+    # Who chose them: red-main, from main's failed jobs, or the person (or probe) who dispatched the run.
+    chosen = "asked for in verify_jobs" if places else "red-main's failed jobs"
+    return only, skip, f"Verify run: only {' '.join(only) or 'the jobs every run runs'} ({chosen}); {len(skip)} shards don't run."
 
 
 def closest(name, shards):
@@ -136,6 +138,143 @@ def problem(names, shards):
         return f"verify_jobs names a job this can't map: {'; '.join(said)}."
     return ("verify_jobs names only jobs that judge others (gates, retry plans and verdicts, the proof): name the jobs "
             "that ran the tests, such as `<...> shard (<shard>) / Tests`.")
+
+
+UI_TEST = re.compile(r"^GatefoldUITests/[^/]+\.swift$")
+TEST_CLASS = re.compile(r"\bclass ([A-Za-z0-9_]+): XCTestCase\b")
+
+
+TOKENS = re.compile(
+    r"\b(?P<kind>extension|class|struct|enum|actor|protocol)\s+(?P<type>[A-Za-z_][\w.]*)[^{};]*\{"
+    r"|\btypealias\s+(?P<alias>[A-Za-z_]\w*)"
+    r"|\bfunc\s+(?P<func>[A-Za-z_]\w*)"
+    r"|\b(?:var|let)\s+(?P<prop>[A-Za-z_]\w*)"
+    r"|(?P<open>\{)|(?P<close>\})")
+PRIVATE = re.compile(r"\b(?:private|fileprivate)\s+(?:(?:static|final|class|override|@\w+(?:\([^)]*\))?)\s+)*$")
+QUIET = re.compile(r'//[^\n]*|"(?:\\.|[^"\\\n])*"')
+COMMON = {"init", "deinit", "setUp", "tearDown", "setUpWithError", "tearDownWithError", "body", "description", "main",
+          "run", "app"}
+
+
+def defined(text):
+    """The names a Swift file defines that other files reach it by: its types, and the functions and properties at its
+    top level or directly in an extension (an extension of XCUIElement adds methods its callers name). A type's own
+    members aren't counted: a caller reaches them through the type's name, or through a helper that names it (`users`
+    follows those). Not private or fileprivate ones, nor names every file has (COMMON) or too short to mean one thing."""
+    text = QUIET.sub(lambda m: " " * len(m[0]), text)
+    names, stack = set(), []
+    for m in TOKENS.finditer(text):
+        line = text[text.rfind("\n", 0, m.start()) + 1:m.start()]
+        private = bool(PRIVATE.search(line))
+        if m["kind"]:
+            stack.append("ext" if m["kind"] == "extension" else "type")
+            if m["kind"] != "extension" and not private:
+                names.add(m["type"].split(".")[-1])
+        elif m["open"]:
+            stack.append("block")
+        elif m["close"]:
+            if stack:
+                stack.pop()
+        else:
+            name = m["alias"] or m["func"] or m["prop"]
+            if m["alias"] and not private:
+                names.add(name)
+            elif (not stack or stack[-1] == "ext") and not private:
+                names.add(name)
+    return {n for n in names if n not in COMMON and len(n) >= 3}
+
+
+# A helper that acts on every test without any test naming it: IdleGuard (an XCTestObservation) and LogMirrorOff (the
+# bundle's principal class, which swaps a method).
+EVERY_TEST = re.compile(r"\bXCTestObservation\b|\bmethod_exchangeImplementations\b|\bNSPrincipalClass\b")
+
+
+def users(helper, read, files):
+    """The test classes that use what `helper` defines, through other helpers too, by name: [(class, via)]."""
+    found, seen, queue = [], {helper}, [helper]
+    while queue:
+        path = queue.pop(0)
+        names = defined(read(path) or "")
+        if not names:
+            continue
+        uses = re.compile(r"\b(?:" + "|".join(sorted(map(re.escape, names))) + r")\b")
+        for other in files:
+            if other in seen:
+                continue
+            text = read(other) or ""
+            if not uses.search(text):
+                continue
+            seen.add(other)
+            classes = TEST_CLASS.findall(text)
+            if classes:
+                found += [(c, path) for c in classes]
+            else:
+                queue.append(other)
+    return found
+
+
+def edited_shards(changed, read, listed, files=(), said=None):
+    """(shards, problems) for a branch's changed files: every shard main's lists (`ci-shards.py check --list`, `listed`)
+    run a test of each UI test class a changed file in GatefoldUITests/ holds, on every device. A changed helper (a file
+    with no test class) counts as each test class in `files` that uses a type or function it defines, through other
+    helpers too. `read(path)` is a file's text, None when the branch deleted it (nothing to run). It fails closed: a
+    changed class in no shard's list, or a helper no listed class uses, is a problem, and the dispatch fails. `said`,
+    when given, gets a line for each helper: the classes it was mapped to."""
+    where = {}
+    for line in listed.splitlines():
+        head, _, shard = line.partition("\t")
+        parts = head.split("|")
+        if len(parts) == 3 and parts[0] == "main" and shard.strip():
+            where.setdefault(parts[2].split("/")[0], set()).add(shard.strip())
+    full = "dispatch again with verify_jobs empty to run the full suite"
+    shards, problems = set(), []
+    for path in changed:
+        if not UI_TEST.match(path):
+            continue
+        text = read(path)
+        if text is None:
+            continue
+        classes = TEST_CLASS.findall(text)
+        if not classes:
+            used = sorted({c for c, _ in users(path, read, files) if c in where})
+            if not used:
+                names = sorted(defined(text))
+                if EVERY_TEST.search(text):
+                    why = "it runs around every test (an XCTestObservation, a swapped method or the bundle's principal class)"
+                else:
+                    why = f"no test class main runs uses a type or function it defines ({', '.join(names[:8]) or 'it defines none'})"
+                problems.append(f"{path} changed and has no test class, and {why}: {full}")
+                continue
+            for c in used:
+                shards |= where[c]
+            if said is not None:
+                said.append(f"{path.split('/')[-1]} is used by {' '.join(used)}")
+        for c in classes:
+            if c in where:
+                shards |= where[c]
+            else:
+                problems.append(f"{c} ({path}) changed and is in no shard's list on main: place it in a shard "
+                                f"(scripts/ci-shards.py), or {full}")
+    return sorted(shards), problems
+
+
+def ui_files():
+    """Every UI test source in the repository, as paths from its root."""
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "GatefoldUITests")
+    try:
+        return sorted(f"GatefoldUITests/{n}" for n in os.listdir(root) if n.endswith(".swift"))
+    except OSError:
+        return []
+
+
+def read_source(path):
+    """A file's text from the repository's root, None when it isn't there."""
+    full = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", path)
+    try:
+        with open(full, errors="replace") as f:
+            return f.read()
+    except OSError:
+        return None
 
 
 def write(only, skip, unfold=True):
@@ -333,6 +472,19 @@ def selftest():
     ):
         got = run(names, ref)
         expect(got == want, f"{note}: (exit, unfold, only) {got}, wants {want}")
+    # The notice says who chose the jobs: run 47014470855, a person's verify run of fix/zoom-only-from-a-cover asking for
+    # the unit tests alone, said "(red-main's failed jobs)" (2026-12-03).
+    def notice(names, ref):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), _env({"VERIFY_JOBS": names, "TIMEOUTS": json.dumps(shards),
+                                                    "GITHUB_REF_NAME": ref, "GITHUB_OUTPUT": ""}):
+            main(["ci-verify-jobs.py"])
+        return "\n".join(line for line in out.getvalue().splitlines() if line.startswith("::notice::"))
+    said = notice("Unit tests (iPhone Duo)", "fix/zoom-only-from-a-cover")
+    expect("Verify run: only unit (asked for in verify_jobs)" in said and "red-main" not in said,
+           f"a person's verify run of the unit tests says they were asked for: {said!r}")
+    said = notice("Unit tests (iPhone Duo)", red_main)
+    expect("Verify run: only unit (red-main's failed jobs)" in said, f"red-main's verify run says so: {said!r}")
     expect(run(duo, probe, timeouts="") == (0, "true", "the full suite"),
            f"a shard list it can't read: the full suite, places and all: {run(duo, probe, timeouts='')}")
     expect('"Unfold at 0.12 / Place"' in (problem("Unfold at 0.12", shards) or ""),
@@ -358,6 +510,109 @@ def selftest():
     expect(unpinned("    steps:\n      - uses: actions/checkout@v4\n      - run: x\n") == [2], "a bare checkout is caught")
     expect(unpinned("      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n") == [1], "one with other inputs too")
     expect(unpinned(f"      - uses: actions/checkout@v4\n        with:\n          ref: {VERIFY_REF}\n") == [], "a pinned one passes")
+
+    # A person's verify run of a branch also runs every shard whose list has a UI test class the branch changes, on
+    # every device main runs it on. #921 changed ContentsCloseUITests, which main runs in duo-contents and
+    # ipad-reviewer-contents; its verify run (46955929679) named only duo-contents, and main went red on the iPad shard
+    # the first time it ran there (run 46964257648, ipad-reviewer-contents, testAFastSwipeDownFromTheHeaderClosesContents).
+    contents = "GatefoldUITests/ContentsCloseUITests.swift"
+    listed = "\n".join([
+        "main|iPad Pro 13-inch|ContentsCloseUITests/testAFastSwipeDownFromTheHeaderClosesContents\tipad-reviewer-contents",
+        "main|iPad Pro 13-inch|ContentsCloseUITests/testEveryPanelClosesTheSameWay\tipad-reviewer-contents",
+        "main|iPhone Duo|ContentsCloseUITests/testAFastSwipeDownFromTheHeaderClosesContents\tduo-contents",
+        "pr|iPhone Duo|ContentsCloseUITests/testEveryPanelClosesTheSameWay\tduo-sheets",
+        "main|iPhone Duo|ContentsCloseUITestsMore/testX\tduo-scroll",
+        "main|iPad Pro 13-inch|PageResponderUITests/testTypingKeepsItsKeys\tipad-taps-rest",
+    ]) + "\n"
+    sources = {
+        contents: "final class ContentsCloseUITests: XCTestCase {\n  func testA() { _ = ReaderReads.opened(app) }\n}\n",
+        "GatefoldUITests/NewOneUITests.swift": "@MainActor\nfinal class NewOneUITests: XCTestCase {}\n",
+        "GatefoldUITests/PageResponderUITests.swift": "final class PageResponderUITests: XCTestCase {\n"
+                                                      "  func testB() { app.buttons[\"x\"].tapGently() }\n}\n",
+        "GatefoldUITests/ReaderReads.swift": "enum ReaderReads {\n  static func opened(_ app: XCUIApplication) {}\n}\n",
+        "GatefoldUITests/Gestures.swift": "extension XCUIElement {\n  func tapGently() { settle() }\n}\n",
+        "GatefoldUITests/Settle.swift": "extension XCUIElement {\n  func settle() {}\n}\n",
+        "GatefoldUITests/Unused.swift": "private struct NobodyUsesThis {}\nfunc orThisEither() {}\n",
+        "GatefoldUITests/Empty.swift": "// nothing defined here\n",
+        "GatefoldUITests/Watcher.swift": "final class Watcher: NSObject, XCTestObservation {\n"
+                                         "  func testCaseWillStart(_ t: XCTestCase) {}\n}\n",
+    }
+    read = sources.get
+    files = sorted(sources)
+    try:
+        got = edited_shards([contents], read, listed, files)
+        expect(got == (["duo-contents", "ipad-reviewer-contents"], []),
+               f"#921: a test class two shards list selects both, from main's lists only: {got}")
+        got = edited_shards([contents, "Gatefold/Reader/ReaderSheets.swift", "GatefoldUITests/Gone.swift",
+                             "GatefoldUITests/Sub/Deeper.swift", "README.md"], read, listed, files)
+        expect(got == (["duo-contents", "ipad-reviewer-contents"], []),
+               f"app code, a deleted test file, a nested file and Markdown add nothing: {got}")
+        shards_got, bad = edited_shards(["GatefoldUITests/NewOneUITests.swift"], read, listed, files)
+        expect(shards_got == [] and len(bad) == 1 and "NewOneUITests" in bad[0],
+               f"a changed class in no shard's list fails closed: {shards_got} {bad}")
+        # A changed helper (a file with no test class) runs in every shard whose classes use a type or function it
+        # defines, through other helpers too; one whose names no test class uses fails closed, saying what to do.
+        got = edited_shards(["GatefoldUITests/ReaderReads.swift"], read, listed, files)
+        expect(got == (["duo-contents", "ipad-reviewer-contents"], []),
+               f"a helper's type, used by ContentsCloseUITests: both its shards: {got}")
+        got = edited_shards(["GatefoldUITests/Settle.swift"], read, listed, files)
+        expect(got == (["ipad-taps-rest"], []),
+               f"a helper's method, used by another helper's, used by PageResponderUITests: its shard: {got}")
+        shards_got, bad = edited_shards(["GatefoldUITests/Watcher.swift"], read, listed, files)
+        expect(shards_got == [] and len(bad) == 1 and "runs around every test" in bad[0]
+               and "dispatch again with verify_jobs empty to run the full suite" in bad[0],
+               f"a test observer (IdleGuard's kind) no test names: it acts on every test, so the full suite: {bad}")
+        for helper in ("GatefoldUITests/Unused.swift", "GatefoldUITests/Empty.swift"):
+            shards_got, bad = edited_shards([helper], read, listed, files)
+            expect(shards_got == [] and len(bad) == 1 and helper in bad[0]
+                   and "dispatch again with verify_jobs empty to run the full suite" in bad[0],
+                   f"{helper}: no test class uses what it defines: fails closed, saying what to do: {bad}")
+    except (NameError, TypeError) as err:
+        expect(False, f"a changed UI test selects every shard that lists it: {err}")
+
+    # Through main(): the changed files (CHANGED) and the lists (LISTED), as app.yml's verify step passes them.
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as fh:
+        fh.write(listed)
+        listed_path = fh.name
+    wide = {**shards, "ipad-reviewer-contents": 1, "duo-sheets": 1, "ipad-taps-rest": 1}
+
+    def edited(names, ref, changed):
+        out = io.StringIO()
+        env = {"VERIFY_JOBS": names, "TIMEOUTS": json.dumps(wide), "GITHUB_REF_NAME": ref, "GITHUB_OUTPUT": "",
+               "CHANGED": changed, "LISTED": listed_path}
+        real = globals().get("read_source"), globals().get("ui_files")
+        globals()["read_source"], globals()["ui_files"] = (lambda path: sources.get(path)), (lambda: files)
+        try:
+            with contextlib.redirect_stdout(out), _env(env):
+                code = main(["ci-verify-jobs.py"])
+        finally:
+            globals()["read_source"], globals()["ui_files"] = real
+        said = out.getvalue()
+        only = re.search(r"^only=(.*)$", said, re.M)
+        return code, only and only[1], said
+
+    code, only, said = edited(duo, "test/the-header-swipe-starts-clear-of-the-top-edge", contents)
+    expect((code, only) == (0, "duo-contents ipad-reviewer-contents") and "ipad-reviewer-contents" in said.split("::notice::")[-1],
+           f"#921's verify run: duo-contents named, ipad-reviewer-contents added and said: {(code, only)}")
+    code, only, said = edited(duo, red_main, contents)
+    expect((code, only) == (0, "duo-contents"), f"red-main's verify run runs only main's failed jobs: {(code, only)}")
+    code, only, said = edited(duo, probe, "GatefoldUITests/NewOneUITests.swift")
+    expect(code == 1 and "::error title=verify_jobs::" in said and "NewOneUITests" in said,
+           f"a changed class in no shard: the dispatch fails, naming it: {(code, said)}")
+    code, only, said = edited(duo, probe, "GatefoldUITests/Settle.swift")
+    expect((code, only) == (0, "duo-contents ipad-taps-rest") and "Settle.swift" in said and "PageResponderUITests" in said,
+           f"a changed helper: the shards of the classes that use it, named in the notice: {(code, only)}")
+    code, only, said = edited(duo, probe, "GatefoldUITests/Unused.swift")
+    expect(code == 1 and "::error title=verify_jobs::" in said and "verify_jobs empty" in said,
+           f"a helper no test class uses: the dispatch fails, saying what to do: {(code, said)}")
+    code, only, said = edited(duo, probe, "")
+    expect((code, only) == (0, "duo-contents"), f"no UI test changed: only what was named: {(code, only)}")
+    os.unlink(listed_path)
+    text = open(os.path.join(root, "app.yml")).read()
+    step = text[text.find("      - id: verify\n"):]
+    step = step[:step.find("\n      - ", 10)]
+    expect("CHANGED:" in step and "LISTED:" in step, "app.yml's verify step passes the changed files and the lists")
     return ok
 
 
@@ -398,6 +653,36 @@ def main(argv):
     # Real unfold runs in red-main's verify runs, as it always has, and in a person's when the list names one of its jobs.
     red_main = os.environ.get("GITHUB_REF_NAME", "").startswith(RED_MAIN_REF)
     only, skip, notice = select(names, shards, places=not red_main)
+    # A person's verify run of a branch also runs every shard that lists a UI test class the branch changes (CHANGED,
+    # against main; LISTED, `ci-shards.py check --list`): #921's run named duo-contents only, and main went red on
+    # ipad-reviewer-contents, which runs the same class. It fails closed on a changed class no shard lists.
+    changed = [c for c in os.environ.get("CHANGED", "").split() if UI_TEST.match(c)]
+    if not red_main and only is not None and changed:
+        try:
+            with open(os.environ.get("LISTED") or "") as f:
+                listed = f.read()
+        except OSError:
+            listed = ""
+        via = []
+        added, bad = edited_shards(changed, read_source, listed, ui_files(), via)
+        if not listed:
+            bad = bad or ["the shards' lists couldn't be read (LISTED)"]
+        if bad:
+            print(f"::error title=verify_jobs::This branch changes UI tests a verify run of these jobs wouldn't run: "
+                  f"{'; '.join(bad)}. Nothing runs (scripts/ci-verify-jobs.py).")
+            return 1
+        unknown = [a for a in added if a not in shards]
+        if unknown:
+            print(f"::error title=verify_jobs::This branch changes UI tests in shards App doesn't run ({' '.join(unknown)}). "
+                  "Nothing runs (scripts/ci-verify-jobs.py).")
+            return 1
+        more = [a for a in added if a not in only]
+        if more:
+            only = sorted(set(only) | set(more))
+            skip = [s for s in skip if s not in more]
+            notice = (f"Verify run: only {' '.join(only)}: the jobs named, and every shard that runs a UI test class this "
+                      f"branch changes ({' '.join(more)} added{'; ' + '; '.join(via) if via else ''}); "
+                      f"{len(skip)} shards don't run.")
     unfold = red_main or any(unfolds(n) for n in names.splitlines())
     if only is not None and not unfold:
         notice += " Real unfold doesn't run: the list names none of its jobs."

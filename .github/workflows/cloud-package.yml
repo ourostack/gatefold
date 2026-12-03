@@ -44,6 +44,8 @@ jobs:
       - name: Build and unit tests (macOS)
         run: swift test
 
+      - name: Keep the runner's agent ahead of the simulator for the whole job (gatefold#404)
+        run: nohup python3 -I "$GITHUB_WORKSPACE/scripts/ci-runner-priority.py" > /dev/null 2>&1 &
       - name: Unit tests on the iOS Simulator (includes the Readium adapter)
         run: |
           set -euo pipefail

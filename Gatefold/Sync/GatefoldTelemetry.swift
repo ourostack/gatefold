@@ -280,6 +280,18 @@ final class GatefoldTelemetry: @unchecked Sendable {
         ["longest_hold": .string(LaunchHold.bucket(ms: ms)), "launch": .string(kind.rawValue)]
     }
 
+    /// The reopen picture as he left (`ReopenSnapshot`): how long its drawing held main, bucketed, and whether a
+    /// picture was kept. Nothing about the book or the page.
+    static func reopenPictureProperties(mainMs: Int, kept: Bool) -> [String: Value] {
+        ["main_ms": .int(msBucket(mainMs)), "kept": .bool(kept)]
+    }
+
+    /// The reopen picture's hold, kept for the next launch or return: it is drawn as he leaves, and iOS may end
+    /// Gatefold before anything is sent.
+    func captureReopenPictureLater(mainMs: Int, kept: Bool) {
+        keep(Deferred(event: "gatefold_reopen_picture", properties: Self.reopenPictureProperties(mainMs: mainMs, kept: kept)))
+    }
+
     /// An open's holds (`OpenHolds`): in the 30 s after he asked for the book, how many gaps between frames fell in each
     /// bucket from 100 ms, the longest gap's bucket, and whether it was the first open since launch. Counts only,
     /// nothing about the book.
@@ -309,7 +321,9 @@ final class GatefoldTelemetry: @unchecked Sendable {
 
     /// The waits before the reader's server (`ServerWaits`): for a web view's first document and a later one, how many
     /// chapter requests reached the server in each bucket after their load was first seen; the loads in all; and why it
-    /// was sent. Counts only, nothing about the book.
+    /// was sent. Then the requests that stood still unanswered at the server, by how far the server got with each
+    /// (`unanswered_<stage>`), and of those how many WebKit stopped (`unanswered_stopped`, gatefold#94). Counts only,
+    /// nothing about the book.
     static func serverWaitsProperties(_ counts: ServerWaits.Counts, sent: TurnFrames.Sent) -> [String: Value] {
         var p: [String: Value] = ["loads": .int(counts.loads), "sent": .string(sent.rawValue)]
         for kind in ServerWaits.Kind.allCases {
@@ -317,18 +331,20 @@ final class GatefoldTelemetry: @unchecked Sendable {
                 p["\(kind.rawValue)_\(bucket.rawValue)"] = .int(counts.count(kind, bucket))
             }
         }
+        for stage in RequestServe.Stage.allCases { p["unanswered_\(stage.rawValue)"] = .int(counts.unanswered(stage)) }
+        p["unanswered_stopped"] = .int(counts.unansweredStopped)
         return p
     }
 
-    /// The waits before the server, sent now (`serverWaitsProperties`). Nothing when no load is counted.
+    /// The waits before the server, sent now (`serverWaitsProperties`). Nothing when nothing is counted.
     func capture(_ counts: ServerWaits.Counts, sent: TurnFrames.Sent) {
-        guard counts.loads > 0 else { return }
+        guard !counts.isEmpty else { return }
         capture("gatefold_server_waits", properties: Self.serverWaitsProperties(counts, sent: sent))
     }
 
     /// The waits before the server, kept for the next launch or return: he left the app, and iOS may end it first.
     func captureLater(_ counts: ServerWaits.Counts, sent: TurnFrames.Sent) {
-        guard counts.loads > 0 else { return }
+        guard !counts.isEmpty else { return }
         keep(Deferred(event: "gatefold_server_waits", properties: Self.serverWaitsProperties(counts, sent: sent)))
     }
 

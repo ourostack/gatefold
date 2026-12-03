@@ -145,21 +145,46 @@ final class ContentsCloseUITests: XCTestCase {
     /// Contents the first time.
     func testAFastSwipeDownFromTheHeaderClosesContents() {
         let before = open()
+        // The reader's own marker: it stays up after Contents closes, so the count is read whatever the swipe did. Read
+        // first with the reader on screen, before Contents covers it.
+        let resigned = el("reader.resignedActive")
+        func inactives() -> Int { Int((resigned.value as? String) ?? "") ?? -1 }
+        XCTAssertTrue(resigned.exists, "the app's count of times it stopped being active, on the reader in UI tests")
+        XCTAssertEqual(inactives(), 0, "the app stopped being active before the swipe")
         openContents()
         let header = el("contents.header")
         XCTAssertTrue(header.exists, "Contents' header")
         let touches = el("contents.touchesBegan")
         XCTAssertTrue(touches.exists, "the app's count of touches begun, shown with Contents in UI tests")
         func begun() -> Int { Int((touches.value as? String) ?? "") ?? -1 }
+        // From the header's blank strip left of the tabs, at the tabs' height. Not its top padding: begun at 0.15 of the
+        // header on the Duo, the swipe was iOS's pull-down from the screen's top edge, and the app went inactive (App run
+        // 46762668411, duo-contents). Not the tabs: begun at the header's middle, the swipe was the segmented picker's,
+        // and the sheet never moved (App run 46882517544, duo-contents).
+        let tabs = header.segmentedControls.firstMatch
+        XCTAssertTrue(tabs.exists, "Contents' tabs, in its header")
+        let blank = tabs.frame.minX - header.frame.minX
+        guard blank >= 12 else {
+            return XCTFail("the header has no blank strip left of its tabs to swipe from (\(Int(blank)) pt)")
+        }
+        let start = CGVector(dx: blank / 2, dy: tabs.frame.midY - header.frame.minY)
         var swipes = 0
         while true {
             let counted = begun()
-            let from = header.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))
+            let from = header.coordinate(withNormalizedOffset: .zero).withOffset(start)
             from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 220)), withVelocity: swipe, thenHoldForDuration: 0)
             swipes += 1
             let gone = readsUntil(reads: 30) { !contentsRows.firstMatch.exists && !list.exists }
             if gone.ok || swipes == 3 || !touches.exists || begun() != counted { break }
             print("CONTENTSCLOSE swipe \(swipes) never reached the app (touches begun still \(counted)); sent again")
+        }
+        // What the app saw of the last swipe: how fast it came, how far the sheet came down under it, what took it.
+        print("CONTENTSCLOSE a fast swipe down from the header, as the app saw it: \((el("reader.lastDrag").value as? String) ?? "no marker")")
+        // Every time, Contents closed or not: a swipe can close Contents and still start iOS's own gesture from the top
+        // edge, and the app resigning active is how that shows.
+        XCTAssertTrue(resigned.exists, "the app's count of times it stopped being active, after the swipe")
+        if inactives() != 0 {
+            return XCTFail("the swipe went to iOS: the app stopped being active \(inactives()) times")
         }
         expectContentsClosed("a fast swipe down from the header")
         print("CONTENTSCLOSE a fast swipe down from the header: \(swipes) swipes sent")
