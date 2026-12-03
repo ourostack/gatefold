@@ -10,40 +10,43 @@ import WebKit
 @MainActor
 @Suite(.serialized)
 struct PageReadyScriptTests {
-    /// Serves the test's pages, and holds the page's font until `release()`.
+    /// Serves the test's pages, holding back the answer to each path in `held` until `release()`. A font is always
+    /// answered as one that fails to load, which ends its load as surely.
     private final class Server: NSObject, WKURLSchemeHandler {
         static let scheme = "gatefold-ready"
         var pages: [String: String] = [:]
-        private var heldFont: WKURLSchemeTask?
-        private(set) var fontAsked = false
+        var held: Set<String> = []
+        private(set) var asked: Set<String> = []
+        private var waiting: [WKURLSchemeTask] = []
         private var released = false
+        var fontAsked: Bool { asked.contains { $0.hasSuffix(".woff") } }
 
         func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
             guard let url = task.request.url else { return }
-            if url.path.hasSuffix(".woff") {
-                fontAsked = true
-                if released { fail(task) } else { heldFont = task }
-                return
-            }
+            asked.insert(url.path)
+            if held.contains(url.path), !released { waiting.append(task); return }
+            answer(task)
+        }
+
+        func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
+            waiting.removeAll { $0 === task }
+        }
+
+        /// Every held request is answered.
+        func release() {
+            released = true
+            let tasks = waiting
+            waiting = []
+            tasks.forEach(answer)
+        }
+
+        private func answer(_ task: WKURLSchemeTask) {
+            guard let url = task.request.url else { return }
+            if url.path.hasSuffix(".woff") { task.didFailWithError(URLError(.fileDoesNotExist)); return }
             let body = Data((pages[url.path] ?? "").utf8)
             task.didReceive(URLResponse(url: url, mimeType: "text/html", expectedContentLength: body.count, textEncodingName: "utf-8"))
             task.didReceive(body)
             task.didFinish()
-        }
-
-        func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
-            if heldFont === task { heldFont = nil }
-        }
-
-        /// The font's request ends (as a font that fails to load): the page's fonts are then done loading.
-        func release() {
-            released = true
-            if let task = heldFont { fail(task) }
-            heldFont = nil
-        }
-
-        private func fail(_ task: WKURLSchemeTask) {
-            task.didFailWithError(URLError(.fileDoesNotExist))
         }
     }
 
@@ -102,6 +105,7 @@ struct PageReadyScriptTests {
         body { font: 24px Held, serif; }
         </style></head><body><p>Call me Ishmael.</p></body></html>
         """
+        server.held = ["/held.woff"]
         let (web, window, loaded) = try await show("/a.html", server: server, untilLoaded: false)
         defer { window?.isHidden = true; withExtendedLifetime(loaded) {} }
         await until(2) { server.fontAsked }
@@ -182,5 +186,33 @@ struct PageReadyScriptTests {
         defer { withExtendedLifetime(loaded) {} }
         await until(10) { gone == nil }
         #expect(gone == nil, "the asked web view is freed once nothing else holds it")
+    }
+
+    /// A page asked while its document is still loading is asked once the load has ended, of the document it loaded:
+    /// asked during the load, the call ran in the document being replaced and failed or never answered, and 8 of 14
+    /// reveals fell back on ipad-place-rest (verify run 47062793779), each asked 1 to 2 s before its chapter loaded.
+    @Test func aPageAskedWhileItsDocumentLoadsIsAskedOnceItHasLoaded() async throws {
+        let server = Server()
+        server.pages["/f.html"] = "<!doctype html><html><body><p>Words at last.</p></body></html>"
+        server.held = ["/f.html"]
+        let (web, window, loaded) = try await show("/f.html", server: server, untilLoaded: false)
+        defer { window?.isHidden = true; withExtendedLifetime(loaded) {} }
+        await until(2) { server.asked.contains("/f.html") }
+        try #require(web.isLoading, "the document is still loading")
+        final class Result { var ask: ReaderHostController.ReadyAsk? }
+        let result = Result()
+        Task { @MainActor in
+            result.ask = await ReaderHostController.askReadyOnceLoaded([web], loadLimit: .seconds(5), deadline: .seconds(2))
+        }
+        try? await Task.sleep(for: .milliseconds(500))
+        #expect(result.ask == nil, "no answer while the document is still loading")
+        server.release()
+        await until(6) { result.ask != nil }
+        let ask = try #require(result.ask)
+        #expect(ask.loaded)
+        #expect(!ask.timedOut)
+        #expect(ask.asked == ["\(Server.scheme)://book/f.html"])
+        #expect(ask.answers.first??.href == "\(Server.scheme)://book/f.html")
+        #expect(ask.answers.first??.settled == true)
     }
 }
