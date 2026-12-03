@@ -511,9 +511,17 @@ final class NavigationPlaceUITests: XCTestCase {
         reopenWithItsMoveReportLost("0.5")
     }
 
+    /// The same, with the open's cover forced ready while the restore's cover waits for the stale report: main run
+    /// 47051996225's order, where a first chapter 7.9 s slow let the forced reveal check Readium's place first. The
+    /// hook's premise must hold whichever cover lifts first.
+    func testAReopenWhoseOpenIsForcedWhileTheStaleReportIsOnItsWayShowsThePlaceKept() {
+        reopenWithItsMoveReportLost("0.5", extra: ["-GatefoldForceRevealDuringStaleWait", "YES"])
+    }
+
     /// Jumps to chapter XL (0.78 into its file), leaves, and reopens with the page's first report of a place past its
-    /// start lost (`lose`: "YES") or reported as another place (a progression): the reopen names the place it shows.
-    private func reopenWithItsMoveReportLost(_ lose: String) {
+    /// start lost (`lose`: "YES") or reported as another place (a progression), with `extra` launch arguments: the
+    /// reopen names the place it shows.
+    private func reopenWithItsMoveReportLost(_ lose: String, extra: [String] = []) {
         _ = openFresh()
         showChrome()
         contentsTap("Chapter XL")
@@ -523,7 +531,7 @@ final class NavigationPlaceUITests: XCTestCase {
         XCTAssertTrue(keptWhatIsShown(), "the jump kept the page shown")
         let chapter = tag(app.descendants(matching: .any)["reader.savedPlace"])
         XCTAssertGreaterThan(chapter?.1 ?? 0, 0.6, "the chapter starts well into its file, past the stale place")
-        relaunchExtra = ["-GatefoldLoseMoveReport", lose]
+        relaunchExtra = ["-GatefoldLoseMoveReport", lose] + extra
         leaveAndRelaunch()
         XCTAssertTrue(readsUntil(240) { self.app.descendants(matching: .any)["reader.page"].exists }, "the book reopened")
         XCTAssertTrue(pageReady(), "the reopened page showed")

@@ -2279,6 +2279,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard ReaderJS.staleReportStillOnItsWay(stale: stale, named: navigator.currentLocation?.locations.progression,
                                                 firstLift: namedAtLiftProbe.isEmpty) else { return }
         let started = ContinuousClock.now
+        if LaunchOptions.forceRevealDuringStaleWait {
+            readerLog.notice("UI test: the open's cover is forced ready as the restore's cover waits for the stale report (GatefoldForceRevealDuringStaleWait)")
+            weakModel?.forceReady()
+        }
         let once = AnswerOnce<Bool>()
         staleReportArrived = { [weak self] locator in
             guard let self, !ReaderJS.staleReportStillOnItsWay(stale: stale, named: locator.locations.progression,
@@ -2289,6 +2293,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             try? await Task.sleep(for: .seconds(3))
             once.resume(false)
         }
+        if LaunchOptions.forceRevealDuringStaleWait { _ = try? await navigator.answer(ReaderJS.staleReportLetGo) }
         _ = try? await navigator.answer(ReaderJS.reportScroll)
         let came = await withCheckedContinuation { once.wait($0) } ?? false
         staleReportArrived = nil
@@ -3331,7 +3336,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard navigator === self.navigator else { return }
         if let lose = LaunchOptions.loseMoveReport {
             let stale = Double(lose)
-            userContentController.addUserScript(WKUserScript(source: ReaderJS.loseMoveReport(stale: stale), injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            userContentController.addUserScript(WKUserScript(source: ReaderJS.loseMoveReport(stale: stale, held: LaunchOptions.forceRevealDuringStaleWait), injectionTime: .atDocumentStart, forMainFrameOnly: true))
             readerLog.notice("UI test: this spread's first report of a place past its start is \(stale.map { "reported as @\($0)" } ?? "lost", privacy: .public) (GatefoldLoseMoveReport)")
         }
         if LaunchOptions.loseTurnReport {
