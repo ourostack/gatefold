@@ -21,8 +21,12 @@ public struct LongPresses: Sendable, Equatable {
         public private(set) var firstTotal = 0
         public private(set) var firstDropped = 0
         public private(set) var offWords = 0
+        /// Dropped presses the reader recovered, selecting the word under them itself (`PressRecovery`).
+        public private(set) var recovered = 0
         public init() {}
         public var isEmpty: Bool { total == 0 && offWords == 0 }
+
+        mutating func addRecovered() { recovered += 1 }
 
         mutating func add(_ ending: Ending, firstSinceLaunch: Bool) {
             guard ending != .offWords else { offWords += 1; return }
@@ -46,6 +50,11 @@ public struct LongPresses: Sendable, Equatable {
     /// A press ended so; `firstSinceLaunch` if it was the app's first long press since it launched.
     public mutating func add(_ ending: Ending, firstSinceLaunch: Bool) {
         counts.add(ending, firstSinceLaunch: firstSinceLaunch)
+    }
+
+    /// A dropped press the reader recovered (`PressRecovery`). Counted with its drop, which `add` has counted.
+    public mutating func recovered() {
+        counts.addRecovered()
     }
 
     /// What is counted and not yet sent, and a fresh start. Empty when there is nothing to send.

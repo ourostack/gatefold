@@ -300,15 +300,18 @@ struct GatefoldPlaceTelemetryTests {
         #expect(event.properties["sent"] as? String == "left")
     }
 
-    /// Long presses go out as counts under a fixed set of names (`LongPresses`): on words and dropped, the first since
-    /// launch apart, those off the words, and why it was sent. Nothing about the book or the words.
+    /// Long presses go out as counts under a fixed set of names (`LongPresses`): on words, dropped and recovered, the
+    /// first since launch apart, those off the words, and why it was sent. Nothing about the book or the words.
     @Test func longPressesSendOnlyTheirCounts() {
         var presses = LongPresses()
         presses.add(.dropped, firstSinceLaunch: true)
         presses.add(.selected, firstSinceLaunch: false)
         presses.add(.offWords, firstSinceLaunch: false)
+        presses.recovered()
         let p = GatefoldTelemetry.longPressesProperties(presses.take(), sent: .closed)
-        #expect(Set(p.keys) == ["long_press_total", "long_press_dropped", "first_total", "first_dropped", "off_words", "sent"])
+        #expect(Set(p.keys) == ["long_press_total", "long_press_dropped", "long_press_recovered", "first_total",
+                                "first_dropped", "off_words", "sent"])
+        #expect(p["long_press_recovered"] == .int(1))
         #expect(p["long_press_total"] == .int(2))
         #expect(p["long_press_dropped"] == .int(1))
         #expect(p["first_total"] == .int(1))

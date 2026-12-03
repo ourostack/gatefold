@@ -119,6 +119,22 @@ enum LaunchOptions {
         let ms = defaults.integer(forKey: "GatefoldLateSelectionMs")
         return ms > 0 ? ms : defaults.bool(forKey: "GatefoldLateSelection") ? 0 : nil
     }
+    /// UI tests only: WebKit's long press as a loaded runner's first press met it (main run 47035371719). With
+    /// `-GatefoldDropLongPress YES` it is dropped: the page's selection recognizers (the loupe and its refinement) are
+    /// switched off, so a press selects nothing while the glass still times it. With `-GatefoldDropLongPress late`
+    /// they stay on and main is held `droppedPressHoldMs` as WebKit's press begins, past the lift, as WebKit's take of
+    /// first responder held it (probe run 47082982285). Nil, the default: WebKit's recognizers are left alone.
+    enum DroppedPress { case dropped, late }
+    static var dropLongPress: DroppedPress? {
+        guard isUITest else { return nil }
+        switch defaults.string(forKey: "GatefoldDropLongPress") {
+        case "late": return .late
+        case "YES", "1", "true": return .dropped
+        default: return nil
+        }
+    }
+    static let droppedPressHoldMs = 900
+
     /// UI tests only: the hidden posture switches at the page's top centre. Only a test that walks the
     /// postures asks for them: anywhere else a tap in the page's top margin (a review driver's, gatefold#303)
     /// landed on the spread switch and laid a one-page screen out as two columns for the rest of the open.

@@ -227,7 +227,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Whether this launch has seen a long press yet: its first is counted apart, as the cold one.
     private static var longPressSeen = false
     /// UI tests: the long presses counted so far in this reader (`reader.longPresses`).
-    private var longPressesProbe = (total: 0, dropped: 0, offWords: 0)
+    private var longPressesProbe = (total: 0, dropped: 0, recovered: 0, offWords: 0)
+    /// UI tests: the word the newest recovered press selected (`reader.recoveredWord`).
+    private var recoveredWordProbe = ""
     /// How long each chapter's request took to reach the server, counted for telemetry (gatefold#832).
     private var serverWaits = ServerWaits()
     /// Page loads whose request stood still unanswered at the server, counted in `serverWaits` once each.
@@ -4008,9 +4010,35 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     scroll.panGestureRecognizer.addTarget(self, action: #selector(pagePanned(_:)))
                 }
             }
+            if String(describing: type(of: v)).hasPrefix("WKContentView") {
+                for r in v.gestureRecognizers ?? [] where r.name.map(Self.selectionRecognizers.contains) == true {
+                    if !heardSelectionPresses.contains(r) {
+                        heardSelectionPresses.add(r)
+                        r.addTarget(self, action: #selector(webKitSelectionPress(_:)))
+                    }
+                    // UI tests only: `LaunchOptions.dropLongPress` is nil unless `-GatefoldDropLongPress` is given.
+                    if LaunchOptions.dropLongPress == .dropped { r.isEnabled = false }
+                }
+            }
             v.subviews.forEach(walk)
         }
         walk(navigator.view)
+    }
+
+    /// The page's recognizers whose long press begins WebKit's selection: the loupe and its refinement.
+    private static let selectionRecognizers: Set<String> = ["UITextInteractionNameInteractiveRefinement", "UITextInteractionNameLoupe"]
+    /// The page's selection recognizers already heard (`webKitSelectionPress`), held weakly.
+    private let heardSelectionPresses = NSHashTable<UIGestureRecognizer>.weakObjects()
+
+    /// WebKit's own selection press changed state.
+    @objc private func webKitSelectionPress(_ recognizer: UIGestureRecognizer) {
+        guard recognizer.state == .began else { return }
+        // UI tests only (`-GatefoldDropLongPress late`): main is held past the lift, as WebKit's take of first responder
+        // held it on a loaded runner.
+        if LaunchOptions.dropLongPress == .late {
+            readerLog.notice("UI test: main is held \(LaunchOptions.droppedPressHoldMs, privacy: .public) ms as WebKit's press begins")
+            Thread.sleep(forTimeInterval: Double(LaunchOptions.droppedPressHoldMs) / 1000)
+        }
     }
 
     /// Chapters' scroll views already told about `pagePanned`, held weakly.
@@ -4796,8 +4824,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// (`SearchClose.probe`), on the reader, which stays up after the sheet has gone. And who holds the keys:
     /// `reader.keysHolder` now, `reader.keysBeforeSearch` as the newest search sheet opened, and `reader.keysAtArrival`
     /// as its jump was done (`KeysHolder`).
-    /// And `reader.copies`: how many times the pasteboard has changed in this launch (counts only, never what).
+    /// And `reader.copies`: how many times the pasteboard has changed in this launch; in a UI test, `reader.lastCopy`,
+    /// what the newest copy was. And `reader.recoveredWord`, the word the newest recovered press selected.
     private static var copiesForTest = 0
+    /// UI tests on synthetic books: what the newest copy put on the pasteboard (`reader.lastCopy`).
+    private static var lastCopyForTest = ""
     private var copiesWatch: NSObjectProtocol?
     private func markSearchCloseForTest() {
         let reads: [(String, () -> String)] = [
@@ -4806,13 +4837,21 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             ("reader.keysBeforeSearch", { [weak self] in self?.keysBeforePanel?.rawValue ?? "" }),
             ("reader.keysAtArrival", { [weak self] in self?.keysAtArrivalProbe ?? "" }),
             ("reader.longPresses", { [weak self] in
-                self.map { "\($0.longPressesProbe.total) on words, \($0.longPressesProbe.dropped) dropped, \($0.longPressesProbe.offWords) off words" } ?? ""
+                self.map {
+                    let p = $0.longPressesProbe
+                    return "\(p.total) on words, \(p.dropped) dropped, \(p.recovered) recovered, \(p.offWords) off words"
+                } ?? ""
             }),
+            ("reader.recoveredWord", { [weak self] in self?.recoveredWordProbe ?? "" }),
             ("reader.copies", { String(Self.copiesForTest) }),
+            ("reader.lastCopy", { Self.lastCopyForTest }),
         ]
         copiesWatch = NotificationCenter.default.addObserver(forName: UIPasteboard.changedNotification, object: nil,
                                                              queue: .main) { _ in
-            MainActor.assumeIsolated { Self.copiesForTest += 1 }
+            MainActor.assumeIsolated {
+                Self.copiesForTest += 1
+                if LaunchOptions.isUITest { Self.lastCopyForTest = UIPasteboard.general.string ?? "" }
+            }
         }
         for (id, read) in reads {
             let marker = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
