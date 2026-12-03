@@ -6871,6 +6871,20 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private func checkReadyPage(why: String) async {
         let started = CACurrentMediaTime()
         let loading = isLoadingPage
+        // Probe: what the screen shows, copied from the render server before WebKit is asked for a picture.
+        let screenPaper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
+        for n in 0..<3 {
+            if n > 0 { try? await Task.sleep(for: .milliseconds(100)) }
+            let host = navigator.view!
+            let shotAt = CACurrentMediaTime()
+            let format = UIGraphicsImageRendererFormat.preferred()
+            format.opaque = true
+            let screen = UIGraphicsImageRenderer(bounds: host.bounds, format: format).image { _ in
+                host.drawHierarchy(in: host.bounds, afterScreenUpdates: false)
+            }
+            let sig = await PageSignature.of(screen)
+            readerLog.notice("probe: screen \(why, privacy: .public) look \(n, privacy: .public) at \(Int(((shotAt - started) * 1000).rounded()), privacy: .public) ms: bare=\(sig.map { "\($0.isBare(paper: screenPaper))" } ?? "no signature", privacy: .public), drawn in \(Int(((CACurrentMediaTime() - shotAt) * 1000).rounded()), privacy: .public) ms")
+        }
         let first = await snapshot(tallied: false)
         try? await Task.sleep(for: .milliseconds(50))
         let second = await snapshot(tallied: false)
