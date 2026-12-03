@@ -40,10 +40,12 @@ public struct RequestServe: Equatable, Sendable {
         self.msSinceStart = msSinceStart
     }
 
-    /// As the reader's "stood still" line says it.
+    /// As the reader's "stood still" line says it, with when each step was reached, in the steps' order.
     public var said: String {
         let cache = cacheHit.map { $0 ? "a cache hit" : "a cache miss" } ?? "not yet looked in its cache"
-        return "the server stood at \(stage.said), \(cache), \(stopped ? "stopped by WebKit" : "not stopped")"
+        let line = "the server stood at \(stage.said), \(cache), \(stopped ? "stopped by WebKit" : "not stopped")"
+        let times = Stage.allCases.compactMap { step in msSinceStart[step].map { "\(step.said) at \($0) ms" } }
+        return times.isEmpty ? line : "\(line) (\(times.joined(separator: ", ")))"
     }
 
     /// As the reader's "stood still" line says it, for a request the server may have no serve of.

@@ -5092,16 +5092,22 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return !laidOut.isEmpty
     }
 
-    /// How far the navigator's server got with a spread's document request, as the reader keeps it (gatefold#94).
+    /// How far the navigator's server got with a spread's document request, as the reader keeps it, with when it
+    /// reached each step (gatefold#94).
     static func requestServe(_ serve: DocumentServe) -> RequestServe {
-        let stage: RequestServe.Stage = switch serve.stage {
-        case .started: .started
-        case .resourceReady: .resourceReady
-        case .lengthRead, .fileOpened, .bodyRead: .lengthRead
-        case .readDone: .readDone
-        case .responseSent: .responseSent
+        func kept(_ stage: DocumentServe.Stage) -> RequestServe.Stage {
+            switch stage {
+            case .started: .started
+            case .resourceReady: .resourceReady
+            case .lengthRead: .lengthRead
+            case .fileOpened: .fileOpened
+            case .bodyRead: .bodyRead
+            case .readDone: .readDone
+            case .responseSent: .responseSent
+            }
         }
-        return RequestServe(stage: stage, cacheHit: serve.cacheHit, stopped: serve.stopped)
+        let times = Dictionary(uniqueKeysWithValues: serve.msSinceStart.map { (kept($0.key), $0.value) })
+        return RequestServe(stage: kept(serve.stage), cacheHit: serve.cacheHit, stopped: serve.stopped, msSinceStart: times)
     }
 
     private func logLoads(_ events: [ChapterLoads<Int>.Event], as what: String = pageLoads) {
