@@ -907,7 +907,7 @@ final class ReaderModel {
                 looks += 1
                 try? await Task.sleep(for: .milliseconds(50))
             }
-            await host?.waitForSettledPage()
+            await host?.waitForSettledPage(why: "the open's reveal")
             // The cover stays until Readium has finished loading the page it reports (its spinner).
             let held = Date()
             // Checked often, and a page Readium would hold back after it has scrolled into place is
@@ -1123,14 +1123,14 @@ final class ReaderModel {
             // Long enough for the page's first paint to be the one that stays (two equal pictures of
             // it in a row); 400 ms here only made the picture stand longer.
             try? await Task.sleep(for: .milliseconds(100))
-            await host?.waitForSettledPage()
+            await host?.waitForSettledPage(why: "the reopen picture lifts")
             // A reflow under way still moves the page (an iPad relaunched in landscape lays out in
             // portrait first, then rotates): the picture stays until it has placed his words. Build 15
             // lifted it seconds before, onto an empty spread with grey where the right page would be.
             let reflowBudget = Date().addingTimeInterval(12)
             if keeper.reflowing != nil {
                 while keeper.reflowing != nil, Date() < reflowBudget, !isClosed { try? await Task.sleep(for: .milliseconds(100)) }
-                await host?.waitForSettledPage()
+                await host?.waitForSettledPage(why: "the reopen picture lifts after a reflow")
             }
             // The picture is his page: it stays while the open settles, so the settle moves the page beneath
             // it, not in view. A starved Duo forced the page at 27 s, lifted the picture onto the page
@@ -3341,7 +3341,7 @@ final class ReaderModel {
         let start = lastReported
         func his() -> Bool { touchedSinceLocation || keeper.reflowing != nil || isClosed || recordedMoves == moves || lastReported != start }
         await host?.waitWhileLoading()
-        await host?.waitForSettledPage()
+        await host?.waitForSettledPage(why: "a place never reported")
         var looks = 0
         while !his(), looks < Self.placeReportGraceLooks {
             looks += 1

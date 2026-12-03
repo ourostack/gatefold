@@ -327,7 +327,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             // off before this touch can drag the page sideways under the curl.
             self?.disablePanningIfNeeded()
             self?.weakModel?.noteInteraction()
-        }, onDrag: { [weak self] in self?.weakModel?.noteDrag() })
+        }, onDrag: { [weak self] in self?.weakModel?.noteDrag() },
+        onFirstDown: { [weak self] point, time in self?.pageTaps.glassDown(at: point, time: time) },
+        onFirstLift: { [weak self] time in self?.pageTaps.glassLifted(time: time) },
+        onFirstDrag: { [weak self] in self?.pageTaps.glassDragged() })
         noticer.delegate = self
         self.noticer = noticer
 
@@ -2630,7 +2633,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Fades the held picture onto the page as the moves left it, once that has painted: one change.
     fileprivate func releaseSettlePicture(current: () -> Bool) async {
         guard let cover = settlePicture else { return }
-        let how = await SettlePicture.letGo(painted: { _ = await renderedSnapshot(afterChange: true, stillWanted: current) },
+        let how = await SettlePicture.letGo(painted: { _ = await renderedSnapshot(afterChange: true, keeps: false, why: "the settle picture lets go", stillWanted: current) },
                                             current: current, held: { settlePicture === cover })
         guard how != .gone else { return }
         if how == .drop {
@@ -2719,6 +2722,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             readerLog.notice("unfold: a reflow was under way; no new picture taken")
             return
         }
+        pictureKept(picture)
         model.heldPicture = picture
         model.heldPage = HeldPage(book: model.bookID, takenAt: Date(), moves: moves)
         readerLog.notice("unfold: held a picture of the page (\(picture.size.width, privacy: .public)x\(picture.size.height, privacy: .public))")
@@ -2788,6 +2792,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if waits > 0 {
             readerLog.notice("unfold: held the old page \(ReaderModel.ms(since: waitStart), privacy: .public) ms until the spread had painted (\(waits, privacy: .public) looks)")
         }
+        pictureKept(image)
         let paper = weakModel?.theme.uiBackground ?? .systemBackground
         func half(_ x: CGFloat, _ w: CGFloat) -> UIView {
             let v = UIView(frame: CGRect(x: frame.minX + x, y: frame.minY, width: w, height: frame.height))
@@ -5747,11 +5752,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // the model's watch runs until the veil lifts). Once it has, the picture is for nothing, and the jump's
         // caller (its way back) would wait on it: it stops there (Back's trip held its pill on a let-go veil).
         let stillCovered = { [weak self] in self?.veil === cover }
-        _ = await renderedSnapshot(afterChange: true, stillWanted: stillCovered)
+        _ = await renderedSnapshot(afterChange: true, keeps: false, why: "covered", stillWanted: stillCovered)
         guard veil === cover else { return letGo("let go as its page was pictured") }
         readerLog.notice("veil: jump \(jump, privacy: .public) pictured its page \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms after it began, \(self.lastSnapshotLooks, privacy: .public) looks")
         if let recheck, await recheck() {
-            _ = await renderedSnapshot(afterChange: true, stillWanted: stillCovered)
+            _ = await renderedSnapshot(afterChange: true, keeps: false, why: "covered", stillWanted: stillCovered)
             guard veil === cover else { return letGo("let go as its page was pictured again") }
             readerLog.notice("veil: jump \(jump, privacy: .public) pictured its page again \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms after it began, \(self.lastSnapshotLooks, privacy: .public) looks")
         }
@@ -6533,15 +6538,23 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         walk(host)
         lastSnapshotFrames = webs.map(\.1)
         var parts: [(UIImage, CGRect)] = []
+        // Main's time in each snapshot call: WebKit holds main there while the render server draws (`PictureCost`).
+        var serverMs: [Double] = []
         for (web, frame) in webs {
             let config = WKSnapshotConfiguration()
             config.afterScreenUpdates = false
-            if let image = try? await web.takeSnapshot(configuration: config) { parts.append((image, frame)) }
+            let image: UIImage? = await withCheckedContinuation { done in
+                let asked = CACurrentMediaTime()
+                web.takeSnapshot(with: config) { image, _ in done.resume(returning: image) }
+                serverMs.append((CACurrentMediaTime() - asked) * 1000)
+            }
+            if let image { parts.append((image, frame)) }
         }
         let paper = weakModel?.theme.uiBackground ?? .systemBackground
         let format = UIGraphicsImageRendererFormat.preferred()
         format.opaque = true
-        return UIGraphicsImageRenderer(bounds: bounds, format: format).image { ctx in
+        let drawing = CACurrentMediaTime()
+        let picture = UIGraphicsImageRenderer(bounds: bounds, format: format).image { ctx in
             paper.setFill()
             ctx.fill(bounds)
             if parts.isEmpty {
@@ -6550,13 +6563,28 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 for (image, frame) in parts { image.draw(in: frame) }
             }
         }
+        let mainMs = pictureCost.add(serverMs: serverMs, drawingMs: (CACurrentMediaTime() - drawing) * 1000)
+        recentPictures.add(picture, mainMs: mainMs)
+        return picture
     }
+
+    /// `picture`, one of the last few `snapshot()` took, had its pixels kept: it counts as used, not only judging.
+    private func pictureKept(_ picture: UIImage) {
+        if let mainMs = recentPictures.take(picture) { pictureCost.markUsed(mainMs) }
+    }
+    /// The last pictures and their main time, for `pictureKept`: as many as a wait for a settled page may look.
+    private var recentPictures = RecentPictures<UIImage>(limit: 64)
+
+    /// Every picture of the page this reader has taken, and main's time in them (gatefold#850): a wait for a settled
+    /// page logs what its pictures cost, and a landing what it cost since the last.
+    private(set) var pictureCost = PictureCost()
+    private var pictureCostAtLanding = PictureCost()
 
     /// A snapshot that shows the page: not black, not bare paper, and (after a change) the same
     /// twice running, so the layout has settled. Gives up after about 0.7 s with the best it has.
     /// Returns once the page on screen has painted and stopped changing.
-    func waitForSettledPage() async {
-        _ = await renderedSnapshot(afterChange: true)
+    func waitForSettledPage(why: String) async {
+        _ = await renderedSnapshot(afterChange: true, keeps: false, why: why)
     }
 
     /// Where the web views sat in the host for the last snapshot: the turn's leaf and the page beneath
@@ -6713,6 +6741,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         if LaunchOptions.holdNextChapterSeconds != nil { BookOpener.turnLanded() }
         func list(_ r: [CGRect]) -> String { r.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" }.joined(separator: "; ") }
+        let pictures = pictureCost.since(pictureCostAtLanding)
+        pictureCostAtLanding = pictureCost
+        readerLog.notice("pictures: landing \(self.landedTurns, privacy: .public) took \(pictures.line, privacy: .public) since the last")
         let line = "landed \(landedTurns) overlay \(Int(overlay.minX)) page \(Int(page.minX)) drawn [\(list(drawn))] lift [\(list(atLift))] rest [\(list(rest))] words \(sameWords ? "same" : "differ") " + (inPlace ? "in place" : "moved")
         readerLog.notice("turn: \(line, privacy: .public)")
         weakModel?.turnPlacement = line
@@ -6722,7 +6753,19 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Readium's spinner stays up: a jump's old page.
     /// `stillWanted`: looked at before each look; once false, the picture as it is now is returned at once (a veil
     /// let go while its page was pictured has nothing left to show it on).
-    func renderedSnapshot(afterChange: Bool, waitsForLoad: Bool = true, stillWanted: () -> Bool = { true }) async -> UIImage {
+    /// `keeps`: the caller keeps the picture's pixels (false for one that only waits for the page to settle). `why`
+    /// names the caller in the log line.
+    func renderedSnapshot(afterChange: Bool, waitsForLoad: Bool = true, keeps: Bool = true, why: String = "",
+                          stillWanted: () -> Bool = { true }) async -> UIImage {
+        let before = pictureCost
+        let picture = await lookForRenderedPage(afterChange: afterChange, waitsForLoad: waitsForLoad, stillWanted: stillWanted)
+        if keeps { pictureKept(picture) }
+        let cost = pictureCost.since(before)
+        readerLog.notice("pictures: a wait for \(afterChange ? "a settled page" : "the page as it is", privacy: .public)\(keeps ? "" : " (its picture not kept)", privacy: .public)\(why.isEmpty ? "" : ", \(why)", privacy: .public) took \(cost.line, privacy: .public) in \(self.lastSnapshotLooks, privacy: .public) looks")
+        return picture
+    }
+
+    private func lookForRenderedPage(afterChange: Bool, waitsForLoad: Bool, stillWanted: () -> Bool) async -> UIImage {
         let paper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
         var last: (UIImage, PageSignature)?
         // A turn or a jump into a chapter still loading holds the old page until it has: as long as
@@ -6962,8 +7005,14 @@ struct ReaderHostView: UIViewControllerRepresentable {
 
 /// Readium's tap, with a memory that a fresh touch can clear. Readium's own waited for ever on a
 /// finger whose web view went away before it reported lifting, and no tap was answered again (gatefold#321).
+/// A long press is never a tap, however late the page sees its selection: the glass times each touch (`HeldTouches`).
 @MainActor private final class PageTapObserver: InputObserving {
     private var tracker = TapTracker<AnyHashable>()
+    private var held = HeldTouches()
+    /// The glass's first finger now down.
+    private var onGlass: Int?
+    /// The glass's touch each finger the page reported down is.
+    private var claims: [AnyHashable: Int] = [:]
     private let onTap: @MainActor (PointerEvent) async -> Bool
 
     init(onTap: @escaping @MainActor (PointerEvent) async -> Bool) {
@@ -6971,6 +7020,22 @@ struct ReaderHostView: UIViewControllerRepresentable {
     }
 
     func aloneOnTheGlass() { tracker.aloneOnTheGlass() }
+
+    /// The glass's first finger went down at `point` (in the navigator's view) at `time` (`UITouch.timestamp`).
+    func glassDown(at point: CGPoint, time: TimeInterval) { onGlass = held.began(at: point, time: time) }
+
+    /// That finger travelled a drag's distance: no tap, however its page reports the drift.
+    func glassDragged() {
+        guard let onGlass else { return }
+        held.dragged(onGlass)
+    }
+
+    /// That finger lifted, or its touch was cancelled.
+    func glassLifted(time: TimeInterval) {
+        guard let onGlass else { return }
+        held.lifted(onGlass, time: time)
+        self.onGlass = nil
+    }
 
     func didReceive(_ event: PointerEvent) async -> Bool {
         // Taps only: a mouse or trackpad click is Readium's, as it was with `.tap`.
@@ -6981,7 +7046,16 @@ struct ReaderHostView: UIViewControllerRepresentable {
         case .up: .up
         case .cancel: .cancel
         }
-        guard tracker.receive(phase, id: event.pointer.id, at: event.location, plain: event.modifiers == []) else { return false }
+        let id = event.pointer.id
+        if phase == .down { claims[id] = held.claim(at: event.location, time: ProcessInfo.processInfo.systemUptime) }
+        let claim = claims[id]
+        if phase == .up || phase == .cancel { claims[id] = nil }
+        guard tracker.receive(phase, id: id, at: event.location, plain: event.modifiers == []) else { return false }
+        if held.isNoTap(claim) {
+            let ms = Int((held.held(claim) ?? 0) * 1000)
+            readerLog.notice("tap: none; the glass held that touch \(ms, privacy: .public) ms or saw it drag, no tap, at x \(Int(event.location.x), privacy: .public) y \(Int(event.location.y), privacy: .public)")
+            return false
+        }
         return await onTap(event)
     }
 
@@ -6993,13 +7067,23 @@ private final class TouchNoticer: UIGestureRecognizer {
     /// Called with true when no other finger is on the glass, and where the finger went down in the view.
     private let onTouch: (Bool, CGPoint) -> Void
     private let onDrag: () -> Void
+    /// The first finger down, where and when (`UITouch.timestamp`), and when it lifted or was cancelled; the page's
+    /// tap times its touches by these (`PageTapObserver`).
+    private let onFirstDown: (CGPoint, TimeInterval) -> Void
+    private let onFirstLift: (TimeInterval) -> Void
+    private let onFirstDrag: () -> Void
     /// The first finger down and where it went down, until it travels far enough to be a drag (a tap
     /// never does). Only that finger is measured: two fingers apart are no drag.
     private var first: (touch: UITouch, at: CGPoint)?
 
-    init(onTouch: @escaping (Bool, CGPoint) -> Void, onDrag: @escaping () -> Void) {
+    init(onTouch: @escaping (Bool, CGPoint) -> Void, onDrag: @escaping () -> Void,
+         onFirstDown: @escaping (CGPoint, TimeInterval) -> Void, onFirstLift: @escaping (TimeInterval) -> Void,
+         onFirstDrag: @escaping () -> Void) {
         self.onTouch = onTouch
         self.onDrag = onDrag
+        self.onFirstDown = onFirstDown
+        self.onFirstLift = onFirstLift
+        self.onFirstDrag = onFirstDrag
         super.init(target: nil, action: nil)
         cancelsTouchesInView = false
         delaysTouchesBegan = false
@@ -7013,7 +7097,10 @@ private final class TouchNoticer: UIGestureRecognizer {
         }
         let down = event.allTouches?.filter { $0.phase != .ended && $0.phase != .cancelled }.count ?? touches.count
         onTouch(down <= touches.count, touches.first?.location(in: view) ?? .zero)
-        if first == nil, let touch = touches.first { first = (touch, touch.location(in: view)) }
+        if first == nil, let touch = touches.first {
+            first = (touch, touch.location(in: view))
+            onFirstDown(touch.location(in: view), touch.timestamp)
+        }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -7021,12 +7108,26 @@ private final class TouchNoticer: UIGestureRecognizer {
         let here = first.touch.location(in: view)
         guard hypot(here.x - first.at.x, here.y - first.at.y) > 10 else { return }
         self.first = nil
+        onFirstDrag()
         onDrag()
         state = .failed
     }
 
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        lift(touches)
+        state = .failed
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        lift(touches)
+        state = .failed
+    }
+
+    private func lift(_ touches: Set<UITouch>) {
+        guard let first, touches.contains(first.touch) else { return }
+        onFirstLift(first.touch.timestamp)
+    }
+
     override func reset() { first = nil }
 }
 

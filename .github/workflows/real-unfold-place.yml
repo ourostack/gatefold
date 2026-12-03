@@ -123,22 +123,18 @@ jobs:
       # Before the build lands: DeviceHub drives the simulator's hinge, not the app. No fixed sleeps: the 30 s before
       # the open stood in for a booted device, which one bounded bootstatus asks for (boot-sim.sh has waited for it
       # already, so it answers at once); the 20 s after stood in for DeviceHub's controls being there, which the step
-      # now waits on: the "Closed" control the unfolds press first, asked once a second or so, at most the 20 s it
-      # replaces. A DeviceHub that never shows it goes on, and its first press is red with the cause by name.
+      # now waits on: the "Closed" control the unfolds press first, at most the 20 s it replaces. A DeviceHub that never
+      # shows it goes on, and its first press is red with the cause by name.
       - name: Open DeviceHub
         run: |
           set -euo pipefail
           hub="$RUNNER_TEMP/unfold/devicehub"
           perl -e 'alarm shift; exec @ARGV' 120 xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b >/dev/null 2>&1 || true
           open -a "$(xcode-select -p)/../Applications/DeviceHub.app"
-          t0=$(date +%s) wait_s=20 status=1
-          while [ $(( $(date +%s) - t0 )) -lt "$wait_s" ]; do
-            status=0
-            perl -e 'alarm shift; exec @ARGV' 10 "$hub" has Closed >/dev/null 2>&1 || status=$?
-            # 0 found. 1 no DeviceHub process yet, 2 not found yet, 142 no answer in 10 s: ask again. 3 (not trusted)
-            # won't change by waiting.
-            case "$status" in 0) break ;; 1|2|142) sleep 1 ;; *) break ;; esac
-          done
+          # One helper asks for Closed with press's own lookup every 0.25 s until it shows, at most wait_s; perl's alarm
+          # is the backstop if it hangs. 0 found, 1 no DeviceHub process, 2 not found in time, 3 not trusted, 142 hung.
+          t0=$(date +%s) wait_s=20 status=0
+          perl -e 'alarm shift; exec @ARGV' $(( wait_s + 15 )) "$hub" has Closed "$wait_s" || status=$?
           echo "DeviceHub's Closed control: status $status after $(( $(date +%s) - t0 )) s"
           [ "$status" = 0 ] || echo "::warning::DeviceHub showed no Closed control in ${wait_s} s (status $status); the first press says why"
           "$hub" dump

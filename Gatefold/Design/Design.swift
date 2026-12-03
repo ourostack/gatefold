@@ -111,6 +111,14 @@ enum LaunchOptions {
     private static var defaults: UserDefaults { .standard }
 
     static var isUITest: Bool { defaults.bool(forKey: "GatefoldUITest") }
+    /// UI tests only: the page's selection reaches Readium's script late, after the finger has lifted, as on a loaded
+    /// runner (`ReaderJS.lateSelection`; gatefold run 46503733158): never with `-GatefoldLateSelection YES`, or this many
+    /// ms late with `-GatefoldLateSelectionMs`. Nil: on time.
+    static var lateSelectionMs: Int? {
+        guard isUITest else { return nil }
+        let ms = defaults.integer(forKey: "GatefoldLateSelectionMs")
+        return ms > 0 ? ms : defaults.bool(forKey: "GatefoldLateSelection") ? 0 : nil
+    }
     /// UI tests only: the hidden posture switches at the page's top centre. Only a test that walks the
     /// postures asks for them: anywhere else a tap in the page's top margin (a review driver's, gatefold#303)
     /// landed on the spread switch and laid a one-page screen out as two columns for the rest of the open.

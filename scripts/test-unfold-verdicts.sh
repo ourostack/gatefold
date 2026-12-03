@@ -228,7 +228,7 @@ expect never "a control this place never pressed keeps the old words" \
 # DeviceHub's whole window, once, when a press can't find its control (.github/scripts/duo/devicehub.swift `press`).
 hub_swift="$here/../.github/scripts/duo/devicehub.swift"
 expect lost "a press that finds no control prints DeviceHub's tree" \
-  "$(awk '/guard let e = all.first/ { on = 1 } on && /printTree\(/ { n++ } on && /exit\(2\)/ { exit } END { print n + 0 }' "$hub_swift")" 1
+  "$(awk '/guard let e = find\(root, query\)/ { on = 1 } on && /printTree\(/ { n++ } on && /exit\(2\)/ { exit } END { print n + 0 }' "$hub_swift")" 1
 
 # 16. The app gone after an unfold (main's run 46964257648, 0.66 at d6ee738a): the simulator's launch host crashed at
 # 21:04:20, the app's log ended at 21:04:11 with no exit line, no Gatefold crash report, and the step's next screenshot
@@ -321,6 +321,16 @@ expect devicehub "and its marks say so" "$(grep -c 'helper=", helper compiled he
 expect devicehub "the unfold step's presses go through the classifier" "$(grep -c 'unfold-verdicts.sh press "$status" "$1" "$out"' "$wf" | tr -d ' ')" 1
 expect devicehub "each mark carries the kernel's memory pressure" "$(grep -c 'sysctl -n kern.memorystatus_vm_pressure_level' "$wf" | tr -d ' ')$(grep -c 'pressure ${pressure:-unread}' "$wf" | tr -d ' ')" 11
 expect devicehub "devicehub.swift answers has" "$(grep -c 'case "has":' "$here/../.github/scripts/duo/devicehub.swift" | tr -d ' ')" 1
+# The wait and the press agree: #919's run 46877190257 waited the full 20 s on 3 of 5 places (one `has` hung past 10 s
+# on 0.12, 0.31 and 0.83), yet every first press found Closed and 0.66's dump listed it 7 s after the wait gave up.
+# has and press now share one lookup, which visits each element once (DeviceHub's application element lists itself
+# among its children), and the place asks once, the helper polling until Closed shows or wait_s is up.
+hubsrc="$here/../.github/scripts/duo/devicehub.swift"
+expect devicehub "the place asks once, with its deadline" "$(printf '%s\n' "$step" | grep -c 'has Closed "$wait_s"' | tr -d ' ')$(printf '%s\n' "$step" | grep -cE '^ *(while|until) ' | tr -d ' ')" 10
+expect devicehub "has and press share one lookup" "$(grep -c 'find(root, query)' "$hubsrc" | tr -d ' ')$(grep -cE 'all\.(first|contains)\(where' "$hubsrc" | tr -d ' ')" 20
+expect devicehub "which visits each element once" "$(grep -c 'seen.insert(e).inserted' "$hubsrc" | tr -d ' ')" 1
+expect devicehub "and gives up on a call after 1 s" "$(grep -c 'AXUIElementSetMessagingTimeout(root, 1.0)' "$hubsrc" | tr -d ' ')" 1
+expect devicehub "has asks again until its time is up" "$(awk '/case "has":/ { on = 1 } on && /case "press":/ { exit } on' "$hubsrc" | grep -cE 'while find\(root, query\) == nil|now\(\) < deadline' | tr -d ' ')" 2
 
 # Every screenshot in the unfold step has 30 s, then the app must still be running (main's run 46964257648: one hung
 # 61 min after the simulator went down under it), and the stall dumps say why the app is gone.
