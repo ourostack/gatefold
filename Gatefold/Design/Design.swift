@@ -315,6 +315,11 @@ enum LaunchOptions {
         guard isUITest, let value = defaults.string(forKey: "GatefoldLoseMoveReport"), value != "NO" else { return nil }
         return value
     }
+    /// UI tests only, with `loseMoveReport`'s stale place: the stale report is held from Readium until the restore's cover
+    /// waits for it, so that wait always runs, and as it begins the open's cover is forced ready, as the forced reveal did
+    /// on main run 47051996225 when the first chapter took 7.9 s. Without the hold, the stale report reached Readium
+    /// before the restore laid out, there was no wait, and the order never came (verify run 47075089211).
+    static var forceRevealDuringStaleWait: Bool { isUITest && defaults.bool(forKey: "GatefoldForceRevealDuringStaleWait") }
     /// UI tests only: a tap's turn holds this many seconds once Readium is on the page beneath, before its leaf
     /// falls and it lands, so a turn of the iPad straight after the tap always begins under the turn (gatefold#534).
     static var holdTapTurnLanding: Double? {

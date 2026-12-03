@@ -13,7 +13,7 @@ import Testing
 @MainActor
 struct LoseMoveReportTests {
     /// A page whose `window.webkit.messageHandlers.progressionChanged` records each report, with the hook installed.
-    private func page(stale: Double?) -> JSContext {
+    private func page(stale: Double?, held: Bool = false) -> JSContext {
         let context = JSContext()!
         context.evaluateScript("""
         var window = this;
@@ -22,7 +22,7 @@ struct LoseMoveReportTests {
         Handler.prototype.postMessage = function (body) { heard.push(body === null ? null : [body.first, body.last]); };
         window.webkit = { messageHandlers: { progressionChanged: new Handler() } };
         """)
-        context.evaluateScript(ReaderJS.loseMoveReport(stale: stale))
+        context.evaluateScript(ReaderJS.loseMoveReport(stale: stale, held: held))
         return context
     }
 
@@ -62,5 +62,14 @@ struct LoseMoveReportTests {
         let page = page(stale: 0.5)
         report(page, 0, 0.037037)
         #expect(heard(page).map { $0[0] } == [0], "the page's start is reported as it is")
+    }
+
+    @Test func aHeldStalePlaceReachesReadiumOnlyOnceLetGo() {
+        let page = page(stale: 0.5, held: true)
+        report(page, 0.777778, 0.814815)
+        #expect(heard(page).isEmpty, "held, not even the stale place reaches Readium")
+        page.evaluateScript(ReaderJS.staleReportLetGo)
+        report(page, 0.777778, 0.814815)
+        #expect(heard(page).map { $0[0] } == [0.5], "let go, Readium hears the stale place")
     }
 }
