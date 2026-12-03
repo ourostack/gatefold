@@ -652,6 +652,48 @@ enum ReaderJS {
     });
     """
 
+    /// Answers once the page is ready to be shown (`PageReady`, gatefold#850): its fonts are ready, the images in view
+    /// are decoded, and two frames have passed with no resize of the scrolling element or the body. Resizes are heard
+    /// from a ResizeObserver, nothing reads sizes each frame; at 20 frames it answers anyway, unsettled. A function body
+    /// for `callAsyncJavaScript`: the host's await is the signal, and a document replaced while it waits fails the call.
+    /// Answers `{href, frames, settled}` (`readyAnswer`).
+    static let pageReady = """
+    if (document.fonts) await document.fonts.ready;
+    const vw = window.innerWidth, vh = window.innerHeight;
+    const inView = Array.from(document.images).filter((i) => {
+      const r = i.getBoundingClientRect();
+      return r.right > 0 && r.left < vw && r.bottom > 0 && r.top < vh;
+    });
+    await Promise.all(inView.map((i) => i.decode().catch(() => {})));
+    const root = document.scrollingElement || document.documentElement;
+    let resized = false;
+    const seen = new WeakSet();
+    // A resize observer reports each target once as it starts: that first report is no resize.
+    const watch = new ResizeObserver((entries) => {
+      for (const e of entries) { if (seen.has(e.target)) resized = true; else seen.add(e.target); }
+    });
+    watch.observe(root);
+    if (document.body && document.body !== root) watch.observe(document.body);
+    const frame = () => new Promise((done) => requestAnimationFrame(done));
+    let quiet = 0, frames = 0;
+    // Each frame, whether the page resized since the last: the observer reports after a frame's layout.
+    while (quiet < 2 && frames < 20) {
+      await frame();
+      frames += 1;
+      quiet = resized ? 0 : quiet + 1;
+      resized = false;
+    }
+    watch.disconnect();
+    return { href: location.href, frames: frames, settled: quiet >= 2 };
+    """
+
+    /// `pageReady`'s answer, as `callAsyncJavaScript` hands it back; nil for anything else.
+    static func readyAnswer(_ reply: Any?) -> PageReady.Answer? {
+        guard let dict = reply as? [String: Any], let href = dict["href"] as? String,
+              let frames = (dict["frames"] as? NSNumber)?.intValue, let settled = dict["settled"] as? Bool else { return nil }
+        return PageReady.Answer(href: href, frames: frames, settled: settled)
+    }
+
     /// What a tap on the page must reach (`TurnZoneTaps`): each box on screen of a link or anything Readium counts as
     /// interactive (its `findNearestInteractiveElement`), and of each highlight (Readium's decoration groups), as
     /// [left, top, right, bottom, inBook] in the web view's own coordinates, where inBook is 1 for a link to a place in
