@@ -769,7 +769,7 @@ jobs:
       # The pull-request lists, as a canary run's smoke shards
       full: ${{ 'false' }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
+      lane: ${{ github.event_name == 'pull_request' && needs.changes.outputs.attempt && needs.changes.outputs.attempt != github.run_attempt && 19 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-canary"
 
   # Which tests a shard runs: its `tests`, `skip` and `pr_tests` below, merged with the tests scripts/ci-shards/ places
