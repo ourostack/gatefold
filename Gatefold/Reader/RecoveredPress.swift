@@ -15,6 +15,8 @@ import WebKit
 @MainActor final class RecoveredPress: NSObject, @MainActor UIEditMenuInteractionDelegate {
     /// The page's word to the reader that its selection is no longer the recovered word.
     nonisolated static let goneMessage = "gatefoldRecoveredGone"
+    /// How long after the word is selected the press's own click is kept off it (`ReaderJS.selectWord`).
+    nonisolated static let ownClickWindow: TimeInterval = 0.5
 
     private struct Word {
         let text: String
