@@ -6627,7 +6627,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// The page as the web views draw it. `drawHierarchy` misplaces a paginated web view's content
     /// (it drew the page shifted by about a column, with the next one peeking in, and a spread
     /// black), so each visible web view is asked for its own snapshot and laid out where it sits.
-    func snapshot() async -> UIImage {
+    func snapshot(tallied: Bool = true) async -> UIImage {
         let host = navigator.view!
         let bounds = host.bounds
         var webs: [(WKWebView, CGRect)] = []
@@ -6667,6 +6667,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 for (image, frame) in parts { image.draw(in: frame) }
             }
         }
+        guard tallied else { return picture }
         let mainMs = pictureCost.add(serverMs: serverMs, drawingMs: (CACurrentMediaTime() - drawing) * 1000)
         recentPictures.add(picture, mainMs: mainMs)
         return picture
@@ -6689,6 +6690,89 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Returns once the page on screen has painted and stopped changing.
     func waitForSettledPage(why: String) async {
         _ = await renderedSnapshot(afterChange: true, keeps: false, why: why)
+    }
+
+    /// Returns once every page in view says it is ready to be shown (`PageReady`, `ReaderJS.pageReady`): no pictures
+    /// taken. All visible web views are asked at once and the wait is one. With no answer by `deadline`, a page replaced
+    /// while asked, or one still resizing, it falls back to `waitForSettledPage`, logged as `ready: fallback`. In UI
+    /// tests only, a page said ready is pictured once and checked for black and bare (not counted in `pictureCost`).
+    func waitForReadyPage(why: String, deadline: Duration = .seconds(2)) async {
+        let started = CACurrentMediaTime()
+        let webs = visibleWebViews()
+        let asked = webs.map { $0.url?.absoluteString ?? "" }
+        let (answers, timedOut) = await askReady(webs, deadline: deadline)
+        let ms = Int(((CACurrentMediaTime() - started) * 1000).rounded())
+        switch PageReady.judge(asked: asked, answers: answers, timedOut: timedOut) {
+        case .ready:
+            let frames = answers.compactMap { $0?.frames }.map(String.init).joined(separator: ", ")
+            readerLog.notice("ready: \(why, privacy: .public) in \(ms, privacy: .public) ms, \(webs.count, privacy: .public) page\(webs.count == 1 ? "" : "s", privacy: .public) after frames [\(frames, privacy: .public)]")
+            readerLog.notice("pictures: a wait for a settled page (its picture not kept), \(why, privacy: .public) took no pictures in 0 looks")
+            if LaunchOptions.isUITest { await checkReadyPage(why: why) }
+        case .fallback(let reason):
+            readerLog.notice("ready: fallback (\(reason, privacy: .public)), \(why, privacy: .public), after \(ms, privacy: .public) ms")
+            await waitForSettledPage(why: "\(why) (ready fallback)")
+        }
+    }
+
+    /// Asks every web view in `webs` at once whether its page is ready; the answers in order (nil for a call that
+    /// failed), and whether `deadline` came first.
+    private func askReady(_ webs: [WKWebView], deadline: Duration) async -> ([PageReady.Answer?], Bool) {
+        final class Wait {
+            var answers: [PageReady.Answer?]
+            var left: Int
+            var done: CheckedContinuation<Bool, Never>?
+            init(_ count: Int) { answers = Array(repeating: nil, count: count); left = count }
+            func end(timedOut: Bool) { done?.resume(returning: timedOut); done = nil }
+        }
+        let wait = Wait(webs.count)
+        guard !webs.isEmpty else { return ([], false) }
+        var timer: Task<Void, Never>?
+        let timedOut = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+            wait.done = done
+            for (i, web) in webs.enumerated() {
+                Task { @MainActor in
+                    let reply = try? await web.callAsyncJavaScript(ReaderJS.pageReady, arguments: [:], contentWorld: .page)
+                    wait.answers[i] = ReaderJS.readyAnswer(reply)
+                    wait.left -= 1
+                    if wait.left == 0 { wait.end(timedOut: false) }
+                }
+            }
+            timer = Task { @MainActor in
+                try? await Task.sleep(for: deadline)
+                if !Task.isCancelled { wait.end(timedOut: true) }
+            }
+        }
+        timer?.cancel()
+        return (wait.answers, timedOut)
+    }
+
+    /// UI tests only: the page said ready, pictured once, black or bare? The pass bar is neither, on every reveal.
+    private func checkReadyPage(why: String) async {
+        let started = CACurrentMediaTime()
+        let image = await snapshot(tallied: false)
+        let ms = Int(((CACurrentMediaTime() - started) * 1000).rounded())
+        let paper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
+        guard let signature = await PageSignature.of(image) else {
+            readerLog.notice("ready: checked (tests only), \(why, privacy: .public): no signature, in \(ms, privacy: .public) ms")
+            return
+        }
+        readerLog.notice("ready: checked (tests only), \(why, privacy: .public): bare=\(signature.isBare(paper: paper), privacy: .public) black=\(signature.isBlack(paper: paper), privacy: .public), in \(ms, privacy: .public) ms")
+    }
+
+    /// The web views in view, as `snapshot()` pictures them.
+    private func visibleWebViews() -> [WKWebView] {
+        let host = navigator.view!
+        var webs: [WKWebView] = []
+        func walk(_ v: UIView) {
+            if let w = v as? WKWebView {
+                let frame = w.convert(w.bounds, to: host)
+                if !w.isHidden, w.alpha > 0.01, frame.intersects(host.bounds) { webs.append(w) }
+                return
+            }
+            v.subviews.forEach(walk)
+        }
+        walk(host)
+        return webs
     }
 
     /// Where the web views sat in the host for the last snapshot: the turn's leaf and the page beneath
