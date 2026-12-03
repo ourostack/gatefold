@@ -16,6 +16,11 @@ final class CoverTruthProbeUITests: XCTestCase {
                 "-GatefoldSignedIn", "YES", "-GatefoldDownloadAll", "YES",
                 "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldTheme", "vellum",
             ]
+            let proof = ProcessInfo.processInfo.environment["GATEFOLD_PROOF_SHOTS"]
+            if let proof {
+                try? FileManager.default.createDirectory(atPath: proof, withIntermediateDirectories: true)
+                app.launchEnvironment["GATEFOLD_PROBE_SHOTS"] = proof
+            }
             app.launch()
             let ready = app.descendants(matching: .any)["reader.pageReady"]
             let start = Date()
@@ -30,6 +35,9 @@ final class CoverTruthProbeUITests: XCTestCase {
                 let ms = Int(at.timeIntervalSince(lifted!) * 1000)
                 let ink = Self.ink(shot.image)
                 print("probe-shot round \(round) at \(stamp.string(from: at))Z, \(ms) ms after the lift was read: ink \(ink) of 1200 cells")
+                if let proof, let jpeg = shot.image.jpegData(compressionQuality: 0.5) {
+                    try? jpeg.write(to: URL(fileURLWithPath: proof).appendingPathComponent("screen-r\(round)-\(stamp.string(from: at))-ink\(ink).jpg"))
+                }
                 let attachment = XCTAttachment(screenshot: shot)
                 attachment.name = "round\(round)-\(ms)ms"
                 attachment.lifetime = .keepAlways

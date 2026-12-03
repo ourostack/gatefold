@@ -6885,6 +6885,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             }
             let sig = await PageSignature.of(screen)
             readerLog.notice("probe: screen \(why, privacy: .public) look \(n, privacy: .public) at \(Int(((shotAt - started) * 1000).rounded()), privacy: .public) ms: bare=\(sig.map { "\($0.isBare(paper: screenPaper))" } ?? "no signature", privacy: .public), drawn in \(Int(((CACurrentMediaTime() - shotAt) * 1000).rounded()), privacy: .public) ms")
+            if let dir = ProcessInfo.processInfo.environment["GATEFOLD_PROBE_SHOTS"], let jpeg = screen.jpegData(compressionQuality: 0.5) {
+                let stamp = DateFormatter()
+                stamp.dateFormat = "HH:mm:ss.SSS"
+                stamp.timeZone = TimeZone(identifier: "UTC")
+                let bare = sig.map { $0.isBare(paper: screenPaper) ? "bare" : "ink" } ?? "nosig"
+                try? jpeg.write(to: URL(fileURLWithPath: dir).appendingPathComponent("app-copy-\(stamp.string(from: Date()))-look\(n)-\(bare).jpg"))
+            }
             if let sig, !sig.isBare(paper: screenPaper) { break }
         }
         let first = await snapshot(tallied: false)
