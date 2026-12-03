@@ -1,6 +1,7 @@
 // Drives Xcode's DeviceHub app through accessibility, for the Duo tour workflow.
 //   devicehub dump               print the window's buttons (description and frame)
-//   devicehub press <desc>       press the first element whose description or help matches, e.g. "Partially Open"
+//   devicehub press <desc>       press the first element whose description or help matches, e.g. "Partially Open";
+//                                when none does, print DeviceHub's whole tree (printTree) and exit 2
 //   devicehub has <desc> [secs]  exit 0 as soon as press's own lookup finds that element, asking again in this one
 //                                process until secs (default 0: once) have passed; 2 when it never did, 1 when DeviceHub
 //                                never ran. What real-unfold-place.yml waits on after opening DeviceHub.
@@ -52,18 +53,38 @@ func deviceHubPID() -> pid_t? {
 // or help is `query` (nil: every element, for dump). DeviceHub's application element lists itself among its children,
 // so a walk that doesn't skip what it has seen goes down that loop to its depth cap and fans out through the menu bar at
 // every level: 65,095 elements in 60 s without finishing, on a Mac whose DeviceHub has 382 (0.3 s) once each is visited
-// once. That walk is why one `has` took over 10 s on main's places.
-func find(_ root: AXUIElement, _ query: String?, _ each: (AXUIElement) -> Void = { _ in }) -> AXUIElement? {
+// once. That walk is why one `has` took over 10 s on main's places. `each` gets each element with its depth.
+func find(_ root: AXUIElement, _ query: String?, _ each: (AXUIElement, Int) -> Void = { _, _ in }) -> AXUIElement? {
     var seen = Set<AXUIElement>()
     func visit(_ e: AXUIElement, _ depth: Int) -> AXUIElement? {
         guard seen.insert(e).inserted else { return nil }
-        each(e)
+        each(e, depth)
         if let query, str(e, kAXDescriptionAttribute) == query || str(e, kAXHelpAttribute) == query { return e }
         guard depth < 40 else { return nil }
         for c in children(e) { if let hit = visit(c, depth + 1) { return hit } }
         return nil
     }
     return visit(root, 0)
+}
+
+// The whole tree press looked in, one element a line, indented by depth: role (and subrole), title, description, help,
+// value, frame. Printed once, when a press finds no control: main's run 47040260751, 0.31 (job 144040931322), pressed
+// Open four times, then at the early unfold found no "Open" control, and nothing said what DeviceHub's window showed
+// instead (collapsed, another set of postures, a sheet over it). Each element once, as `find` visits them (the
+// application lists itself among its children); at most `limit` lines; the step's log keeps them.
+func printTree(_ root: AXUIElement, limit: Int = 400) {
+    var count = 0
+    print("DeviceHub's window, as press saw it (role | title | description | help | value | frame):")
+    _ = find(root, nil) { e, depth in
+        count += 1
+        guard count <= limit else { return }
+        let sub = str(e, kAXSubroleAttribute)
+        let role = str(e, kAXRoleAttribute) + (sub.isEmpty ? "" : "/" + sub)
+        let value = (attr(e, kAXValueAttribute) as? String).map { String($0.prefix(60)) } ?? ""
+        let fields = [role, str(e, kAXTitleAttribute), str(e, kAXDescriptionAttribute), str(e, kAXHelpAttribute), value, frame(e)]
+        print(String(repeating: "  ", count: min(depth, 20)) + fields.joined(separator: " | "))
+    }
+    print(count > limit ? "... \(count - limit) more (\(count) elements)" : "(\(count) elements)")
 }
 
 func now() -> Double { Date().timeIntervalSince1970 }
@@ -100,13 +121,14 @@ case "press":
     let query = args[2]
     guard let e = find(root, query) else {
         print("not found: \(query)")
+        printTree(root)
         exit(2)
     }
     let result = AXUIElementPerformAction(e, kAXPressAction as CFString)
     print("pressed \(query): \(result.rawValue)")
     exit(result == .success ? 0 : 4)
 default:
-    _ = find(root, nil) { e in
+    _ = find(root, nil) { e, _ in
         if str(e, kAXRoleAttribute) == "AXButton" {
             print(str(e, kAXDescriptionAttribute), "|", str(e, kAXHelpAttribute), "|", frame(e))
         }

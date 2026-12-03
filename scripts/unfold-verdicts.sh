@@ -27,7 +27,10 @@
 #     Classifies a DeviceHub press's answer (.github/scripts/duo/devicehub.swift's exit status). One DeviceHub can't make
 #     (1 no DeviceHub process, 2 no such control, 3 not trusted for accessibility) is a broken DeviceHub: it prints the
 #     cause as an error, writes it to OUT/press.fault for the verdicts and exits 1. A press DeviceHub refused (4) or any
-#     other answer is a warning, as before; 0 is silent.
+#     other answer is a warning, as before; 0 is silent, and adds the control to OUT/pressed.controls. A control missing
+#     (2) that this place pressed before is "lost", the runner's fault, which scripts/ci-retry.py retries once (main's
+#     run 47040260751, 0.31, job 144040931322: Open pressed four times, then gone at the early unfold); one never
+#     pressed keeps "has no", which may be our own tooling, and stays red.
 #
 # Places 0.66 at d56af9f7 and 0.12 at a06546c7 ended "exit code 1" with no cause: under the step's bash -e and
 # pipefail, the verdict count with no "reflow check" line (a grep that finds nothing) ended the step before the lines
@@ -183,9 +186,13 @@ verdicts() {
 press() {
   local status="$1" control="$2" out="$3" cause=""
   case "$status" in
-    0) return 0 ;;
+    0) echo "$control" >> "$out/pressed.controls"; return 0 ;;
     1) cause="DeviceHub wasn't running" ;;
-    2) cause="DeviceHub has no \"$control\" control" ;;
+    2) if grep -qxF -- "$control" "$out/pressed.controls" 2>/dev/null; then
+         cause="DeviceHub lost its \"$control\" control, which this place had pressed before"
+       else
+         cause="DeviceHub has no \"$control\" control"
+       fi ;;
     3) cause="this runner can't drive DeviceHub (not trusted for accessibility)" ;;
     *) echo "::warning::press $control answered status $status"; return 0 ;;
   esac

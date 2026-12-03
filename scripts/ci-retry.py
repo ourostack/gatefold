@@ -42,7 +42,8 @@ under it after unfolds began (`host_crashed`): a launch found it shut down, SimL
 has no Gatefold or SpringBoard report; main's run 46847953337 failed 0.12 that way after 4 of 6 unfolds. So is one whose
 app was found gone after an unfold with SimLaunchHost crashed (main's run 46964257648, 0.66). So is a shard whose app log
 stream gave nothing while its tests ran (`log_empty`, scripts/ci-app-log.sh --check): run 46871562341's ipad-place-rest
-passed 9 tests with every log empty. Any other failure, an assertion above
+passed 9 tests with every log empty. So is a place whose DeviceHub lost a control the place had pressed before
+(`hub_lost`): main's run 47040260751 failed 0.31 that way after 5 of 6 unfolds. Any other failure, an assertion above
 all, is not retried and keeps its gate red. A failed shard is retried once too when a "Launch bot.ouro.gatefold" made
 no app process (`launch_hung`): ci-within.py stops it 90 s on with "The app never launched", where xcodebuild would
 have waited for it until the step's limit, 37 and 47 min in App jobs 142073107496 and 141332681399 (the 7 days to
@@ -212,6 +213,21 @@ def log_lost(annotations):
             and all(LOG_LOST.search(m) or FAULTS.EXIT_CODE.search(m) for m in errors))
 
 
+# A Real unfold place whose DeviceHub lost a control this place had pressed before (scripts/unfold-verdicts.sh `press`
+# keeps the controls each place pressed): DeviceHub's or the runner's doing, retried once. Main's run 47040260751 at
+# d03d8590 failed "Unfold at 0.31" (job 144040931322): Open answered 0 four times, then at the early unfold DeviceHub had
+# no "Open" control, 5 of 6 begun. A control never pressed before ("has no") stays red: our own tooling may be wrong.
+HUB_LOST = re.compile(r'^press [\w ]+: DeviceHub lost its "[\w ]+" control, which this place had pressed before')
+
+
+def hub_lost(annotations):
+    """`annotations` of one failed place. True when its errors are the lost control's press and verdict, and every other
+    is a step's exit code."""
+    errors = [a.get("message", "") for a in annotations if a.get("annotation_level") == "failure"]
+    return (any(HUB_LOST.search(m) for m in errors)
+            and all(HUB_LOST.search(m) or FAULTS.EXIT_CODE.search(m) for m in errors))
+
+
 # A shard whose app log stream gave nothing while its tests ran (scripts/ci-app-log.sh --check): the proof in its
 # reader.log can't be read, so it is the runner's fault, retried once. Run 46871562341's ipad-place-rest (job
 # 143426904527) passed 9 tests with every log empty, and nothing said so. Our own words, from scripts/ci-app-log.sh.
@@ -307,13 +323,14 @@ def real_places(text):
 
 
 def classify(jobs, prefixes, group=None):
-    """`jobs`: [{name, conclusion, starved?, no_app_code?, launch_hung?, log_empty?, shut_down?, log_lost?, host_crashed?,
+    """`jobs`: [{name, conclusion, starved?, no_app_code?, launch_hung?, log_empty?, shut_down?, log_lost?, hub_lost?, host_crashed?,
     lost_runner?, failed_test?}] of one run (`starved`, `no_app_code`, `launch_hung`, `log_empty`, `shut_down`, `log_lost`,
     `lost_runner`: a failed job's annotations pass that test; `failed_test`: a cancelled job's or a lost one's log passes
     `failed_test`, and such a shard counts as failed). Returns ({job id: "ok" | "bad"}, [shards to retry]): a cancelled
     shard or place, one whose runner was lost, a failed shard that is starved, ran no app code, whose launch hung or
     whose app log stream gave nothing while its tests ran, or a failed place whose
-    simulator had shut down before any unfold, whose log stream died for good, or whose simulator's launch host
+    simulator had shut down before any unfold, whose log stream died for good, whose DeviceHub lost a control it had
+    pressed (`hub_lost`), or whose simulator's launch host
     crashed under it after unfolds began (`host_crashed`, from its annotations and its log); with
     `group` (a job id of `prefixes`), only that group's shards are listed to retry."""
     first, retried = {}, {}
@@ -330,6 +347,7 @@ def classify(jobs, prefixes, group=None):
                                                                           or (m["inner"] == "Tests" and j.get("log_empty") is True)
                                                                           or (m["inner"] == "Place" and (j.get("shut_down") is True
                                                                                                          or j.get("log_lost") is True
+                                                                                                         or j.get("hub_lost") is True
                                                                                                          or j.get("host_crashed") is True))))
             first[m["shard"]] = (m["prefix"], "retry" if again else j["conclusion"])
             continue
@@ -614,6 +632,7 @@ def gh_jobs(run_id):
             if place:
                 j["shut_down"] = shut_down(annotations)
                 j["log_lost"] = log_lost(annotations)
+                j["hub_lost"] = hub_lost(annotations)
                 j["host_crashed"] = fell_over(annotations) and host_crashed(gh_log(j["id"]))
             if j["lost_runner"] and ((m and m["inner"] == "Tests") or place):
                 j["failed_test"] = failed_test(gh_log(j["id"]))
@@ -666,6 +685,7 @@ def main(mode):
                                    else "its launch made no app process" if j.get("launch_hung")
                                    else "the simulator had shut down before any unfold" if j.get("shut_down")
                                    else "its app log stream died for good" if j.get("log_lost")
+                                   else "DeviceHub lost a control it had pressed" if j.get("hub_lost")
                                    else "its app log stream gave nothing while its tests ran" if j.get("log_empty")
                                    else "the simulator's launch host crashed under it" if j.get("host_crashed")
                                    else "a starved runner failed it")
@@ -1104,6 +1124,35 @@ def selftest():
     r = classify([ll("0.83", True), {**j("Retry (0.83) / Place", "failure"), "log_lost": True}], groups)
     check(r[0] == {"unfold": "bad"}, "a retry whose stream died too is bad: one retry only")
     r = classify([{**t("Duo", "a", "failure"), "log_lost": True}], prefixes, "duo")
+    check(r[1] == [], "the rule is a place's: a shard's failure isn't read for it")
+    # A place whose DeviceHub lost a control this place had pressed before: DeviceHub's or the runner's doing, retried
+    # once. Main's run 47040260751, 0.31 (job 144040931322): Open answered 0 four times, then at the early unfold
+    # DeviceHub had no "Open" control, 5 of 6 unfolds begun, and nothing retried it. The words are
+    # scripts/unfold-verdicts.sh's own, from its `press` record of the controls this place pressed.
+    hub_gone = hub_lost
+    with tempfile.TemporaryDirectory() as d:
+        for status, control in [("0", "Closed"), ("0", "Open"), ("0", "Closed"), ("0", "Open"), ("0", "Closed"), ("2", "Open")]:
+            subprocess.run(["bash", verdicts, "press", status, control, d], capture_output=True, text=True)
+        with open(os.path.join(d, "marks.log"), "w") as f:
+            f.write("".join(f"mark {i}\n" for i in range(5)))
+        said = subprocess.run(["bash", verdicts, "verdicts", d, "6", "0", "0", "0"], capture_output=True, text=True).stdout
+        lost_hub = [err(line[len("::error::"):]) for line in said.splitlines() if line.startswith("::error::")]
+    check(len(lost_hub) == 1 and 'lost its "Open" control' in lost_hub[0]["message"], f"0.31's verdict names the lost control: {lost_hub}")
+    check(hub_gone([exit1, err('press Open: DeviceHub lost its "Open" control, which this place had pressed before')] + lost_hub),
+          f"0.31 at d03d8590, a control it had pressed then lost: a runner fault: {lost_hub}")
+    # Job 144040931322's own words, from before the press record: DeviceHub has no such control. Without the record that
+    # it was there, it could be our own tooling looking for the wrong thing, so it stays red.
+    never = [err('press Open: DeviceHub has no "Open" control'),
+             err('press Open: DeviceHub has no "Open" control, so the unfolds after it never ran (5 of 6 begun)')]
+    check(not hub_gone([exit1] + never), "a control never pressed before: not retried")
+    check(not hub_gone([exit1] + lost_hub + [assertion]), "an assertion beside it: not retried")
+    check(not hub_gone([exit1] + lost_hub + [err("press Open stalled twice")]), "another error beside it: not retried")
+    hl = lambda p, v: {**u(p, "failure"), "hub_lost": v}
+    r = classify([hl("0.31", True), u("0.12", "success")], groups)
+    check(r == ({"unfold": "bad"}, ["0.31"]), f"a place whose DeviceHub lost a control is planned for retry: {r}")
+    r = classify([hl("0.31", True), {**j("Retry (0.31) / Place", "failure"), "hub_lost": True}], groups)
+    check(r[0] == {"unfold": "bad"}, "a retry that lost it too is bad: one retry only")
+    r = classify([{**t("Duo", "a", "failure"), "hub_lost": True}], prefixes, "duo")
     check(r[1] == [], "the rule is a place's: a shard's failure isn't read for it")
     # A shard whose app log stream gave nothing while its tests ran (scripts/ci-app-log.sh --check): its proof can't be
     # read, so it is the runner's fault, retried once. Run 46871562341's ipad-place-rest (job 143426904527) passed 9
