@@ -180,14 +180,17 @@ import WebKit
         locator.map { $0.href.string.split(separator: "/").last.map(String.init) ?? "" } ?? "none"
     }
 
-    /// Where a heading (Chapter XXXVII's unless `id` says another) is on the page in view, read from the page itself:
-    /// its left edge and the page's width.
+    /// Where a heading (Chapter XXXVII's unless `id` says another) is on the page in view: its left edge from the
+    /// screen's left, and the screen's width. Its place in the page is the page's own (its box plus the page's own
+    /// scroll), and the page in view is the scroll view's: the page's script can still see itself where the scroll view
+    /// was before a native scroll (run 46990963632), so its box alone isn't where the screen shows it. Left to right.
     private static func anchor(_ id: String = "pgepubid00295", in web: WKWebView) async throws -> (left: Double, width: Double) {
         let rect = try await web.evaluateJavaScript(
-            "(function(){var e=document.getElementById('\(id)');if(!e)return null;var r=e.getBoundingClientRect();return [r.left, window.innerWidth];})()"
+            "(function(){var e=document.getElementById('\(id)');if(!e)return null;var r=e.getBoundingClientRect();return [r.left + window.scrollX];})()"
         ) as? [Double]
-        let pair = try #require(rect, "the page has the heading \(id)")
-        return (pair[0], pair[1])
+        let x = try #require(rect?.first, "the page has the heading \(id)")
+        let scroll = web.scrollView
+        return (x - Double(scroll.contentOffset.x), Double(scroll.bounds.width))
     }
 
     /// A heading's place on the page in view, or nil while the page has none to read.

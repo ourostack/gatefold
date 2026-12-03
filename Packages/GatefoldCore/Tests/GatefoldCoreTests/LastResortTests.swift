@@ -109,6 +109,33 @@ import Testing
         #expect(LastResort.miss(anchorLeft: 3 * 466 + 5, pageWidth: 466) == 3)
     }
 
+    /// The check's miss is the anchor's place in the page against the page the scroll view shows, whatever scroll the
+    /// page's script still sees. CI's Duo (run 46990963632): his anchor 24 pt into page 9 of 466 pt pages, the estimate
+    /// landing the scroll view on page 10, the script still at the chapter's start. One page back, not nine on: scrolled
+    /// nine on, the page showed page 19, ten past his anchor (-4636 pt).
+    @Test func theMissIsTheAnchorsPlaceAgainstThePageTheScrollViewShows() {
+        let width = 466.0, anchor = 9 * width + 24, shown = 10 * width
+        #expect(LastResort.miss(box: anchor - 0, pageScroll: 0, shownFrom: shown, pageWidth: width) == -1,
+                "the script still at the chapter's start")
+        #expect(LastResort.miss(box: anchor - shown, pageScroll: shown, shownFrom: shown, pageWidth: width) == -1,
+                "the script caught up")
+        #expect(LastResort.miss(box: anchor - 0, pageScroll: 0, shownFrom: 19 * width, pageWidth: width) == -10,
+                "after the old check's scroll nine on")
+        #expect(LastResort.miss(box: 24, pageScroll: anchor - 24, shownFrom: anchor - 24, pageWidth: width) == 0, "on screen")
+    }
+
+    /// Right to left, WebKit's own scroll runs from 0 at the right page down to minus the rest; the scroll view's runs
+    /// from 0 at the left. Left to right, they are the same.
+    @Test func thePagesOwnScrollIsTheScrollViewsOffset() {
+        let width = 466.0, content = 20 * width
+        #expect(LastResort.scrollViewOffset(ofPageScroll: 3 * width, rightToLeft: false, contentWidth: content, pageWidth: width) == 3 * width)
+        #expect(LastResort.scrollViewOffset(ofPageScroll: 0, rightToLeft: true, contentWidth: content, pageWidth: width) == 19 * width,
+                "the right page")
+        #expect(LastResort.scrollViewOffset(ofPageScroll: -width, rightToLeft: true, contentWidth: content, pageWidth: width) == 18 * width)
+        #expect(LastResort.scrollViewOffset(ofPageScroll: -19 * width, rightToLeft: true, contentWidth: content, pageWidth: width) == 0,
+                "the left page")
+    }
+
     /// A reload that lost its page to another in the one standby slot isn't a slow load: its last resort says so and is
     /// reported as its own reason, so devices' numbers don't count it with reloads that didn't load in time. Probe run
     /// 46720832123 logged one "didn't load in 30 s" 90 ms after it was let go.

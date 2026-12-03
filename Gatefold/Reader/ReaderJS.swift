@@ -504,6 +504,22 @@ enum ReaderJS {
     });
     """
 
+    /// True once the page's own script sees itself scrolled to `to` on `axis` ("x" across, "y" down; within half a
+    /// point), false if it doesn't within `ms`: watched on the page's scroll events, nothing polls. A function body for
+    /// `callAsyncJavaScript`. After a native scroll, WebKit tells the page later (`scrollComesBack` is this, across).
+    static let scrollReaches = """
+    const at = () => axis === 'y' ? window.scrollY : window.scrollX;
+    const near = () => Math.abs(at() - to) <= 0.5;
+    if (near()) return true;
+    return await new Promise((done) => {
+      let timer = null;
+      const end = (ok) => { removeEventListener('scroll', look); clearTimeout(timer); done(ok); };
+      const look = () => { if (near()) end(true); };
+      timer = setTimeout(() => end(near()), ms);
+      addEventListener('scroll', look, { passive: true });
+    });
+    """
+
     /// What a tap on the page must reach (`TurnZoneTaps`): each box on screen of a link or anything Readium counts as
     /// interactive (its `findNearestInteractiveElement`), and of each highlight (Readium's decoration groups), as
     /// [left, top, right, bottom, inBook] in the web view's own coordinates, where inBook is 1 for a link to a place in
