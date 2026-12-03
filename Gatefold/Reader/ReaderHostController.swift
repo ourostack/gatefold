@@ -6859,7 +6859,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// taken. All visible web views are asked at once, once none is loading, and the wait is one. With no answer by
     /// `deadline` (counted once the loads have ended, `readyLoadLimit` at most), a page replaced
     /// while asked, or one still resizing, it falls back to `waitForSettledPage`, logged as `ready: fallback`. In UI
-    /// tests only, a page said ready is pictured once and checked for black and bare (not counted in `pictureCost`).
+    /// tests only, a page said ready is checked against the old wait (`checkReadyPage`).
     func waitForReadyPage(why: String, deadline: Duration = .seconds(2)) async {
         let started = CACurrentMediaTime()
         let webs = visibleWebViews()
@@ -6967,17 +6967,23 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return (wait.answers, timedOut)
     }
 
-    /// UI tests only: the page said ready, pictured once, black or bare? The pass bar is neither, on every reveal.
+    /// UI tests only: the page said ready, would the old wait (`waitForSettledPage`) have lifted by now? It is pictured
+    /// twice, 50 ms apart, as that wait's quickest lift does: neither black nor bare, the two the same, and Readium's
+    /// spinner down. The pass bars are no black or bare page, and no reveal lifting before the old wait would have
+    /// (`settled=false` or `loading=true`). Its pictures aren't counted in `pictureCost`; its ms delay the lift in tests.
     private func checkReadyPage(why: String) async {
         let started = CACurrentMediaTime()
-        let image = await snapshot(tallied: false)
+        let loading = isLoadingPage
+        let first = await snapshot(tallied: false)
+        try? await Task.sleep(for: .milliseconds(50))
+        let second = await snapshot(tallied: false)
         let ms = Int(((CACurrentMediaTime() - started) * 1000).rounded())
         let paper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
-        guard let signature = await PageSignature.of(image) else {
+        guard let signature = await PageSignature.of(first), let again = await PageSignature.of(second) else {
             readerLog.notice("ready: checked (tests only), \(why, privacy: .public): no signature, in \(ms, privacy: .public) ms")
             return
         }
-        readerLog.notice("ready: checked (tests only), \(why, privacy: .public): bare=\(signature.isBare(paper: paper), privacy: .public) black=\(signature.isBlack(paper: paper), privacy: .public), in \(ms, privacy: .public) ms")
+        readerLog.notice("ready: checked (tests only), \(why, privacy: .public): bare=\(signature.isBare(paper: paper), privacy: .public) black=\(signature.isBlack(paper: paper), privacy: .public) settled=\(signature.matches(again), privacy: .public) loading=\(loading, privacy: .public), in \(ms, privacy: .public) ms")
     }
 
     /// The web views in view, as `snapshot()` pictures them.
