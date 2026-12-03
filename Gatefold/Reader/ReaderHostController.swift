@@ -6693,7 +6693,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     }
 
     /// Returns once every page in view says it is ready to be shown (`PageReady`, `ReaderJS.pageReady`): no pictures
-    /// taken. All visible web views are asked at once, once none is loading, and the wait is one. With no answer by
+    /// taken. All visible web views are asked at once, once none is loading and Readium shows them, and the wait is one. With no answer by
     /// `deadline` (counted once the loads have ended, `readyLoadLimit` at most), a page replaced
     /// while asked, or one still resizing, it falls back to `waitForSettledPage`, logged as `ready: fallback`. In UI
     /// tests only, a page said ready is checked against the old wait (`checkReadyPage`).
@@ -6702,8 +6702,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let webs = visibleWebViews()
         let ask = await Self.askReadyOnceLoaded(webs, loadLimit: Self.readyLoadLimit, deadline: deadline)
         let ms = Int(((CACurrentMediaTime() - started) * 1000).rounded())
-        let load = "\(ask.loadMs) ms of it for the page's load\(ask.loaded ? "" : ", still loading when asked")"
-        switch PageReady.judge(asked: ask.asked, answers: ask.answers, timedOut: ask.timedOut) {
+        let load = "\(ask.loadMs) ms of it for the page's load\(ask.loaded ? "" : ", still loading when asked"), \(ask.hiddenMs) ms for Readium to show it\(ask.shown ? "" : ", still hidden at the deadline")"
+        let judged: PageReady.Outcome = ask.shown ? PageReady.judge(asked: ask.asked, answers: ask.answers, timedOut: ask.timedOut)
+            : .fallback("still hidden by Readium")
+        switch judged {
         case .ready:
             let frames = ask.answers.compactMap { $0?.frames }.map(String.init).joined(separator: ", ")
             readerLog.notice("ready: \(why, privacy: .public) in \(ms, privacy: .public) ms, \(webs.count, privacy: .public) page\(webs.count == 1 ? "" : "s", privacy: .public) after frames [\(frames, privacy: .public)]; \(load, privacy: .public)")
@@ -6728,19 +6730,65 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         /// Whether every page's load had ended before it was asked; false when `loadLimit` came first.
         var loaded: Bool
         var loadMs: Int
+        /// Whether Readium showed every page before the deadline (`waitForShown`); false, none was asked.
+        var shown: Bool = true
+        /// How long, after the load, the pages stayed hidden by Readium before they were asked.
+        var hiddenMs: Int = 0
     }
 
     /// Asks the pages in `webs` whether they are ready once none is loading: asked during a load, the call ran in the
     /// document being replaced and failed or never answered (8 of 14 reveals fell back on ipad-place-rest, verify run
     /// 47062793779, each asked 1 to 2 s before its chapter loaded). The load is heard from `isLoading`, at most
     /// `loadLimit`; then the pages have `deadline` to answer.
+    /// A page is asked only once Readium shows it too (`waitForShown`): Readium keeps a spread's scroll view at alpha 0
+    /// until its load is done and it has gone to its place (`EPUBSpreadView.showSpread`), and a page asked before then
+    /// said it was ready over bare paper (7 of 30 reveals, verify run 47097864366). That wait counts against `deadline`;
+    /// a page still hidden at the deadline isn't asked (`shown` false), and the reveal falls back.
     static func askReadyOnceLoaded(_ webs: [WKWebView], loadLimit: Duration, deadline: Duration) async -> ReadyAsk {
         let started = CACurrentMediaTime()
         let loaded = await waitForLoads(webs, limit: loadLimit)
         let loadMs = Int(((CACurrentMediaTime() - started) * 1000).rounded())
+        let loadEnded = CACurrentMediaTime()
+        let shown = await waitForShown(webs, limit: deadline)
+        let hiddenMs = Int(((CACurrentMediaTime() - loadEnded) * 1000).rounded())
         let asked = webs.map { $0.url?.absoluteString ?? "" }
-        let (answers, timedOut) = await askReady(webs, deadline: deadline)
-        return ReadyAsk(asked: asked, answers: answers, timedOut: timedOut, loaded: loaded, loadMs: loadMs)
+        guard shown else {
+            return ReadyAsk(asked: asked, answers: webs.map { _ in nil }, timedOut: true, loaded: loaded, loadMs: loadMs,
+                            shown: false, hiddenMs: hiddenMs)
+        }
+        let left = max(.zero, deadline - .milliseconds(hiddenMs))
+        let (answers, timedOut) = await askReady(webs, deadline: left)
+        return ReadyAsk(asked: asked, answers: answers, timedOut: timedOut, loaded: loaded, loadMs: loadMs,
+                        shown: true, hiddenMs: hiddenMs)
+    }
+
+    /// Whether Readium shows `web`'s page: its scroll view not transparent and the web view not hidden (`showSpread`).
+    static func shownByReadium(_ web: WKWebView) -> Bool { !web.isHidden && web.scrollView.alpha >= 0.01 }
+
+    /// Waits until Readium shows every page in `webs` (`shownByReadium`), at most `limit`; whether it did. Heard from the
+    /// layers' `opacity` and `hidden`, which `UIView.alpha` and `isHidden` set, whoever shows the page: Readium's
+    /// `showSpread`, or this reader's own early unveil (`unveilPlacedPages`, `showAtAnchor`).
+    static func waitForShown(_ webs: [WKWebView], limit: Duration) async -> Bool {
+        let allShown: @MainActor () -> Bool = { webs.allSatisfy(shownByReadium) }
+        guard !allShown() else { return true }
+        let once = AnswerOnce<Bool>()
+        let heard: @Sendable (Any, Any) -> Void = { _, _ in
+            MainActor.assumeIsolated { if allShown() { once.resume(true) } }
+        }
+        var watches: [NSKeyValueObservation] = []
+        for web in webs {
+            watches.append(web.scrollView.layer.observe(\.opacity, options: [.new]) { a, b in heard(a, b) })
+            watches.append(web.layer.observe(\.isHidden, options: [.new]) { a, b in heard(a, b) })
+        }
+        if allShown() { once.resume(true) }
+        let timer = Task { @MainActor in
+            try? await Task.sleep(for: limit)
+            once.resume(false)
+        }
+        let done = await withCheckedContinuation { once.wait($0) } ?? false
+        timer.cancel()
+        watches.forEach { $0.invalidate() }
+        return done
     }
 
     /// Waits until none of `webs` is loading, as heard from `isLoading`, at most `limit`; whether they all finished.
