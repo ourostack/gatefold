@@ -1,0 +1,36 @@
+name: Stop a rerun of a replaced commit
+
+# When someone or something reruns a pull request's App run whose commit a newer push has replaced (or whose pull
+# request is closed), cancel that rerun: it tests nothing that can merge. On 2026-12-02 a rerun of #928's replaced run
+# 46903976244 cancelled #928's current run and put an old commit's shards on Macs. App's run-level group no longer
+# lets a rerun cancel in progress (gatefold#951), and a job inside the run can't stop it: a `--failed` rerun copies every
+# job upstream of the ones it reruns (scripts/ci-retry.py). So this runs when GitHub reports the rerun requested. A rerun
+# waiting behind the pull request's current run is cancelled before it starts. It never touches a first attempt or a
+# rerun of the pull request's head (scripts/ci-stale-rerun.py). It reads the run and its pull request and calls the
+# cancel API only; it checks out this repository's default branch, never the run's code.
+on:
+  workflow_run:
+    workflows: [App]
+    types: [requested]
+
+permissions:
+  actions: write
+  contents: read
+  pull-requests: read
+
+jobs:
+  stop:
+    name: Stop a pull request's rerun that tests a replaced commit
+    if: ${{ github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.run_attempt > 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/ci-stale-rerun.py
+          sparse-checkout-cone-mode: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: python3 -I scripts/ci-stale-rerun.py stop
