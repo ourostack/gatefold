@@ -96,7 +96,9 @@ def select(names, shards, places=False):
         return None, [], "The verify run was given only jobs that judge others: the full suite runs."
     only = sorted(set(picked))
     skip = sorted(s for s in shards if s not in only)
-    return only, skip, f"Verify run: only {' '.join(only) or 'the jobs every run runs'} (red-main's failed jobs); {len(skip)} shards don't run."
+    # Who chose them: red-main, from main's failed jobs, or the person (or probe) who dispatched the run.
+    chosen = "asked for in verify_jobs" if places else "red-main's failed jobs"
+    return only, skip, f"Verify run: only {' '.join(only) or 'the jobs every run runs'} ({chosen}); {len(skip)} shards don't run."
 
 
 def closest(name, shards):
@@ -470,6 +472,19 @@ def selftest():
     ):
         got = run(names, ref)
         expect(got == want, f"{note}: (exit, unfold, only) {got}, wants {want}")
+    # The notice says who chose the jobs: run 47014470855, a person's verify run of fix/zoom-only-from-a-cover asking for
+    # the unit tests alone, said "(red-main's failed jobs)" (2026-12-03).
+    def notice(names, ref):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), _env({"VERIFY_JOBS": names, "TIMEOUTS": json.dumps(shards),
+                                                    "GITHUB_REF_NAME": ref, "GITHUB_OUTPUT": ""}):
+            main(["ci-verify-jobs.py"])
+        return "\n".join(line for line in out.getvalue().splitlines() if line.startswith("::notice::"))
+    said = notice("Unit tests (iPhone Duo)", "fix/zoom-only-from-a-cover")
+    expect("Verify run: only unit (asked for in verify_jobs)" in said and "red-main" not in said,
+           f"a person's verify run of the unit tests says they were asked for: {said!r}")
+    said = notice("Unit tests (iPhone Duo)", red_main)
+    expect("Verify run: only unit (red-main's failed jobs)" in said, f"red-main's verify run says so: {said!r}")
     expect(run(duo, probe, timeouts="") == (0, "true", "the full suite"),
            f"a shard list it can't read: the full suite, places and all: {run(duo, probe, timeouts='')}")
     expect('"Unfold at 0.12 / Place"' in (problem("Unfold at 0.12", shards) or ""),
