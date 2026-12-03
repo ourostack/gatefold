@@ -6856,25 +6856,75 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     }
 
     /// Returns once every page in view says it is ready to be shown (`PageReady`, `ReaderJS.pageReady`): no pictures
-    /// taken. All visible web views are asked at once and the wait is one. With no answer by `deadline`, a page replaced
+    /// taken. All visible web views are asked at once, once none is loading, and the wait is one. With no answer by
+    /// `deadline` (counted once the loads have ended, `readyLoadLimit` at most), a page replaced
     /// while asked, or one still resizing, it falls back to `waitForSettledPage`, logged as `ready: fallback`. In UI
     /// tests only, a page said ready is pictured once and checked for black and bare (not counted in `pictureCost`).
     func waitForReadyPage(why: String, deadline: Duration = .seconds(2)) async {
         let started = CACurrentMediaTime()
         let webs = visibleWebViews()
-        let asked = webs.map { $0.url?.absoluteString ?? "" }
-        let (answers, timedOut) = await Self.askReady(webs, deadline: deadline)
+        let ask = await Self.askReadyOnceLoaded(webs, loadLimit: Self.readyLoadLimit, deadline: deadline)
         let ms = Int(((CACurrentMediaTime() - started) * 1000).rounded())
-        switch PageReady.judge(asked: asked, answers: answers, timedOut: timedOut) {
+        let load = "\(ask.loadMs) ms of it for the page's load\(ask.loaded ? "" : ", still loading when asked")"
+        switch PageReady.judge(asked: ask.asked, answers: ask.answers, timedOut: ask.timedOut) {
         case .ready:
-            let frames = answers.compactMap { $0?.frames }.map(String.init).joined(separator: ", ")
-            readerLog.notice("ready: \(why, privacy: .public) in \(ms, privacy: .public) ms, \(webs.count, privacy: .public) page\(webs.count == 1 ? "" : "s", privacy: .public) after frames [\(frames, privacy: .public)]")
+            let frames = ask.answers.compactMap { $0?.frames }.map(String.init).joined(separator: ", ")
+            readerLog.notice("ready: \(why, privacy: .public) in \(ms, privacy: .public) ms, \(webs.count, privacy: .public) page\(webs.count == 1 ? "" : "s", privacy: .public) after frames [\(frames, privacy: .public)]; \(load, privacy: .public)")
             readerLog.notice("pictures: a wait for a settled page (its picture not kept), \(why, privacy: .public) took no pictures in 0 looks")
             if LaunchOptions.isUITest { await checkReadyPage(why: why) }
         case .fallback(let reason):
-            readerLog.notice("ready: fallback (\(reason, privacy: .public)), \(why, privacy: .public), after \(ms, privacy: .public) ms")
+            readerLog.notice("ready: fallback (\(reason, privacy: .public)), \(why, privacy: .public), after \(ms, privacy: .public) ms; \(load, privacy: .public)")
             await waitForSettledPage(why: "\(why) (ready fallback)")
         }
+    }
+
+    /// How long a page's load may take before it is asked anyway (and, unanswered, falls back): past the 7 to 8 s CI's
+    /// iPad took to answer an open's first chapter (verify run 47062793779), short of the open's forced reveal.
+    static let readyLoadLimit: Duration = .seconds(10)
+
+    /// What asking the pages in view came to (`askReadyOnceLoaded`).
+    struct ReadyAsk: Equatable {
+        /// Each page's document as it was asked, once its load had ended.
+        var asked: [String]
+        var answers: [PageReady.Answer?]
+        var timedOut: Bool
+        /// Whether every page's load had ended before it was asked; false when `loadLimit` came first.
+        var loaded: Bool
+        var loadMs: Int
+    }
+
+    /// Asks the pages in `webs` whether they are ready once none is loading: asked during a load, the call ran in the
+    /// document being replaced and failed or never answered (8 of 14 reveals fell back on ipad-place-rest, verify run
+    /// 47062793779, each asked 1 to 2 s before its chapter loaded). The load is heard from `isLoading`, at most
+    /// `loadLimit`; then the pages have `deadline` to answer.
+    static func askReadyOnceLoaded(_ webs: [WKWebView], loadLimit: Duration, deadline: Duration) async -> ReadyAsk {
+        let started = CACurrentMediaTime()
+        let loaded = await waitForLoads(webs, limit: loadLimit)
+        let loadMs = Int(((CACurrentMediaTime() - started) * 1000).rounded())
+        let asked = webs.map { $0.url?.absoluteString ?? "" }
+        let (answers, timedOut) = await askReady(webs, deadline: deadline)
+        return ReadyAsk(asked: asked, answers: answers, timedOut: timedOut, loaded: loaded, loadMs: loadMs)
+    }
+
+    /// Waits until none of `webs` is loading, as heard from `isLoading`, at most `limit`; whether they all finished.
+    static func waitForLoads(_ webs: [WKWebView], limit: Duration) async -> Bool {
+        let anyLoading: @MainActor () -> Bool = { webs.contains { $0.isLoading } }
+        guard anyLoading() else { return true }
+        let once = AnswerOnce<Bool>()
+        let watches = webs.map { web in
+            web.observe(\.isLoading, options: [.new]) { _, _ in
+                MainActor.assumeIsolated { if !anyLoading() { once.resume(true) } }
+            }
+        }
+        if !anyLoading() { once.resume(true) }
+        let timer = Task { @MainActor in
+            try? await Task.sleep(for: limit)
+            once.resume(false)
+        }
+        let done = await withCheckedContinuation { once.wait($0) } ?? false
+        timer.cancel()
+        watches.forEach { $0.invalidate() }
+        return done
     }
 
     /// Asks every web view in `webs` at once whether its page is ready; the answers in order (nil for a call that
