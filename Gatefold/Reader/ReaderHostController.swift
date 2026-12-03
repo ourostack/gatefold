@@ -6527,15 +6527,23 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         walk(host)
         lastSnapshotFrames = webs.map(\.1)
         var parts: [(UIImage, CGRect)] = []
+        // Main's time in each snapshot call: WebKit holds main there while the render server draws (`PictureCost`).
+        var serverMs: [Double] = []
         for (web, frame) in webs {
             let config = WKSnapshotConfiguration()
             config.afterScreenUpdates = false
-            if let image = try? await web.takeSnapshot(configuration: config) { parts.append((image, frame)) }
+            let image: UIImage? = await withCheckedContinuation { done in
+                let asked = CACurrentMediaTime()
+                web.takeSnapshot(with: config) { image, _ in done.resume(returning: image) }
+                serverMs.append((CACurrentMediaTime() - asked) * 1000)
+            }
+            if let image { parts.append((image, frame)) }
         }
         let paper = weakModel?.theme.uiBackground ?? .systemBackground
         let format = UIGraphicsImageRendererFormat.preferred()
         format.opaque = true
-        return UIGraphicsImageRenderer(bounds: bounds, format: format).image { ctx in
+        let drawing = CACurrentMediaTime()
+        let picture = UIGraphicsImageRenderer(bounds: bounds, format: format).image { ctx in
             paper.setFill()
             ctx.fill(bounds)
             if parts.isEmpty {
@@ -6544,7 +6552,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 for (image, frame) in parts { image.draw(in: frame) }
             }
         }
+        pictureCost.add(serverMs: serverMs, drawingMs: (CACurrentMediaTime() - drawing) * 1000)
+        return picture
     }
+
+    /// Every picture of the page this reader has taken, and main's time in them (gatefold#850): a wait for a settled
+    /// page logs what its pictures cost, and a landing what it cost since the last.
+    private(set) var pictureCost = PictureCost()
+    private var pictureCostAtLanding = PictureCost()
 
     /// A snapshot that shows the page: not black, not bare paper, and (after a change) the same
     /// twice running, so the layout has settled. Gives up after about 0.7 s with the best it has.
@@ -6707,6 +6722,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         if LaunchOptions.holdNextChapterSeconds != nil { BookOpener.turnLanded() }
         func list(_ r: [CGRect]) -> String { r.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" }.joined(separator: "; ") }
+        let pictures = pictureCost.since(pictureCostAtLanding)
+        pictureCostAtLanding = pictureCost
+        readerLog.notice("pictures: landing \(self.landedTurns, privacy: .public) took \(pictures.line, privacy: .public) since the last")
         let line = "landed \(landedTurns) overlay \(Int(overlay.minX)) page \(Int(page.minX)) drawn [\(list(drawn))] lift [\(list(atLift))] rest [\(list(rest))] words \(sameWords ? "same" : "differ") " + (inPlace ? "in place" : "moved")
         readerLog.notice("turn: \(line, privacy: .public)")
         weakModel?.turnPlacement = line
@@ -6727,6 +6745,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         var attempt = 0
         defer { lastSnapshotLooks = loadingLooks + attempt }
         var firstLook: UIImage?
+        let costBefore = pictureCost
+        defer {
+            let cost = pictureCost.since(costBefore)
+            readerLog.notice("pictures: a wait for \(afterChange ? "a settled page" : "the page as it is", privacy: .public) took \(cost.line, privacy: .public) in \(loadingLooks + attempt, privacy: .public) looks")
+        }
         // A jump's old page still loading is looked at once: the jump starts after it (gatefold#155).
         let attempts = waitsForLoad ? 40 : OldPagePicture.tries(stillLoading: !afterChange && (heldLoadLooks > 0 || readiumSpinner != nil))
         while attempt < attempts {
