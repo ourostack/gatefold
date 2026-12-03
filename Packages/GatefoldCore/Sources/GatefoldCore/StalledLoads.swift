@@ -66,6 +66,8 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
         case told(replacedMs: Int)
     }
     private var loads: [ID: Stage] = [:]
+    /// The steps each load's fresh page has taken (`freshPageMoved`).
+    private var freshSteps: [ID: Set<FreshStep>] = [:]
 
     public init() {}
 
@@ -87,11 +89,27 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
     /// navigation committed.
     public enum FreshStep: Hashable, Sendable { case requested, answered, committed }
 
-    /// The longest the host waits on a fresh page to load before it is dropped.
-    public static var freshPageLimit: Duration { replaceAfter + messageAfter }
+    /// The longest the page can wait with nothing after a fresh page begins: `replaceAfter` and `messageAfter`, then
+    /// `replaceAfter` more for each of the fresh page's three steps (`freshPageMoved`), each taken just before its time
+    /// ran out: 22 s. The host waits on the fresh page to load no longer than this; the message, due sooner unless the
+    /// page moves on, drops it first.
+    public static var freshPageLimit: Duration { replaceAfter + messageAfter + replaceAfter * 3 }
 
-    /// The fresh page replacing load `id` took `step` at `ms`. Today: nothing.
-    public mutating func freshPageMoved(_ id: ID, _ step: FreshStep, ms: Int) -> Duration? { nil }
+    /// The fresh page replacing load `id` took `step` at `ms`: it is still moving on, so the page doesn't say it didn't
+    /// load until it has stood still `replaceAfter` past this step, as a load gets past its own request. Main run
+    /// 47094027092's fresh page reached the server 11.2 s in (gatefold#94) and the page said it didn't load 1.6 s after
+    /// its answer; a fresh page there loaded 1.1 to 1.8 s after its answer. The new wait, from `ms`, when the step moves
+    /// the message later; nil when it doesn't, when the page took the step before (a reload asks again), or for a load
+    /// not being replaced. Only the page's own steps count, never a look or a timer: at most three, so the wait is
+    /// bounded (`freshPageLimit`).
+    public mutating func freshPageMoved(_ id: ID, _ step: FreshStep, ms: Int) -> Duration? {
+        guard case let .replacing(replacedMs, fromMs, dueMs) = loads[id],
+              freshSteps[id, default: []].insert(step).inserted else { return nil }
+        let due = ms + Self.replaceAfter.ms
+        guard due > dueMs else { return nil }
+        loads[id] = .replacing(ms: replacedMs, fromMs: fromMs, dueMs: due)
+        return .milliseconds(due - ms)
+    }
 
     /// The wait on load `id` ran out at `ms`, with the load still standing still: what is due. Nil for a load no
     /// longer waited on. `heldMs`: how long main was held between two of these ms, each moment once with `also`
@@ -143,6 +161,7 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
     /// Load `id` ended at `ms`. A report for one being replaced; nil for any other.
     public mutating func ended(_ id: ID, _ end: End, ms: Int) -> Report? {
         let loaded = end == .loaded || end == .replaced
+        freshSteps[id] = nil
         switch loads.removeValue(forKey: id) {
         case let .replacing(replacedMs, _, _):
             return Report(id: id, end: end, msAfterReplacement: loaded ? ms - replacedMs : nil, messageShown: false)
@@ -155,7 +174,7 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
 
     /// The book closed: each load being replaced and still under way is reported gone, and nothing is waited on.
     public mutating func end() -> [Report] {
-        defer { loads = [:] }
+        defer { loads = [:]; freshSteps = [:] }
         return loads.compactMap { id, stage in
             switch stage {
             case .answered: nil

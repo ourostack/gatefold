@@ -644,6 +644,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 readerLog.notice("standby: not loaded within \(String(describing: limit), privacy: .public); kept, for its page to be shown as it stands")
                 return .notLoaded
             }
+            // Only its own page: one dropped meanwhile (a stalled load's message drops its fresh page) may have left the
+            // slot to another's.
+            guard standby?.navigator === next.navigator else {
+                readerLog.notice("standby: not loaded within \(String(describing: limit), privacy: .public), and already dropped")
+                return .notInSlot
+            }
             readerLog.notice("standby: not loaded within \(String(describing: limit), privacy: .public); dropped, and the caller goes its own way")
             dropStandby()
             return .notLoaded
@@ -5051,7 +5057,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard !closed, !loadsPaused else { return }
         loadLooksForTest += 1
         if pages.contains(.front) { lookAtLoads() }
-        if pages.contains(.standby), let standby = standby?.navigator { lookAtLoads(of: standby, into: &standbyLoads, as: "standby load") }
+        if pages.contains(.standby), let standby = standby?.navigator {
+            lookAtLoads(of: standby, into: &standbyLoads, as: "standby load")
+            freshPageSteps(of: standby)
+        }
         followWebViews()
         armLoadsDeadline()
     }
@@ -5458,7 +5467,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 return
             }
             self.stallStandby = (id, target)
-            let limit = StalledLoads<Int>.replaceAfter + StalledLoads<Int>.messageAfter
+            // The longest the message can wait on the fresh page moving on (`StalledLoads.freshPageMoved`); the message,
+            // due sooner unless it moves on, drops it first.
+            let limit = StalledLoads<Int>.freshPageLimit
             // Ended as replaced before the swap: the swap takes the old page's loads down with it (`unwire`).
             let promotion = await self.promote(for: target, within: limit, stillWanted: wanted, beforeSwap: { [weak self] in
                 guard let self else { return }
@@ -5477,6 +5488,26 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             self.liftPictureOverPage()
             if let jumpGeneration, self.placementGeneration == jumpGeneration {
                 self.watchPlacement(toward: target, reloads: false)
+            }
+        }
+    }
+
+    /// The steps the fresh page replacing a stalled load has taken, from its loads as just looked at: its document
+    /// request at the server, its answer, its commit. Each, the first time, may move the didn't-load message later
+    /// (`StalledLoads.freshPageMoved`): main run 47094027092's page said it didn't load 1.6 s after its fresh page's
+    /// document was answered, 11.2 s late (gatefold#94). Looked at only when the page behind moves (its load events and
+    /// its web view's), never on a timer.
+    private func freshPageSteps(of page: EPUBNavigatorViewController) {
+        guard let stall = stallStandby, standby?.navigator === page, standby?.locator == stall.target else { return }
+        let ms = ReaderModel.ms(since: loadsClock)
+        for spread in page.spreadLoads where !spread.isLoaded {
+            let steps: [(StalledLoads<Int>.FreshStep, Bool?)] = [(.requested, spread.requestReached),
+                                                                 (.answered, spread.responseFinished),
+                                                                 (.committed, spread.committed)]
+            for (step, taken) in steps where taken == true {
+                guard let wait = stalledLoads.freshPageMoved(stall.id, step, ms: ms) else { continue }
+                readerLog.notice("chapter load: load \(stall.id, privacy: .public)'s fresh page (load \(spread.id, privacy: .public)) \(String(describing: step), privacy: .public), still moving on; its page says it didn't load only if it stands still \(wait.components.seconds, privacy: .public) s from here (gatefold#858, #94)")
+                waitOnStalled(stall.id, for: wait)
             }
         }
     }
