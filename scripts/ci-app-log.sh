@@ -81,6 +81,7 @@ EOF
 PREDICATE='subsystem == "bot.ouro.gatefold" OR (process == "runningboardd" AND eventMessage CONTAINS "bot.ouro.gatefold")
         OR (process == "Gatefold" AND subsystem == "com.apple.WebKit" AND category == "Process" AND eventMessage CONTAINS[c] "launch")'
 APP_LOG_RESTARTS="${APP_LOG_RESTARTS:-3}"
+APP_LOG_FIRST_LINE_WITHIN="${APP_LOG_FIRST_LINE_WITHIN:-180}"
 
 # The stream, restarted when it dies, on stdout: a death the step's close didn't ask for is noted and restarted, at most
 # APP_LOG_RESTARTS times. Each stream's pid is in <dir>/.app-log-stream.pid, for --close.
@@ -91,20 +92,43 @@ stream() {
   echo "$(date -u +%T) the app's log stream started" >> "$notes"
   log_stream_start "$udid" "$PREDICATE" /dev/stdout "$dir/app-log.stream.err" || true
   echo "$LOG_STREAM" > "$dir/.app-log-stream.pid"
+  first_line_deadline "$dir"
   while :; do
     log_stream_wait
     if [ -e "$dir/.app-log-stop" ]; then
       echo "$(date -u +%T) the app's log stream closed with the step, after $restarts restarts" >> "$notes"
       return 0
     fi
+    stuck=""
+    [ ! -e "$dir/.app-log-stuck" ] || { stuck=yes; rm -f "$dir/.app-log-stuck"; }
     if [ "$restarts" -ge "$APP_LOG_RESTARTS" ]; then
       echo "$(date -u +%T) the app's log stream died ($(log_stream_how)) after $restarts restarts; no more" >> "$notes"
       return 0
     fi
     restarts=$((restarts + 1))
+    # The restart's note says how it ended: for a stream the deadline ended, that it was stuck.
+    [ -z "$stuck" ] || LOG_STREAM_HOW="stuck at its start: no line in $APP_LOG_FIRST_LINE_WITHIN s, so it was killed"
     log_stream_restart "$notes" || true
     echo "$LOG_STREAM" > "$dir/.app-log-stream.pid"
   done
+}
+
+# A stream stuck at its start: job 144026158352's simctl gave nothing and outlived every SIGTERM, so the shard's logs
+# were lost and it ran again, about 60 Mac-min. The first line comes 38-114 s after the stream starts (316 shards'
+# artifacts, 2026-12-02 12:00Z to 12-03 06:00Z: median 65, p99 86), while the build loads and the app launches. Once,
+# APP_LOG_FIRST_LINE_WITHIN seconds after the start (180: the slowest plus about 60%), a stream that has given no line at
+# all is marked stuck and killed (SIGKILL: SIGTERM didn't end it), and the loop above starts it again. One sleep, then
+# one look: no polling. Apart from the pipe (stdout), so the split's awk isn't held open by it.
+first_line_deadline() {
+  dir="$1" stream_pid="$LOG_STREAM"
+  (
+    sleep "$APP_LOG_FIRST_LINE_WITHIN"
+    [ ! -e "$dir/.app-log-stop" ] && [ ! -s "$dir/reader.log" ] && [ ! -s "$dir/place.log" ] && [ ! -s "$dir/rb.log" ] \
+      && kill -0 "$stream_pid" 2>/dev/null || exit 0
+    touch "$dir/.app-log-stuck"
+    kill -KILL "$stream_pid" 2>/dev/null
+  ) > /dev/null 2>&1 &
+  echo $! > "$dir/.app-log-deadline.pid"
 }
 
 # Whether a pid runs: one that has died but isn't reaped yet still answers kill -0, and its state says so (Z).
@@ -125,6 +149,8 @@ close() {
   keeper="$(cat "$dir/.app-log.pid" 2>/dev/null)" stream="$(cat "$dir/.app-log-stream.pid" 2>/dev/null)"
   had_keeper=no; alive "$keeper" && had_keeper=yes
   touch "$dir/.app-log-stop"
+  deadline="$(cat "$dir/.app-log-deadline.pid" 2>/dev/null)"
+  [ -z "$deadline" ] || { pkill -P "$deadline" 2>/dev/null; kill "$deadline" 2>/dev/null; } || true
   kill "$stream" 2>/dev/null || true
   # The script notes the close as it ends; 5 s at most.
   await_end "$keeper" 50

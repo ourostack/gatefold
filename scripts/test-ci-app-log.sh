@@ -152,7 +152,7 @@ close early
 check early 9
 expect early "a second stream" "$(grep -c "" "$work/early/fake/starts")" 2
 expect early "the first noted as stuck at its start" \
-  "$(note early "the app's log stream was stuck at its start \(no line in 1 s\), so it was killed; restarting$")" 1
+  "$(note early "the app's log stream died \(stuck at its start: no line in 1 s, so it was killed\); restarting$")" 1
 expect early "the app's lines after it kept" "$(count "$work/early/reader.log" 'open: page')" 2
 expect early "its close counts the restart" "$(note early "the app's log stream closed with the step, after 1 restarts$")" 1
 expect early "the check passes: the shard isn't run again" "$(cat "$work/early/code")" 0
