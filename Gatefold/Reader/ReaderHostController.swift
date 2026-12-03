@@ -3375,6 +3375,18 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Readium made a spread: its test scripts.
     func navigator(_ navigator: EPUBNavigatorViewController, setupUserScripts userContentController: WKUserContentController) {
         guard navigator === self.navigator else { return }
+        if LaunchOptions.isUITest {
+            // Probe only (gatefold#850): every frame gap over 50 ms in the page's first 15 s, as [start, length].
+            userContentController.addUserScript(WKUserScript(source: """
+            (() => { const g = window.gatefoldFrameGaps = []; let prev = performance.now(); const end = prev + 15000;
+              const tick = () => { const n = performance.now(); if (n - prev > 50) g.push([Math.round(prev), Math.round(n - prev)]);
+                prev = n; if (n < end) requestAnimationFrame(tick); };
+              requestAnimationFrame(tick); })();
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            if Self.probeSyncAtStart {
+                userContentController.addUserScript(WKUserScript(source: "document.querySelectorAll('img').forEach((i) => { i.decoding = 'sync'; }); window.gatefoldSyncAtStart = true;", injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+            }
+        }
         if let lose = LaunchOptions.loseMoveReport {
             let stale = Double(lose)
             userContentController.addUserScript(WKUserScript(source: ReaderJS.loseMoveReport(stale: stale, held: LaunchOptions.forceRevealDuringStaleWait), injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -6875,14 +6887,20 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Probe only (gatefold#850, the cover's bare reveal): each page's ready trace and its images now, the time until a
     /// bare page first shows ink (pictured every 100 ms, 3 s at most), and the longest frame gap after the answer.
     /// Runs beside the lift, not before it.
+    /// Probe arm: images set to decode in sync from the document's end, before their first paint.
+    static let probeSyncAtStart = false
+
     private func probeCover(why: String, started: CFTimeInterval, bare: Bool, paper: UInt8) {
         let webs = visibleWebViews()
         let read = """
         const t = window.gatefoldReadyTrace || null;
         const imgs = Array.from(document.images).map((i) => ({ src: (i.currentSrc || i.src || '').split('/').pop(),
           complete: i.complete, w: i.naturalWidth, decoding: i.decoding }));
+        const at = (x) => t ? Math.round(x - t.t0) : Math.round(x);
         return JSON.stringify({ href: location.href.split('/').pop(), age: t ? Math.round(performance.now() - t.t0) : null,
-          trace: t, imgs: imgs });
+          trace: t, imgs: imgs, syncAtStart: !!window.gatefoldSyncAtStart,
+          gaps: (window.gatefoldFrameGaps || []).map(([s, d]) => [at(s), d]),
+          paint: performance.getEntriesByType('paint').map((e) => [e.name, at(e.startTime)]) });
         """
         func readAll(_ label: String) async {
             for (n, web) in webs.enumerated() {
