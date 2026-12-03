@@ -96,7 +96,9 @@ def select(names, shards, places=False):
         return None, [], "The verify run was given only jobs that judge others: the full suite runs."
     only = sorted(set(picked))
     skip = sorted(s for s in shards if s not in only)
-    return only, skip, f"Verify run: only {' '.join(only) or 'the jobs every run runs'} (red-main's failed jobs); {len(skip)} shards don't run."
+    # Who chose them: red-main, from main's failed jobs, or the person (or probe) who dispatched the run.
+    chosen = "asked for in verify_jobs" if places else "red-main's failed jobs"
+    return only, skip, f"Verify run: only {' '.join(only) or 'the jobs every run runs'} ({chosen}); {len(skip)} shards don't run."
 
 
 def closest(name, shards):
