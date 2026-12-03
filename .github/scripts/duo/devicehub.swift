@@ -1,6 +1,7 @@
 // Drives Xcode's DeviceHub app through accessibility, for the Duo tour workflow.
 //   devicehub dump          print the window's buttons (description and frame)
-//   devicehub press <desc>  press the first element whose description or help matches, e.g. "Partially Open"
+//   devicehub press <desc>  press the first element whose description or help matches, e.g. "Partially Open"; when
+//                           none does, print DeviceHub's whole tree (printTree) and exit 2
 //   devicehub has <desc>    exit 0 when press would find that element, 2 when it wouldn't (the same lookup, no press):
 //                           what real-unfold-place.yml waits on after opening DeviceHub. `dump` lists AXButtons only,
 //                           and listed none 20 s after the open on main's places, green or red (run 46847953337).
@@ -49,11 +50,29 @@ let root = AXUIElementCreateApplication(pid)
 AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
 usleep(1_500_000)
 var all: [AXUIElement] = []
+var depths: [Int] = []
 func walk(_ e: AXUIElement, _ depth: Int) {
     all.append(e)
+    depths.append(depth)
     if depth < 40 { children(e).forEach { walk($0, depth + 1) } }
 }
 walk(root, 0)
+
+// The whole tree press looked in, one element a line, indented by depth: role (and subrole), title, description, help,
+// value, frame. Printed once, when a press finds no control: main's run 47040260751, 0.31 (job 144040931322), pressed
+// Open four times, then at the early unfold found no "Open" control, and nothing said what DeviceHub's window showed
+// instead (collapsed, another set of postures, a sheet over it). At most `limit` lines; the step's log keeps them.
+func printTree(limit: Int = 400) {
+    print("DeviceHub's window, as press saw it (\(all.count) elements; role | title | description | help | value | frame):")
+    for (i, e) in all.prefix(limit).enumerated() {
+        let sub = str(e, kAXSubroleAttribute)
+        let role = str(e, kAXRoleAttribute) + (sub.isEmpty ? "" : "/" + sub)
+        let value = (attr(e, kAXValueAttribute) as? String).map { String($0.prefix(60)) } ?? ""
+        let fields = [role, str(e, kAXTitleAttribute), str(e, kAXDescriptionAttribute), str(e, kAXHelpAttribute), value, frame(e)]
+        print(String(repeating: "  ", count: min(depths[i], 20)) + fields.joined(separator: " | "))
+    }
+    if all.count > limit { print("... \(all.count - limit) more") }
+}
 
 let args = CommandLine.arguments
 switch args.count > 1 ? args[1] : "dump" {
@@ -66,6 +85,7 @@ case "press":
     let query = args[2]
     guard let e = all.first(where: { [str($0, kAXDescriptionAttribute), str($0, kAXHelpAttribute)].contains(query) }) else {
         print("not found: \(query)")
+        printTree()
         exit(2)
     }
     let result = AXUIElementPerformAction(e, kAXPressAction as CFString)
