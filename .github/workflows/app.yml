@@ -1413,7 +1413,7 @@ jobs:
             pr_tests: none
             cold: false
             hinge: true
-            lane: 7
+            lane: 6
           - shard: duo-place-finetune
             # Main only: Fine-Tune's font and text size keep the page he was reading on the cover screen
             # (FineTunePlaceUITests). Estimates until CI has run them, from Justify's 200 on the Duo
