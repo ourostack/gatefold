@@ -1731,11 +1731,16 @@ final class ReaderModel {
             }
             // The jump's page on the screen before its veil lifts (gatefold#793's path).
             if let here, self.steps == jump, !self.isClosed { await self.jumpOnScreen(here, jump: jump) }
-            self.landed(jump, at: here)
+            // Landed by a page swapped in at its place: that place stands. Readium's new navigator names its file's start
+            // first, and taken for the landing, that start is where an overtaken jump coming back late put the page
+            // (gatefold#947).
+            if self.landedBySwapStep != jump { self.landed(jump, at: here) }
             // The newest jump, back after its veil let go, with no move of his since: its page is his
             // place, whatever a late report of an overtaken jump kept meanwhile (Readium can report a
             // jump's page before the jump returns, so the drop above can come too late).
+            // Not one a swap landed: Readium's report then is the swapped page's file start, not its page (gatefold#947).
             if watch.letGo, self.hisSteps == his, self.moves == movesAtStart, self.steps == jump, !self.isClosed,
+               self.landedBySwapStep != jump,
                let here, self.recordedMoves < self.moves || self.keptPage.map({ !Self.samePage($0, here) }) == true {
                 readerLog.notice("veil: jump \(jump, privacy: .public) back past its veil; its page is his place")
                 await self.locationDidChange(here, hisMove: true)
@@ -1795,6 +1800,17 @@ final class ReaderModel {
                 readerLog.notice("veil: jump \(jump, privacy: .public) came back after a move of his; the page is still on his newest landing")
                 return jump
             }
+            // The page shown holds his newest landing: Readium names the start of the page it stands on, which can be
+            // short of the place a swap put it at (gatefold#947: put at 0.8, it named 0.78846, and the put-back took him
+            // to the book's start).
+            let move = moves
+            let landing = ReadingAnchor(href: newest.href.string, progression: newest.locations.progression ?? 0, text: nil)
+            if let range = await page?.pageRange(), range.contains(landing) {
+                readerLog.notice("veil: jump \(jump, privacy: .public) came back after a move of his; the page shown still holds his newest landing")
+                return jump
+            }
+            guard moves == move, newestHasLanded, host?.isTurning != true, !isClosed,
+                  let still = lastLanded, Self.samePage(still, newest) else { return jump }
             readerLog.notice("veil: jump \(jump, privacy: .public) came back after a move of his; page put back")
             await putBack(to: newest, forMove: moves)
         }
@@ -1937,6 +1953,8 @@ final class ReaderModel {
     @ObservationIgnored private var steps = 0
     @ObservationIgnored private var landedStep = 0
     @ObservationIgnored private var lastLanded: Locator?
+    /// The move a page swapped in at its place landed (`landedBySwap`): its own go coming back later keeps that place.
+    @ObservationIgnored private var landedBySwapStep: Int?
     private func takeStep() -> Int { steps += 1; return steps }
     private func landed(_ step: Int, at here: Locator?) {
         guard step == steps, let here else { return }
@@ -1953,6 +1971,7 @@ final class ReaderModel {
     func landedBySwap(at place: Locator) {
         guard !isClosed else { return }
         landed(steps, at: place)
+        landedBySwapStep = steps
         readerLog.notice("place: his jump landed by a page swapped in at \(Self.placeTag(place), privacy: .public); that is his newest landing")
     }
 
