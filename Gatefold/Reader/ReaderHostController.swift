@@ -2630,7 +2630,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Fades the held picture onto the page as the moves left it, once that has painted: one change.
     fileprivate func releaseSettlePicture(current: () -> Bool) async {
         guard let cover = settlePicture else { return }
-        let how = await SettlePicture.letGo(painted: { _ = await renderedSnapshot(afterChange: true, keeps: false, stillWanted: current) },
+        let how = await SettlePicture.letGo(painted: { _ = await renderedSnapshot(afterChange: true, keeps: false, why: "the settle picture lets go", stillWanted: current) },
                                             current: current, held: { settlePicture === cover })
         guard how != .gone else { return }
         if how == .drop {
@@ -5743,11 +5743,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // the model's watch runs until the veil lifts). Once it has, the picture is for nothing, and the jump's
         // caller (its way back) would wait on it: it stops there (Back's trip held its pill on a let-go veil).
         let stillCovered = { [weak self] in self?.veil === cover }
-        _ = await renderedSnapshot(afterChange: true, keeps: false, stillWanted: stillCovered)
+        _ = await renderedSnapshot(afterChange: true, keeps: false, why: "covered", stillWanted: stillCovered)
         guard veil === cover else { return letGo("let go as its page was pictured") }
         readerLog.notice("veil: jump \(jump, privacy: .public) pictured its page \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms after it began, \(self.lastSnapshotLooks, privacy: .public) looks")
         if let recheck, await recheck() {
-            _ = await renderedSnapshot(afterChange: true, keeps: false, stillWanted: stillCovered)
+            _ = await renderedSnapshot(afterChange: true, keeps: false, why: "covered", stillWanted: stillCovered)
             guard veil === cover else { return letGo("let go as its page was pictured again") }
             readerLog.notice("veil: jump \(jump, privacy: .public) pictured its page again \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms after it began, \(self.lastSnapshotLooks, privacy: .public) looks")
         }
@@ -6555,17 +6555,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             }
         }
         let mainMs = pictureCost.add(serverMs: serverMs, drawingMs: (CACurrentMediaTime() - drawing) * 1000)
-        recentPictures = Array((recentPictures + [(ObjectIdentifier(picture), mainMs)]).suffix(64))
+        recentPictures.add(picture, mainMs: mainMs)
         return picture
     }
 
     /// `picture`, one of the last few `snapshot()` took, had its pixels kept: it counts as used, not only judging.
     private func pictureKept(_ picture: UIImage) {
-        guard let i = recentPictures.firstIndex(where: { $0.0 == ObjectIdentifier(picture) }) else { return }
-        pictureCost.markUsed(recentPictures.remove(at: i).1)
+        if let mainMs = recentPictures.take(picture) { pictureCost.markUsed(mainMs) }
     }
     /// The last pictures and their main time, for `pictureKept`: as many as a wait for a settled page may look.
-    private var recentPictures: [(ObjectIdentifier, Double)] = []
+    private var recentPictures = RecentPictures<UIImage>(limit: 64)
 
     /// Every picture of the page this reader has taken, and main's time in them (gatefold#850): a wait for a settled
     /// page logs what its pictures cost, and a landing what it cost since the last.
@@ -6575,8 +6574,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// A snapshot that shows the page: not black, not bare paper, and (after a change) the same
     /// twice running, so the layout has settled. Gives up after about 0.7 s with the best it has.
     /// Returns once the page on screen has painted and stopped changing.
-    func waitForSettledPage() async {
-        _ = await renderedSnapshot(afterChange: true, keeps: false)
+    func waitForSettledPage(why: String) async {
+        _ = await renderedSnapshot(afterChange: true, keeps: false, why: why)
     }
 
     /// Where the web views sat in the host for the last snapshot: the turn's leaf and the page beneath
@@ -6745,13 +6744,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Readium's spinner stays up: a jump's old page.
     /// `stillWanted`: looked at before each look; once false, the picture as it is now is returned at once (a veil
     /// let go while its page was pictured has nothing left to show it on).
-    /// `keeps`: the caller keeps the picture's pixels (false for one that only waits for the page to settle).
-    func renderedSnapshot(afterChange: Bool, waitsForLoad: Bool = true, keeps: Bool = true, stillWanted: () -> Bool = { true }) async -> UIImage {
+    /// `keeps`: the caller keeps the picture's pixels (false for one that only waits for the page to settle). `why`
+    /// names the caller in the log line.
+    func renderedSnapshot(afterChange: Bool, waitsForLoad: Bool = true, keeps: Bool = true, why: String = "",
+                          stillWanted: () -> Bool = { true }) async -> UIImage {
         let before = pictureCost
         let picture = await lookForRenderedPage(afterChange: afterChange, waitsForLoad: waitsForLoad, stillWanted: stillWanted)
         if keeps { pictureKept(picture) }
         let cost = pictureCost.since(before)
-        readerLog.notice("pictures: a wait for \(afterChange ? "a settled page" : "the page as it is", privacy: .public)\(keeps ? "" : " (its picture not kept)", privacy: .public) took \(cost.line, privacy: .public) in \(self.lastSnapshotLooks, privacy: .public) looks")
+        readerLog.notice("pictures: a wait for \(afterChange ? "a settled page" : "the page as it is", privacy: .public)\(keeps ? "" : " (its picture not kept)", privacy: .public)\(why.isEmpty ? "" : ", \(why)", privacy: .public) took \(cost.line, privacy: .public) in \(self.lastSnapshotLooks, privacy: .public) looks")
         return picture
     }
 
