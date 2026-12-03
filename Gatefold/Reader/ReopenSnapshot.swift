@@ -151,11 +151,11 @@ enum ReopenSnapshot {
     private static var keptFor: URL?
 
     /// He may be leaving (the app has stopped being active, and can still draw): picture the page now
-    /// and keep it. iOS may end Gatefold any time once it is in the background.
+    /// and keep it. iOS may end Gatefold any time once it is in the background. Not left until then: in the
+    /// background the window drew its page black, and the page's own snapshot came back bare (probe run 47014510718).
     static func keep(model: ReaderModel, place: String?) {
         taking?.cancel()
-        // Asks iOS for the moments the picture takes (about 2 s for an iPad spread in the simulator),
-        // so it is kept before Gatefold is suspended.
+        // Asks iOS for the moments the picture takes to draw and write, so it is kept before Gatefold is suspended.
         let app = UIApplication.shared
         var background = UIBackgroundTaskIdentifier.invalid
         background = app.beginBackgroundTask(withName: "Keep the reopen picture") {
@@ -190,10 +190,25 @@ enum ReopenSnapshot {
             return
         }
         let began = Date()
-        let image = await picture(of: window, page: host)
+        let drawn = windowPicture(of: window)
+        let mainMs = Int(Date().timeIntervalSince(began) * 1000)
+        let nav = host.navigator.view.convert(host.navigator.view.bounds, to: window)
+        // A page drawn black (the window no longer drawn on screen) is no picture of his page.
+        let paper = PageSignature.rgb(model.theme.uiBackground)
+        let page = drawn.flatMap { image in
+            image.cgImage?.cropping(to: CGRect(x: nav.minX * image.scale, y: nav.minY * image.scale,
+                                               width: nav.width * image.scale, height: nav.height * image.scale))
+        }
+        var black = false
+        if let page { black = await Task.detached(priority: .userInitiated) { PageSignature(page)?.isBlack(paper: paper) ?? false }.value }
+        GatefoldTelemetry.shared.captureReopenPictureLater(mainMs: mainMs, kept: drawn != nil && !black)
+        guard let image = drawn, !black else {
+            forget(base)
+            readerLog.notice("reopen: no picture kept (the window \(drawn == nil ? "could not be drawn" : "was drawn black", privacy: .public), in \(mainMs, privacy: .public) ms)")
+            return
+        }
         guard !Task.isCancelled else { return }
         let frame = model.layout.pageFrame
-        let nav = host.navigator.view.convert(host.navigator.view.bounds, to: window)
         let meta = Meta(book: model.bookID, width: size.width, height: size.height, theme: model.theme.rawValue, savedAt: Date(),
                         page: [frame.minX, frame.minY, frame.width, frame.height],
                         navigator: [nav.minX, nav.minY, nav.width, nav.height],
@@ -219,7 +234,7 @@ enum ReopenSnapshot {
                 readerLog.notice("reopen: couldn't keep the picture: \(error.localizedDescription, privacy: .public)")
             }
         }.value
-        readerLog.notice("reopen: kept a picture of the page \(Int(size.width), privacy: .public)x\(Int(size.height), privacy: .public) (drawn in \(pictured, privacy: .public) s, kept in \(Date().timeIntervalSince(began), privacy: .public) s)")
+        readerLog.notice("reopen: kept a picture of the page \(Int(size.width), privacy: .public)x\(Int(size.height), privacy: .public) (drawn in \(pictured, privacy: .public) s, \(mainMs, privacy: .public) ms of it on main; kept in \(Date().timeIntervalSince(began), privacy: .public) s)")
     }
 
     private static func forget(_ base: URL) {
@@ -227,50 +242,23 @@ enum ReopenSnapshot {
         try? Data().write(to: base.appendingPathExtension("json"))
     }
 
-    /// The window drawn from its layer tree in this process, with `hiding` (the page) hidden only for the drawing and
-    /// shown again before anything is committed.
-    static func windowPicture(of window: UIWindow, hiding page: CALayer? = nil) -> UIImage? {
+    /// The window as it is on screen, the page's words with it, in one drawing: what the screen last showed, so
+    /// nothing on screen changes for it (no page hidden, nothing committed). Standard range, 8 bits a channel: the paper
+    /// and the words need no more, and extended range doubled the drawing's work. Nil if it could not be drawn.
+    /// It replaced drawing the window's layer tree here (`layer.render`), which left the page's web view bare, so the
+    /// page was also snapshotted and laid in, and which drew the shelf still under the reader's cover with its
+    /// shadows blurred on the CPU: 3.4 to 6 s on main on CI's iPad, against 0.2 to 0.6 s for this (gatefold#850).
+    static func windowPicture(of window: UIWindow) -> UIImage? {
         let bounds = window.bounds
         let format = UIGraphicsImageRendererFormat.preferred()
         format.opaque = true
         format.scale = window.screen.scale
-        return UIGraphicsImageRenderer(bounds: bounds, format: format).image { ctx in
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            let hidden = page?.isHidden ?? false
-            page?.isHidden = true
-            window.layer.render(in: ctx.cgContext)
-            page?.isHidden = hidden
-            CATransaction.commit()
+        format.preferredRange = .standard
+        var drawn = false
+        let image = UIGraphicsImageRenderer(bounds: bounds, format: format).image { _ in
+            drawn = window.drawHierarchy(in: bounds, afterScreenUpdates: false)
         }
-    }
-
-    /// The window drawn as it is on screen, with each web view's own rendering drawn over its frame
-    /// where the window's drawing left it bare, then the window's overlays (the running head, the
-    /// footer) drawn again on top.
-    private static func picture(of window: UIWindow, page host: ReaderHostController) async -> UIImage {
-        let bounds = window.bounds
-        let pageImage = await host.snapshot()
-        let pageFrame = host.navigator.view.convert(host.navigator.view.bounds, to: window)
-        let format = UIGraphicsImageRendererFormat.preferred()
-        format.opaque = true
-        format.scale = window.screen.scale
-        // The window without the page (paper, head, footer, ribbon). Drawn from the layer tree in this
-        // process, with the page's layer hidden only for the drawing and shown again before anything
-        // is committed: the screen never sees it hidden. (`drawHierarchy` with screen updates committed
-        // the hidden page, which blinked the page blank as he left, or pulled down Control Center.)
-        guard let overlays = windowPicture(of: window, hiding: host.navigator.view.layer) else { return pageImage }
-        let theme = host.weakModel?.theme
-        let paper = theme?.uiBackground ?? .systemBackground
-        let dark = theme?.palette.isDark ?? false
-        return UIGraphicsImageRenderer(bounds: bounds, format: format).image { ctx in
-            paper.setFill()
-            ctx.fill(bounds)
-            pageImage.draw(in: pageFrame)
-            // The head, footer and ribbon over the words: both lie on the same paper, so keeping the
-            // inkier pixel of the two (the darker on light paper, the lighter on dark) keeps each.
-            overlays.draw(in: bounds, blendMode: dark ? .lighten : .darken, alpha: 1)
-        }
+        return drawn ? image : nil
     }
 }
 
