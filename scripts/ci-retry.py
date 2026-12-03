@@ -261,6 +261,32 @@ def sim_lost(annotations):
     return any(SIM_LOST.search(m) for m in errors)
 
 
+def test_failures(annotations):
+    """`annotations` of one failed shard: its tests' own failures, each "<test>: <message>" (an annotation with a title,
+    the test's name), without the step's exit codes or ci-app-log.sh's line about the lost device."""
+    return [f"{a.get('title')}: {a.get('message', '')}" for a in annotations
+            if a.get("annotation_level") == "failure" and a.get("title") and not SIM_LOST.search(a.get("message", ""))]
+
+
+def under_lost_device(jobs, prefixes, group=None):
+    """Lines naming each first-try test failure of a shard whose simulator lost its device (`sim_lost`), with its
+    retry's outcome, for the run summary: a retry that passes doesn't erase them, so a real flake that shared a run
+    with a lost device is still counted. With `group`, only that group's shards."""
+    retried = {m["shard"]: j["conclusion"] for j in jobs for m in [RETRY.match(j["name"])] if m and m["inner"] == "Tests"}
+    lines = []
+    for j in jobs:
+        m = FIRST.match(j["name"])
+        if not (m and m["inner"] == "Tests" and j.get("sim_lost") is True):
+            continue
+        if group and m["prefix"] != prefixes.get(group):
+            continue
+        outcome = retried.get(m["shard"])
+        said = ("its retry passed" if outcome == "success" else "not retried" if outcome is None
+                else f"its retry: {outcome}")
+        lines += [f"{m['shard']} (job {j.get('id')}), under a lost device ({said}): {f}" for f in j.get("test_failures") or []]
+    return lines
+
+
 def lost_runner(annotations):
     """`annotations` of one failed job. True when one of its errors says its runner was lost and every other is a step's
     exit code: an assertion, a failed test case or a crash beside it means a test failed first, and keeps it failed."""
@@ -646,6 +672,7 @@ def gh_jobs(run_id):
                 j["launch_hung"] = launch_hung(annotations)
                 j["log_empty"] = log_empty(annotations)
                 j["sim_lost"] = sim_lost(annotations)
+                j["test_failures"] = test_failures(annotations)
             if place:
                 j["shut_down"] = shut_down(annotations)
                 j["log_lost"] = log_lost(annotations)
@@ -720,6 +747,17 @@ def main(mode):
         emit(matrix=json.dumps({"include": todo}, separators=(",", ":")), count=len(todo), lost=len(lost))
     else:
         print("\n".join(f"{job}: {v}" for job, v in verdict.items()))
+        # A retried shard's first-try failures under a lost device stay on the record, in the log, as warnings and in
+        # the run summary: the retry's pass decides the gate, not whether they happened.
+        listed = under_lost_device(jobs, prefixes, group)
+        for line in listed:
+            print(f"::warning title=Under a lost device::{line}")
+        path = os.environ.get("GITHUB_STEP_SUMMARY")
+        if listed and path:
+            with open(path, "a") as f:
+                f.write("### Test failures under a lost device\n\nThe simulator lost its device (scripts/ci-app-log.sh), so "
+                        "these shards ran again; their first try's failures, kept here:\n\n"
+                        + "".join(f"- {line}\n" for line in listed) + "\n")
         emit(**verdict)
 
 

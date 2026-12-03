@@ -8,7 +8,8 @@
 #   ci-app-log.sh --check <dir>  fails, naming the stream's last note, when <dir>/ui.log says tests ran and reader.log
 #                                is empty: the stream gave nothing, the runner's fault (scripts/ci-retry.py's
 #                                `log_empty` runs the shard once more); and fails, naming when, when a note says
-#                                simctl answered "Bad or unknown session": CoreSimulator lost the device (`sim_lost`)
+#                                simctl answered "Bad or unknown session": CoreSimulator lost the device (`sim_lost`),
+#                                unless that came after every test had passed and ended (a notice then)
 #   ci-app-log.sh --split <dir>  the same split, of compact log lines on stdin
 #   ci-app-log.sh --selftest
 # Run 46871562341's ipad-place-rest (job 143426904527) passed 9 tests with all three logs empty: the stream gave nothing
@@ -167,21 +168,34 @@ close() {
 
 check() {
   dir="$1"
+  # In a variable: bash 3.2, macOS's sh, misreads the parentheses of a quoted sed script inside $( ).
+  executed='s/.*Executed ([0-9]+) tests?, with .*/\1/p'
+  failed='s/.*Executed [0-9]+ tests?, with ([0-9]+) failures?.*/\1/p'
+  tests="$(sed -nE "$executed" "$dir/ui.log" 2>/dev/null | tail -1)"
+  failures="$(sed -nE "$failed" "$dir/ui.log" 2>/dev/null | tail -1)"
+  lines="$(grep -c "" "$dir/reader.log" 2>/dev/null || true)"
+  echo "reader.log: ${lines:-0} lines; tests run: ${tests:-none}"
   # CoreSimulator lost the device: simctl answered "Bad or unknown session" for it (main's run 47094027092,
-  # ipad-place-scroll-stalled, job 144215829933). Nothing the shard reported can be trusted then, its failures
-  # included, so this is red whatever the tests did, and scripts/ci-retry.py's `sim_lost` runs the shard once more.
+  # ipad-place-scroll-stalled, job 144215829933). If that came before the tests ended (ui.log's last line, xcodebuild's
+  # end), or any test failed, nothing the shard reported can be trusted, its failures included: red, whatever the
+  # tests did, and scripts/ci-retry.py's `sim_lost` runs the shard once more. Lost only after every test passed and
+  # ended, at teardown or as the stream closed, the results stand: a notice, and no Mac spent on a retry for nothing.
   lost="$(grep -m1 'Bad or unknown session' "$dir/app-log.err" 2>/dev/null || true)"
   if [ -n "$lost" ]; then
     at="$(printf '%s\n' "$lost" | cut -c1-8)"
     device="$(printf '%s\n' "$lost" | sed -nE 's/.*com\.apple\.CoreSimulator\.SimDevice\.([0-9A-Fa-f-]+).*/\1/p')"
-    echo "::error::the simulator lost its device at $at: CoreSimulator answered \"Bad or unknown session\" for ${device:-it} (scripts/ci-app-log.sh), so nothing this shard reported can be trusted"
-    return 1
+    ended="$(date -u -r "$dir/ui.log" +%T 2>/dev/null || true)"
+    # Times of day (the notes carry no date): a loss more than 12 h before the end is taken as the next day's.
+    after="$(printf '%s %s\n' "$at" "${ended:-}" | awk '{ split($1, a, ":"); split($2, e, ":")
+      t = a[1] * 3600 + a[2] * 60 + a[3]; u = e[1] * 3600 + e[2] * 60 + e[3]; if (t < u - 43200) t += 86400
+      print ($2 != "" && t > u) ? "yes" : "no" }')"
+    if [ -n "$tests" ] && [ "$tests" -gt 0 ] && [ "${failures:-1}" = 0 ] && [ "$after" = yes ]; then
+      echo "::notice::the simulator lost its device at $at, after its tests ended at $ended with all $tests passed, so they stand (scripts/ci-app-log.sh)"
+    else
+      echo "::error::the simulator lost its device at $at: CoreSimulator answered \"Bad or unknown session\" for ${device:-it} (scripts/ci-app-log.sh), so nothing this shard reported can be trusted"
+      return 1
+    fi
   fi
-  # In a variable: bash 3.2, macOS's sh, misreads the parentheses of a quoted sed script inside $( ).
-  executed='s/.*Executed ([0-9]+) tests?, with .*/\1/p'
-  tests="$(sed -nE "$executed" "$dir/ui.log" 2>/dev/null | tail -1)"
-  lines="$(grep -c "" "$dir/reader.log" 2>/dev/null || true)"
-  echo "reader.log: ${lines:-0} lines; tests run: ${tests:-none}"
   [ -n "$tests" ] && [ "$tests" -gt 0 ] && [ "${lines:-0}" = 0 ] || return 0
   last="$(tail -1 "$dir/app-log.err" 2>/dev/null | sed -E 's/^[0-9]{2}:[0-9]{2}:[0-9]{2} //')"
   echo "::error::reader.log is empty though $tests tests ran: the app's log stream (scripts/ci-app-log.sh) gave nothing (${last:-no note})"
