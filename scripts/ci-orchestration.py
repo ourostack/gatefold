@@ -1031,6 +1031,9 @@ jobs:
             (APP, "python3 -I scripts/ci-plan.py", "python3 -I scripts/ci-plan.py --x", "canary", "the plan the shards need"),
             (APP, "python3 -I scripts/ci-judge.py", "python3 -I scripts/ci-judge.py --x", "canary", "the gate after them"),
             (APP, "  shard:\n    needs: changes", "  shard:\n    needs: [changes, build]", "canary", "when a shard job starts"),
+            # A shard caller's `if` decides whether its shards run at all (#951 gated all 16 macOS jobs on `current`).
+            (APP, "  shard:\n    needs: changes\n", "  shard:\n    needs: changes\n    if: ${{ !cancelled() }}\n", "shards",
+             "whether a shard runs"),
             (APP, "      lane: ${{ matrix.lane }}", "      lane: ${{ matrix.lane }}\n      try: x", "shards", "an input app.yml passes a shard"),
             (APP, "      device: iPad", "      device: iPhone", "shards", "a changed input app.yml passes a shard"),
             (APP, "            lane: 1\n", "            lane: 1\n            cold: true\n", "shards", "a shard's matrix entry"),
