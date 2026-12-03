@@ -24,6 +24,17 @@ final class LaunchHoldHostTests: XCTestCase {
     /// (47059225658, job 144090742786) read 3 of the 4 names: its trip out was still to come 800 ms after the start.
     private static let slowTripOut: Duration = .milliseconds(1500)
 
+    /// Waits for the newest warm-up's trip out of the window to be done: made, or called off. The deadline only bounds
+    /// a trip that never ends, and fails the test there.
+    private func tripOutIsDone(_ what: String, file: StaticString = #filePath, line: UInt = #line) async {
+        guard let trip = WebWarmup.tripOutForTest else {
+            return XCTFail("\(what): the warm-up set no trip out of the window", file: file, line: line)
+        }
+        let done = expectation(description: "\(what): the warm-up's trip out of the window is done")
+        Task { await trip.value; done.fulfill() }
+        await fulfillment(of: [done], timeout: 30)
+    }
+
     /// Spends `seconds` of this thread's CPU time.
     private static func spin(_ seconds: Double) {
         let start = OwnLaunchWork.threadCPU()
@@ -102,7 +113,7 @@ final class LaunchHoldHostTests: XCTestCase {
                 observe?(name, wall, cpu, load, cpus)
             }
             await WebWarmup.start()
-            try? await Task.sleep(for: .milliseconds(800))
+            await self.tripOutIsDone("the warm-up with a slow page")
         }
         XCTAssertEqual(names, ["web warm-up: web view", "web warm-up: network", "web warm-up: window", "web warm-up: out of the window"])
         let over = work.overBar.filter { !Self.webKitsStart.contains($0.name) }
@@ -135,7 +146,7 @@ final class LaunchHoldHostTests: XCTestCase {
         XCTAssertTrue(WebWarmup.view?.window === window, "the second run's web view is in the window")
         await firstsTripOut?.value
         XCTAssertTrue(WebWarmup.view?.window === window, "the forgotten run's trip out left the second run's web view in the window")
-        try? await Task.sleep(for: .milliseconds(800))
+        await tripOutIsDone("the second warm-up")
         OwnLaunchWork.observe = nil
         XCTAssertEqual(names, ["web warm-up: web view", "web warm-up: network", "web warm-up: window", "web warm-up: out of the window"])
     }
