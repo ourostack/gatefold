@@ -531,6 +531,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// a still picture of the page takes its place, so the reader stays drawn as it leaves.
     func close() {
         closed = true
+        ShelfProbe.stop()
         // A turn under way as the book closes isn't counted, and its watch stops here.
         turnInput = nil
         frames.stop(counting: false)
@@ -1272,6 +1273,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         super.viewDidAppear(animated)
         keepKeys()
         startCurlPrime()
+        ShelfProbe.start(window: view.window)
         // Tests only: a standby page comes up under this one this long after the open, on this very page.
         if LaunchOptions.isUITest, let seconds = LaunchOptions.standbyAfter, !standbyScheduled {
             standbyScheduled = true
