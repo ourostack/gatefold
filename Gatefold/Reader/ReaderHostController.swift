@@ -4011,19 +4011,27 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 readerLog.notice("long press: recovered, its word selected and its menu offered")
             }
         case .offerWebKitMenu:
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                guard let offered = await self.offerWebKitMenu(on: web), offered else { return }
-                guard self.pressSerial == press, self.pressDown == nil else { return }
-                self.longPresses.webKitMenuOffered()
-                readerLog.notice("long press: its lift came \(Int(liftLate * 1000), privacy: .public) ms late; WebKit's menu offered for its selection")
+            // WebKit's own menu is given `webKitMenuWait` to come first: offered while it was on its way, both went.
+            DispatchQueue.main.asyncAfter(deadline: .now() + PressRecovery.webKitMenuWait) { [weak self, weak web] in
+                guard let self, let web, self.pressSerial == press, self.pressDown == nil,
+                      self.pressScene().isStill else { return }
+                if Self.editMenuShowing(in: self.view.window) {
+                    readerLog.notice("long press: its lift came \(Int(liftLate * 1000), privacy: .public) ms late, and WebKit's menu came")
+                    return
+                }
+                Task { @MainActor [weak self] in
+                    guard let self, await self.offerWebKitMenu(on: web) == true,
+                          self.pressSerial == press, self.pressDown == nil else { return }
+                    self.longPresses.webKitMenuOffered()
+                    readerLog.notice("long press: its lift came \(Int(liftLate * 1000), privacy: .public) ms late, and no menu; WebKit's menu offered for its selection")
+                }
             }
         }
     }
 
     /// Offers WebKit's own edit menu over the page's selection on `web`: its `UIEditMenuInteraction`, found by type on
-    /// the page's content view, presented at the selection. Presented again if it is already up, so it stays one menu.
-    /// Nil when there is no selection or no such interaction to offer it through.
+    /// the page's content view, presented at the selection. Nil when there is no selection or no such interaction to
+    /// offer it through.
     private func offerWebKitMenu(on web: WKWebView) async -> Bool? {
         guard let content = web.scrollView.subviews.first(where: Self.isPageContent),
               let menu = content.interactions.lazy.compactMap({ $0 as? UIEditMenuInteraction }).first else {
@@ -4131,6 +4139,21 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// view's scroll view that takes text input.
     private static func isPageContent(_ v: UIView) -> Bool {
         v is UITextInput && v.superview is UIScrollView && v.superview?.superview is WKWebView
+    }
+
+    /// Whether an edit menu is on screen in `window`'s scene. UIKit says so through no public API, so its views are known
+    /// by their type's name, which holds "EditMenu" (`_UIEditMenuContainerView` and the views in it, in probe run
+    /// 47116189297). Should an iOS rename them, this says none is up, and a late press's menu is offered as before.
+    private static func editMenuShowing(in window: UIWindow?) -> Bool {
+        for w in window?.windowScene?.windows ?? [] where !w.isHidden {
+            var stack: [UIView] = [w]
+            while let v = stack.popLast() {
+                if v.isHidden || v.alpha < 0.01 { continue }
+                if String(describing: type(of: v)).contains("EditMenu") { return true }
+                stack.append(contentsOf: v.subviews)
+            }
+        }
+        return false
     }
 
     /// Whether the reader hears WebKit's selection press begin on `web`'s page: one of its selection recognizers was

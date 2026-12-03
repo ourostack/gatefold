@@ -123,7 +123,12 @@ struct PressRecoveryTests {
         let voiceOver = PressRecovery.Scene(voiceOver: true, controlsUp: false, panelOver: false, turning: false)
         #expect(PressRecovery.decide(.selected, webKitBegan: true, waited: false, liftLate: late, scene: voiceOver) == .leave)
         #expect(PressRecovery.decide(.offWords, webKitBegan: true, waited: false, liftLate: late, scene: still) == .leave)
-        #expect(PressRecovery.lateLift == 0.1)
+        // Above every lift a press without main's hold reached the app by (34 ms at most in probe run 47116189297),
+        // below the earliest at which WebKit lost its menu there (193 ms).
+        #expect(PressRecovery.lateLift == 0.15)
+        // Past the latest WebKit's own menu came after a first press's lift there (615 ms), so it is never offered
+        // over WebKit's menu still on its way.
+        #expect(PressRecovery.webKitMenuWait == 1.0)
     }
 
     @Test func aPressWebKitBeganOnWaitsForItsSelectionOnce() {

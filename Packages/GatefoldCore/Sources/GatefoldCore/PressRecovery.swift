@@ -33,7 +33,7 @@ public enum PressRecovery {
             self.turning = turning
         }
 
-        var isStill: Bool { !voiceOver && !controlsUp && !panelOver && !turning }
+        public var isStill: Bool { !voiceOver && !controlsUp && !panelOver && !turning }
     }
 
     /// How long a press WebKit's selection began on is given for that selection after the lift: longer than the main
@@ -42,9 +42,14 @@ public enum PressRecovery {
     public static let webKitWait: TimeInterval = 0.6
 
     /// How late a lift reaches the app before WebKit's selection is taken to be cut short: main was held across it.
-    /// With main held 900 ms as WebKit's press began, the page held the word and WebKit offered no menu in 10 s (probe
-    /// run 47109426924); a lift heard on time reaches the app within a frame or two.
-    public static let lateLift: TimeInterval = 0.1
+    /// In probe run 47116189297, WebKit offered no menu after each first press whose lift the app heard 193 to 999 ms
+    /// late (5 of 5), and offered it after those heard 2 to 15 ms late; presses with main left alone were heard 2 to
+    /// 34 ms late (22 presses). The line sits above all of those, below the first menu lost.
+    public static let lateLift: TimeInterval = 0.15
+
+    /// How long after a late lift WebKit's own menu is given to come before it is offered: past the latest it came
+    /// after a first press in probe run 47116189297 (615 ms). Offered while WebKit's own was on its way, both went.
+    public static let webKitMenuWait: TimeInterval = 1.0
 
     /// What to do with a press that ended so: `webKitBegan` if WebKit's own selection press began during it, nil if
     /// the reader found none of WebKit's selection recognizers to hear it by; `waited` once it has had `webKitWait`;
@@ -55,8 +60,8 @@ public enum PressRecovery {
     /// rather than none, and never one beside WebKit's.
     ///
     /// A selected press whose lift came `lateLift` or later has WebKit's own menu offered for its selection: with main
-    /// held across the lift, WebKit can select and offer no menu. Offered through WebKit's own menu, it is one menu
-    /// whether or not WebKit's was already up.
+    /// held across the lift, WebKit can select and offer no menu. The reader offers it only after `webKitMenuWait`, and
+    /// only if no menu is up by then, so it is one menu either way.
     public static func decide(_ ending: LongPresses.Ending, webKitBegan: Bool?, waited: Bool, liftLate: TimeInterval,
                               scene: Scene) -> Decision {
         guard scene.isStill else { return .leave }
