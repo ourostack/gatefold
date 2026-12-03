@@ -12,6 +12,10 @@ public struct RequestServe: Equatable, Sendable {
         case resourceReady = "resource_ready"
         /// Its length was read.
         case lengthRead = "length_read"
+        /// Inside its read: the book's file was opened (its entry in the book's ZIP, or the file itself).
+        case fileOpened = "file_opened"
+        /// Inside its read: the file's bytes were read; a transform on them may still be under way.
+        case bodyRead = "body_read"
         /// Its bytes were read.
         case readDone = "read_done"
         /// The response, the document or an error, was handed to WebKit.
@@ -26,17 +30,22 @@ public struct RequestServe: Equatable, Sendable {
     public var cacheHit: Bool?
     /// WebKit stopped the request.
     public var stopped: Bool
+    /// When the server reached each step, in milliseconds since the request reached it.
+    public var msSinceStart: [Stage: Int]
 
-    public init(stage: Stage, cacheHit: Bool?, stopped: Bool) {
+    public init(stage: Stage, cacheHit: Bool?, stopped: Bool, msSinceStart: [Stage: Int] = [:]) {
         self.stage = stage
         self.cacheHit = cacheHit
         self.stopped = stopped
+        self.msSinceStart = msSinceStart
     }
 
-    /// As the reader's "stood still" line says it.
+    /// As the reader's "stood still" line says it, with when each step was reached, in the steps' order.
     public var said: String {
         let cache = cacheHit.map { $0 ? "a cache hit" : "a cache miss" } ?? "not yet looked in its cache"
-        return "the server stood at \(stage.said), \(cache), \(stopped ? "stopped by WebKit" : "not stopped")"
+        let line = "the server stood at \(stage.said), \(cache), \(stopped ? "stopped by WebKit" : "not stopped")"
+        let times = Stage.allCases.compactMap { step in msSinceStart[step].map { "\(step.said) at \($0) ms" } }
+        return times.isEmpty ? line : "\(line) (\(times.joined(separator: ", ")))"
     }
 
     /// As the reader's "stood still" line says it, for a request the server may have no serve of.

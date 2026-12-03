@@ -467,7 +467,7 @@ struct GatefoldPlaceTelemetryTests {
         waits.add(.later, ms: 128)
         let p = GatefoldTelemetry.serverWaitsProperties(waits.take(), sent: .closed)
         var keys: Set<String> = ["loads", "sent", "unanswered_stopped"]
-        for stage in ["started", "resource_ready", "length_read", "read_done", "response_sent"] {
+        for stage in ["started", "resource_ready", "length_read", "file_opened", "body_read", "read_done", "response_sent"] {
             keys.insert("unanswered_\(stage)")
         }
         for kind in ["first", "later"] {
@@ -489,7 +489,7 @@ struct GatefoldPlaceTelemetryTests {
         waits.add(.first, ms: 5_800)
         waits.unanswered(RequestServe(stage: .readDone, cacheHit: false, stopped: true))
         let p = GatefoldTelemetry.serverWaitsProperties(waits.take(), sent: .closed)
-        for stage in ["started", "resource_ready", "length_read", "response_sent"] {
+        for stage in ["started", "resource_ready", "length_read", "file_opened", "body_read", "response_sent"] {
             #expect(p["unanswered_\(stage)"] == .int(0))
         }
         #expect(p["unanswered_read_done"] == .int(1))
