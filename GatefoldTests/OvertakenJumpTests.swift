@@ -26,10 +26,14 @@ final class SwappedUnderJumpsPage: ReaderPage {
     func go(to link: ReadiumShared.Link) async {}
 
     /// A new page at `place` takes the old one's place; the jumps hung on the old one stay hung until `comeBack`.
-    func swap(to place: Locator) {
+    /// `naming`: what Readium's new navigator names first, when that isn't `place` (gatefold#947: its file's start).
+    func swap(to place: Locator, naming: Locator? = nil) {
         swapped = true
-        currentLocation = place
+        currentLocation = naming ?? place
     }
+
+    /// Readium's report catches up with the page the swap put up: the start of the page that holds his place.
+    func settle(at shown: Locator) { currentLocation = shown }
 
     /// The jump hung `index`th comes back, as the old page's go returns once the old page is taken down.
     func comeBack(_ index: Int) { hung[index].resume() }
@@ -54,7 +58,9 @@ final class SwappedUnderJumpsPage: ReaderPage {
 @MainActor @Suite(.serialized) struct OvertakenJumpTests {
     /// Which jump comes back when: `newerBeforeSwap`, the newer one's send given up before the swap (the reload it
     /// waited on was another's, dropped), as on main run 46775851771.
-    enum Order { case overtakenFirst, newerFirst, newerBeforeSwap }
+    /// `newerFirstOnItsPageStart`: as `newerFirst`, as in gatefold#947: the swapped page's navigator names its file's
+    /// start when the newer jump comes back, then the start of the page that holds his place, short of it.
+    enum Order { case overtakenFirst, newerFirst, newerBeforeSwap, newerFirstOnItsPageStart }
 
     private func jumpTwiceAndSwap(_ order: Order) async throws {
         let sync = StubSync()
@@ -85,18 +91,27 @@ final class SwappedUnderJumpsPage: ReaderPage {
         try await Task.sleep(for: .seconds(7))
 
         if order == .newerBeforeSwap { page.comeBack(1); await jump.value }
-        page.swap(to: newer)
+        let fileStart = Locator(href: chapter, mediaType: .xhtml, locations: .init(progression: 0, totalProgression: 0.27))
+        // The start of the page that holds his place, short of it (gatefold#947's 0.78846 for 0.8).
+        let pageStart = Locator(href: chapter, mediaType: .xhtml, locations: .init(progression: 0.788, totalProgression: 0.34))
+        page.swap(to: newer, naming: order == .newerFirstOnItsPageStart ? fileStart : nil)
         // As `reloadNeverPlaced` tells the model once its page is swapped in.
         model.landedBySwap(at: newer)
         // The swapped page names its file's start first, as Readium's new navigator did.
-        await model.locationDidChange(Locator(href: chapter, mediaType: .xhtml, locations: .init(progression: 0, totalProgression: 0.27)))
+        await model.locationDidChange(fileStart)
         let sentBefore = page.sent.count
+        let putBackBefore = model.jumpsPutBack
         switch order {
         case .overtakenFirst:
             page.comeBack(0); await overtaken.value
             page.comeBack(1); await jump.value
         case .newerFirst:
             page.comeBack(1); await jump.value
+            page.comeBack(0); await overtaken.value
+        case .newerFirstOnItsPageStart:
+            page.comeBack(1); await jump.value
+            page.settle(at: pageStart)
+            await model.locationDidChange(pageStart)
             page.comeBack(0); await overtaken.value
         case .newerBeforeSwap:
             page.comeBack(0); await overtaken.value
@@ -105,8 +120,13 @@ final class SwappedUnderJumpsPage: ReaderPage {
 
         let stray = page.sent.dropFirst(sentBefore).filter { $0.locations.progression != newer.locations.progression }
         #expect(stray.isEmpty, "a jump overtaken by his newer one moved the page: \(stray.map { "\($0.href.string) @\($0.locations.progression ?? -1)" })")
-        #expect(page.currentLocation?.href == chapter && page.currentLocation?.locations.progression == 0.8,
-                "he didn't stay 0.8 into the chapter he jumped to: \(page.currentLocation.map { "\($0.href.string) @\($0.locations.progression ?? -1)" } ?? "nowhere")")
+        // On the page that holds 0.8 into the chapter: the page it starts may be short of it.
+        let shown = await page.visibleRange()
+        #expect(shown?.contains(ReadingAnchor(href: chapter.string, progression: 0.8, text: nil)) == true,
+                "he didn't stay on the page 0.8 into the chapter he jumped to: \(page.currentLocation.map { "\($0.href.string) @\($0.locations.progression ?? -1)" } ?? "nowhere")")
+        // His newer jump had landed when the overtaken one came back: nothing to put back. Sent again, the page went to the
+        // book's start in gatefold#947.
+        #expect(model.jumpsPutBack == putBackBefore, "the overtaken jump's late arrival put the page back \(model.jumpsPutBack - putBackBefore) times over his landing")
     }
 
     @Test(.timeLimit(.minutes(1))) func theOvertakenJumpBackFirstNeverMovesThePage() async throws {
@@ -115,6 +135,13 @@ final class SwappedUnderJumpsPage: ReaderPage {
 
     @Test(.timeLimit(.minutes(1))) func theOvertakenJumpBackLastNeverMovesThePage() async throws {
         try await jumpTwiceAndSwap(.newerFirst)
+    }
+
+    /// The swapped page settles on the start of the page that holds his place, short of the place itself, and the
+    /// overtaken jump comes back after his newer one. It is still his landing: nothing is put back (gatefold#947, where
+    /// the put-back left him at the book's start).
+    @Test(.timeLimit(.minutes(1))) func theOvertakenJumpBackLastLeavesThePageThatHoldsHisPlace() async throws {
+        try await jumpTwiceAndSwap(.newerFirstOnItsPageStart)
     }
 
     /// The newer jump's send gave up before the swap, so the page it then stood on (the book's start) read as its

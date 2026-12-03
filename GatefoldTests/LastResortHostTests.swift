@@ -142,29 +142,55 @@ import WebKit
     }
 
     /// Skips the host's deadline clock past `NeverPlaced.blankLimit` until the judge calls the hidden page (its look
-    /// unchanged since before the skip), at most `seconds` of real time. Returns how long that took, or nil if it never did.
+    /// unchanged since before the skip), at most `seconds` of real time. The page is bare when it starts. Returns how long
+    /// the verdict took from the later of that and Readium's spinner going, or nil if it never came.
+    ///
+    /// Readium's spinner can come up after the page first shows bare, and it stays up until Readium's own 2 s timeout,
+    /// which no skip of this clock shortens. On CI's Duo (run 46984459749) the verdict came 2.56 s after the first skip,
+    /// which fits a spinner that came up as the chapter's request was answered. Its going is a change of the page's look,
+    /// so the judge's 3 s start again there: a skip that did nothing leaves the verdict at least `blankLimit` after it
+    /// (less one 100 ms look here), and a skip that works brings it within one skip and one of the judge's looks.
     private static func skipPastBlankLimit(_ host: ReaderHostController, seconds: Int = 10) async -> Duration? {
         let started = ContinuousClock.now
+        var spinnerUp: ContinuousClock.Instant?, spinnerGone: ContinuousClock.Instant?
         while host.neverPlacedAt == nil, ContinuousClock.now - started < .seconds(seconds) {
             host.deadlines.skip(NeverPlaced.blankLimit)
             // Longer than one of the placement watch's looks (250 ms), so a skip is seen before the next.
-            for _ in 0..<4 where host.neverPlacedAt == nil { try? await Task.sleep(for: .milliseconds(100)) }
+            for _ in 0..<4 where host.neverPlacedAt == nil {
+                try? await Task.sleep(for: .milliseconds(100))
+                switch host.screenForTest.page {
+                case .spinner:
+                    if spinnerUp == nil { spinnerUp = .now }
+                    spinnerGone = nil
+                case .bare:
+                    if spinnerUp != nil, spinnerGone == nil { spinnerGone = .now }
+                case .words:
+                    break
+                }
+            }
         }
-        return host.neverPlacedAt.map { $0 - started }
+        if let spinnerUp {
+            print("LASTRESORT Readium's spinner came up \(spinnerUp - started) after the first skip and went \(spinnerGone.map { "\($0 - started)" } ?? "never")")
+        }
+        let from = max(started, spinnerGone ?? started)
+        return host.neverPlacedAt.map { $0 - from }
     }
 
     private static func file(_ locator: Locator?) -> String {
         locator.map { $0.href.string.split(separator: "/").last.map(String.init) ?? "" } ?? "none"
     }
 
-    /// Where a heading (Chapter XXXVII's unless `id` says another) is on the page in view, read from the page itself:
-    /// its left edge and the page's width.
+    /// Where a heading (Chapter XXXVII's unless `id` says another) is on the page in view: its left edge from the
+    /// screen's left, and the screen's width. Its place in the page is the page's own (its box plus the page's own
+    /// scroll), and the page in view is the scroll view's: the page's script can still see itself where the scroll view
+    /// was before a native scroll (run 46990963632), so its box alone isn't where the screen shows it. Left to right.
     private static func anchor(_ id: String = "pgepubid00295", in web: WKWebView) async throws -> (left: Double, width: Double) {
         let rect = try await web.evaluateJavaScript(
-            "(function(){var e=document.getElementById('\(id)');if(!e)return null;var r=e.getBoundingClientRect();return [r.left, window.innerWidth];})()"
+            "(function(){var e=document.getElementById('\(id)');if(!e)return null;var r=e.getBoundingClientRect();return [r.left + window.scrollX];})()"
         ) as? [Double]
-        let pair = try #require(rect, "the page has the heading \(id)")
-        return (pair[0], pair[1])
+        let x = try #require(rect?.first, "the page has the heading \(id)")
+        let scroll = web.scrollView
+        return (x - Double(scroll.contentOffset.x), Double(scroll.bounds.width))
     }
 
     /// A heading's place on the page in view, or nil while the page has none to read.
@@ -358,9 +384,9 @@ import WebKit
         let bare = try await Self.jump(rig, until: { host.screenForTest.page == .bare }, seconds: 30)
         try #require(bare.done && host.neverPlacedAt == nil, "Chapter XXXVII's page went bare, not yet judged; screen \(host.screenForTest)")
         let judged = await Self.skipPastBlankLimit(host)
-        print("LASTRESORT skipped past the blank limit: judged \(judged.map { "\($0)" } ?? "never") after the first skip")
+        print("LASTRESORT skipped past the blank limit: judged \(judged.map { "\($0)" } ?? "never") after the page went bare or, if later, its spinner went")
         let took = try #require(judged, "the judge called Chapter XXXVII within 10 s of the first skip, its reload held")
-        #expect(took < .milliseconds(1_500), "judged \(took) after the clock was skipped past its 3 s limit, not at once")
+        #expect(took < .milliseconds(1_500), "judged \(took) after the page went bare or, if later, its spinner went, its clock skipped past the 3 s limit, not at once")
         let before = host.jumpsStartedForTest
         Task { await rig.model.go(to: place, rememberBack: true) }
         try #require(await Self.waitFor(10) { host.jumpsStartedForTest > before }, "the jump to 0.8 into h-9 began")

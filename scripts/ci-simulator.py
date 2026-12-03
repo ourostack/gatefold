@@ -4,7 +4,7 @@
     python3 -I scripts/ci-simulator.py start <name> "<device name prefix>"   # e.g. "iPad Pro 13-inch", "iPhone Duo"
     python3 -I scripts/ci-simulator.py wait <name> "<device name prefix>" [s] # wait for it (default 1200 s)
     python3 -I scripts/ci-simulator.py settle <runtime identifier> [s]        # wait for its image to settle (900 s)
-    python3 -I scripts/ci-simulator.py key "<device name prefix>"            # key=<its warm device's cache key>
+    python3 -I scripts/ci-simulator.py key "<device name prefix>"            # key=<its warm device's cache key>, restore=<its fallback prefix>
     python3 -I scripts/ci-simulator.py quiet <udid>                          # remove a booted device's first-boot jobs
     python3 -I scripts/ci-simulator.py --selftest
 
@@ -198,6 +198,28 @@ def key(prefix):
     xcode = next((line.split()[-1] for line in version.splitlines() if line.startswith("Build version")), "")
     return warm_key(json.loads(listing)["runtimes"], prefix, sdk, xcode, platform.machine(), labels_key(),
                     time.strftime("%G-W%V", time.gmtime()))
+
+
+def key_output(k, kind, runtime):
+    """`key`'s lines for $GITHUB_OUTPUT, with `restore`: the key up to its labels and week. A shard whose exact key
+    misses (a new quiet-sim.labels, a new ISO week, before warm-sim.yml has saved that seed) restores the newest warm
+    device of the same type, runtime, Xcode and CPU instead of booting a new one, whose first boot runs the runner into
+    swap (gatefold#404). boot-sim.sh still boots it with this checkout's labels disabled, and `quiet` removes them."""
+    return f"key={k}\nkind={kind}\nruntime={runtime}\nrestore={k.rsplit('-quiet-', 1)[0]}-quiet-"
+
+
+UI_TESTS = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ui-tests.yml"
+
+
+def warm_restore_problems(text):
+    """What in ui-tests.yml keeps a shard from booting the nearest warm device when its own key misses."""
+    bad = []
+    if "restore-keys: ${{ steps.warm-key.outputs.restore }}" not in text:
+        bad.append("the warm restore has no `restore-keys: ${{ steps.warm-key.outputs.restore }}`")
+    if "steps.warm.outputs.cache-hit" in text:
+        bad.append("a step reads steps.warm.outputs.cache-hit, which is false on a restore-keys match: read "
+                   "steps.warm.outputs.cache-matched-key")
+    return bad
 
 
 def wait_boot(name, limit, clock=time.time, nap=time.sleep):
@@ -683,8 +705,7 @@ def main(argv):
     if len(argv) == 2 and argv[0] == "key":
         # For $GITHUB_OUTPUT: the key, and the device type and runtime it names (app.yml's warm-sim boots those). A
         # failure prints nothing to it, and the job boots a new device as before.
-        k, kind, runtime = key(argv[1])
-        print(f"key={k}\nkind={kind}\nruntime={runtime}")
+        print(key_output(*key(argv[1])))
         return 0
     if len(argv) == 2 and argv[0] == "quiet":
         # A device booted elsewhere (Real unfold boots its own with boot-sim.sh): the same removal `wait` and `erase`
@@ -849,6 +870,19 @@ def selftest():
         "the warm device is keyed by the device and runtime start would boot"
     for other in (dict(sdk="27.1"), dict(xcode="27C10"), dict(labels="def"), dict(week="2026-W48")):
         assert k(builds, **other)[0] != k(builds)[0], f"{other} must change the key"
+    # A miss on the exact key (a new labels file, a new week) falls back to the newest warm device of the same device
+    # type, runtime, Xcode and CPU: 34 of the 88 shards GitHub cancelled from outside in their first 25 min,
+    # 2026-11-23 to 11-30, booted a new device after such a miss, and only 2 of the 88 booted a warm one (gatefold#792).
+    out = dict(line.split("=", 1) for line in key_output(*k(builds)).splitlines())
+    assert out.get("restore") == "warm-sim-1-arm64-iPhone-Duo-24B27.2-xcode-27B52-quiet-", \
+        f"the key's restore prefix lets only the labels and the week differ: {out}"
+    for other in (dict(labels="def"), dict(week="2026-W48")):
+        assert k(builds, **other)[0].startswith(out.get("restore", "-")), f"{other} still restores by the prefix"
+    for other in (dict(sdk="27.1"), dict(xcode="27C10")):
+        assert not k(builds, **other)[0].startswith(out.get("restore", "-")), f"{other} must not restore by the prefix"
+    assert warm_restore_problems("restore-keys: ${{ steps.warm-key.outputs.restore }}\n") == [], "a fallback passes"
+    assert len(warm_restore_problems("key: x\nif: steps.warm.outputs.cache-hit == 'true'\n")) == 2, "both are found"
+    assert not warm_restore_problems(UI_TESTS.read_text()), "ui-tests.yml: " + "; ".join(warm_restore_problems(UI_TESTS.read_text()))
     with tempfile.TemporaryDirectory() as d:
         def key_of(text):
             (Path(d) / "l").write_text(text)

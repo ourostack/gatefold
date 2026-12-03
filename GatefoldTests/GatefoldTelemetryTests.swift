@@ -398,6 +398,15 @@ struct GatefoldPlaceTelemetryTests {
         #expect(p["launch"] == .string("cold"))
     }
 
+    /// The reopen picture as he left (gatefold#850): how long its drawing held main, bucketed, and whether one was kept.
+    @Test func theReopenPictureSendsOnlyItsMainTimeAndWhetherItWasKept() {
+        let p = GatefoldTelemetry.reopenPictureProperties(mainMs: 340, kept: true)
+        #expect(Set(p.keys) == ["main_ms", "kept"])
+        #expect(p["main_ms"] == .int(500))
+        #expect(p["kept"] == .bool(true))
+        #expect(GatefoldTelemetry.reopenPictureProperties(mainMs: 4545, kept: false)["main_ms"] == .int(8000))
+    }
+
     /// An open's holds (gatefold#832): a count for each bucket from 100 ms, the longest's bucket, and whether it was the
     /// first open since launch. Nothing about the book.
     @Test func anOpensHoldsSendOnlyCounts() {
@@ -458,7 +467,7 @@ struct GatefoldPlaceTelemetryTests {
         waits.add(.later, ms: 128)
         let p = GatefoldTelemetry.serverWaitsProperties(waits.take(), sent: .closed)
         var keys: Set<String> = ["loads", "sent", "unanswered_stopped"]
-        for stage in ["started", "resource_ready", "length_read", "read_done", "response_sent"] {
+        for stage in ["started", "resource_ready", "length_read", "file_opened", "body_read", "read_done", "response_sent"] {
             keys.insert("unanswered_\(stage)")
         }
         for kind in ["first", "later"] {
@@ -480,7 +489,7 @@ struct GatefoldPlaceTelemetryTests {
         waits.add(.first, ms: 5_800)
         waits.unanswered(RequestServe(stage: .readDone, cacheHit: false, stopped: true))
         let p = GatefoldTelemetry.serverWaitsProperties(waits.take(), sent: .closed)
-        for stage in ["started", "resource_ready", "length_read", "response_sent"] {
+        for stage in ["started", "resource_ready", "length_read", "file_opened", "body_read", "response_sent"] {
             #expect(p["unanswered_\(stage)"] == .int(0))
         }
         #expect(p["unanswered_read_done"] == .int(1))

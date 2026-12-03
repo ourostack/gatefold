@@ -299,7 +299,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if LaunchOptions.holdOpeningLoadUntilCatchUp { heldUntilCatchUp = true; holdLoadForTest(looks: 0) }
         if LaunchOptions.isUITest { addLoadingProbe(); addPictureProbe(); addAskedAgainProbe(); addStallProbe(); addJumpVeiledProbe() }
         #if DEBUG
-        if LaunchOptions.isUITest { markResignedActiveForTest(); markSearchCloseForTest() }
+        if LaunchOptions.isUITest { markResignedActiveForTest(); markSearchCloseForTest(); markLastDragForTest() }
         #endif
         view.clipsToBounds = true
         // A book opened ahead of the tap waits behind the shelf, out of accessibility's reach until it is tapped.
@@ -327,7 +327,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             // off before this touch can drag the page sideways under the curl.
             self?.disablePanningIfNeeded()
             self?.weakModel?.noteInteraction()
-        }, onDrag: { [weak self] in self?.weakModel?.noteDrag() })
+        }, onDrag: { [weak self] in self?.weakModel?.noteDrag() },
+        onFirstDown: { [weak self] point, time in self?.pageTaps.glassDown(at: point, time: time) },
+        onFirstLift: { [weak self] time in self?.pageTaps.glassLifted(time: time) },
+        onFirstDrag: { [weak self] in self?.pageTaps.glassDragged() })
         noticer.delegate = self
         self.noticer = noticer
 
@@ -1295,6 +1298,53 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard view.window != nil, ReaderKeys.firstResponder() == nil else { return }
         let took = becomeFirstResponder()
         readerLog.notice("keys: nothing held first responder; the reader took it \(took ? "" : "(refused)", privacy: .public)")
+    }
+
+    /// Who holds the keys (first responder): the page (its web view), the reader (this host), a field he types in, or
+    /// nobody.
+    enum KeysHolder: String { case page, reader, typing, none, other }
+
+    func keysHolder() -> KeysHolder {
+        if ReaderKeys.typingResponder != nil { return .typing }
+        guard let responder = ReaderKeys.firstResponder() else { return .none }
+        if responder === self { return .reader }
+        if let view = responder as? UIView, let page = navigator.viewIfLoaded, view.isDescendant(of: page) { return .page }
+        return .other
+    }
+
+    /// Who held the keys as the newest search sheet opened, before its field took them.
+    private(set) var keysBeforePanel: KeysHolder?
+    /// UI tests: who held the keys as the newest search jump was done (`reader.keysAtArrival`).
+    private var keysAtArrivalProbe = ""
+
+    /// A search sheet is about to open over the page: the reader takes the keys first. UIKit gives them back, as the
+    /// sheet goes, to whoever held them when it came up, and left with the page's web view they went back to it: the
+    /// reader took them as the sheet closed and the page held them again 2 s later, at the jump's end (App run
+    /// 46998065253). Taken now, it is the reader they go back to. Called before the sheet is asked for, not from it.
+    func panelOpening() {
+        keysBeforePanel = keysHolder()
+        let took = keysBeforePanel == .reader || becomeFirstResponder()
+        readerLog.notice("keys: a search sheet opens; the keys were the \(self.keysBeforePanel?.rawValue ?? "", privacy: .public)'s, the reader \(took ? "holds" : "was refused", privacy: .public) them")
+    }
+
+    /// A search sheet closes: the reader takes the keys, which ends his typing in its field, and keeps them until his
+    /// next touch on the page gives them to the page itself. Left to UIKit, the keys went back to the page's web view as
+    /// the sheet went, and WebKit's take of them (`becomeFirstResponderForWebView`, then `stopDeferringInputViewUpdates`
+    /// waiting on the page's process) fell in main's hold after the tap (tap-to-words probe run 46855618995, at 1053 and
+    /// 1280 ms). A view controller's take costs nothing like it. Nothing the page answers needs its web view to hold
+    /// them: the arrows and space are the reader's own keys (`ReaderKeys`), and a selection to copy comes from a touch.
+    /// Says whether the reader took them.
+    func holdKeysThroughClose() -> Bool {
+        let took = becomeFirstResponder()
+        readerLog.notice("keys: the search sheet closes; the reader \(took ? "holds" : "was refused", privacy: .public) the keys")
+        return took
+    }
+
+    /// A search jump is done: its veil lifted, or with no veil its page arrived.
+    func searchJumpDone() {
+        let holder = keysHolder()
+        if LaunchOptions.isUITest { keysAtArrivalProbe = holder.rawValue }
+        readerLog.notice("keys: the search jump is done; the keys are the \(holder.rawValue, privacy: .public)'s")
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
@@ -2583,7 +2633,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Fades the held picture onto the page as the moves left it, once that has painted: one change.
     fileprivate func releaseSettlePicture(current: () -> Bool) async {
         guard let cover = settlePicture else { return }
-        let how = await SettlePicture.letGo(painted: { _ = await renderedSnapshot(afterChange: true, stillWanted: current) },
+        let how = await SettlePicture.letGo(painted: { _ = await renderedSnapshot(afterChange: true, keeps: false, why: "the settle picture lets go", stillWanted: current) },
                                             current: current, held: { settlePicture === cover })
         guard how != .gone else { return }
         if how == .drop {
@@ -2672,6 +2722,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             readerLog.notice("unfold: a reflow was under way; no new picture taken")
             return
         }
+        pictureKept(picture)
         model.heldPicture = picture
         model.heldPage = HeldPage(book: model.bookID, takenAt: Date(), moves: moves)
         readerLog.notice("unfold: held a picture of the page (\(picture.size.width, privacy: .public)x\(picture.size.height, privacy: .public))")
@@ -2741,6 +2792,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if waits > 0 {
             readerLog.notice("unfold: held the old page \(ReaderModel.ms(since: waitStart), privacy: .public) ms until the spread had painted (\(waits, privacy: .public) looks)")
         }
+        pictureKept(image)
         let paper = weakModel?.theme.uiBackground ?? .systemBackground
         func half(_ x: CGFloat, _ w: CGFloat) -> UIView {
             let v = UIView(frame: CGRect(x: frame.minX + x, y: frame.minY, width: w, height: frame.height))
@@ -4303,18 +4355,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         updateSign()
         readerLog.notice("place: a chapter that never placed is shown at his place in it, landed by \(how, privacy: .public)")
         markForTest("reader.neverPlaced", "shown at its anchor \(file)")
-        // A native landing is laid out in the next frames: the anchor is looked for once they have drawn.
-        try? await Task.sleep(for: .milliseconds(150))
-        guard current() else { return }
-        var miss = await anchorMiss(web, id: id)
+        // Looked for once the page's script and the scroll view agree where the page is, each heard on its own event
+        // (`scrollsAgree`). A fixed 150 ms wait here, before and after the scroll, was a guess at that; on CI's Duo
+        // (run 46990963632) it fell short, and the miss was scrolled the wrong way.
+        var miss = await anchorMiss(web, id: id, after: how == "an estimate" ? .scrollView : .page)
         guard current() else { return }
         // A miss is scrolled away once: the page is moved by the pages it measured, and looked at again. An estimate
         // can land a page off, and scripts that answered too late to land it can still answer this.
         if let first = miss, first != 0 {
             scrollPages(web, by: first)
-            try? await Task.sleep(for: .milliseconds(150))
-            guard current() else { return }
-            miss = await anchorMiss(web, id: id)
+            miss = await anchorMiss(web, id: id, after: .scrollView)
             guard current() else { return }
             readerLog.notice("place: the last resort's landing missed his anchor by \(first, privacy: .public) pages; scrolled by them")
         }
@@ -4404,16 +4454,73 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return Double(place.offset) / Double(place.total)
     }
 
-    /// How many pages the anchor is from the page in view, read from the page (0 is on screen): across, by its left
-    /// edge, where pages run across; down, by its top, in scroll mode. Nil when its scripts don't answer, or there is no
-    /// anchor to look for.
-    private func anchorMiss(_ web: WKWebView, id: String?) async -> Int? {
+    /// How many pages the anchor is from the page the scroll view shows (0 is on screen): across, by its left edge,
+    /// where pages run across; down, by its top, in scroll mode. Read once the page's script and the scroll view agree
+    /// where the page is (`scrollsAgree`, `moved` saying which moved last). Its place in the page is the script's (its box
+    /// plus the page's own scroll), the page in view the scroll view's (`LastResort.miss(box:pageScroll:shownFrom:pageWidth:)`),
+    /// so a page they still don't agree on after a second is measured as truly as it can be. Nil when its scripts don't
+    /// answer, or there is no anchor to look for.
+    private func anchorMiss(_ web: WKWebView, id: String?, after moved: ScrollMover) async -> Int? {
         guard let id else { return nil }
-        let rect = "(function(){var e=document.getElementById(\(Self.jsString(id)));if(!e)return null;var r=e.getBoundingClientRect();return [r.left, window.innerWidth, r.top, window.innerHeight];})()"
+        if await scrollsAgree(web, after: moved) == false {
+            readerLog.notice("place: the page's script and its scroll view didn't agree where the page is within 1 s of a move by \(moved == .page ? "the script" : "the scroll view", privacy: .public); the anchor measured as it stands")
+        }
+        let rect = "(function(){var e=document.getElementById(\(Self.jsString(id)));if(!e)return null;var r=e.getBoundingClientRect();return [r.left, window.scrollX, r.top, window.scrollY];})()"
         guard let json = await ask(web, rect, within: .seconds(1)), let data = json.data(using: .utf8),
               let at = try? JSONSerialization.jsonObject(with: data) as? [Double], at.count == 4 else { return nil }
-        return Self.pagesRunAcross(web.scrollView)
-            ? LastResort.miss(anchorLeft: at[0], pageWidth: at[1]) : LastResort.miss(anchorLeft: at[2], pageWidth: at[3])
+        let scroll = web.scrollView
+        if Self.pagesRunAcross(scroll) {
+            let width = Double(scroll.bounds.width)
+            let pageScroll = LastResort.scrollViewOffset(ofPageScroll: at[1], rightToLeft: navigator.settings.readingProgression == .rtl,
+                                                         contentWidth: Double(scroll.contentSize.width), pageWidth: width)
+            return LastResort.miss(box: at[0], pageScroll: pageScroll, shownFrom: Double(scroll.contentOffset.x), pageWidth: width)
+        }
+        // Down the page, WebKit's own scroll is the scroll view's below its top inset.
+        let shownFrom = Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
+        return LastResort.miss(box: at[2], pageScroll: at[3], shownFrom: shownFrom, pageWidth: Double(scroll.bounds.height))
+    }
+
+    /// Which side of a page last moved it: its scroll view (a native scroll) or its script (Readium's own scroll).
+    private enum ScrollMover { case scrollView, page }
+
+    /// True once the page's script and its scroll view see the page at the same place, false if they don't within a
+    /// second, nil if the script doesn't answer at all. Each waits on its own event, as a laid-back page does (`remeasureLaidBack`), with nothing polled: after
+    /// a native scroll, the script on its scroll events (`ReaderJS.scrollReaches`), since WebKit tells the page later;
+    /// after the script's, the scroll view on its `contentOffset` (KVO), since the scroll view hears of it later.
+    private func scrollsAgree(_ web: WKWebView, after moved: ScrollMover) async -> Bool? {
+        if scriptsDeadForTest { return nil }
+        let scroll = web.scrollView
+        let across = Self.pagesRunAcross(scroll), rtl = navigator.settings.readingProgression == .rtl
+        // The scroll view's offset in the page's own terms: right to left, WebKit's scrollX runs from 0 at the right.
+        let inPageTerms: @MainActor () -> Double = {
+            across
+                ? Double(scroll.contentOffset.x) - (rtl ? max(0, Double(scroll.contentSize.width - scroll.bounds.width)) : 0)
+                : Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
+        }
+        let once = AnswerOnce<Bool>()
+        let deadline = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1))
+            once.resume(false)
+        }
+        defer { deadline.cancel() }
+        switch moved {
+        case .scrollView:
+            web.callAsyncJavaScript(ReaderJS.scrollReaches, arguments: ["axis": across ? "x" : "y", "to": inPageTerms(), "ms": 1000],
+                                    in: nil, in: .page) { result in
+                once.resume((try? result.get()) as? Bool)
+            }
+            return await withCheckedContinuation { once.wait($0) }
+        case .page:
+            guard let json = await ask(web, across ? "window.scrollX" : "window.scrollY", within: .seconds(1)),
+                  let to = Double(json) else { return nil }
+            let agree: @MainActor () -> Bool = { abs(inPageTerms() - to) <= 0.5 }
+            if agree() { return true }
+            let watch = scroll.observe(\.contentOffset, options: [.new]) { _, _ in
+                MainActor.assumeIsolated { if agree() { once.resume(true) } }
+            }
+            defer { watch.invalidate() }
+            return await withCheckedContinuation { once.wait($0) }
+        }
     }
 
     /// Whether the page's pages run across (columns) rather than down (scroll mode).
@@ -4621,26 +4728,54 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var testMarkers: [String: UIView] = [:]
 
     #if DEBUG
+    /// UI tests: `reader.searchClose`, whether the search sheet's newest close found its field still editing
+    /// (`SearchClose.probe`), on the reader, which stays up after the sheet has gone. And who holds the keys:
+    /// `reader.keysHolder` now, `reader.keysBeforeSearch` as the newest search sheet opened, and `reader.keysAtArrival`
+    /// as its jump was done (`KeysHolder`).
+    /// And `reader.copies`: how many times the pasteboard has changed in this launch (counts only, never what).
+    private static var copiesForTest = 0
+    private var copiesWatch: NSObjectProtocol?
+    private func markSearchCloseForTest() {
+        let reads: [(String, () -> String)] = [
+            ("reader.searchClose", { SearchClose.probe }),
+            ("reader.keysHolder", { [weak self] in self?.keysHolder().rawValue ?? "" }),
+            ("reader.keysBeforeSearch", { [weak self] in self?.keysBeforePanel?.rawValue ?? "" }),
+            ("reader.keysAtArrival", { [weak self] in self?.keysAtArrivalProbe ?? "" }),
+            ("reader.copies", { String(Self.copiesForTest) }),
+        ]
+        copiesWatch = NotificationCenter.default.addObserver(forName: UIPasteboard.changedNotification, object: nil,
+                                                             queue: .main) { _ in
+            MainActor.assumeIsolated { Self.copiesForTest += 1 }
+        }
+        for (id, read) in reads {
+            let marker = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+            marker.isAccessibilityElement = true
+            marker.isUserInteractionEnabled = false
+            marker.accessibilityIdentifier = id
+            marker.read = read
+            view.addSubview(marker)
+        }
+    }
+
     /// UI tests: the times the app stopped being active (`TouchCount.resignedActive`), on a marker that stays up with the
     /// reader, so a test reads it after Contents has closed as well as before. A swipe iOS takes for its own (a pull from
     /// the screen's top edge) makes the app resign active, whether or not Contents also closed (App run 46762668411).
     /// Kept current by observing the count, not by reading it on a timer.
-    /// UI tests: `reader.searchClose`, whether the search sheet's newest close found its field still editing
-    /// (`SearchClose.probe`), on the reader, which stays up after the sheet has gone.
-    private func markSearchCloseForTest() {
-        let marker = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
-        marker.isAccessibilityElement = true
-        marker.isUserInteractionEnabled = false
-        marker.accessibilityIdentifier = "reader.searchClose"
-        marker.read = { SearchClose.probe }
-        view.addSubview(marker)
-    }
-
     private func markResignedActiveForTest() {
         withObservationTracking {
             markForTest("reader.resignedActive", String(TouchCount.shared.resignedActive))
         } onChange: { [weak self] in
             Task { @MainActor in self?.markResignedActiveForTest() }
+        }
+    }
+
+    /// UI tests: the last drag the app saw (`TouchCount.lastDrag`), on a marker that stays up with the reader, so a swipe
+    /// test can say what became of its swipe in the app whether Contents closed or not.
+    private func markLastDragForTest() {
+        withObservationTracking {
+            markForTest("reader.lastDrag", TouchCount.shared.lastDrag)
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.markLastDragForTest() }
         }
     }
     #endif
@@ -4962,16 +5097,22 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return !laidOut.isEmpty
     }
 
-    /// How far the navigator's server got with a spread's document request, as the reader keeps it (gatefold#94).
+    /// How far the navigator's server got with a spread's document request, as the reader keeps it, with when it
+    /// reached each step (gatefold#94).
     static func requestServe(_ serve: DocumentServe) -> RequestServe {
-        let stage: RequestServe.Stage = switch serve.stage {
-        case .started: .started
-        case .resourceReady: .resourceReady
-        case .lengthRead: .lengthRead
-        case .readDone: .readDone
-        case .responseSent: .responseSent
+        func kept(_ stage: DocumentServe.Stage) -> RequestServe.Stage {
+            switch stage {
+            case .started: .started
+            case .resourceReady: .resourceReady
+            case .lengthRead: .lengthRead
+            case .fileOpened: .fileOpened
+            case .bodyRead: .bodyRead
+            case .readDone: .readDone
+            case .responseSent: .responseSent
+            }
         }
-        return RequestServe(stage: stage, cacheHit: serve.cacheHit, stopped: serve.stopped)
+        let times = Dictionary(uniqueKeysWithValues: serve.msSinceStart.map { (kept($0.key), $0.value) })
+        return RequestServe(stage: kept(serve.stage), cacheHit: serve.cacheHit, stopped: serve.stopped, msSinceStart: times)
     }
 
     private func logLoads(_ events: [ChapterLoads<Int>.Event], as what: String = pageLoads) {
@@ -5611,11 +5752,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // the model's watch runs until the veil lifts). Once it has, the picture is for nothing, and the jump's
         // caller (its way back) would wait on it: it stops there (Back's trip held its pill on a let-go veil).
         let stillCovered = { [weak self] in self?.veil === cover }
-        _ = await renderedSnapshot(afterChange: true, stillWanted: stillCovered)
+        _ = await renderedSnapshot(afterChange: true, keeps: false, why: "covered", stillWanted: stillCovered)
         guard veil === cover else { return letGo("let go as its page was pictured") }
         readerLog.notice("veil: jump \(jump, privacy: .public) pictured its page \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms after it began, \(self.lastSnapshotLooks, privacy: .public) looks")
         if let recheck, await recheck() {
-            _ = await renderedSnapshot(afterChange: true, stillWanted: stillCovered)
+            _ = await renderedSnapshot(afterChange: true, keeps: false, why: "covered", stillWanted: stillCovered)
             guard veil === cover else { return letGo("let go as its page was pictured again") }
             readerLog.notice("veil: jump \(jump, privacy: .public) pictured its page again \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms after it began, \(self.lastSnapshotLooks, privacy: .public) looks")
         }
@@ -6397,15 +6538,23 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         walk(host)
         lastSnapshotFrames = webs.map(\.1)
         var parts: [(UIImage, CGRect)] = []
+        // Main's time in each snapshot call: WebKit holds main there while the render server draws (`PictureCost`).
+        var serverMs: [Double] = []
         for (web, frame) in webs {
             let config = WKSnapshotConfiguration()
             config.afterScreenUpdates = false
-            if let image = try? await web.takeSnapshot(configuration: config) { parts.append((image, frame)) }
+            let image: UIImage? = await withCheckedContinuation { done in
+                let asked = CACurrentMediaTime()
+                web.takeSnapshot(with: config) { image, _ in done.resume(returning: image) }
+                serverMs.append((CACurrentMediaTime() - asked) * 1000)
+            }
+            if let image { parts.append((image, frame)) }
         }
         let paper = weakModel?.theme.uiBackground ?? .systemBackground
         let format = UIGraphicsImageRendererFormat.preferred()
         format.opaque = true
-        return UIGraphicsImageRenderer(bounds: bounds, format: format).image { ctx in
+        let drawing = CACurrentMediaTime()
+        let picture = UIGraphicsImageRenderer(bounds: bounds, format: format).image { ctx in
             paper.setFill()
             ctx.fill(bounds)
             if parts.isEmpty {
@@ -6414,13 +6563,28 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 for (image, frame) in parts { image.draw(in: frame) }
             }
         }
+        let mainMs = pictureCost.add(serverMs: serverMs, drawingMs: (CACurrentMediaTime() - drawing) * 1000)
+        recentPictures.add(picture, mainMs: mainMs)
+        return picture
     }
+
+    /// `picture`, one of the last few `snapshot()` took, had its pixels kept: it counts as used, not only judging.
+    private func pictureKept(_ picture: UIImage) {
+        if let mainMs = recentPictures.take(picture) { pictureCost.markUsed(mainMs) }
+    }
+    /// The last pictures and their main time, for `pictureKept`: as many as a wait for a settled page may look.
+    private var recentPictures = RecentPictures<UIImage>(limit: 64)
+
+    /// Every picture of the page this reader has taken, and main's time in them (gatefold#850): a wait for a settled
+    /// page logs what its pictures cost, and a landing what it cost since the last.
+    private(set) var pictureCost = PictureCost()
+    private var pictureCostAtLanding = PictureCost()
 
     /// A snapshot that shows the page: not black, not bare paper, and (after a change) the same
     /// twice running, so the layout has settled. Gives up after about 0.7 s with the best it has.
     /// Returns once the page on screen has painted and stopped changing.
-    func waitForSettledPage() async {
-        _ = await renderedSnapshot(afterChange: true)
+    func waitForSettledPage(why: String) async {
+        _ = await renderedSnapshot(afterChange: true, keeps: false, why: why)
     }
 
     /// Where the web views sat in the host for the last snapshot: the turn's leaf and the page beneath
@@ -6577,6 +6741,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         if LaunchOptions.holdNextChapterSeconds != nil { BookOpener.turnLanded() }
         func list(_ r: [CGRect]) -> String { r.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" }.joined(separator: "; ") }
+        let pictures = pictureCost.since(pictureCostAtLanding)
+        pictureCostAtLanding = pictureCost
+        readerLog.notice("pictures: landing \(self.landedTurns, privacy: .public) took \(pictures.line, privacy: .public) since the last")
         let line = "landed \(landedTurns) overlay \(Int(overlay.minX)) page \(Int(page.minX)) drawn [\(list(drawn))] lift [\(list(atLift))] rest [\(list(rest))] words \(sameWords ? "same" : "differ") " + (inPlace ? "in place" : "moved")
         readerLog.notice("turn: \(line, privacy: .public)")
         weakModel?.turnPlacement = line
@@ -6586,7 +6753,19 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Readium's spinner stays up: a jump's old page.
     /// `stillWanted`: looked at before each look; once false, the picture as it is now is returned at once (a veil
     /// let go while its page was pictured has nothing left to show it on).
-    func renderedSnapshot(afterChange: Bool, waitsForLoad: Bool = true, stillWanted: () -> Bool = { true }) async -> UIImage {
+    /// `keeps`: the caller keeps the picture's pixels (false for one that only waits for the page to settle). `why`
+    /// names the caller in the log line.
+    func renderedSnapshot(afterChange: Bool, waitsForLoad: Bool = true, keeps: Bool = true, why: String = "",
+                          stillWanted: () -> Bool = { true }) async -> UIImage {
+        let before = pictureCost
+        let picture = await lookForRenderedPage(afterChange: afterChange, waitsForLoad: waitsForLoad, stillWanted: stillWanted)
+        if keeps { pictureKept(picture) }
+        let cost = pictureCost.since(before)
+        readerLog.notice("pictures: a wait for \(afterChange ? "a settled page" : "the page as it is", privacy: .public)\(keeps ? "" : " (its picture not kept)", privacy: .public)\(why.isEmpty ? "" : ", \(why)", privacy: .public) took \(cost.line, privacy: .public) in \(self.lastSnapshotLooks, privacy: .public) looks")
+        return picture
+    }
+
+    private func lookForRenderedPage(afterChange: Bool, waitsForLoad: Bool, stillWanted: () -> Bool) async -> UIImage {
         let paper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
         var last: (UIImage, PageSignature)?
         // A turn or a jump into a chapter still loading holds the old page until it has: as long as
@@ -6826,8 +7005,14 @@ struct ReaderHostView: UIViewControllerRepresentable {
 
 /// Readium's tap, with a memory that a fresh touch can clear. Readium's own waited for ever on a
 /// finger whose web view went away before it reported lifting, and no tap was answered again (gatefold#321).
+/// A long press is never a tap, however late the page sees its selection: the glass times each touch (`HeldTouches`).
 @MainActor private final class PageTapObserver: InputObserving {
     private var tracker = TapTracker<AnyHashable>()
+    private var held = HeldTouches()
+    /// The glass's first finger now down.
+    private var onGlass: Int?
+    /// The glass's touch each finger the page reported down is.
+    private var claims: [AnyHashable: Int] = [:]
     private let onTap: @MainActor (PointerEvent) async -> Bool
 
     init(onTap: @escaping @MainActor (PointerEvent) async -> Bool) {
@@ -6835,6 +7020,22 @@ struct ReaderHostView: UIViewControllerRepresentable {
     }
 
     func aloneOnTheGlass() { tracker.aloneOnTheGlass() }
+
+    /// The glass's first finger went down at `point` (in the navigator's view) at `time` (`UITouch.timestamp`).
+    func glassDown(at point: CGPoint, time: TimeInterval) { onGlass = held.began(at: point, time: time) }
+
+    /// That finger travelled a drag's distance: no tap, however its page reports the drift.
+    func glassDragged() {
+        guard let onGlass else { return }
+        held.dragged(onGlass)
+    }
+
+    /// That finger lifted, or its touch was cancelled.
+    func glassLifted(time: TimeInterval) {
+        guard let onGlass else { return }
+        held.lifted(onGlass, time: time)
+        self.onGlass = nil
+    }
 
     func didReceive(_ event: PointerEvent) async -> Bool {
         // Taps only: a mouse or trackpad click is Readium's, as it was with `.tap`.
@@ -6845,7 +7046,16 @@ struct ReaderHostView: UIViewControllerRepresentable {
         case .up: .up
         case .cancel: .cancel
         }
-        guard tracker.receive(phase, id: event.pointer.id, at: event.location, plain: event.modifiers == []) else { return false }
+        let id = event.pointer.id
+        if phase == .down { claims[id] = held.claim(at: event.location, time: ProcessInfo.processInfo.systemUptime) }
+        let claim = claims[id]
+        if phase == .up || phase == .cancel { claims[id] = nil }
+        guard tracker.receive(phase, id: id, at: event.location, plain: event.modifiers == []) else { return false }
+        if held.isNoTap(claim) {
+            let ms = Int((held.held(claim) ?? 0) * 1000)
+            readerLog.notice("tap: none; the glass held that touch \(ms, privacy: .public) ms or saw it drag, no tap, at x \(Int(event.location.x), privacy: .public) y \(Int(event.location.y), privacy: .public)")
+            return false
+        }
         return await onTap(event)
     }
 
@@ -6857,13 +7067,23 @@ private final class TouchNoticer: UIGestureRecognizer {
     /// Called with true when no other finger is on the glass, and where the finger went down in the view.
     private let onTouch: (Bool, CGPoint) -> Void
     private let onDrag: () -> Void
+    /// The first finger down, where and when (`UITouch.timestamp`), and when it lifted or was cancelled; the page's
+    /// tap times its touches by these (`PageTapObserver`).
+    private let onFirstDown: (CGPoint, TimeInterval) -> Void
+    private let onFirstLift: (TimeInterval) -> Void
+    private let onFirstDrag: () -> Void
     /// The first finger down and where it went down, until it travels far enough to be a drag (a tap
     /// never does). Only that finger is measured: two fingers apart are no drag.
     private var first: (touch: UITouch, at: CGPoint)?
 
-    init(onTouch: @escaping (Bool, CGPoint) -> Void, onDrag: @escaping () -> Void) {
+    init(onTouch: @escaping (Bool, CGPoint) -> Void, onDrag: @escaping () -> Void,
+         onFirstDown: @escaping (CGPoint, TimeInterval) -> Void, onFirstLift: @escaping (TimeInterval) -> Void,
+         onFirstDrag: @escaping () -> Void) {
         self.onTouch = onTouch
         self.onDrag = onDrag
+        self.onFirstDown = onFirstDown
+        self.onFirstLift = onFirstLift
+        self.onFirstDrag = onFirstDrag
         super.init(target: nil, action: nil)
         cancelsTouchesInView = false
         delaysTouchesBegan = false
@@ -6877,7 +7097,10 @@ private final class TouchNoticer: UIGestureRecognizer {
         }
         let down = event.allTouches?.filter { $0.phase != .ended && $0.phase != .cancelled }.count ?? touches.count
         onTouch(down <= touches.count, touches.first?.location(in: view) ?? .zero)
-        if first == nil, let touch = touches.first { first = (touch, touch.location(in: view)) }
+        if first == nil, let touch = touches.first {
+            first = (touch, touch.location(in: view))
+            onFirstDown(touch.location(in: view), touch.timestamp)
+        }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -6885,12 +7108,26 @@ private final class TouchNoticer: UIGestureRecognizer {
         let here = first.touch.location(in: view)
         guard hypot(here.x - first.at.x, here.y - first.at.y) > 10 else { return }
         self.first = nil
+        onFirstDrag()
         onDrag()
         state = .failed
     }
 
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        lift(touches)
+        state = .failed
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        lift(touches)
+        state = .failed
+    }
+
+    private func lift(_ touches: Set<UITouch>) {
+        guard let first, touches.contains(first.touch) else { return }
+        onFirstLift(first.touch.timestamp)
+    }
+
     override func reset() { first = nil }
 }
 

@@ -358,10 +358,10 @@ struct RootView: View {
         .onChange(of: reader == nil, initial: true) { _, none in app.readerShowing = !none }
         .fullScreenCover(item: $reader) { model in
             ReaderScreen(model: model) { closeReader(model) }
-            // Zooms from its cover, except when reopening onto his page's picture: a zoom there drew a
-            // shrunken second copy of the page over the picture for a few frames. Decided once per
+            // Zooms from its cover when the shelf shows it, except when reopening onto his page's picture: a zoom
+            // there drew a shrunken second copy of the page over the picture for a few frames. Decided once per
             // reader: switching it when the picture went rebuilt the reader and blanked its page.
-            .modifier(ZoomFromCover(enabled: !model.reopened, id: model.bookID, namespace: covers))
+            .modifier(ZoomFromCover(enabled: model.zoomsFromCover && !model.reopened, id: model.bookID, namespace: covers))
             // The zoom opens onto the page's own colour, never white or black.
             .presentationBackground(model.preferences.resolvedTheme(systemIsDark: colorScheme == .dark).background)
             // The zoom's swipe-to-dismiss would take edge drags meant for turning back a page.
@@ -546,6 +546,7 @@ struct RootView: View {
             readerLog.notice("open: \(book.id, privacy: .public) from its warm page (page ready \(ready.pageReady, privacy: .public))")
             opening = false
             warm.removeAll { $0 === ready }
+            ready.zoomsFromCover = app.zoomsFromCover(book.id)
             reader = ready
             app.activeReader = ready
             app.openBookID = book.id
@@ -583,6 +584,7 @@ struct RootView: View {
                         UIView.setAnimationsEnabled(true)
                     }
                 } else {
+                    model.zoomsFromCover = app.zoomsFromCover(book.id)
                     reader = model
                 }
                 app.activeReader = model
@@ -638,7 +640,7 @@ enum LaunchMarkRenderer {
 }
 #endif
 
-/// The reader's zoom from its cover on the shelf, or no transition at all.
+/// The reader's zoom from its cover on the shelf, or else the full-screen cover's own rise from the bottom.
 private struct ZoomFromCover: ViewModifier {
     let enabled: Bool
     let id: String

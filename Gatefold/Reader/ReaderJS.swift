@@ -12,7 +12,36 @@ enum ReaderJS {
     !!document.getElementById('readium-virtual-page')])
     """
 
-    static let install = #"""
+    /// Our helpers, installed on each page once; in a UI test that asks, `lateSelection` before them.
+    static let install = LaunchOptions.lateSelectionMs.map { lateSelection(ms: $0) + helpers } ?? helpers
+
+    /// UI tests only: Readium's script hears the page's selection change `ms` late, or with 0 never, so a long press's
+    /// lift reaches it as a finger's lift, not a cancel. On a loaded runner the selection came after the lift: its press
+    /// selected "Saintsbury" and was taken for a tap too (gatefold run 46503733158, job 142148737682). With 0 the
+    /// selection is suppressed, not delayed: Readium never knows of it.
+    static func lateSelection(ms: Int) -> String {
+        #"""
+        (function () {
+          if (window.gatefoldLateSelection) { return; }
+          window.gatefoldLateSelection = true;
+          const late = \#(ms);
+          let passing = false;
+          window.addEventListener("selectionchange", function (e) {
+            if (passing) { return; }
+            e.stopImmediatePropagation();
+            if (late > 0) {
+              setTimeout(function () {
+                passing = true;
+                document.dispatchEvent(new Event("selectionchange"));
+                passing = false;
+              }, late);
+            }
+          }, true);
+        })();
+        """#
+    }
+
+    static let helpers = #"""
     (function () {
       if (window.gatefold) { return true; }
       const norm = (s) => (s || "").replace(/\s+/g, " ").trim();
@@ -498,6 +527,22 @@ enum ReaderJS {
     return await new Promise((done) => {
       let timer = null;
       const end = (back) => { removeEventListener('scroll', look); clearTimeout(timer); done(back); };
+      const look = () => { if (near()) end(true); };
+      timer = setTimeout(() => end(near()), ms);
+      addEventListener('scroll', look, { passive: true });
+    });
+    """
+
+    /// True once the page's own script sees itself scrolled to `to` on `axis` ("x" across, "y" down; within half a
+    /// point), false if it doesn't within `ms`: watched on the page's scroll events, nothing polls. A function body for
+    /// `callAsyncJavaScript`. After a native scroll, WebKit tells the page later (`scrollComesBack` is this, across).
+    static let scrollReaches = """
+    const at = () => axis === 'y' ? window.scrollY : window.scrollX;
+    const near = () => Math.abs(at() - to) <= 0.5;
+    if (near()) return true;
+    return await new Promise((done) => {
+      let timer = null;
+      const end = (ok) => { removeEventListener('scroll', look); clearTimeout(timer); done(ok); };
       const look = () => { if (near()) end(true); };
       timer = setTimeout(() => end(near()), ms);
       addEventListener('scroll', look, { passive: true });

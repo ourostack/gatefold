@@ -3,7 +3,8 @@
 #
 #   stream_start          starts `simctl spawn <udid> log stream` for the app's reader lines, appending to
 #                         $out/reader.log (simctl's own errors go to $out/stream.err); fails, writing $out/stream.fault,
-#                         when it isn't running STREAM_SETTLE seconds later
+#                         when it isn't running STREAM_SETTLE seconds later. A restart is noted, with its time, in
+#                         $out/stream.restarts. Both go through scripts/log-stream.sh, as the UI test shards' stream does.
 #   unit FN [ARGS...]     runs one unit of the unfolds (a launch, a round, the half open, an early unfold); see below
 #   redo_from_folded      the step's own: brings the device back folded before a unit runs again
 #
@@ -18,33 +19,19 @@
 # that the place's cause, and scripts/ci-retry.py retries the place on a fresh runner.
 
 # shellcheck disable=SC2154 # out and udid are the step's (or the test's), set before this is sourced
-XCRUN="${XCRUN:-xcrun}"
-STREAM_SETTLE="${STREAM_SETTLE:-2}"
+LOG_STREAM_SETTLE="${STREAM_SETTLE:-2}"
+# The start, the restart and the cause line are scripts/log-stream.sh's, shared with the UI test shards' stream.
+# shellcheck source=scripts/log-stream.sh
+. "$(dirname "${BASH_SOURCE[0]}")/log-stream.sh"
+STREAM_PREDICATE='subsystem == "bot.ouro.gatefold" AND category == "reader"'
 stream=""
 stream_deaths=0
 
-stream_alive() {
-  # A child that has died but isn't reaped yet still answers kill -0: its state says so (Z).
-  [ -n "$stream" ] && kill -0 "$stream" 2>/dev/null && ! ps -o stat= -p "$stream" 2>/dev/null | grep -q Z
-}
+stream_alive() { log_stream_alive; }
 
 # How the stream ended, for the cause line: "simctl abort: <its exception's reason>", or the signal or exit status with
-# simctl's last line. Its status is read once (wait), and kept.
-stream_how=""
-stream_signature() {
-  local status=0 how reason
-  if [ -z "$stream_how" ]; then
-    wait "$stream" 2>/dev/null || status=$?
-    case "$status" in
-      134) how="simctl abort" ;;
-      *) if [ "$status" -gt 128 ]; then how="simctl signal $((status - 128))"; else how="simctl exit $status"; fi ;;
-    esac
-    reason="$(sed -nE "s/.*reason: '(.*)'.*/\1/p" "$out/stream.err" 2>/dev/null | tail -1)"
-    [ -n "$reason" ] || reason="$(grep -v '^[[:space:]]*$' "$out/stream.err" 2>/dev/null | tail -1 | cut -c1-160)"
-    stream_how="$how: ${reason:-no message}"
-  fi
-  echo "$stream_how"
-}
+# simctl's last line (scripts/log-stream.sh).
+stream_signature() { log_stream_how; }
 
 stream_fault() {
   echo "$1" > "$out/stream.fault"
@@ -52,16 +39,21 @@ stream_fault() {
 }
 
 stream_start() {
+  local rc=0
   : >> "$out/reader.log"
-  : > "$out/stream.err"
-  stream_how=""
-  "$XCRUN" simctl spawn "$udid" log stream --style compact \
-    --predicate 'subsystem == "bot.ouro.gatefold" AND category == "reader"' >> "$out/reader.log" 2>> "$out/stream.err" &
-  stream=$!
-  sleep "$STREAM_SETTLE"
-  stream_alive && return 0
+  log_stream_start "$udid" "$STREAM_PREDICATE" "$out/reader.log" "$out/stream.err" || rc=$?
+  stream=$LOG_STREAM
+  [ "$rc" = 0 ] && return 0
   [ "$stream_deaths" -gt 0 ] || stream_fault "the app's log stream died at its start ($(stream_signature))"
   return 1
+}
+
+# The restart after a death, noted with its time in $out/stream.restarts (scripts/log-stream.sh).
+stream_restart() {
+  local rc=0
+  log_stream_restart "$out/stream.restarts" || rc=$?
+  stream=$LOG_STREAM
+  return "$rc"
 }
 
 # Sets aside what the unit logged since `offset` bytes into reader.log, and the marks after its first `marks` lines.
@@ -93,7 +85,7 @@ unit() {
     return 1
   fi
   echo "::warning::the app's log stream died ($first) during \`$*\`: its lines from that are set aside (reader.partial.log), and it runs again on a new stream"
-  if ! stream_start; then
+  if ! stream_restart; then
     stream_fault "the app's log stream died ($first) and didn't restart ($(stream_signature))"
     return 1
   fi
