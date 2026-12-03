@@ -572,7 +572,7 @@ enum ReaderJS {
     /// (`readyAnswer`).
     static let pageReady = """
     let frames = 0, quiet = 0, over = false, watch = null;
-    const syncDecode = false;
+    const syncDecode = true;
     const t0 = performance.now();
     const ms = () => Math.round(performance.now() - t0);
     const trace = { t0: t0, syncDecode: syncDecode, all: document.images.length, imgs: [], maxGap: 0, afterGap: 0 };
