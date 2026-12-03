@@ -90,8 +90,7 @@ on:
 # only the failed jobs and the jobs that need them, in main's own lanes beside the newest run, and its shards wait in
 # those lanes like any other. A pull request's rerun keeps its pull request's group but never cancels the run in
 # progress there: on 2026-12-02 a rerun of #928's run 46903976244, which 6c13adb8 had replaced, cancelled its current
-# run 46995324466. So it waits, and job `current` stops it before any Mac starts when the pull request's head has moved
-# on (scripts/ci-stale-run.py). A manual run
+# run 46995324466. It waits for that run instead. A manual run
 # has a group per commit of its own, and the merge queue one per commit; a verify run (input `sha`) one per commit it
 # tests, since its own commit is main's head and a second red commit's verify run would otherwise replace the first's.
 # TestFlight is its own workflow, outside these groups.
@@ -501,40 +500,15 @@ jobs:
           TIMEOUTS: ${{ steps.timeouts.outputs.timeouts }}
         run: python3 -I scripts/ci-lane-pick.py pick
 
-  current:
-    # A rerun tests the pull request's head, or stops here, before any Mac starts (scripts/ci-stale-run.py): skipped on
-    # a first attempt, which a newer push cancels, and run again on every rerun, since GitHub reruns each skipped job.
-    # Every macOS job needs it, with `needs.current.result != 'failure'` in its `if` (`ci-stale-run.py workflows`).
-    name: A rerun tests the pull request's head
-    if: ${{ github.event_name == 'pull_request' && github.run_attempt != '1' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
-    permissions:
-      contents: read
-      pull-requests: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.inputs.sha }}
-          sparse-checkout: scripts/ci-stale-run.py
-          sparse-checkout-cone-mode: false
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-        run: python3 -I scripts/ci-stale-run.py check
-
   build:
     name: Build for testing
-    needs: [changes, current]
+    needs: changes
     # On main, for the shards, the unit tests and Real unfold's places. On a pull request, for the unit tests too
     # (`unit`'s `if`); in the merge queue to compile only. `compile` (above) picks it, and the required `Build and
     # unit-test the app` needs it to pass. A main push the proof passed (`proven`) still builds when it touches the
     # reader: no pull request or merge queue unfolds, so Real unfold always runs on main.
     if: >-
-      ${{ !cancelled() && needs.current.result != 'failure'
-      && (needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true'
+      ${{ !cancelled() && (needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true'
       && (needs.changes.outputs.native != 'false' || needs.changes.outputs.compile != 'false')
       || (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.reader != 'false') }}
     runs-on: xcode-27
@@ -722,10 +696,6 @@ jobs:
           python3 -I scripts/ci-lanes.py check
           python3 -I scripts/ci-lane-pick.py --selftest
           python3 -I scripts/ci-closed-pr.py --selftest
-      - name: A rerun of a pull request's run a newer push replaced stops before any Mac starts, and cancels nothing
-        run: |
-          python3 -I scripts/ci-stale-run.py --selftest
-          python3 -I scripts/ci-stale-run.py workflows
       - name: Every job that unpacks the downloaded build tests it whole first and downloads it again if not (gatefold#89)
         run: |
           python3 -I scripts/ci-downloads.py --selftest
@@ -770,8 +740,8 @@ jobs:
   # and when a shard's `timeout:` line differs from its derived limit; each error names the test or the line to write.
   ipad-place:
     name: iPad place shard (${{ matrix.shard }})
-    needs: [changes, current]
-    if: ${{ !cancelled() && needs.current.result != 'failure' && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -986,8 +956,8 @@ jobs:
 
   ipad-undo:
     name: iPad undo shard (${{ matrix.shard }})
-    needs: [changes, current]
-    if: ${{ !cancelled() && needs.current.result != 'failure' && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1052,8 +1022,8 @@ jobs:
 
   ipad-taps:
     name: iPad taps shard (${{ matrix.shard }})
-    needs: [changes, current]
-    if: ${{ !cancelled() && needs.current.result != 'failure' && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1159,8 +1129,8 @@ jobs:
 
   ipad-reviewer:
     name: iPad reviewer shard (${{ matrix.shard }})
-    needs: [changes, current]
-    if: ${{ !cancelled() && needs.current.result != 'failure' && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1273,8 +1243,8 @@ jobs:
 
   duo:
     name: Duo shard (${{ matrix.shard }})
-    needs: [changes, current]
-    if: ${{ !cancelled() && needs.current.result != 'failure' && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -1522,8 +1492,8 @@ jobs:
 
   retry-ipad-place:
     name: Retry (${{ matrix.shard }})
-    needs: [changes, retry-plan-ipad-place, current]
-    if: ${{ !cancelled() && needs.current.result != 'failure' && needs.retry-plan-ipad-place.outputs.count != '' && needs.retry-plan-ipad-place.outputs.count != '0' }}
+    needs: [changes, retry-plan-ipad-place]
+    if: ${{ !cancelled() && needs.retry-plan-ipad-place.outputs.count != '' && needs.retry-plan-ipad-place.outputs.count != '0' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.retry-plan-ipad-place.outputs.matrix) }}
@@ -1601,8 +1571,8 @@ jobs:
 
   retry-ipad-undo:
     name: Retry (${{ matrix.shard }})
-    needs: [changes, retry-plan-ipad-undo, current]
-    if: ${{ !cancelled() && needs.current.result != 'failure' && needs.retry-plan-ipad-undo.outputs.count != '' && needs.retry-plan-ipad-undo.outputs.count != '0' }}
+    needs: [changes, retry-plan-ipad-undo]
+    if: ${{ !cancelled() && needs.retry-plan-ipad-undo.outputs.count != '' && needs.retry-plan-ipad-undo.outputs.count != '0' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.retry-plan-ipad-undo.outputs.matrix) }}
@@ -1680,8 +1650,8 @@ jobs:
 
   retry-ipad-taps:
     name: Retry (${{ matrix.shard }})
-    needs: [changes, retry-plan-ipad-taps, current]
-    if: ${{ !cancelled() && needs.current.result != 'failure' && needs.retry-plan-ipad-taps.outputs.count != '' && needs.retry-plan-ipad-taps.outputs.count != '0' }}
+    needs: [changes, retry-plan-ipad-taps]
+    if: ${{ !cancelled() && needs.retry-plan-ipad-taps.outputs.count != '' && needs.retry-plan-ipad-taps.outputs.count != '0' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.retry-plan-ipad-taps.outputs.matrix) }}
@@ -1759,8 +1729,8 @@ jobs:
 
   retry-ipad-reviewer:
     name: Retry (${{ matrix.shard }})
-    needs: [changes, retry-plan-ipad-reviewer, current]
-    if: ${{ !cancelled() && needs.current.result != 'failure' && needs.retry-plan-ipad-reviewer.outputs.count != '' && needs.retry-plan-ipad-reviewer.outputs.count != '0' }}
+    needs: [changes, retry-plan-ipad-reviewer]
+    if: ${{ !cancelled() && needs.retry-plan-ipad-reviewer.outputs.count != '' && needs.retry-plan-ipad-reviewer.outputs.count != '0' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.retry-plan-ipad-reviewer.outputs.matrix) }}
@@ -1838,8 +1808,8 @@ jobs:
 
   retry-duo:
     name: Retry (${{ matrix.shard }})
-    needs: [changes, retry-plan-duo, current]
-    if: ${{ !cancelled() && needs.current.result != 'failure' && needs.retry-plan-duo.outputs.count != '' && needs.retry-plan-duo.outputs.count != '0' }}
+    needs: [changes, retry-plan-duo]
+    if: ${{ !cancelled() && needs.retry-plan-duo.outputs.count != '' && needs.retry-plan-duo.outputs.count != '0' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.retry-plan-duo.outputs.matrix) }}
@@ -1905,12 +1875,12 @@ jobs:
   # time to print its verdicts and upload its logs, and is red for the unfolds it never made (gatefold#391).
   unfold:
     name: Unfold at ${{ matrix.place }}
-    needs: [changes, current]
+    needs: changes
     # Starts with the run, so the simulator boots and DeviceHub opens while `build` builds. A failed `changes` leaves
     # `reader` empty, so the unfolds run rather than skipping as a pass. `unfold` is false only in a person's verify run
     # whose verify_jobs name none of Real unfold's jobs (scripts/ci-verify-jobs.py): #847's probes each started all
     # five places for one Duo shard.
-    if: ${{ !cancelled() && needs.current.result != 'failure' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.reader != 'false' && needs.changes.outputs.unfold != 'false' }}
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.reader != 'false' && needs.changes.outputs.unfold != 'false' }}
     strategy:
       # Every place gives its verdict: one red place says nothing about the others.
       fail-fast: false
@@ -1990,8 +1960,8 @@ jobs:
 
   retry-unfold:
     name: Retry (${{ matrix.place }})
-    needs: [changes, retry-plan-unfold, current]
-    if: ${{ !cancelled() && needs.current.result != 'failure' && needs.retry-plan-unfold.outputs.count != '' && needs.retry-plan-unfold.outputs.count != '0' }}
+    needs: [changes, retry-plan-unfold]
+    if: ${{ !cancelled() && needs.retry-plan-unfold.outputs.count != '' && needs.retry-plan-unfold.outputs.count != '0' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.retry-plan-unfold.outputs.matrix) }}
@@ -2192,9 +2162,9 @@ jobs:
   # Duo's position tests and Fine-Tune taps are Duo shards.
   release:
     name: Release build for devices
-    needs: [changes, current]
+    needs: changes
     # A verify run that wasn't given it (`release` false; scripts/ci-verify-jobs.py) doesn't build it.
-    if: ${{ !cancelled() && needs.current.result != 'failure' && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' && needs.changes.outputs.release != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' && needs.changes.outputs.release != 'false' }}
     runs-on: xcode-27
     # PR lane (gatefold#286): see "macOS lanes" at the top of app.yml. Never cancel-in-progress.
     concurrency:
@@ -2263,12 +2233,12 @@ jobs:
 
   unit:
     name: Unit tests (iPhone Duo)
-    needs: [changes, current]
+    needs: changes
     # On main, and on a pull request whose change the build reads (`compile`, fail-closed): app or test code. #733 merged
     # a failing unit test when they ran on main only (#531) and the gate passed on Build for testing alone. Not in the
     # merge queue: the pull request's own run tested its merge with main, and main tests it again.
     if: >-
-      ${{ !cancelled() && needs.current.result != 'failure' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' && needs.changes.outputs.unit != 'false'
+      ${{ !cancelled() && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' && needs.changes.outputs.unit != 'false'
       && (needs.changes.outputs.native != 'false' || github.event_name == 'pull_request' && needs.changes.outputs.compile != 'false') }}
     runs-on: xcode-27
     # PR lane (gatefold#286): see "macOS lanes" at the top of app.yml. Never cancel-in-progress.
@@ -2410,8 +2380,8 @@ jobs:
   # The same steps as `unit` (its anchor), so the two never drift.
   unit-retry:
     name: Unit tests (iPhone Duo), once more
-    needs: [changes, unit, current]
-    if: ${{ !cancelled() && needs.current.result != 'failure' && needs.unit.result == 'failure' && needs.unit.outputs.launch == 'true' }}
+    needs: [changes, unit]
+    if: ${{ !cancelled() && needs.unit.result == 'failure' && needs.unit.outputs.launch == 'true' }}
     runs-on: xcode-27
     # Unit tests' lanes, which it shares: it runs only after `unit` ended (see "macOS lanes" at the top of app.yml).
     # Never cancel-in-progress.

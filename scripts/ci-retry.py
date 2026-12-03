@@ -11,6 +11,14 @@ GROUP=unfold judges Real unfold's places instead (App's job `unfold`, which call
 the one job is judged as a group).
     python3 -I scripts/ci-retry.py --selftest
 
+How GitHub reruns a run, which this and scripts/ci-rerun-runner.py lean on: "Re-run failed jobs" (`gh run rerun
+--failed`) runs again only the jobs that failed or were cancelled and the jobs downstream of them. Every other job,
+including each one upstream of them, is copied from the attempt before, whether it passed or was skipped: its
+`completed_at` stays the earlier attempt's, though GitHub gives it a new `started_at` (run 47009105860's attempt 2 copied
+attempt 1's skipped job 143935994546, completed 01:08:56Z, while its rerun Mac jobs started at 01:38:11Z, 2026-12-03).
+So a job upstream of a rerun job never runs in that rerun, and nothing in it can stop the rerun job before it starts.
+"Re-run all jobs" runs every job again.
+
 A hosted macOS runner whose simulator is booting is cancelled from outside about 1 shard in 12 ("The operation was
 canceled", no test ran). A run with a cancelled job ends "cancelled" however the rest goes, and rerun-runner.yml can
 only rerun it after the whole run has ended, so each cancel cost an hour. This runs only the cancelled shards again as
@@ -365,9 +373,7 @@ def proof_job(text):
 # never after a test failed or crashed. Main's App run 46238422178 (job 141273691229) failed Unit tests on "Mach error
 # -308 - (ipc/mig) server died" as GatefoldTests launched, and 46689373993 (job 142809689532) when they ran out of time
 # with every test passed; nothing ran either again.
-# `needs.current` is the stale-rerun guard every macOS job waits for (scripts/ci-stale-run.py).
-UNIT_RETRY_IF = ("${{ !cancelled() && needs.current.result != 'failure' && needs.unit.result == 'failure' "
-                 "&& needs.unit.outputs.launch == 'true' }}")
+UNIT_RETRY_IF = "${{ !cancelled() && needs.unit.result == 'failure' && needs.unit.outputs.launch == 'true' }}"
 UNIT_GATE = "UNIT: ${{ needs.unit.result == 'failure' && needs.unit-retry.result || needs.unit.result }}"
 
 
@@ -1199,7 +1205,7 @@ def selftest():
     # the gate. Each break below must be caught.
     check(unit_retry_problems(text) == [], f"Unit tests' retry is wired: {unit_retry_problems(text)}")
     breaks = {
-        "a retry on any failure": text.replace(UNIT_RETRY_IF, "${{ !cancelled() && needs.current.result != 'failure' && needs.unit.result == 'failure' }}"),
+        "a retry on any failure": text.replace(UNIT_RETRY_IF, "${{ !cancelled() && needs.unit.result == 'failure' }}"),
         "a gate that ignores the retry": text.replace(UNIT_GATE, "UNIT: ${{ needs.unit.result }}"),
         "launch on any failure": text.replace('if why=$(python3 -I scripts/ci-bootstrap.py why "$RUNNER_TEMP/unit.log"); then\n            echo "launch=true" >> "$GITHUB_OUTPUT"',
                                               'echo "launch=true" >> "$GITHUB_OUTPUT"\n          if why=$(python3 -I scripts/ci-bootstrap.py why "$RUNNER_TEMP/unit.log"); then'),
