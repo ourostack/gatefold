@@ -130,6 +130,10 @@ def shard_limit(job, own, run, lim):
     return max(own.get(m.group("shard"), lim), lim)
 
 
+def ghosts(queued, now, job_count, newer):
+    return []  # red first: the rule isn't written yet
+
+
 def recorded_limits(annotations):
     """The {shard: minutes} a run's `changes` job recorded (annotation LIMITS_TITLE), or None."""
     for a in annotations or []:
@@ -371,7 +375,71 @@ def selftest():
     # Real unfold's places are App's jobs (`unfold`, 77 min each), so App's limit covers them.
     assert 30 <= here[APP] < DEFAULT and here[APP] >= 77, f"this repository's limits: {here}"
     assert RU not in here, f"real-unfold.yml is folded into App: {here}"
-    print(f"ci-stuck selftest: {len(cases) + 21} cases pass")
+    # A ghost (#971): App run 46915450757, a push to main created at 15:30:36Z, sat queued with 0 jobs for about 22 h
+    # (GitHub last touched it at 17:07:08Z) while later runs of App on main ran. Nothing above saw it: it has no job.
+    t = lambda s: datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    later = t("2026-12-03T13:30:00Z")
+    APP_ID, OTHER_ID = 403147850, 1
+
+    def queued(i, created="2026-12-02T15:30:36Z", branch="main", wf=APP_ID, event="push", status="queued"):
+        return {"id": i, "status": status, "conclusion": None, "event": event, "head_branch": branch,
+                "workflow_id": wf, "path": APP, "created_at": created, "run_started_at": "2026-12-02T17:07:08Z",
+                "updated_at": "2026-12-02T17:07:08Z", "name": "App"}
+
+    def other(i, status="completed", conclusion="success", branch="main", wf=APP_ID):
+        return {"id": i, "status": status, "conclusion": conclusion, "head_branch": branch, "workflow_id": wf}
+
+    ghost = queued(46915450757)
+    ran = [other(47109518841, conclusion="failure"), other(47069939603), other(47117135267, conclusion="cancelled")]
+    ghost_cases = [
+        ("run 46915450757: queued with 0 jobs for 22 h while later App runs on main ran", [ghost], {}, ran,
+         [(46915450757, 47109518841)]),
+        ("a queued run with a job is waiting for a runner, not a ghost", [ghost], {46915450757: 1}, ran, []),
+        ("59 min after it was created, it may still get its jobs", [queued(2, created="2026-12-03T12:31:00Z")], {},
+         [other(3)], []),
+        ("with no later run of its workflow and branch, nothing shows GitHub moved past it", [ghost], {}, [], []),
+        ("later runs replaced while pending never started: they show nothing", [ghost], {},
+         [other(47117135267, conclusion="cancelled"), other(47117135268, conclusion="skipped")], []),
+        ("a later run that is in progress has started", [ghost], {}, [other(47122028682, "in_progress", None)],
+         [(46915450757, 47122028682)]),
+        ("an earlier run that ran shows nothing about a later ghost", [ghost], {}, [other(46900000000)], []),
+        ("a later run of another branch or workflow shows nothing", [ghost], {},
+         [other(47109518841, branch="fix/x"), other(47109518842, wf=OTHER_ID)], []),
+        ("a run that is pending (held by its concurrency group) isn't queued", [queued(4, status="pending")], {},
+         [other(5)], []),
+    ]
+    for name, runs, counts, newer_runs, want in ghost_cases:
+        read = []
+        def count(i, counts=counts):
+            read.append(i)
+            return counts.get(i, 0)
+        got = [(r["id"], n["id"]) for r, n in ghosts(runs, later, count, lambda run, n=newer_runs: n)]
+        assert got == want, f"{name}: got {got}, want {want}"
+        if "59 min" in name or "pending" in name:
+            assert read == [], f"{name}: read jobs of {read}"
+
+    class Live:
+        """check() end to end: the ghost is cancelled, still queued 2 min later, so force-cancelled."""
+        def __init__(self):
+            self.posts, self.lines = [], []
+        def runs(self): return []
+        def queued(self): return [ghost]
+        def job_count(self, i): return 0
+        def newer(self, run): return ran
+        def jobs(self, i): return []
+        def recorded(self, run, jobs): return None
+        def run(self, i): return {"status": "queued"}
+        def call(self, path, method="GET", body=None):
+            self.posts.append(path)
+            return {}
+    live, waited = Live(), []
+    found = check(live, True, later, waited.append)
+    assert live.posts == ["actions/runs/46915450757/cancel", "actions/runs/46915450757/force-cancel"], live.posts
+    assert waited == [FORCE_AFTER], f"waits {waited}"
+    live = Live()
+    check(live, False, later, waited.append)
+    assert live.posts == [], f"a dry run cancels nothing: {live.posts}"
+    print(f"ci-stuck selftest: {len(cases) + len(ghost_cases) + 23} cases pass")
 
 
 def main(argv):
