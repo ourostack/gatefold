@@ -56,6 +56,94 @@ enum ReaderJS {
         """#
     }
 
+    /// A dropped long press's recovery (`RecoveredPress`): selects the word at (`x`, `y`) in the page's viewport and
+    /// returns it with its rect, as JSON `{"w": word, "r": [x, y, width, height]}`, or "" when no word is there. The
+    /// word is the one Intl.Segmenter finds around the caret's offset, or failing that the run of letters and digits
+    /// there. Once the page's selection is anything else, the page says so (`RecoveredPress.goneMessage`), once. With
+    /// `clickToCome` (a press WebKit dropped, whose own click WebKit sends just after), the first mousedown within
+    /// `RecoveredPress.ownClickWindow` and `RecoveredPress.ownClickRadius` of the press is that click, and doesn't clear
+    /// the word.
+    static func selectWord(x: CGFloat, y: CGFloat, clickToCome: Bool) -> String {
+        #"""
+        (function (x, y) {
+          const r = document.caretRangeFromPoint(x, y);
+          if (!r || !r.startContainer || r.startContainer.nodeType !== Node.TEXT_NODE) { return ""; }
+          const node = r.startContainer, text = node.textContent || "", i = r.startOffset;
+          const letter = /[\p{L}\p{N}]/u;
+          let segs = null;
+          if (window.Intl && Intl.Segmenter) {
+            segs = Array.from(new Intl.Segmenter(document.documentElement.lang || undefined, { granularity: "word" }).segment(text));
+          }
+          function wordAt(k) {
+            if (k < 0 || k >= text.length) { return null; }
+            if (segs) {
+              const s = segs.find((s) => s.index <= k && k < s.index + s.segment.length);
+              return s && s.isWordLike ? [s.index, s.index + s.segment.length] : null;
+            }
+            if (!letter.test(text[k])) { return null; }
+            let a = k, b = k + 1;
+            while (a > 0 && letter.test(text[a - 1])) { a--; }
+            while (b < text.length && letter.test(text[b])) { b++; }
+            return [a, b];
+          }
+          const at = wordAt(i) || wordAt(i - 1);
+          if (!at) { return ""; }
+          const range = document.createRange();
+          range.setStart(node, at[0]);
+          range.setEnd(node, at[1]);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+          window.gatefoldRecovered = { node: node, start: at[0], end: at[1] };
+          // WebKit sends a press it dropped as a tap, just after the word is selected (10-42 ms, probe run 47177731474),
+          // and that click's mousedown would clear the word: the first mousedown in the window, at the press, is kept off.
+          window.gatefoldRecoveredClick = \#(clickToCome ? "true" : "false") ? { at: performance.now(), x: x, y: y } : null;
+          if (!window.gatefoldRecoveredClickWatch) {
+            window.gatefoldRecoveredClickWatch = true;
+            document.addEventListener("mousedown", function (e) {
+              const c = window.gatefoldRecoveredClick;
+              window.gatefoldRecoveredClick = null;
+              const near = \#(Double(RecoveredPress.ownClickRadius));
+              if (c && performance.now() - c.at <= \#(Int(RecoveredPress.ownClickWindow * 1000))
+                  && Math.abs(e.clientX - c.x) <= near && Math.abs(e.clientY - c.y) <= near) { e.preventDefault(); }
+            }, true);
+          }
+          if (!window.gatefoldRecoveredWatch) {
+            window.gatefoldRecoveredWatch = true;
+            document.addEventListener("selectionchange", function () {
+              const g = window.gatefoldRecovered;
+              if (!g) { return; }
+              const s = window.getSelection();
+              const now = s && s.rangeCount === 1 ? s.getRangeAt(0) : null;
+              if (now && now.startContainer === g.node && now.startOffset === g.start
+                  && now.endContainer === g.node && now.endOffset === g.end) { return; }
+              window.gatefoldRecovered = null;
+              const h = window.webkit && webkit.messageHandlers && webkit.messageHandlers.\#(RecoveredPress.goneMessage);
+              if (h) { h.postMessage(0); }
+            });
+          }
+          const b = range.getBoundingClientRect();
+          return JSON.stringify({ w: String(range), r: [b.left, b.top, b.width, b.height] });
+        })(\#(Double(x)), \#(Double(y)))
+        """#
+    }
+
+    /// A recovered press's selection (`selectWord`), cleared if the page's selection is still that word; anything else
+    /// selected since is left alone.
+    static let clearRecovered = #"""
+    (function () {
+      const g = window.gatefoldRecovered;
+      window.gatefoldRecovered = null;
+      if (!g) { return false; }
+      const s = window.getSelection();
+      const now = s && s.rangeCount === 1 ? s.getRangeAt(0) : null;
+      if (!now || now.startContainer !== g.node || now.startOffset !== g.start || now.endContainer !== g.node
+          || now.endOffset !== g.end) { return false; }
+      s.removeAllRanges();
+      return true;
+    })()
+    """#
+
     static let helpers = #"""
     (function () {
       if (window.gatefold) { return true; }

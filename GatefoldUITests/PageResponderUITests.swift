@@ -349,6 +349,108 @@ final class PageResponderUITests: XCTestCase {
         keyTurns(.rightArrow, "a second arrow after the selection")
     }
 
+    /// A long press WebKit drops still selects the word under it and offers Highlight, with the controls down: on a
+    /// loaded runner the app's first press began no selection, its take of first responder holding main past the lift
+    /// (main run 47035371719; probe runs 47065485518, 47082982285). Here WebKit's selection recognizers are off
+    /// (`-GatefoldDropLongPress`), so every press is dropped, and the reader recovers it; also where it finds none of
+    /// those recognizers (`unheard`), as on an iOS that renamed them. Then, on a launch with no seam, a press offers one
+    /// menu.
+    func testADroppedLongPressStillSelectsItsWord() {
+        openBook(["-GatefoldDropLongPress", "YES"])
+        toProse()
+        XCTAssertTrue(select("a press WebKit dropped"), "a long press WebKit dropped still offers Highlight")
+        XCTAssertFalse(el("reader.close").exists, "it brings no controls")
+        let counted = el("reader.longPresses")
+        XCTAssertTrue(readsUntil(reads: 50) { (counted.value as? String ?? "").hasPrefix("1 on words, 1 dropped, 1 recovered") },
+                      "the press is counted dropped and recovered: \(counted.value as? String ?? "")")
+        let word = el("reader.recoveredWord").value as? String ?? ""
+        print("RESPONDER recovered word \(word)")
+        XCTAssertFalse(word.isEmpty || word.contains(" "), "one word recovered: \(word)")
+        XCTAssertEqual(highlights(), 1, "one Highlight offered")
+        proofShot("dropped-press-recovered")
+        // Copy acts on that word alone.
+        let copies = Int(el("reader.copies").value as? String ?? "") ?? 0
+        menuItem("Copy").tap()
+        XCTAssertTrue(readsUntil(reads: 50) { Int(el("reader.copies").value as? String ?? "") ?? 0 > copies }, "Copy copied")
+        XCTAssertEqual(el("reader.lastCopy").value as? String, word, "Copy copied the recovered word")
+        XCTAssertTrue(readsUntil(reads: 50) { !highlightOffered() }, "the menu went with the copy")
+
+        // A page where the reader finds none of WebKit's selection recognizers, as on an iOS that renamed them: the
+        // dropped press is still recovered, after the reader's wait for WebKit's selection.
+        app.terminate()
+        openBook(["-GatefoldDropLongPress", "unheard"])
+        toProse()
+        XCTAssertTrue(select("a press WebKit dropped, unheard"), "a dropped press with no recognizer found still offers Highlight")
+        XCTAssertTrue(readsUntil(reads: 50) { (counted.value as? String ?? "").hasPrefix("1 on words, 1 dropped, 1 recovered") },
+                      "the unheard press is counted dropped and recovered: \(counted.value as? String ?? "")")
+        XCTAssertEqual(highlights(), 1, "one Highlight offered")
+        XCTAssertFalse(el("reader.close").exists, "it brings no controls")
+
+        app.terminate()
+        openBook()
+        toProse()
+        XCTAssertTrue(select("a press WebKit selected"), "a long press WebKit selected offers Highlight")
+        // WebKit's own selection, or on a loaded runner its drop recovered: either way one press, one menu.
+        let counts = ["1 on words, 0 dropped, 0 recovered", "1 on words, 1 dropped, 1 recovered"]
+        XCTAssertTrue(readsUntil(reads: 50) { counts.contains { (counted.value as? String ?? "").hasPrefix($0) } },
+                      "the press is counted: \(counted.value as? String ?? "")")
+        print("RESPONDER native press: \(counted.value as? String ?? "")")
+        XCTAssertEqual(highlights(), 1, "one Highlight offered")
+        proofShot("native-press")
+    }
+
+    /// A long press WebKit's selection began on, with main held past the lift as WebKit's take of first responder held
+    /// it on a loaded runner (`-GatefoldDropLongPress late`): WebKit's selection may come after the lift, or never. Either
+    /// way one menu is offered, with one Highlight, through the press and after it, and the controls stay down.
+    func testALateLongPressOffersOneMenu() {
+        openBook(["-GatefoldDropLongPress", "late"])
+        toProse()
+        let counted = el("reader.longPresses")
+        for round in 1...3 {
+            XCTAssertTrue(select("a late press (round \(round))"), "a long press with main held still offers Highlight")
+            XCTAssertFalse(el("reader.close").exists, "it brings no controls")
+            XCTAssertEqual(highlights(), 1, "one Highlight offered (round \(round))")
+            // Past the reader's wait for WebKit's selection: still one menu.
+            _ = readsUntil(reads: 15) { highlights() > 1 }
+            XCTAssertEqual(highlights(), 1, "still one Highlight offered (round \(round))")
+            print("RESPONDER late round \(round): \(counted.value as? String ?? "")")
+            if round == 1 { proofShot("late-press") }
+            dismissMenu()
+        }
+    }
+
+    private func dismissMenu() {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.04)).tap()
+        XCTAssertTrue(readsUntil(reads: 50) { !highlightOffered() }, "the menu went")
+        if el("reader.close").exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.04)).tap() }
+    }
+
+    private func toProse() {
+        keyTurns(.rightArrow, "on into the prose")
+        var turns = 1
+        while !readsUntil(reads: 20, { Self.isProse(app.readerVisibleText) }), turns < Self.turnsToProse {
+            turns += 1
+            keyTurns(.rightArrow, "on to a page of prose (turn \(turns))")
+        }
+        XCTAssertTrue(Self.isProse(app.readerVisibleText), "a page of prose within \(Self.turnsToProse) turns")
+    }
+
+    /// How many Highlight items are offered: one menu offers one.
+    private func highlights() -> Int {
+        let named = NSPredicate(format: "label == 'Highlight' OR identifier == 'Highlight'")
+        return app.menuItems.matching(named).count + app.buttons.matching(named).count
+    }
+
+    private func menuItem(_ title: String) -> XCUIElement {
+        app.menuItems[title].exists ? app.menuItems[title] : app.buttons[title]
+    }
+
+    private func proofShot(_ name: String) {
+        guard let dir = ProcessInfo.processInfo.environment["GATEFOLD_PROOF_SHOTS"] else { return }
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
+    }
+
     /// A long press is never a tap: it selects words and offers its menu, and the controls stay down, even when the
     /// page hears of the selection only after the finger has lifted, as on a loaded runner where a press selected a
     /// word and brought the controls up too, with no menu (gatefold run 46503733158, job 142148737682). Here the page
