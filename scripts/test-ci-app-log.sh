@@ -184,11 +184,17 @@ expect notests "no ui.log: passes" "$(cat "$work/notests/code")" 0
 # included: the check is red and names it, from the first note that says so, whatever the tests did.
 mkdir -p "$work/lost"
 printf 'open: page 1\n' > "$work/lost/reader.log"
+# ui.log as xcodebuild left it: 3 tests, 2 failed, its last line written at 12:41:31 (UTC), when the tests ended.
+ran() {  # ran CASE TESTS FAILURES HHMM.SS: ui.log says so, last written at that time of 2026-12-03, UTC
+  printf '\t Executed %s tests, with %s failures (0 unexpected) in 1880.881 (1880.914) seconds\n' "$2" "$3" > "$work/$1/ui.log"
+  TZ=UTC touch -t "20261203$4" "$work/$1/ui.log"
+}
+ran lost 3 2 1241.31
 printf '%s\n' "11:58:40 the app's log stream started" \
   "12:42:58 the app's log stream died (simctl signal 21: $(printf '\t')Bad or unknown session: com.apple.CoreSimulator.SimDevice.E0F7045D-4422-4022-AB1F-53DE03C586BA); restarting" \
   "12:43:11 the app's log stream died (simctl signal 21: $(printf '\t')Bad or unknown session: com.apple.CoreSimulator.SimDevice.E0F7045D-4422-4022-AB1F-53DE03C586BA) after 3 restarts; no more" \
   > "$work/lost/app-log.err"
-check lost 3
+check lost ""
 expect lost "the check fails" "$(cat "$work/lost/code")" 1
 expect lost "names the lost device, from the first note that says so" \
   "$(count "$work/lost/said" '^::error::the simulator lost its device at 12:42:58: CoreSimulator answered "Bad or unknown session" for E0F7045D-4422-4022-AB1F-53DE03C586BA \(scripts/ci-app-log\.sh\), so nothing this shard reported can be trusted$')" 1
@@ -200,6 +206,23 @@ sed -n 3p "$work/lost/app-log.err" > "$work/lostearly/app-log.err"
 check lostearly ""
 expect lostearly "the check fails" "$(cat "$work/lostearly/code")" 1
 expect lostearly "and names it" "$(count "$work/lostearly/said" '^::error::the simulator lost its device at 12:43:11: ')" 1
+# Lost before the last test ended, though every test passed: red too, since the passes came from a device going away.
+mkdir -p "$work/lostmid"
+cp "$work/lost/reader.log" "$work/lost/app-log.err" "$work/lostmid/"
+ran lostmid 3 0 1244.00
+check lostmid ""
+expect lostmid "the check fails" "$(cat "$work/lostmid/code")" 1
+expect lostmid "and names it" "$(count "$work/lostmid/said" '^::error::the simulator lost its device at 12:42:58: ')" 1
+# Lost only at teardown: every test passed and had ended (ui.log's last line, 12:41:31) before the first note of the lost
+# device (12:42:58), so the results stand. The check passes and says so, and no Mac is spent on a retry for nothing.
+mkdir -p "$work/teardown"
+cp "$work/lost/reader.log" "$work/lost/app-log.err" "$work/teardown/"
+ran teardown 3 0 1241.31
+check teardown ""
+expect teardown "the check passes" "$(cat "$work/teardown/code")" 0
+expect teardown "no error" "$(count "$work/teardown/said" '^::error::')" 0
+expect teardown "says the loss came after its tests, which stand" \
+  "$(count "$work/teardown/said" '^::notice::the simulator lost its device at 12:42:58, after its tests ended at 12:41:31 with all 3 passed, so they stand \(scripts/ci-app-log\.sh\)$')" 1
 # A stream that died another way and came back isn't this.
 expect dies "a stream that died another way: no lost device" "$(count "$work/dies/said" 'lost its device')" 0
 

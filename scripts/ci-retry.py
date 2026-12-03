@@ -1231,6 +1231,29 @@ def selftest():
     check(r[0]["ipad-place"] == "bad", f"a retry that lost its device too is bad: one retry only: {r}")
     r = classify([{**u("0.83", "failure"), "sim_lost": True}], groups)
     check(r[1] == [], "the rule is a shard's: a place's failure isn't read for it")
+    # A retried shard's first-try failures stay in the run summary, marked as under a lost device: a real flake that
+    # shared a run with a lost device is counted, not erased by the retry's pass.
+    fails = test_failures([terminate, not_nil, exit65] + gone + [exit1])
+    check(fails == ["NavigationPlaceUITests/testScrolledAfterASwitchToScrollWhoseScriptStalledKeepsWhereHeScrolled(): "
+                    "Failed to terminate bot.ouro.gatefold:23577: Failed to terminate bot.ouro.gatefold:0",
+                    "NavigationPlaceUITests/testScrolledAfterAStalledSwitchToScrollKeepsWhereHeScrolled(): "
+                    "XCTAssertNotNil failed (text withheld)"],
+          f"job 144215829933's test failures, without exit codes or the lost device's own line: {fails}")
+    first_try = {**sl("ipad-place-scroll-stalled", True), "id": 144215829933, "test_failures": fails}
+    retry_ok = j("Retry (ipad-place-scroll-stalled) / Tests", "success")
+    listed = under_lost_device([first_try, retry_ok], prefixes, "ipad-place")
+    check(len(listed) == 2 and all(line.startswith("ipad-place-scroll-stalled (job 144215829933), under a lost device "
+                                                   "(its retry passed): NavigationPlaceUITests/") for line in listed),
+          f"a retried shard's first-try failures are listed under a lost device: {listed}")
+    check(under_lost_device([first_try, retry_ok], prefixes, "duo") == [], "only its own group's")
+    check(under_lost_device([{**first_try, "sim_lost": False}, retry_ok], prefixes, "ipad-place") == [],
+          "a shard that didn't lose its device isn't listed here")
+    red_retry = j("Retry (ipad-place-scroll-stalled) / Tests", "failure")
+    check(all("(its retry: failure)" in line for line in under_lost_device([first_try, red_retry], prefixes, "ipad-place")),
+          "a retry that failed too says so")
+    judges = re.findall(r"^  retry-verdict-([\w-]+):\n((?:    .*\n|\s*\n)+?)(?=^  \S)", text, re.M)
+    check(len(judges) >= 5 and all(re.search(rf"^          GROUP: {g}$", body, re.M) for g, body in judges),
+          f"each verdict job names its group, so it lists only its own shards: {[g for g, _ in judges]}")
     # A job whose runner dropped: main's Real unfold run 46419964540 at 5b2df8b6, "Unfold at 0.12" (job 141865828626),
     # whose one annotation this is, as GitHub gave it. It counts as failed, not cancelled, so it wasn't retried, and
     # rerun-runner skips a run a newer push replaced. A runner starved of memory can drop this way.
