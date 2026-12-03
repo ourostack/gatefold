@@ -1006,7 +1006,20 @@ final class ReaderModel {
     /// HX ruling: a longer cover beats a wrong page. Build 21's rule (a place found once the page is in view is
     /// offered, never moved to) still holds, but only past this bound. Counted in looks, never seconds.
     /// A turn he asks of the reopen picture ends the hold, as it ends the picture's own wait in `showPage`.
+    /// UI tests only: when `holdOpeningCover`'s hold ends, set by whichever reveal (ready or forced) reached it first;
+    /// the other waits for the same end.
+    @ObservationIgnored private var openCoverHeldUntil: Date?
+
     private func holdForOpenPlace() async {
+        if let hold = LaunchOptions.holdOpeningCover {
+            let until = openCoverHeldUntil ?? Date().addingTimeInterval(hold)
+            if openCoverHeldUntil == nil {
+                openCoverHeldUntil = until
+                readerLog.notice("UI test: the open's cover is held \(hold, privacy: .public) s more (GatefoldHoldOpeningCover)")
+            }
+            let left = until.timeIntervalSinceNow
+            if left > 0 { try? await Task.sleep(for: .seconds(left)) }
+        }
         putBackBarePlaceUnderCover()
         guard openPlaceOwed, app.reopenQueuedTurn == nil else { return }
         var looks = 0

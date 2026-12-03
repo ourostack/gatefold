@@ -34,6 +34,11 @@ final class PositionUITests: XCTestCase {
         // Wait until the book has laid out and the reader has a place (the first words on the page).
         // An unfolded Duo can reflow before the first place is taken, so the number may not be 0.
         waitForProbe(prefix: "ready", timeout: 90, what: "first page")
+        // The first place can be taken seconds before the open's cover lifts (the launch jump held it 7 s past it on
+        // main run 47153574164), and a tap on the cover brings up the controls instead of turning: wait for the lift.
+        let lifted = app.descendants(matching: .any)["reader.pageReady"]
+        let (shown, value, timing) = poll(lifted, value: true, timeout: 60) { $0 == "1" }
+        XCTAssertTrue(shown, "the open's cover lifts: reader.pageReady reads \(value)\(timing)")
         // Turn a page so the place is the reader's own.
         app.descendants(matching: .any)["reader.page"].coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
         sleep(2)
@@ -41,12 +46,12 @@ final class PositionUITests: XCTestCase {
 
     /// Reads `element`'s label until `ok` holds or `timeout` passes, timing each read: a read that
     /// takes seconds means the app's main thread was busy, not that the reader was in the wrong state.
-    private func poll(_ element: XCUIElement, timeout: TimeInterval, until ok: (String) -> Bool) -> (Bool, String, String) {
+    private func poll(_ element: XCUIElement, value: Bool = false, timeout: TimeInterval, until ok: (String) -> Bool) -> (Bool, String, String) {
         let start = Date()
         var label = "", slowest = 0.0, reads = 0
         while true {
             let t = Date()
-            label = element.label
+            label = value ? (element.exists ? (element.value as? String) ?? "" : "") : element.label
             slowest = max(slowest, Date().timeIntervalSince(t)); reads += 1
             if ok(label) {
                 if slowest > 1 { print(String(format: "probe timing: %d reads in %.1f s, slowest %.1f s", reads, Date().timeIntervalSince(start), slowest)) }
@@ -64,6 +69,16 @@ final class PositionUITests: XCTestCase {
     }
 
     private var probe: XCUIElement { app.descendants(matching: .any)["reader.anchorCheck"] }
+
+    /// The posture switches sit at the top of the page, where the controls' bar lies when it is up: with it up, a
+    /// switch's tap went to the page beneath (main run 47153574164). A tap mid-page puts the controls down.
+    private func putControlsDown(file: StaticString = #filePath, line: UInt = #line) {
+        let close = app.descendants(matching: .any)["reader.close"]
+        guard close.exists else { return }
+        app.descendants(matching: .any)["reader.page"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let (down, _, timing) = poll(close, value: true, timeout: 10) { _ in !close.exists }
+        XCTAssertTrue(down, "the controls go down before a posture switch\(timing)", file: file, line: line)
+    }
 
     /// The layout the reader is showing, whatever the device's own posture.
     private func expectPosture(_ posture: String, file: StaticString = #filePath, line: UInt = #line) {
@@ -110,7 +125,28 @@ final class PositionUITests: XCTestCase {
         try XCTSkipIf(size.width < 700 || size.width <= size.height,
                       "a \(Int(size.width)) x \(Int(size.height)) pt screen can't show a spread; the Real unfold workflow moves the Duo's hinge")
         for posture in ["spread", "tabletop", "single", "spread", "single"] {
+            putControlsDown()
             expectAnchorKept("into \(posture)") { app.buttons["debug.posture.\(posture)"].tap() }
+            expectPosture(posture)
+        }
+    }
+
+    /// The launch's turn and the posture switches need the open's cover gone. The page's first place ("ready" on
+    /// `reader.anchorCheck`) can be taken seconds before the cover lifts: on main run 47153574164 the launch jump held
+    /// the cover 7 s past it, the launch's turn tap landed on the cover and brought up the controls, and a posture
+    /// switch's tap later went to the page beneath them. The cover is held here, 40 s past the first place, so a test
+    /// that reads "ready" always does so under the cover (CI's launch alone can take 30 s before the first read).
+    func testAPostureWalkAfterACoverThatLiftsLateStillSwitches() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launch(["-GatefoldHoldOpeningCover", "40"])
+        let size = app.windows.firstMatch.frame.size
+        try XCTSkipIf(size.width < 700 || size.width <= size.height,
+                      "a \(Int(size.width)) x \(Int(size.height)) pt screen can't show a spread")
+        XCTAssertFalse(app.descendants(matching: .any)["reader.close"].exists,
+                       "the launch's turn tap reached the page, not the opening cover: the controls are down")
+        for posture in ["spread", "tabletop", "single"] {
+            putControlsDown()
+            app.buttons["debug.posture.\(posture)"].tap()
             expectPosture(posture)
         }
     }
