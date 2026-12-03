@@ -452,7 +452,20 @@ jobs:
         env:
           VERIFY_JOBS: ${{ inputs.verify_jobs }}
           TIMEOUTS: ${{ steps.timeouts.outputs.timeouts }}
-        run: python3 -I scripts/ci-verify-jobs.py
+          # A person's verify run of a branch also runs every shard whose list has a UI test class the branch changes,
+          # against main, on every device main runs it on, and fails closed on one no shard lists: #921's verify run
+          # named duo-contents only, and main went red on ipad-reviewer-contents, which runs the same class. A changed
+          # helper (no test class) counts as each class that uses a type or function it defines; one no class uses,
+          # or one that acts on every test (IdleGuard, LogMirrorOff), fails and says to dispatch the full suite.
+          CHANGED: ${{ github.event.inputs.sha == '' && github.ref_name != 'main' && 'from-git' || '' }}
+          LISTED: ${{ runner.temp }}/listed.txt
+        run: |
+          if [ "$CHANGED" = from-git ]; then
+            CHANGED="$(git diff --name-only origin/main...HEAD -- 'GatefoldUITests/*.swift' | tr '\n' ' ')"
+            python3 -I scripts/ci-shards.py check --list > "$LISTED" 2>/dev/null || : > "$LISTED"
+          fi
+          export CHANGED
+          python3 -I scripts/ci-verify-jobs.py
       # A dispatch by hand whose verify_jobs the script can't map failed just above. Every macOS job would still start
       # and run the full suite (their `if:` has `!cancelled()`, and this job's outputs are set), so this cancels the run
       # before they are made: #847's probes held about 12 Macs for some 10 min that way (scripts/ci-verify-jobs.py).
