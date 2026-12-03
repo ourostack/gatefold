@@ -11,6 +11,14 @@ GROUP=unfold judges Real unfold's places instead (App's job `unfold`, which call
 the one job is judged as a group).
     python3 -I scripts/ci-retry.py --selftest
 
+How GitHub reruns a run, which this and scripts/ci-rerun-runner.py lean on: "Re-run failed jobs" (`gh run rerun
+--failed`) runs again only the jobs that failed or were cancelled and the jobs downstream of them. Every other job,
+including each one upstream of them, is copied from the attempt before, whether it passed or was skipped: its
+`completed_at` stays the earlier attempt's, though GitHub gives it a new `started_at` (run 47009105860's attempt 2 copied
+attempt 1's skipped job 143935994546, completed 01:08:56Z, while its rerun Mac jobs started at 01:38:11Z, 2026-12-03).
+So a job upstream of a rerun job never runs in that rerun, and nothing in it can stop the rerun job before it starts.
+"Re-run all jobs" runs every job again.
+
 A hosted macOS runner whose simulator is booting is cancelled from outside about 1 shard in 12 ("The operation was
 canceled", no test ran). A run with a cancelled job ends "cancelled" however the rest goes, and rerun-runner.yml can
 only rerun it after the whole run has ended, so each cancel cost an hour. This runs only the cancelled shards again as

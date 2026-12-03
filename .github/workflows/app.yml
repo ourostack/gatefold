@@ -88,7 +88,9 @@ on:
 # merges kept coming a runner-cause rerun could never run (c402c9b5's, run 46580762257 attempt 2, replaced by 4aceee9d's
 # push 2 min later, 2026-12-01, and build 78 could not publish). It doesn't make a second full run on main: a rerun runs
 # only the failed jobs and the jobs that need them, in main's own lanes beside the newest run, and its shards wait in
-# those lanes like any other. A pull request's rerun keeps its pull request's group. A manual run
+# those lanes like any other. A pull request's rerun keeps its pull request's group but never cancels the run in
+# progress there: on 2026-12-02 a rerun of #928's run 46903976244, which 6c13adb8 had replaced, cancelled its current
+# run 46995324466. It waits for that run instead. A manual run
 # has a group per commit of its own, and the merge queue one per commit; a verify run (input `sha`) one per commit it
 # tests, since its own commit is main's head and a second red commit's verify run would otherwise replace the first's.
 # TestFlight is its own workflow, outside these groups.
@@ -98,7 +100,7 @@ concurrency:
     || github.event_name == 'push' && github.run_attempt != '1' && format('main-rerun-{0}', github.run_id)
     || github.event_name == 'push' && 'main'
     || github.event.inputs.sha && format('verify-{0}', github.event.inputs.sha) || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 
 # macOS lanes (gatefold#286). The Ouro Labs enterprise has 50 macOS slots, shared by every org in it (spoonjoy too).
 # GitHub's hosted queue has no priority and never takes a Mac back from a running job, so main gets its Macs by
