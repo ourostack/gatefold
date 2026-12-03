@@ -1179,6 +1179,40 @@ def selftest():
     check(r[0]["ipad-place"] == "bad", f"a retry whose log was empty too is bad: one retry only: {r}")
     r = classify([{**u("0.83", "failure"), "log_empty": True}], groups)
     check(r[1] == [], "the rule is a shard's: a place's failure isn't read for it")
+    # A shard whose simulator lost its device (scripts/ci-app-log.sh --check): main's run 47094027092 at c51dce5b,
+    # ipad-place-scroll-stalled (job 144215829933). Its tests crawled (782 s and 798 s), two failed, the app wouldn't
+    # terminate, and the app log stream died with simctl's "Bad or unknown session" for the device. Once CoreSimulator
+    # has lost the device nothing the shard reported can be trusted, its failures included, so it is retried once,
+    # whatever else failed. These are that job's annotations as GitHub gave them, with the check's own words beside them.
+    with tempfile.TemporaryDirectory() as d:
+        with open(os.path.join(d, "reader.log"), "w") as f:
+            f.write("open: page 1\n")
+        with open(os.path.join(d, "ui.log"), "w") as f:
+            f.write("\t Executed 3 tests, with 2 failures (0 unexpected) in 1880.881 (1880.914) seconds\n")
+        with open(os.path.join(d, "app-log.err"), "w") as f:
+            f.write("12:43:11 the app's log stream died (simctl signal 21: \tBad or unknown session: "
+                    "com.apple.CoreSimulator.SimDevice.E0F7045D-4422-4022-AB1F-53DE03C586BA) after 3 restarts; no more\n")
+        said = subprocess.run(["sh", os.path.join(HERE, "ci-app-log.sh"), "--check", d], capture_output=True, text=True).stdout
+        gone = [err(line[len("::error::"):]) for line in said.splitlines() if line.startswith("::error::")]
+    check(len(gone) == 1 and "Bad or unknown session" in gone[0]["message"], f"scripts/ci-app-log.sh names a lost device: {gone}")
+    terminate = {"annotation_level": "failure", "title": "NavigationPlaceUITests/testScrolledAfterASwitchToScrollWhoseScriptStalledKeepsWhereHeScrolled()",
+                 "message": "Failed to terminate bot.ouro.gatefold:23577: Failed to terminate bot.ouro.gatefold:0"}
+    not_nil = {"annotation_level": "failure", "title": "NavigationPlaceUITests/testScrolledAfterAStalledSwitchToScrollKeepsWhereHeScrolled()",
+               "message": "XCTAssertNotNil failed (text withheld)"}
+    exit65 = {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 65."}
+    check(not sim_lost([terminate, not_nil, exit65]), "job 144215829933 as it was, with no note of the lost device: not this")
+    check(sim_lost([terminate, not_nil, exit65] + gone + [exit1]),
+          f"job 144215829933 with the check's note: a runner fault, its failures included: {gone}")
+    check(sim_lost(gone + [exit1]), "the note alone, its tests green: retried too")
+    check(not sim_lost([not_nil, exit65] + empty + [exit1]), "an empty reader.log is log_empty's, not this")
+    sl = lambda s, v: {**t("iPad place", s, "failure"), "sim_lost": v}
+    r = classify([sl("ipad-place-scroll-stalled", True)], prefixes, "ipad-place")
+    check(r[1] == ["ipad-place-scroll-stalled"], f"a shard whose simulator lost its device is planned for retry: {r}")
+    r = classify([sl("ipad-place-scroll-stalled", True),
+                  {**j("Retry (ipad-place-scroll-stalled) / Tests", "failure"), "sim_lost": True}], prefixes, "ipad-place")
+    check(r[0]["ipad-place"] == "bad", f"a retry that lost its device too is bad: one retry only: {r}")
+    r = classify([{**u("0.83", "failure"), "sim_lost": True}], groups)
+    check(r[1] == [], "the rule is a shard's: a place's failure isn't read for it")
     # A job whose runner dropped: main's Real unfold run 46419964540 at 5b2df8b6, "Unfold at 0.12" (job 141865828626),
     # whose one annotation this is, as GitHub gave it. It counts as failed, not cancelled, so it wasn't retried, and
     # rerun-runner skips a run a newer push replaced. A runner starved of memory can drop this way.

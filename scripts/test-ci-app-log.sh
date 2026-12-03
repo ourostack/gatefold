@@ -178,6 +178,31 @@ rm -f "$work/notests/ui.log"
 check notests ""
 expect notests "no ui.log: passes" "$(cat "$work/notests/code")" 0
 
+# 10. Job 144215829933's shape (main's run 47094027092, ipad-place-scroll-stalled): CoreSimulator lost the device under
+# the shard. Its tests ran (3, and 2 failed), reader.log has lines, and the stream died and restarted until simctl
+# answered "Bad or unknown session" for the device. Nothing the shard reported can be trusted then, its failures
+# included: the check is red and names it, from the first note that says so, whatever the tests did.
+mkdir -p "$work/lost"
+printf 'open: page 1\n' > "$work/lost/reader.log"
+printf '%s\n' "11:58:40 the app's log stream started" \
+  "12:42:58 the app's log stream died (simctl signal 21: $(printf '\t')Bad or unknown session: com.apple.CoreSimulator.SimDevice.E0F7045D-4422-4022-AB1F-53DE03C586BA); restarting" \
+  "12:43:11 the app's log stream died (simctl signal 21: $(printf '\t')Bad or unknown session: com.apple.CoreSimulator.SimDevice.E0F7045D-4422-4022-AB1F-53DE03C586BA) after 3 restarts; no more" \
+  > "$work/lost/app-log.err"
+check lost 3
+expect lost "the check fails" "$(cat "$work/lost/code")" 1
+expect lost "names the lost device, from the first note that says so" \
+  "$(count "$work/lost/said" '^::error::the simulator lost its device at 12:42:58: CoreSimulator answered "Bad or unknown session" for E0F7045D-4422-4022-AB1F-53DE03C586BA \(scripts/ci-app-log\.sh\), so nothing this shard reported can be trusted$')" 1
+expect lost "once" "$(count "$work/lost/said" '^::error::')" 1
+# The same, with no test run: still red, still named (a device lost before any test ran is the runner's too).
+mkdir -p "$work/lostearly"
+: > "$work/lostearly/reader.log"
+sed -n 3p "$work/lost/app-log.err" > "$work/lostearly/app-log.err"
+check lostearly ""
+expect lostearly "the check fails" "$(cat "$work/lostearly/code")" 1
+expect lostearly "and names it" "$(count "$work/lostearly/said" '^::error::the simulator lost its device at 12:43:11: ')" 1
+# A stream that died another way and came back isn't this.
+expect dies "a stream that died another way: no lost device" "$(count "$work/dies/said" 'lost its device')" 0
+
 # 9. The shard uses it: the close goes through --close before the stream is killed, then --check; app-log.err is
 # uploaded; the stream comes from the shared helper; this test runs in CI.
 wf="$here/../.github/workflows/ui-tests.yml"
