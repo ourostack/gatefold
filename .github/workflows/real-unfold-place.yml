@@ -504,6 +504,7 @@ jobs:
             ${{ runner.temp }}/unfold/reader.partial.log
             ${{ runner.temp }}/unfold/stream.err
             ${{ runner.temp }}/unfold/stream.fault
+            ${{ runner.temp }}/unfold/stream.restarts
             ${{ runner.temp }}/unfold/marks.log
             ${{ runner.temp }}/unfold/shots
             ${{ runner.temp }}/unfold/stall

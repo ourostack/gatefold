@@ -1,8 +1,18 @@
 #!/bin/sh
 # Keeps the app's logs as a shard runs, from one `log stream` in the simulator (gatefold#39, #76, #72):
-#   ci-app-log.sh <udid> <dir>   run in the background; writes <dir>/place.log, rb.log and reader.log
+#   ci-app-log.sh <udid> <dir>   run in the background; writes <dir>/place.log, rb.log and reader.log, and notes the
+#                                stream's start, each death and restart, and its end, each with its time, in
+#                                <dir>/app-log.err (simctl's own errors: <dir>/app-log.stream.err)
+#   ci-app-log.sh --close <dir>  ends it: the stream stops without a restart, and the end is noted
+#   ci-app-log.sh --check <dir>  fails, naming the stream's last note, when <dir>/ui.log says tests ran and reader.log
+#                                is empty: the stream gave nothing, the runner's fault (scripts/ci-retry.py's
+#                                `log_empty` runs the shard once more)
 #   ci-app-log.sh --split <dir>  the same split, of compact log lines on stdin
 #   ci-app-log.sh --selftest
+# Run 46871562341's ipad-place-rest (job 143426904527) passed 9 tests with all three logs empty: the stream gave nothing
+# for 35 min, its errors went to /dev/null, nothing restarted it and nothing said so. A stream that dies now restarts,
+# up to APP_LOG_RESTARTS times, the way a Real unfold place's does (scripts/log-stream.sh, shared), and an empty
+# reader.log after tests ran is red, so proof that reads it can't pass on nothing.
 # Each `log stream` is one more client the simulator's diagnosticd matches every message against, and the shards
 # had three; on a 3-CPU runner diagnosticd was the busiest process in the test step after the app and its tests.
 # One stream now carries all three and is split here:
@@ -67,13 +77,66 @@ EOF
   return "$fail"
 }
 
+PREDICATE='subsystem == "bot.ouro.gatefold" OR (process == "runningboardd" AND eventMessage CONTAINS "bot.ouro.gatefold")
+        OR (process == "Gatefold" AND subsystem == "com.apple.WebKit" AND category == "Process" AND eventMessage CONTAINS[c] "launch")'
+APP_LOG_RESTARTS="${APP_LOG_RESTARTS:-3}"
+
+# The stream, restarted when it dies, on stdout: a death the step's close didn't ask for is noted and restarted, at most
+# APP_LOG_RESTARTS times. Each stream's pid is in <dir>/.app-log-stream.pid, for --close.
+stream() {
+  udid="$1" dir="$2" notes="$2/app-log.err" restarts=0
+  # shellcheck source=scripts/log-stream.sh
+  . "$(dirname "$0")/log-stream.sh"
+  echo "$(date -u +%T) the app's log stream started" >> "$notes"
+  log_stream_start "$udid" "$PREDICATE" /dev/stdout "$dir/app-log.stream.err" || true
+  echo "$LOG_STREAM" > "$dir/.app-log-stream.pid"
+  while :; do
+    log_stream_wait
+    if [ -e "$dir/.app-log-stop" ]; then
+      echo "$(date -u +%T) the app's log stream closed with the step, after $restarts restarts" >> "$notes"
+      return 0
+    fi
+    if [ "$restarts" -ge "$APP_LOG_RESTARTS" ]; then
+      echo "$(date -u +%T) the app's log stream died ($(log_stream_how)) after $restarts restarts; no more" >> "$notes"
+      return 0
+    fi
+    restarts=$((restarts + 1))
+    log_stream_restart "$notes" || true
+    echo "$LOG_STREAM" > "$dir/.app-log-stream.pid"
+  done
+}
+
+close() {
+  dir="$1" waited=0
+  touch "$dir/.app-log-stop"
+  kill "$(cat "$dir/.app-log-stream.pid" 2>/dev/null)" 2>/dev/null || true
+  # The script notes the close as it ends; 5 s at most.
+  while kill -0 "$(cat "$dir/.app-log.pid" 2>/dev/null)" 2>/dev/null && [ "$waited" -lt 50 ]; do
+    sleep 0.1; waited=$((waited + 1))
+  done
+  tail -1 "$dir/app-log.err" 2>/dev/null || true
+}
+
+check() {
+  dir="$1"
+  # In a variable: bash 3.2, macOS's sh, misreads the parentheses of a quoted sed script inside $( ).
+  executed='s/.*Executed ([0-9]+) tests?, with .*/\1/p'
+  tests="$(sed -nE "$executed" "$dir/ui.log" 2>/dev/null | tail -1)"
+  lines="$(grep -c "" "$dir/reader.log" 2>/dev/null || true)"
+  echo "reader.log: ${lines:-0} lines; tests run: ${tests:-none}"
+  [ -n "$tests" ] && [ "$tests" -gt 0 ] && [ "${lines:-0}" = 0 ] || return 0
+  last="$(tail -1 "$dir/app-log.err" 2>/dev/null | sed -E 's/^[0-9]{2}:[0-9]{2}:[0-9]{2} //')"
+  echo "::error::reader.log is empty though $tests tests ran: the app's log stream (scripts/ci-app-log.sh) gave nothing (${last:-no note})"
+  return 1
+}
+
 case "${1:-}" in
   --selftest) selftest ;;
   --split) split "$2" ;;
+  --close) close "$2" ;;
+  --check) check "$2" ;;
   *)
-    xcrun simctl spawn "$1" log stream --style compact --predicate \
-      'subsystem == "bot.ouro.gatefold" OR (process == "runningboardd" AND eventMessage CONTAINS "bot.ouro.gatefold")
-        OR (process == "Gatefold" AND subsystem == "com.apple.WebKit" AND category == "Process" AND eventMessage CONTAINS[c] "launch")' \
-      2> /dev/null | split "$2"
+    echo $$ > "$2/.app-log.pid"
+    stream "$1" "$2" | split "$2"
     ;;
 esac

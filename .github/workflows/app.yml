@@ -402,7 +402,7 @@ jobs:
               echo "reader=true" >> "$GITHUB_OUTPUT"; exit 0
             fi
           fi
-          if grep -E '^(\.github/(workflows/(app|real-unfold-place)\.yml|scripts/duo/|scripts/boot-sim\.sh|actions/)|scripts/unfold-(stream|verdicts)\.sh$|Gatefold/(Reader|Duo|App)/|Packages/GatefoldCore/|Packages/GatefoldCloud/(Package\.(swift|resolved)$|Sources/GatefoldCloudReadium/)|project\.yml$)' reader.txt; then
+          if grep -E '^(\.github/(workflows/(app|real-unfold-place)\.yml|scripts/duo/|scripts/boot-sim\.sh|actions/)|scripts/(unfold-(stream|verdicts)|log-stream)\.sh$|Gatefold/(Reader|Duo|App)/|Packages/GatefoldCore/|Packages/GatefoldCloud/(Package\.(swift|resolved)$|Sources/GatefoldCloudReadium/)|project\.yml$)' reader.txt; then
             echo "reader=true" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::Nothing here touches the reader: Real unfold reports success without unfolding."
@@ -658,6 +658,7 @@ jobs:
           python3 -I scripts/ci-runner-priority.py --selftest
           bash scripts/test-ci-simulator.sh
           sh scripts/ci-app-log.sh --selftest
+          bash scripts/test-ci-app-log.sh
       - name: A shard whose test runner never started, or a starved runner failed, is told from one whose test failed (gatefold#135, #363)
         run: |
           python3 -I scripts/ci-bootstrap.py --selftest

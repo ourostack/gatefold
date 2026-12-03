@@ -383,12 +383,17 @@ jobs:
         # Kept as the job ran (a `log show` over hours of a busy simulator took 23 min and ran the job
         # out of time, losing every log), so here it is only closed off.
         timeout-minutes: 2
+        # The stream ends through ci-app-log.sh, which notes the end rather than restarting it, and a reader.log still
+        # empty after tests ran is red, the runner's fault (scripts/ci-app-log.sh --check; ci-retry.py's `log_empty`
+        # runs the shard once more): run 46871562341's ipad-place-rest passed 9 tests with every log empty.
         run: |
+          sh scripts/ci-app-log.sh --close "$RUNNER_TEMP" || true
           pkill -f "log stream --style compact" || true
           pkill -f "ci-load-sample.sh" || true
           pkill -f "ci-hang-sample.sh" || true
           pkill -f "ouro-devicehub serve" || true
           wc -l < "$RUNNER_TEMP/place.log" || true
+          sh scripts/ci-app-log.sh --check "$RUNNER_TEMP"
       - uses: actions/upload-artifact@v4
         # Every run, so a green run can be audited too (gatefold#127): kept 3 days unless the job failed.
         if: always()
@@ -402,6 +407,8 @@ jobs:
             ${{ runner.temp }}/place.log
             ${{ runner.temp }}/rb.log
             ${{ runner.temp }}/reader.log
+            ${{ runner.temp }}/app-log.err
+            ${{ runner.temp }}/app-log.stream.err
             ${{ runner.temp }}/warm.log
             ${{ runner.temp }}/load.log
             ${{ runner.temp }}/load.log.threads
