@@ -86,6 +86,9 @@ RETRY = re.compile(r"^Retry \((?P<shard>[^)]+)\) / (?P<inner>.+)$")
 # "Retry (0.12) / Place". Its one group is judged as a whole.
 FIRST_PLACE = re.compile(r"^(?P<prefix>Unfold) at (?P<shard>[^/]+?) / (?P<inner>Place)$")
 PASSED = {"success", "skipped"}
+# App's job `canary` (a CI pull request's staged full suite) runs smoke shards under their own names before the groups:
+# it is no group's, and a group's verdict reads only its own jobs. It isn't retried; the groups don't start without it.
+CANARY = "Canary"
 
 
 def _faults():
@@ -335,7 +338,7 @@ def app_shards(text, placed=None):
         merged.setdefault(job, []).append(e)
     for job, lines in ci.jobs(text).items():
         body = "\n".join(lines)
-        if "uses: ./.github/workflows/ui-tests.yml" not in body or job.startswith("retry"):
+        if "uses: ./.github/workflows/ui-tests.yml" not in body or job.startswith("retry") or job == "canary":
             continue
         name = re.search(r"^\s+name:\s*(.+?) shard \(\$\{\{ matrix\.shard \}\}\)\s*$", body, re.M)
         sim = re.search(r"^\s+sim:\s*(.+)$", body, re.M)
@@ -377,6 +380,8 @@ def classify(jobs, prefixes, group=None):
     first, retried = {}, {}
     for j in jobs:
         m = FIRST.match(j["name"]) or FIRST_PLACE.match(j["name"])
+        if m and m["prefix"] == CANARY:
+            continue
         if m and m["inner"] in ("Tests", "Place"):
             cancelled = j["conclusion"] == "cancelled"
             lost = j["conclusion"] == "failure" and (j.get("lost_runner") is True or j.get("unreachable") is True)
@@ -1467,6 +1472,64 @@ def selftest():
     check(code == 0 and "doesn't touch the reader" in out, f"a main push off the reader: green, by saying so: {out.strip()}")
     code, out, env = app_gate(text, {"build": "skipped", "unfold": "skipped"}, {}, "push", "real-unfold")
     check(code != 0, f"a failed `changes` on main never passes Real unfold: {out.strip()}")
+    # A CI pull request that gets the full suite runs it in two stages in one run (`changes`' `staged`): the canary
+    # (each device's smoke shard, its pull-request list) first, then the five groups only once it passed. The canary
+    # needs `changes` alone and the groups [changes, canary], so in a run that isn't staged the canary skips as soon as
+    # `changes` ends and the groups' shards start as before: `needs` can't depend on the run, and a group that needed
+    # the unit tests would wait some 25 min on every product pull request.
+    app_jobs = _shards().jobs(text)
+
+    def needs_of(job):
+        m = re.search(r"^    needs: (\[.*\]|\S+)\s*$", "\n".join(app_jobs.get(job, [])), re.M)
+        return [n.strip() for n in m.group(1).strip("[]").split(",")] if m else []
+
+    groups = ["ipad-place", "ipad-undo", "ipad-taps", "ipad-reviewer", "duo"]
+    check(needs_of("canary") == ["changes"], f"the canary needs `changes` alone: {needs_of('canary')}")
+    for g in groups:
+        check(needs_of(g) == ["changes", "canary"], f"{g} needs [changes, canary]: {needs_of(g)}")
+    staged = {"app": "true", "native": "true", "full": "true", "ci-only": "true", "staged": "true", "proven": ""}
+    product = {"app": "true", "native": "true", "full": "false", "staged": "false", "proven": ""}
+    check(job_runs(text, "canary", {"changes": "success"}, staged, "pull_request"), "a staged run runs its canary")
+    for changes_, event, what in ((product, "pull_request", "a product pull request"), (main, "push", "a main push"),
+                                  ({**staged, "staged": "false"}, "pull_request", "a pull request that isn't staged"),
+                                  ({}, "pull_request", "a failed `changes`")):
+        check(not job_runs(text, "canary", {"changes": "success"}, changes_, event), f"{what} runs no canary")
+    for g in groups:
+        check(job_runs(text, g, {"canary": "success"}, staged, "pull_request"), f"{g}: a staged run's full suite starts after a green canary")
+        for r in ("failure", "cancelled", "skipped"):
+            check(not job_runs(text, g, {"canary": r}, staged, "pull_request"), f"{g}: a staged run whose canary ended {r} spends no full suite")
+        check(job_runs(text, g, {"canary": "skipped"}, product, "pull_request"), f"{g}: a product pull request's shards run with no canary")
+        check(job_runs(text, g, {"canary": "skipped"}, main, "push"), f"{g}: main's shards run with no canary")
+    gates = {"ipad-place-gate": "ipad-place", "ipad-undo-gate": "ipad-undo", "ipad-taps-gate": "ipad-taps",
+             "ipad-reviewer-gate": "ipad-reviewer", "duo-gate": "duo"}
+    for gate, g in gates.items():
+        check("canary" in needs_of(gate), f"{gate} reads the canary: {needs_of(gate)}")
+        unjudged = {f"needs.retry-verdict-{g}.outputs.{g}": ""}
+        for r in ("failure", "cancelled"):
+            code, out, env = app_gate(text, {g: "skipped", "canary": r}, staged, "pull_request", gate, unjudged)
+            check(code != 0 and "canary" in out, f"{gate}: a staged run whose canary ended {r} is red, naming it: {out.strip()}")
+        code, out, env = app_gate(text, {g: "success", "canary": "success"}, staged, "pull_request", gate, unjudged)
+        check(code == 0 and "after canary" in out, f"{gate}: a staged run green after its canary says so: {out.strip()}")
+        code, out, env = app_gate(text, {g: "success", "canary": "skipped"}, product, "pull_request", gate, unjudged)
+        check(code == 0, f"{gate}: a product pull request needs no canary: {out.strip()}")
+        code, out, env = app_gate(text, {g: "skipped", "canary": "success"}, staged, "pull_request", gate, unjudged)
+        check(code != 0, f"{gate}: a green canary alone never passes the full suite: {out.strip()}")
+    # A shard the canary ran whose full list its pull-request list covers reports instead of running twice: `changes`'
+    # `shards` (each group's `passed`) carries them in a staged run, from its step `canary`, which runs only then.
+    outputs = "\n".join(app_jobs["changes"])
+    check(re.search(r"^      shards: \$\{\{ .*\|\| steps\.canary\.outputs\.canaried \}\}$", outputs, re.M) is not None
+          and re.search(r"^      canary: \$\{\{ steps\.canary\.outputs\.canary \}\}$", outputs, re.M) is not None,
+          "`changes` passes the canary's matrix, and the shards it covered as `shards`")
+    check(re.search(r"- id: canary\n(?:        .*\n)*?        if: steps\.diff\.outputs\.staged == 'true'\n", outputs) is not None,
+          "...from its step `canary`, only in a staged run")
+    # The canary's jobs are no group's shards: a group's verdict reads its own shard of that name, never the canary's.
+    r = classify([j("Canary shard (s) / Tests", "success"), j("iPad reviewer shard (s) / Tests", "failure")], {"ipad-reviewer": "iPad reviewer"})
+    check(r == ({"ipad-reviewer": "bad"}, []), f"a group's failed shard stays red beside the canary's pass of it: {r}")
+    r = classify([j("iPad reviewer shard (s) / Tests", "failure"), j("Canary shard (s) / Tests", "success")], {"ipad-reviewer": "iPad reviewer"})
+    check(r == ({"ipad-reviewer": "bad"}, []), f"...whichever GitHub lists first: {r}")
+    r = classify([j("Canary shard (s) / Tests", "cancelled")], {"ipad-reviewer": "iPad reviewer"})
+    check(r == ({"ipad-reviewer": "ok"}, []), f"a cancelled canary is retried by no group: {r}")
+    check("canary" not in app_shards(text)[1], "no group's retry plan takes the canary for a group")
     check(evaluate("a == 'x' && b || 'y'", {"a": "x", "b": "z"}) == "z" and evaluate("!(a == 'x')", {"a": "x"}) is False
           and evaluate("a != 'false' && c", {"a": "", "c": ""}) == "", "the expression evaluator")
     cond, needs, runs = proof_job(text)

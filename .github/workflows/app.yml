@@ -168,7 +168,11 @@ jobs:
       tree: ${{ steps.tree.outputs.tree }}
       proven: ${{ steps.proof.outputs.proven }}
       proof: ${{ steps.proof.outputs.proof }}
-      shards: ${{ steps.shards.outputs.shards || steps.verify.outputs.skip }}
+      # A CI pull request's full suite runs after its canary (`staged`, job `canary`): the shards the canary ran in full
+      # report instead of running twice (`canaried`, as `passed`, ui-tests.yml).
+      shards: ${{ steps.shards.outputs.shards || steps.verify.outputs.skip || steps.canary.outputs.canaried }}
+      staged: ${{ steps.diff.outputs.staged }}
+      canary: ${{ steps.canary.outputs.canary }}
       subset: ${{ steps.verify.outputs.subset }}
       release: ${{ steps.verify.outputs.release || steps.diff.outputs.release }}
       unit: ${{ steps.verify.outputs.unit || steps.diff.outputs.unit }}
@@ -255,6 +259,8 @@ jobs:
           # group's commit against the queue's base.
           canary=false
           lists_moved=false
+          ci_only=false
+          macos=false
           if [ "$EVENT" = pull_request ] || [ "$EVENT" = merge_group ]; then
             if [ "$EVENT" = merge_group ]; then range="$GROUP_BASE $GROUP_HEAD"; else range="$BASE...$HEAD"; fi
             # shellcheck disable=SC2086 # the range is one or two revisions
@@ -287,7 +293,7 @@ jobs:
             # a test gained or lost, or a failed expansion, runs the full suite.
             # Anything else App's macOS side runs (its macOS jobs here, a workflow they call) runs the full suite.
             nobuild='^([^/]+\.md|(docs|changelog\.d|distribution|screenshots|tools|GatefoldListingShots|scripts|\.github/scripts)/.+|\.github/workflows/[^/]+|\.github/[^/]+)$'
-            if [ "$EVENT" = pull_request ] && [ -s compile.txt ] && ! grep -qvE "$nobuild" compile.txt; then echo "ci-only=true" >> "$GITHUB_OUTPUT"; fi
+            if [ "$EVENT" = pull_request ] && [ -s compile.txt ] && ! grep -qvE "$nobuild" compile.txt; then echo "ci-only=true" >> "$GITHUB_OUTPUT"; ci_only=true; fi
             if [ "$EVENT" = merge_group ]; then side=("$GROUP_BASE" "$GROUP_HEAD"); else side=("$BASE" "$HEAD"); fi
             orchestration="$(python3 -I scripts/ci-orchestration.py compile.txt --base "${side[0]}" --head "${side[1]}" || true)"
             if [ "$EVENT" = pull_request ]; then
@@ -309,13 +315,13 @@ jobs:
                   echo "::notice::Only helpers of App's macOS jobs changed, but they move what the shards run: the full suite runs. $(echo "$moved" | tail -n +2 | head -5 | tr '\n' ' ')"
                   lists_moved=true
                 fi
-                echo "native=true" >> "$GITHUB_OUTPUT"
+                echo "native=true" >> "$GITHUB_OUTPUT"; macos=true
               elif [ "$orchestration" = shards ]; then
                 echo "::notice::This change alters how a shard runs (ui-tests.yml's shard job or its inputs, or what app.yml passes it): the full suite runs on this pull request."
-                echo "native=true" >> "$GITHUB_OUTPUT"
+                echo "native=true" >> "$GITHUB_OUTPUT"; macos=true
               elif [ "$orchestration" != no ]; then
                 echo "::notice::This change edits what App's macOS jobs run: they run on this pull request."
-                echo "native=true" >> "$GITHUB_OUTPUT"
+                echo "native=true" >> "$GITHUB_OUTPUT"; macos=true
               elif [ "$(python3 -I scripts/ci-orchestration.py compile.txt)" = yes ]; then
                 echo "::notice::Nothing here changes what App's macOS jobs run (shard lists, Linux-only scripts, comments or app.yml outside them): they run on main."
               fi
@@ -354,6 +360,20 @@ jobs:
           # The canary (above): each device's smoke shard, with its pull-request list.
           if [ "$canary" = true ]; then full=false; fired="smoke"; fi
           if [ "$lists_moved" = true ]; then full=true; fi
+          # A CI pull request that gets the full suite runs it in two stages, both in this run: first the canary (each
+          # device's smoke shard with its pull-request list; job `canary`), then the full suite, only once the canary
+          # passed (each group needs it). A broken head then spends two Macs, not the full suite, and a push before the
+          # canary ends cancels the run (App's run-level concurrency) before any full-suite shard starts. `needs` is the
+          # same on every run, so a product pull request's groups need the canary too: it skips as soon as this job
+          # ends, and their shards start as before. Its unit tests aren't waited for: a group that needed them would
+          # wait some 25 min on every product pull request. Their required check still holds the merge.
+          staged=false
+          if [ "$ci_only" = true ] && [ "$full" = true ] && [ "$macos" = true ]; then
+            staged=true
+            echo "::notice::Full suite: after canary. This CI pull request runs each device's smoke shard first, and the full suite only once they pass."
+            echo "**Full suite: after canary.** This CI pull request runs each device's smoke shard (the canary) first, and the full suite only once both pass. A push before then cancels this run before any full-suite shard starts." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "staged=$staged" >> "$GITHUB_OUTPUT"
           echo "::notice::Guards for this change: ${fired:-none}"
           echo "fired=$fired" >> "$GITHUB_OUTPUT"
           # A UI test class this change edits runs in the smoke shard of each device main runs it on (the iPad when main
@@ -426,6 +446,13 @@ jobs:
         run: |
           lists=$(python3 -I scripts/ci-shards.py lists)
           echo "lists=$lists" >> "$GITHUB_OUTPUT"
+      # A CI pull request's staged full suite (`staged`, step `diff`): the canary's shards (each `pr_when: smoke` one),
+      # and those whose whole full list their pull-request list runs, which the full suite then doesn't run again
+      # (scripts/ci-shards.py `canary`). If it fails, this job fails and no shard runs.
+      - id: canary
+        name: The canary's shards (a CI pull request's full suite runs after them)
+        if: steps.diff.outputs.staged == 'true'
+        run: python3 -I scripts/ci-shards.py canary | tee -a "$GITHUB_OUTPUT"
       # Each UI shard's limit, derived from its tests' slowest passes in scripts/ci-shards/ by the shards' formula
       # (scripts/ci-shards.py; see "Each shard's limit" above ipad-place), on every event: every shard job and its
       # retry passes its shard's to ui-tests.yml. On a pull request that runs the PR lists, a smoke shard also runs the
@@ -712,6 +739,39 @@ jobs:
       - name: The Release app's check for XCTest's private names finds them in a Debug app and passes a clean one (gatefold#856)
         run: python3 -I scripts/release-strings.py --selftest
 
+  # A CI pull request's full suite, its first stage (`changes`' `staged`): each device's smoke shard with its
+  # pull-request list, the same canary a CI pull request that doesn't need the full suite runs. The five groups below
+  # need this job and start in a staged run only once it passed, so a head that breaks the shards spends two Macs, not
+  # the full suite. It needs `changes` alone: in every other run it skips as `changes` ends, and their shards start
+  # then. Not retried (the groups don't start without it): its gates turn red naming it, and `gh run rerun --failed`
+  # runs it again with the groups. Its jobs keep their shards' names under "Canary shard", in their shards' lanes, and
+  # its artifacts end "-canary".
+  canary:
+    name: Canary shard (${{ matrix.shard }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.staged == 'true' && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.canary) }}
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/ui-tests.yml
+    with:
+      device: ${{ matrix.device }}
+      sim: ${{ matrix.sim }}
+      shard: ${{ matrix.shard }}
+      tests: ${{ fromJSON(needs.changes.outputs.lists || '{}')[matrix.shard].tests || matrix.tests }}
+      skip: ${{ fromJSON(needs.changes.outputs.lists || '{}')[matrix.shard].skip || matrix.skip }}
+      pr_tests: ${{ fromJSON(needs.changes.outputs.lists || '{}')[matrix.shard].pr_tests || matrix.pr_tests }}
+      pr_when: smoke
+      fired: smoke
+      # The pull-request lists, as a canary run's smoke shards
+      full: ${{ 'false' }}
+      timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
+      lane: ${{ github.event_name == 'pull_request' && needs.changes.outputs.attempt && needs.changes.outputs.attempt != github.run_attempt && 19 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
+      try: "-canary"
+
   # Which tests a shard runs: its `tests`, `skip` and `pr_tests` below, merged with the tests scripts/ci-shards/ places
   # in it, a line `tier|device|shard` in a test's own file (`changes`' step `lists`; scripts/ci-shards.py). The inline
   # lists below are deprecated: add a test to a shard with its file in scripts/ci-shards/ alone, never here, so two
@@ -745,8 +805,8 @@ jobs:
   # and when a shard's `timeout:` line differs from its derived limit; each error names the test or the line to write.
   ipad-place:
     name: iPad place shard (${{ matrix.shard }})
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
+    needs: [changes, canary]
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' && (needs.changes.outputs.staged != 'true' || needs.canary.result == 'success') }}
     strategy:
       fail-fast: false
       matrix:
@@ -961,8 +1021,8 @@ jobs:
 
   ipad-undo:
     name: iPad undo shard (${{ matrix.shard }})
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
+    needs: [changes, canary]
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' && (needs.changes.outputs.staged != 'true' || needs.canary.result == 'success') }}
     strategy:
       fail-fast: false
       matrix:
@@ -1027,8 +1087,8 @@ jobs:
 
   ipad-taps:
     name: iPad taps shard (${{ matrix.shard }})
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
+    needs: [changes, canary]
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' && (needs.changes.outputs.staged != 'true' || needs.canary.result == 'success') }}
     strategy:
       fail-fast: false
       matrix:
@@ -1134,8 +1194,8 @@ jobs:
 
   ipad-reviewer:
     name: iPad reviewer shard (${{ matrix.shard }})
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
+    needs: [changes, canary]
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' && (needs.changes.outputs.staged != 'true' || needs.canary.result == 'success') }}
     strategy:
       fail-fast: false
       matrix:
@@ -1248,8 +1308,8 @@ jobs:
 
   duo:
     name: Duo shard (${{ matrix.shard }})
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' }}
+    needs: [changes, canary]
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' && needs.changes.outputs.app != 'false' && needs.changes.outputs.proven != 'true' && (needs.changes.outputs.staged != 'true' || needs.canary.result == 'success') }}
     strategy:
       fail-fast: false
       matrix:
@@ -2043,7 +2103,7 @@ jobs:
     # The required check for the iPad's place: green when every shard passed, or when only Markdown changed (gatefold#42).
     # Always runs, so the check reports on every pull request; a failed or cancelled shard turns it red.
     name: iPad (place)
-    needs: [changes, ipad-place, retry-verdict-ipad-place]
+    needs: [changes, canary, ipad-place, retry-verdict-ipad-place]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -2051,6 +2111,8 @@ jobs:
       - env:
           APP: ${{ needs.changes.outputs.app }}
           SHARDS: ${{ needs.ipad-place.result }}
+          STAGED: ${{ needs.changes.outputs.staged }}
+          CANARY: ${{ needs.canary.result }}
           RETRIED: ${{ needs.retry-verdict-ipad-place.outputs.ipad-place }}
           NATIVE: ${{ needs.changes.outputs.native }}
           PROVEN: ${{ needs.changes.outputs.proven }}
@@ -2059,6 +2121,11 @@ jobs:
           if [ "$NATIVE" = false ]; then echo "The macOS checks run on main after the merge, not on a pull request or in the merge queue."; exit 0; fi
           if [ "$APP" = false ]; then echo "Only Markdown changed; nothing to test."; exit 0; fi
           if [ "$PROVEN" = true ]; then echo "::notice::Passed by proof: every shard passed on this tree in $PROOF"; exit 0; fi
+          # A CI pull request's full suite runs after its canary (job `canary`), and not at all when the canary didn't pass.
+          if [ "$STAGED" = true ]; then
+            [ "$CANARY" = success ] || { echo "::error::Full suite: after canary. The canary (each device's smoke shard) ended ${CANARY:-unrun}, so the full suite didn't run: rerun the failed jobs, or push a fix."; exit 1; }
+            echo "Full suite: after canary, which passed."
+          fi
           echo "Shards: $SHARDS; after retrying the cancelled and starved ones: ${RETRIED:-not judged}"
           # A shard GitHub cancelled, or a starved runner failed (gatefold#363), that passed its `retry-*` job counts
           # as passed; any other failed shard never does.
@@ -2068,7 +2135,7 @@ jobs:
     # The required check for one-tap undo: green when every shard passed, or when only Markdown changed (gatefold#42).
     # Always runs, so the check reports on every pull request; a failed or cancelled shard turns it red.
     name: iPad (undo)
-    needs: [changes, ipad-undo, retry-verdict-ipad-undo]
+    needs: [changes, canary, ipad-undo, retry-verdict-ipad-undo]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -2076,6 +2143,8 @@ jobs:
       - env:
           APP: ${{ needs.changes.outputs.app }}
           SHARDS: ${{ needs.ipad-undo.result }}
+          STAGED: ${{ needs.changes.outputs.staged }}
+          CANARY: ${{ needs.canary.result }}
           RETRIED: ${{ needs.retry-verdict-ipad-undo.outputs.ipad-undo }}
           NATIVE: ${{ needs.changes.outputs.native }}
           PROVEN: ${{ needs.changes.outputs.proven }}
@@ -2084,6 +2153,11 @@ jobs:
           if [ "$NATIVE" = false ]; then echo "The macOS checks run on main after the merge, not on a pull request or in the merge queue."; exit 0; fi
           if [ "$APP" = false ]; then echo "Only Markdown changed; nothing to test."; exit 0; fi
           if [ "$PROVEN" = true ]; then echo "::notice::Passed by proof: every shard passed on this tree in $PROOF"; exit 0; fi
+          # A CI pull request's full suite runs after its canary (job `canary`), and not at all when the canary didn't pass.
+          if [ "$STAGED" = true ]; then
+            [ "$CANARY" = success ] || { echo "::error::Full suite: after canary. The canary (each device's smoke shard) ended ${CANARY:-unrun}, so the full suite didn't run: rerun the failed jobs, or push a fix."; exit 1; }
+            echo "Full suite: after canary, which passed."
+          fi
           echo "Shards: $SHARDS; after retrying the cancelled and starved ones: ${RETRIED:-not judged}"
           # A shard GitHub cancelled, or a starved runner failed (gatefold#363), that passed its `retry-*` job counts
           # as passed; any other failed shard never does.
@@ -2093,7 +2167,7 @@ jobs:
     # The required check for the iPad's taps: green when every shard passed, or when only Markdown changed (gatefold#42).
     # Always runs, so the check reports on every pull request; a failed or cancelled shard turns it red.
     name: iPad (taps)
-    needs: [changes, ipad-taps, retry-verdict-ipad-taps]
+    needs: [changes, canary, ipad-taps, retry-verdict-ipad-taps]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -2101,6 +2175,8 @@ jobs:
       - env:
           APP: ${{ needs.changes.outputs.app }}
           SHARDS: ${{ needs.ipad-taps.result }}
+          STAGED: ${{ needs.changes.outputs.staged }}
+          CANARY: ${{ needs.canary.result }}
           RETRIED: ${{ needs.retry-verdict-ipad-taps.outputs.ipad-taps }}
           NATIVE: ${{ needs.changes.outputs.native }}
           PROVEN: ${{ needs.changes.outputs.proven }}
@@ -2109,6 +2185,11 @@ jobs:
           if [ "$NATIVE" = false ]; then echo "The macOS checks run on main after the merge, not on a pull request or in the merge queue."; exit 0; fi
           if [ "$APP" = false ]; then echo "Only Markdown changed; nothing to test."; exit 0; fi
           if [ "$PROVEN" = true ]; then echo "::notice::Passed by proof: every shard passed on this tree in $PROOF"; exit 0; fi
+          # A CI pull request's full suite runs after its canary (job `canary`), and not at all when the canary didn't pass.
+          if [ "$STAGED" = true ]; then
+            [ "$CANARY" = success ] || { echo "::error::Full suite: after canary. The canary (each device's smoke shard) ended ${CANARY:-unrun}, so the full suite didn't run: rerun the failed jobs, or push a fix."; exit 1; }
+            echo "Full suite: after canary, which passed."
+          fi
           echo "Shards: $SHARDS; after retrying the cancelled and starved ones: ${RETRIED:-not judged}"
           # A shard GitHub cancelled, or a starved runner failed (gatefold#363), that passed its `retry-*` job counts
           # as passed; any other failed shard never does.
@@ -2119,7 +2200,7 @@ jobs:
     # changed (gatefold#42). Always runs, so the check reports on every pull request; a failed or cancelled shard turns
     # it red.
     name: iPad (reviewer)
-    needs: [changes, ipad-reviewer, retry-verdict-ipad-reviewer]
+    needs: [changes, canary, ipad-reviewer, retry-verdict-ipad-reviewer]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -2127,6 +2208,8 @@ jobs:
       - env:
           APP: ${{ needs.changes.outputs.app }}
           SHARDS: ${{ needs.ipad-reviewer.result }}
+          STAGED: ${{ needs.changes.outputs.staged }}
+          CANARY: ${{ needs.canary.result }}
           RETRIED: ${{ needs.retry-verdict-ipad-reviewer.outputs.ipad-reviewer }}
           NATIVE: ${{ needs.changes.outputs.native }}
           PROVEN: ${{ needs.changes.outputs.proven }}
@@ -2135,6 +2218,11 @@ jobs:
           if [ "$NATIVE" = false ]; then echo "The macOS checks run on main after the merge, not on a pull request or in the merge queue."; exit 0; fi
           if [ "$APP" = false ]; then echo "Only Markdown changed; nothing to test."; exit 0; fi
           if [ "$PROVEN" = true ]; then echo "::notice::Passed by proof: every shard passed on this tree in $PROOF"; exit 0; fi
+          # A CI pull request's full suite runs after its canary (job `canary`), and not at all when the canary didn't pass.
+          if [ "$STAGED" = true ]; then
+            [ "$CANARY" = success ] || { echo "::error::Full suite: after canary. The canary (each device's smoke shard) ended ${CANARY:-unrun}, so the full suite didn't run: rerun the failed jobs, or push a fix."; exit 1; }
+            echo "Full suite: after canary, which passed."
+          fi
           echo "Shards: $SHARDS; after retrying the cancelled and starved ones: ${RETRIED:-not judged}"
           # A shard GitHub cancelled, or a starved runner failed (gatefold#363), that passed its `retry-*` job counts
           # as passed; any other failed shard never does.
@@ -2144,7 +2232,7 @@ jobs:
     # The required check for the Duo's UI tests: green when every shard passed, or when only Markdown changed
     # (gatefold#42). Always runs, so the check reports on every pull request; a failed or cancelled shard turns it red.
     name: Duo (the reviewers' checks)
-    needs: [changes, duo, retry-verdict-duo]
+    needs: [changes, canary, duo, retry-verdict-duo]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -2152,6 +2240,8 @@ jobs:
       - env:
           APP: ${{ needs.changes.outputs.app }}
           SHARDS: ${{ needs.duo.result }}
+          STAGED: ${{ needs.changes.outputs.staged }}
+          CANARY: ${{ needs.canary.result }}
           RETRIED: ${{ needs.retry-verdict-duo.outputs.duo }}
           NATIVE: ${{ needs.changes.outputs.native }}
           PROVEN: ${{ needs.changes.outputs.proven }}
@@ -2160,6 +2250,11 @@ jobs:
           if [ "$NATIVE" = false ]; then echo "The macOS checks run on main after the merge, not on a pull request or in the merge queue."; exit 0; fi
           if [ "$APP" = false ]; then echo "Only Markdown changed; nothing to test."; exit 0; fi
           if [ "$PROVEN" = true ]; then echo "::notice::Passed by proof: every shard passed on this tree in $PROOF"; exit 0; fi
+          # A CI pull request's full suite runs after its canary (job `canary`), and not at all when the canary didn't pass.
+          if [ "$STAGED" = true ]; then
+            [ "$CANARY" = success ] || { echo "::error::Full suite: after canary. The canary (each device's smoke shard) ended ${CANARY:-unrun}, so the full suite didn't run: rerun the failed jobs, or push a fix."; exit 1; }
+            echo "Full suite: after canary, which passed."
+          fi
           echo "Shards: $SHARDS; after retrying the cancelled and starved ones: ${RETRIED:-not judged}"
           # A shard GitHub cancelled, or a starved runner failed (gatefold#363), that passed its `retry-*` job counts
           # as passed; any other failed shard never does.
