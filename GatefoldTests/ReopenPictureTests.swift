@@ -32,6 +32,12 @@ struct ReopenPictureTests {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { done?.resume(); done = nil }
     }
 
+    /// A layer that counts its drawings: one of the shelf's, under the reader's cover.
+    private final class CountedLayer: CALayer {
+        nonisolated(unsafe) static var drawings = 0
+        override func draw(in ctx: CGContext) { Self.drawings += 1 }
+    }
+
     /// What the signature makes of `rect` (in points) of `image`: "black", "bare" (paper only) or "words".
     private func looks(_ image: UIImage, in rect: CGRect) -> String {
         let s = image.scale
@@ -41,19 +47,32 @@ struct ReopenPictureTests {
         return signature.isBlack(paper: paper) ? "black" : signature.isBare(paper: paper) ? "bare" : "words"
     }
 
-    /// One drawing of the window as it is on screen holds the page's words, so no second snapshot of the page is
+    /// The picture is what the screen shows, copied: nothing in the window is drawn again for it on the CPU, not the
+    /// shelf under the reader's cover nor its shadows. It holds the page's words, so no second snapshot of the page is
     /// needed; and it is drawn in standard range, 8 bits a channel, as the screen shows the paper.
-    @Test func theWindowsPictureShowsThePagesWordsInStandardRange() async throws {
+    @Test func theWindowsPictureCopiesTheScreenAndDrawsNothingAgain() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 200, width: 320, height: 240)
         window.backgroundColor = Self.paper
+        // The shelf, with a shadowed cover on it, under the reader's opaque cover.
+        let shelf = UIView(frame: window.bounds)
+        let counted = CountedLayer()
+        counted.frame = CGRect(x: 40, y: 40, width: 120, height: 160)
+        counted.shadowOpacity = 0.12
+        counted.shadowRadius = 12
+        shelf.layer.addSublayer(counted)
+        window.addSubview(shelf)
+        let reader = UIView(frame: window.bounds)
+        reader.backgroundColor = Self.paper
+        reader.isOpaque = true
+        window.addSubview(reader)
         let frame = CGRect(x: 20, y: 20, width: 280, height: 200)
         let web = WKWebView(frame: frame)
         web.isOpaque = false
         web.backgroundColor = Self.paper
         web.scrollView.contentInsetAdjustmentBehavior = .never
-        window.addSubview(web)
+        reader.addSubview(web)
         window.isHidden = false
         defer { window.isHidden = true }
         let loaded = Loaded()
@@ -74,7 +93,11 @@ struct ReopenPictureTests {
         try #require(shown == "words", "the page never showed its words on screen: \(shown)")
         try? await Task.sleep(for: .milliseconds(200))
 
+        // The shelf's cover has not been drawn yet: anything drawing the window's layers draws it now.
+        counted.setNeedsDisplay()
+        CountedLayer.drawings = 0
         let picture = try #require(ReopenSnapshot.windowPicture(of: window))
+        #expect(CountedLayer.drawings == 0, "the picture drew the shelf under the reader's cover again, \(CountedLayer.drawings) times")
         #expect(picture.size == window.bounds.size)
         #expect(looks(picture, in: frame) == "words", "the window's picture shows the page's words, as the screen does")
         #expect(picture.cgImage?.bitsPerComponent == 8, "drawn in standard range: \(picture.cgImage?.bitsPerComponent ?? 0) bits a channel")
