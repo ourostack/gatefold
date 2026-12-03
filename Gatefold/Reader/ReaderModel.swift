@@ -917,7 +917,7 @@ final class ReaderModel {
                 looks += 1
                 try? await Task.sleep(for: .milliseconds(50))
             }
-            await host?.waitForSettledPage(why: "the open's reveal")
+            await host?.waitForReadyPage(why: "the open's reveal")
             // The cover stays until Readium has finished loading the page it reports (its spinner).
             let held = Date()
             // Checked often, and a page Readium would hold back after it has scrolled into place is
