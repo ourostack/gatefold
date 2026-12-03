@@ -40,7 +40,8 @@ whose app log stream died twice, or wouldn't restart (`log_lost`, scripts/unfold
 failed 0.83 "no unfold reached a spread" with the app at a spread, simctl's stream aborted. So is a place whose simulator fell over
 under it after unfolds began (`host_crashed`): a launch found it shut down, SimLaunchHost had crashed, and its crash list
 has no Gatefold or SpringBoard report; main's run 46847953337 failed 0.12 that way after 4 of 6 unfolds. So is one whose
-app was found gone after an unfold with SimLaunchHost crashed (main's run 46964257648, 0.66). So is a shard whose app log
+app was found gone after an unfold with SimLaunchHost crashed (main's run 46964257648, 0.66), whether the step saw its
+report or only the crash list after it did (main's run 47137841934, 0.47: the report landed 2 s after the look). So is a shard whose app log
 stream gave nothing while its tests ran (`log_empty`, scripts/ci-app-log.sh --check): run 46871562341's ipad-place-rest
 passed 9 tests with every log empty. So is a shard whose simulator lost its device (`sim_lost`, scripts/ci-app-log.sh
 --check: simctl answered "Bad or unknown session" for it), whatever else failed beside it, since nothing the shard
@@ -182,15 +183,22 @@ CRASH_REPORT = re.compile(r"^(?:\S+Z )?(\S+)\.(?:ips|crash|diag) \|", re.M)
 # screenshot then hung 61 min. The place's crash list is still read (host_crashed) before it is retried.
 UNDER = re.compile(r"^the simulator's launch host \(SimLaunchHost\) crashed under the app after .+, so the unfolds after "
                    r"it never ran \([1-9]\d* of \d+ begun\)$")
+# Or the app was found gone with no report yet: crash reports land seconds after the crash. Main's run 47137841934 at
+# de61ec46, "Unfold at 0.47" (job 144404461385): `gone` looked at 16:30:44 and named the app; SimLaunchHost's report
+# (SIGBUS, KERN_MEMORY_ERROR) is stamped 16:30:46, and the job's crash step listed it 31 s later. So the place's crash
+# list, which that later step writes, decides (host_crashed), not what `gone` saw.
+GONE = re.compile(r"^the app was gone after .+, so the unfolds after it never ran \([1-9]\d* of \d+ begun\)$")
 
 
 def fell_over(annotations):
     """`annotations` of one failed place. True when its launch found the simulator shut down and nothing else named
     (shut_down's words, never SpringBoard's), some unfolds had begun, and every other error is a step's exit code; or
-    when one error says SimLaunchHost crashed under the app after an unfold (UNDER) and every other is an exit code."""
+    when one error says SimLaunchHost crashed under the app after an unfold (UNDER), or that the app was gone after one
+    (GONE: its crash list, read after, decides), and every other is an exit code."""
     errors = [a.get("message", "") for a in annotations if a.get("annotation_level") == "failure"]
-    if sum(bool(UNDER.search(m)) for m in errors) == 1:
-        return all(UNDER.search(m) or FAULTS.EXIT_CODE.search(m) for m in errors)
+    for said in (UNDER, GONE):
+        if sum(bool(said.search(m)) for m in errors) == 1:
+            return all(said.search(m) or FAULTS.EXIT_CODE.search(m) for m in errors)
     return (sum(bool(SHUT_DOWN.search(m)) for m in errors) == 1 and any(BEGUN_SOME.search(m) for m in errors)
             and all(SHUT_DOWN.search(m) or BEGUN_SOME.search(m) or FAULTS.EXIT_CODE.search(m) for m in errors))
 
