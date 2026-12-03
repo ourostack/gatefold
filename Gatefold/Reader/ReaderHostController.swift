@@ -6888,7 +6888,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// bare page first shows ink (pictured every 100 ms, 3 s at most), and the longest frame gap after the answer.
     /// Runs beside the lift, not before it.
     /// Probe arm: images set to decode in sync from the document's end, before their first paint.
-    static let probeSyncAtStart = false
+    static let probeSyncAtStart = true
 
     private func probeCover(why: String, started: CFTimeInterval, bare: Bool, paper: UInt8) {
         let webs = visibleWebViews()
