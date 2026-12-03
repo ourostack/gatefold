@@ -106,20 +106,22 @@ concurrency:
 # job at a time and never cancels one, and the lanes are split into two pools that never share a lane. Before this
 # main's shards waited a median of 32 min for a Mac (11-27 17:30 to 11-28 18:02) behind pull-request shards that had
 # taken the Macs first, while pull requests' 51 lanes alone could fill all 50.
-# Main's pool, 24 lanes (main's App runs share one group, so one runs at a time):
-#   - UI test shards: 19 lanes, `gatefold-macos-main-lane-shard-<n>`. `changes` lays a main push's shards over them,
+# Main's pool, 21 lanes (main's App runs share one group, so one runs at a time):
+#   - UI test shards: 16 lanes, `gatefold-macos-main-lane-shard-<n>`. `changes` lays a main push's shards over them,
 #     longest first, reading no other run (scripts/ci-lane-pick.py); ui-tests.yml waits in the lane it picked.
 #   - Release build and Unit tests: `gatefold-macos-main-lane-release` and `-unit`, 1 each (`unit-retry` shares `-unit`).
 #   - Real unfold's five places: `-unfold-<main_lane>`, 3 lanes (`unfold` below; real-unfold-place.yml).
-# Pull requests' pool, 22 lanes, shared by every open pull request:
-#   - UI test shards: 16 lanes. `changes` picks each shard's lane from 15 of them when the run begins: the one with the
+# Pull requests' pool, 25 lanes, shared by every open pull request:
+#   - UI test shards: 19 lanes. `changes` picks each shard's lane from 18 of them when the run begins: the one with the
 #     fewest minutes of other pull requests' shards ahead of it, longest shard first, and records its picks for the
-#     runs after it. The 16th is for shard retries (`retry-<group>`), so a retry waits behind other retries only, not
+#     runs after it. The 19th is for shard retries (`retry-<group>`), so a retry waits behind other retries only, not
 #     behind every shard queued in its first try's lane since (#632's run 46579994536 waited there from 07:27).
 #     Fixed lanes made shards queue behind a busy lane while others sat empty (11-27 to 11-28: 40,082 job-minutes of
 #     waiting with 10 or more Macs free). If the pick fails, a shard waits in its matrix `lane`, 1 to 15, balanced by
 #     limit: no lane's shard limits (derived from scripts/ci-shards/) may sum past LANE_SHARE of the mean
-#     (scripts/ci-lanes.py); when a new shard trips it, move a shard to the lightest lane.
+#     (scripts/ci-lanes.py); when a new shard trips it, move a shard to the lightest lane. Main had 19 shard lanes and
+#     pull requests 16 until main gave 3 up: pull requests' lanes were full 70% of the time while main ran a mean of
+#     11.4 of its 19 (PICK_LANES in scripts/ci-lanes.py has the numbers).
 #   - Unit tests: 3 lanes, which its one retry (`unit-retry`) shares. A product pull request waits in one of 2 by
 #     whether its number is odd; a CI-only one (`changes` output `ci-only`: every file it changes is one the app's
 #     build never reads) in the third, so its unit tests never queue ahead of a product pull request's (2026-12-02:
@@ -128,7 +130,7 @@ concurrency:
 #   - Duo tour, the cloud package, and the screenshots' build and shots: 1 lane they share (`misc`).
 #   - Real unfold's five places: 1 lane, unused while no pull request unfolds (real-unfold-place.yml); it had 2 until
 #     the CI-only unit lane took one.
-# 24 + 22 leaves 4 slots for what isn't laned: one Build for testing per run being pushed (the shards and Unit tests
+# 21 + 25 leaves 4 slots for what isn't laned: one Build for testing per run being pushed (the shards and Unit tests
 # wait for its artifact inside their own jobs), main's warm-sim and App Intents jobs, the merge queue's and dispatch
 # runs (each job's group there is its own: run id, attempt, shard), and the other ourostack repos. scripts/ci-lanes.py
 # holds main's pool, the pull requests' pool and those 4 to the 50 slots (SLOTS). If spoonjoy rejoins, shrink the pull
@@ -474,12 +476,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api -X POST "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/cancel"
-      # A pull request's shards share 16 lanes ("macOS lanes" above): pick each one that runs the lane with the fewest
+      # A pull request's shards share 19 lanes ("macOS lanes" above): pick each one that runs the lane with the fewest
       # minutes ahead of it now, from the other pull requests' shards still waiting or running, and record the picks
-      # (annotation "Lanes picked") for the runs after this one. A main push lays its shards over main's own 19 lanes,
+      # (annotation "Lanes picked") for the runs after this one. A main push lays its shards over main's own 16 lanes,
       # longest first, reading no other run. If it can't, the callers fall back to `matrix.lane`. A CI-only pull
       # request's full suite (`ci-only`) picks from the pool's last 4 lanes only (CI_LANES there), so product pull
-      # requests and canaries, which pick from them all, always have 12 lanes no CI-only full suite waits in.
+      # requests and canaries, which pick from them all, always have 14 lanes no CI-only full suite waits in.
       - id: lanes
         name: Pick each shard's lane from the ones free now
         if: (github.event_name == 'pull_request' || github.event_name == 'push') && steps.diff.outputs.native != 'false' && steps.diff.outputs.app != 'false'
@@ -1510,7 +1512,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ github.event_name == 'pull_request' && 16 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
+      lane: ${{ github.event_name == 'pull_request' && 19 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-retry"
 
   retry-verdict-ipad-place:
@@ -1589,7 +1591,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ github.event_name == 'pull_request' && 16 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
+      lane: ${{ github.event_name == 'pull_request' && 19 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-retry"
 
   retry-verdict-ipad-undo:
@@ -1668,7 +1670,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ github.event_name == 'pull_request' && 16 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
+      lane: ${{ github.event_name == 'pull_request' && 19 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-retry"
 
   retry-verdict-ipad-taps:
@@ -1747,7 +1749,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ github.event_name == 'pull_request' && 16 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
+      lane: ${{ github.event_name == 'pull_request' && 19 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-retry"
 
   retry-verdict-ipad-reviewer:
@@ -1826,7 +1828,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ github.event_name == 'pull_request' && 16 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
+      lane: ${{ github.event_name == 'pull_request' && 19 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
       try: "-retry"
 
   retry-verdict-duo:
