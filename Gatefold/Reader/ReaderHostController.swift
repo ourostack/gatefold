@@ -6887,7 +6887,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             readerLog.notice("probe: screen \(why, privacy: .public) look \(n, privacy: .public) at \(Int(((shotAt - started) * 1000).rounded()), privacy: .public) ms: bare=\(sig.map { "\($0.isBare(paper: screenPaper))" } ?? "no signature", privacy: .public), drawn in \(Int(((CACurrentMediaTime() - shotAt) * 1000).rounded()), privacy: .public) ms")
             if let dir = ProcessInfo.processInfo.environment["GATEFOLD_PROBE_SHOTS"], let jpeg = screen.jpegData(compressionQuality: 0.5) {
                 let stamp = DateFormatter()
-                stamp.dateFormat = "HH:mm:ss.SSS"
+                stamp.dateFormat = "HHmmss-SSS"
                 stamp.timeZone = TimeZone(identifier: "UTC")
                 let bare = sig.map { $0.isBare(paper: screenPaper) ? "bare" : "ink" } ?? "nosig"
                 try? jpeg.write(to: URL(fileURLWithPath: dir).appendingPathComponent("app-copy-\(stamp.string(from: Date()))-look\(n)-\(bare).jpg"))
@@ -6911,7 +6911,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// bare page first shows ink (pictured every 100 ms, 3 s at most), and the longest frame gap after the answer.
     /// Runs beside the lift, not before it.
     /// Probe arm: images set to decode in sync from the document's end, before their first paint.
-    static let probeSyncAtStart = true
+    /// Set per launch with -GatefoldProbeSyncAtStart YES, so one run holds both arms.
+    static var probeSyncAtStart: Bool { UserDefaults.standard.bool(forKey: "GatefoldProbeSyncAtStart") }
 
     private func probeCover(why: String, started: CFTimeInterval, bare: Bool, paper: UInt8) {
         let webs = visibleWebViews()
