@@ -24,6 +24,9 @@ then, and a rerun would take back the Macs they had just given back (dispatch ru
 19:24:58 on 2026-12-01 and rerun at 19:25:31). A cancel by a bot (`@<name>[bot]`, such as stuck-runs.yml's
 watchdog stopping a job its lost runner left running) is still a stop from outside.
 
+A main push run is also left alone when main's ref names a newer commit that has a push run of App: the run list can miss
+newer runs for minutes, the ref can't (head_run).
+
 A run whose `proof` job passed is left alone: its cancelled shards already ran again and passed in the same run
 (app.yml's `retry` job, scripts/ci-retry.py), so only its conclusion, "cancelled", is stale.
 
@@ -81,6 +84,17 @@ def superseded(run, newest_id):
     return run["event"] == "pull_request" and newer
 
 
+def head_run(run, head, at_head):
+    """The push run of `run`'s workflow at its branch's head, when that head is another commit, or None. `head`: the sha
+    the branch's ref names (None when it can't be read); `at_head`: the workflow's runs listed at that sha. The run list
+    `superseded` reads can miss newer runs for minutes; the ref can't (2026-12-02 17:06:26Z: asked for main's newest App
+    push run, the list answered 46915450757 itself, though 46930154067 had run since 17:02, and auto-revert re-ran
+    46915450757 a second later). No push run there (a push App's paths-ignore skips) is None: no other verdict is coming."""
+    if not head or head == run.get("head_sha"):
+        return None
+    return next((r for r in at_head if r.get("head_sha") == head and r.get("event") == "push" and r["id"] != run["id"]), None)
+
+
 def gh(*args):
     return subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
 
@@ -125,7 +139,7 @@ def job_lines(out):
 def main(run_id):
     repo = "repos/{owner}/{repo}"
     run = json.loads(gh("api", f"{repo}/actions/runs/{run_id}",
-                        "--jq", "{id, conclusion, event, head_branch, workflow_id}"))
+                        "--jq", "{id, conclusion, event, head_branch, head_sha, workflow_id}"))
     main_push = run["event"] == "push" and run["head_branch"] == "main"
     if main_push or run["event"] == "pull_request":
         newest = json.loads(gh("api", f"{repo}/actions/workflows/{run['workflow_id']}/runs", "-X", "GET",
@@ -133,6 +147,18 @@ def main(run_id):
                                "--jq", "[.workflow_runs[].id]"))
         if superseded(run, newest[0] if newest else None):
             print(f"Not rerunning: a newer push replaced it (run {newest[0]})")
+            return
+    if main_push:
+        try:
+            head = gh("api", f"{repo}/git/ref/heads/main", "--jq", ".object.sha").strip()
+            at_head = json.loads(gh("api", f"{repo}/actions/workflows/{run['workflow_id']}/runs", "-X", "GET",
+                                    "-f", f"head_sha={head}", "-f", "per_page=5",
+                                    "--jq", "[.workflow_runs[]|{id, event, head_sha}]")) if head != run["head_sha"] else []
+        except (subprocess.CalledProcessError, ValueError):
+            head, at_head = None, []
+        newer = head_run(run, head, at_head)
+        if newer:
+            print(f"Not rerunning: main is at {head[:9]} now, where run {newer['id']} decides")
             return
     jobs = job_lines(gh("api", "--paginate", f"{repo}/actions/runs/{run_id}/attempts/1/jobs",
                         "--jq", ".jobs[]|{id, name, conclusion}|tojson"))
@@ -227,6 +253,25 @@ def selftest():
             bad += 1
             print(f"FAIL: superseded({run}, {newest}) is not {want}")
     cases += runs
+    # The run list can miss newer runs for minutes; main's ref can't. 2026-12-02 17:06:26Z: asked for main's newest App push
+    # run, the list answered 46915450757 itself, though 46930154067 had run since 17:02 and 46931249527 was made at 17:04.
+    # When main's ref names another commit that has a push run of App, that run decides.
+    ghost = {"id": 46915450757, "event": "push", "head_branch": "main", "head_sha": "9aeee88d5" + "0" * 31}
+    newer = {"id": 46931249527, "event": "push", "head_branch": "main", "head_sha": "6ed5b8e31" + "0" * 31}
+    dispatch = {"id": 46931645620, "event": "workflow_dispatch", "head_branch": "main", "head_sha": newer["head_sha"]}
+    heads = [
+        ((ghost, newer["head_sha"], [newer]), newer["id"]),
+        ((ghost, newer["head_sha"], []), None),  # a push App's paths-ignore skipped: no other verdict is coming
+        ((ghost, newer["head_sha"], [dispatch]), None),  # a verify run at main's head is no push run
+        ((ghost, ghost["head_sha"], [ghost]), None),  # main still at its commit
+        ((ghost, None, [newer]), None),  # the ref couldn't be read: the list alone decides
+    ]
+    for (r, head, at), want in heads:
+        got = head_run(r, head, at)
+        if (got or {}).get("id") != want:
+            bad += 1
+            print(f"FAIL: head_run(run {r['id']}, head {head and head[:9]}, {[x['id'] for x in at]}) is {got}, not {want}")
+    cases += heads
     # Two pages, as `gh api --paginate --jq '...|tojson'` prints them (run 44673477325 had more than 100 jobs).
     pages = '{"id":1,"name":"a","conclusion":"success"}\n{"id":2,"name":"b","conclusion":"cancelled"}\n\n'
     if [j["id"] for j in job_lines(pages)] != [1, 2]:
