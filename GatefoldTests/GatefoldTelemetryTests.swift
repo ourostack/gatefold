@@ -300,6 +300,56 @@ struct GatefoldPlaceTelemetryTests {
         #expect(event.properties["sent"] as? String == "left")
     }
 
+    /// Long presses go out as counts under a fixed set of names (`LongPresses`): on words and dropped, the first since
+    /// launch apart, those off the words, and why it was sent. Nothing about the book or the words.
+    @Test func longPressesSendOnlyTheirCounts() {
+        var presses = LongPresses()
+        presses.add(.dropped, firstSinceLaunch: true)
+        presses.add(.selected, firstSinceLaunch: false)
+        presses.add(.offWords, firstSinceLaunch: false)
+        let p = GatefoldTelemetry.longPressesProperties(presses.take(), sent: .closed)
+        #expect(Set(p.keys) == ["long_press_total", "long_press_dropped", "first_total", "first_dropped", "off_words", "sent"])
+        #expect(p["long_press_total"] == .int(2))
+        #expect(p["long_press_dropped"] == .int(1))
+        #expect(p["first_total"] == .int(1))
+        #expect(p["first_dropped"] == .int(1))
+        #expect(p["off_words"] == .int(1))
+        #expect(p["sent"] == .string("closed"))
+    }
+
+    /// Long presses counted when he leaves the app are kept and sent at the next launch or return, once; none counted,
+    /// none kept.
+    @Test func longPressesCountedWhenHeLeavesAreSentAtTheNextLaunch() throws {
+        let sent = Box()
+        let defaults = try #require(UserDefaults(suiteName: "telemetry-presses-\(UUID().uuidString)"))
+        let telemetry = GatefoldTelemetry(configuration: Self.config, defaults: defaults, send: { sent.requests.append($0) })
+        var presses = LongPresses()
+        telemetry.captureLater(presses.take(), sent: .left)
+        #expect(defaults.data(forKey: GatefoldTelemetry.deferredKey) == nil, "no presses, nothing kept")
+        presses.add(.dropped, firstSinceLaunch: false)
+        telemetry.captureLater(presses.take(), sent: .left)
+        #expect(sent.requests.isEmpty)
+
+        let nextLaunch = GatefoldTelemetry(configuration: Self.config, defaults: defaults, send: { sent.requests.append($0) })
+        nextLaunch.sendDeferred()
+        nextLaunch.sendDeferred()
+        #expect(sent.requests.count == 1)
+        let event = try Self.event(sent.requests.first)
+        #expect(event.name == "gatefold_long_presses")
+        #expect(event.properties["long_press_dropped"] as? Int == 1)
+        #expect(event.properties["sent"] as? String == "left")
+    }
+
+    /// A book closed with no long press sends nothing.
+    @Test func noLongPressSendsNothing() throws {
+        let sent = Box()
+        let defaults = try #require(UserDefaults(suiteName: "telemetry-nopress-\(UUID().uuidString)"))
+        let telemetry = GatefoldTelemetry(configuration: Self.config, defaults: defaults, send: { sent.requests.append($0) })
+        var presses = LongPresses()
+        telemetry.capture(presses.take(), sent: .closed)
+        #expect(sent.requests.isEmpty)
+    }
+
     /// A jump's and an open's timing go out bucketed, under a fixed set of names, with nothing about the book.
     @Test func aJumpSendsOnlyItsBucketedTimes() {
         let p = GatefoldTelemetry.jumpProperties(riffled: false, msToArrive: 180, msToLift: 7593)

@@ -375,6 +375,11 @@ final class PageResponderUITests: XCTestCase {
         print("RESPONDER long press: Highlight offered \(offered), controls \(el("reader.close").exists)")
         XCTAssertFalse(el("reader.close").exists, "a long press brings no controls")
         XCTAssertTrue(offered, "a long press offers Highlight")
+        // Counted for telemetry as a press on words that selected (`LongPresses`): the page holds the selection even
+        // when Readium hears of it late or never.
+        let counted = el("reader.longPresses")
+        XCTAssertTrue(readsUntil(reads: 50) { (counted.value as? String ?? "").hasPrefix("1 on words, 0 dropped") },
+                      "the press is counted on words, with its selection: \(counted.value as? String ?? "")")
         // Let the selection go, and give the page the seam's 2 s to hear it has gone (until then Readium takes a touch
         // for the selection's, by design); then the controls down again if letting go brought them.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
