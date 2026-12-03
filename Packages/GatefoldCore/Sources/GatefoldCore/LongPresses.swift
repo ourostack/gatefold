@@ -1,0 +1,56 @@
+import Foundation
+
+/// Long presses on the page, for counts-only telemetry: how many presses on words there were, and how many ended with
+/// no selection on the page. On CI a first long press sometimes selected nothing and was taken for a tap (main run
+/// 47035371719): WebKit's take of first responder, made in the middle of the press, held main past the lift (probe runs
+/// 47065485518 and 47082982285). These counts say how often a reader's press is dropped on a real device.
+///
+/// A press is a touch the glass held a long press's time (`TurnZoneCatch.longPress`) without dragging. The app adds
+/// each as the page answers whether it holds a selection, and on closing the book or leaving the app `take` hands back
+/// what is counted. The first press since launch is counted apart too, as the cold one. Nothing about the book, the
+/// page, the words or the time.
+public struct LongPresses: Sendable, Equatable {
+    /// How a press ended: the page held a selection, it held none, or the press was not on words (a margin, a picture),
+    /// where no selection is due.
+    public enum Ending: String, Sendable { case selected, dropped, offWords }
+
+    /// One summary's counts. `total` and `dropped` are presses on words; `offWords` the others.
+    public struct Counts: Sendable, Equatable {
+        public private(set) var total = 0
+        public private(set) var dropped = 0
+        public private(set) var firstTotal = 0
+        public private(set) var firstDropped = 0
+        public private(set) var offWords = 0
+        public init() {}
+        public var isEmpty: Bool { total == 0 && offWords == 0 }
+
+        mutating func add(_ ending: Ending, firstSinceLaunch: Bool) {
+            guard ending != .offWords else { offWords += 1; return }
+            total += 1
+            if ending == .dropped { dropped += 1 }
+            guard firstSinceLaunch else { return }
+            firstTotal += 1
+            if ending == .dropped { firstDropped += 1 }
+        }
+    }
+
+    /// Whether a touch the glass held `heldFor` seconds, dragged or not, was a long press.
+    public static func isPress(heldFor seconds: TimeInterval, dragged: Bool) -> Bool {
+        !dragged && !TurnZoneCatch.isTap(heldFor: seconds)
+    }
+
+    private var counts = Counts()
+
+    public init() {}
+
+    /// A press ended so; `firstSinceLaunch` if it was the app's first long press since it launched.
+    public mutating func add(_ ending: Ending, firstSinceLaunch: Bool) {
+        counts.add(ending, firstSinceLaunch: firstSinceLaunch)
+    }
+
+    /// What is counted and not yet sent, and a fresh start. Empty when there is nothing to send.
+    public mutating func take() -> Counts {
+        defer { counts = Counts() }
+        return counts
+    }
+}

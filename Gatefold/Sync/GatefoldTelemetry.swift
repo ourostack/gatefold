@@ -372,6 +372,27 @@ final class GatefoldTelemetry: @unchecked Sendable {
         keep(Deferred(event: "gatefold_turn_frames", properties: Self.turnFramesProperties(counts, sent: sent)))
     }
 
+    /// Long presses on the page, counted (`LongPresses`): presses on words and how many ended with no selection, the
+    /// first since launch apart, the presses off the words, and why it was sent. Counts only, nothing about the book or
+    /// the words.
+    static func longPressesProperties(_ counts: LongPresses.Counts, sent: TurnFrames.Sent) -> [String: Value] {
+        ["long_press_total": .int(counts.total), "long_press_dropped": .int(counts.dropped),
+         "first_total": .int(counts.firstTotal), "first_dropped": .int(counts.firstDropped),
+         "off_words": .int(counts.offWords), "sent": .string(sent.rawValue)]
+    }
+
+    /// Long presses, sent now (`longPressesProperties`). Nothing when none is counted.
+    func capture(_ counts: LongPresses.Counts, sent: TurnFrames.Sent) {
+        guard !counts.isEmpty else { return }
+        capture("gatefold_long_presses", properties: Self.longPressesProperties(counts, sent: sent))
+    }
+
+    /// Long presses, kept for the next launch or return: he left the app, and iOS may end it before a send.
+    func captureLater(_ counts: LongPresses.Counts, sent: TurnFrames.Sent) {
+        guard !counts.isEmpty else { return }
+        keep(Deferred(event: "gatefold_long_presses", properties: Self.longPressesProperties(counts, sent: sent)))
+    }
+
     /// A book's first page as he saw it: how long from his tap (or, behind the shelf, from the open) until it
     /// showed, and whether it had to be forced past a load that never finished.
     static func openProperties(msToFirstPage: Int, behindShelf: Bool, forced: Bool) -> [String: Value] {

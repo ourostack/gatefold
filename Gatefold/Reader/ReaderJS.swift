@@ -41,6 +41,21 @@ enum ReaderJS {
         """#
     }
 
+    /// How a long press at (`x`, `y`) in the page's viewport ended: "selected" if the page holds a selection,
+    /// "dropped" if it holds none and the press was on words, else "offWords". Nothing about the words leaves the page.
+    static func pressEnding(x: CGFloat, y: CGFloat) -> String {
+        #"""
+        (function (x, y) {
+          const s = window.getSelection();
+          if (s && !s.isCollapsed && String(s).trim()) { return "selected"; }
+          const r = document.caretRangeFromPoint(x, y);
+          if (!r || !r.startContainer || r.startContainer.nodeType !== Node.TEXT_NODE) { return "offWords"; }
+          const t = r.startContainer.textContent || "", i = r.startOffset;
+          return /\S/.test(t.slice(Math.max(0, i - 1), i + 1)) ? "dropped" : "offWords";
+        })(\#(Double(x)), \#(Double(y)))
+        """#
+    }
+
     static let helpers = #"""
     (function () {
       if (window.gatefold) { return true; }
