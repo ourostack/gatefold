@@ -2633,7 +2633,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Fades the held picture onto the page as the moves left it, once that has painted: one change.
     fileprivate func releaseSettlePicture(current: () -> Bool) async {
         guard let cover = settlePicture else { return }
-        let how = await SettlePicture.letGo(painted: { _ = await renderedSnapshot(afterChange: true, stillWanted: current) },
+        let how = await SettlePicture.letGo(painted: { _ = await renderedSnapshot(afterChange: true, keeps: false, why: "the settle picture lets go", stillWanted: current) },
                                             current: current, held: { settlePicture === cover })
         guard how != .gone else { return }
         if how == .drop {
@@ -2722,6 +2722,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             readerLog.notice("unfold: a reflow was under way; no new picture taken")
             return
         }
+        pictureKept(picture)
         model.heldPicture = picture
         model.heldPage = HeldPage(book: model.bookID, takenAt: Date(), moves: moves)
         readerLog.notice("unfold: held a picture of the page (\(picture.size.width, privacy: .public)x\(picture.size.height, privacy: .public))")
@@ -2791,6 +2792,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if waits > 0 {
             readerLog.notice("unfold: held the old page \(ReaderModel.ms(since: waitStart), privacy: .public) ms until the spread had painted (\(waits, privacy: .public) looks)")
         }
+        pictureKept(image)
         let paper = weakModel?.theme.uiBackground ?? .systemBackground
         func half(_ x: CGFloat, _ w: CGFloat) -> UIView {
             let v = UIView(frame: CGRect(x: frame.minX + x, y: frame.minY, width: w, height: frame.height))
@@ -5750,11 +5752,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // the model's watch runs until the veil lifts). Once it has, the picture is for nothing, and the jump's
         // caller (its way back) would wait on it: it stops there (Back's trip held its pill on a let-go veil).
         let stillCovered = { [weak self] in self?.veil === cover }
-        _ = await renderedSnapshot(afterChange: true, stillWanted: stillCovered)
+        _ = await renderedSnapshot(afterChange: true, keeps: false, why: "covered", stillWanted: stillCovered)
         guard veil === cover else { return letGo("let go as its page was pictured") }
         readerLog.notice("veil: jump \(jump, privacy: .public) pictured its page \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms after it began, \(self.lastSnapshotLooks, privacy: .public) looks")
         if let recheck, await recheck() {
-            _ = await renderedSnapshot(afterChange: true, stillWanted: stillCovered)
+            _ = await renderedSnapshot(afterChange: true, keeps: false, why: "covered", stillWanted: stillCovered)
             guard veil === cover else { return letGo("let go as its page was pictured again") }
             readerLog.notice("veil: jump \(jump, privacy: .public) pictured its page again \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms after it began, \(self.lastSnapshotLooks, privacy: .public) looks")
         }
@@ -6536,15 +6538,23 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         walk(host)
         lastSnapshotFrames = webs.map(\.1)
         var parts: [(UIImage, CGRect)] = []
+        // Main's time in each snapshot call: WebKit holds main there while the render server draws (`PictureCost`).
+        var serverMs: [Double] = []
         for (web, frame) in webs {
             let config = WKSnapshotConfiguration()
             config.afterScreenUpdates = false
-            if let image = try? await web.takeSnapshot(configuration: config) { parts.append((image, frame)) }
+            let image: UIImage? = await withCheckedContinuation { done in
+                let asked = CACurrentMediaTime()
+                web.takeSnapshot(with: config) { image, _ in done.resume(returning: image) }
+                serverMs.append((CACurrentMediaTime() - asked) * 1000)
+            }
+            if let image { parts.append((image, frame)) }
         }
         let paper = weakModel?.theme.uiBackground ?? .systemBackground
         let format = UIGraphicsImageRendererFormat.preferred()
         format.opaque = true
-        return UIGraphicsImageRenderer(bounds: bounds, format: format).image { ctx in
+        let drawing = CACurrentMediaTime()
+        let picture = UIGraphicsImageRenderer(bounds: bounds, format: format).image { ctx in
             paper.setFill()
             ctx.fill(bounds)
             if parts.isEmpty {
@@ -6553,13 +6563,28 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 for (image, frame) in parts { image.draw(in: frame) }
             }
         }
+        let mainMs = pictureCost.add(serverMs: serverMs, drawingMs: (CACurrentMediaTime() - drawing) * 1000)
+        recentPictures.add(picture, mainMs: mainMs)
+        return picture
     }
+
+    /// `picture`, one of the last few `snapshot()` took, had its pixels kept: it counts as used, not only judging.
+    private func pictureKept(_ picture: UIImage) {
+        if let mainMs = recentPictures.take(picture) { pictureCost.markUsed(mainMs) }
+    }
+    /// The last pictures and their main time, for `pictureKept`: as many as a wait for a settled page may look.
+    private var recentPictures = RecentPictures<UIImage>(limit: 64)
+
+    /// Every picture of the page this reader has taken, and main's time in them (gatefold#850): a wait for a settled
+    /// page logs what its pictures cost, and a landing what it cost since the last.
+    private(set) var pictureCost = PictureCost()
+    private var pictureCostAtLanding = PictureCost()
 
     /// A snapshot that shows the page: not black, not bare paper, and (after a change) the same
     /// twice running, so the layout has settled. Gives up after about 0.7 s with the best it has.
     /// Returns once the page on screen has painted and stopped changing.
-    func waitForSettledPage() async {
-        _ = await renderedSnapshot(afterChange: true)
+    func waitForSettledPage(why: String) async {
+        _ = await renderedSnapshot(afterChange: true, keeps: false, why: why)
     }
 
     /// Where the web views sat in the host for the last snapshot: the turn's leaf and the page beneath
@@ -6716,6 +6741,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         if LaunchOptions.holdNextChapterSeconds != nil { BookOpener.turnLanded() }
         func list(_ r: [CGRect]) -> String { r.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" }.joined(separator: "; ") }
+        let pictures = pictureCost.since(pictureCostAtLanding)
+        pictureCostAtLanding = pictureCost
+        readerLog.notice("pictures: landing \(self.landedTurns, privacy: .public) took \(pictures.line, privacy: .public) since the last")
         let line = "landed \(landedTurns) overlay \(Int(overlay.minX)) page \(Int(page.minX)) drawn [\(list(drawn))] lift [\(list(atLift))] rest [\(list(rest))] words \(sameWords ? "same" : "differ") " + (inPlace ? "in place" : "moved")
         readerLog.notice("turn: \(line, privacy: .public)")
         weakModel?.turnPlacement = line
@@ -6725,7 +6753,19 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Readium's spinner stays up: a jump's old page.
     /// `stillWanted`: looked at before each look; once false, the picture as it is now is returned at once (a veil
     /// let go while its page was pictured has nothing left to show it on).
-    func renderedSnapshot(afterChange: Bool, waitsForLoad: Bool = true, stillWanted: () -> Bool = { true }) async -> UIImage {
+    /// `keeps`: the caller keeps the picture's pixels (false for one that only waits for the page to settle). `why`
+    /// names the caller in the log line.
+    func renderedSnapshot(afterChange: Bool, waitsForLoad: Bool = true, keeps: Bool = true, why: String = "",
+                          stillWanted: () -> Bool = { true }) async -> UIImage {
+        let before = pictureCost
+        let picture = await lookForRenderedPage(afterChange: afterChange, waitsForLoad: waitsForLoad, stillWanted: stillWanted)
+        if keeps { pictureKept(picture) }
+        let cost = pictureCost.since(before)
+        readerLog.notice("pictures: a wait for \(afterChange ? "a settled page" : "the page as it is", privacy: .public)\(keeps ? "" : " (its picture not kept)", privacy: .public)\(why.isEmpty ? "" : ", \(why)", privacy: .public) took \(cost.line, privacy: .public) in \(self.lastSnapshotLooks, privacy: .public) looks")
+        return picture
+    }
+
+    private func lookForRenderedPage(afterChange: Bool, waitsForLoad: Bool, stillWanted: () -> Bool) async -> UIImage {
         let paper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
         var last: (UIImage, PageSignature)?
         // A turn or a jump into a chapter still loading holds the old page until it has: as long as
