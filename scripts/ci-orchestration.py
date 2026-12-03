@@ -262,9 +262,10 @@ def side_parts(text, read):
 
 
 def caller_inputs(body, lane=True):
-    """What app.yml passes a shard: the workflow it calls, its inputs and the matrix they're drawn from; with
-    lane=False, without the `lane` input and the matrix entries' `lane:`, which pick only the lane group it waits in."""
-    text = "\n".join(code(job_key(body, key)) for key in ("uses", "with", "strategy"))
+    """What app.yml passes a shard: the workflow it calls, whether it runs (its `if`), its inputs and the matrix they're
+    drawn from; with lane=False, without the `lane` input and the matrix entries' `lane:`, which pick only the lane
+    group it waits in."""
+    text = "\n".join(code(job_key(body, key)) for key in ("uses", "if", "with", "strategy"))
     if lane:
         return text
     return "\n".join(line for line in text.splitlines()
@@ -298,7 +299,7 @@ def through_tests(body):
 
 def app_change(before, after, read_base, read_head):
     """How app.yml's macOS side changed: "same", "canary" (a job of it that isn't a shard caller, or when a shard job
-    starts), "shards" (a shard caller's inputs, or a shard caller added or removed) or "yes" (the workflow's own keys,
+    starts), "shards" (a shard caller's `if` or inputs, or a shard caller added or removed) or "yes" (the workflow's own keys,
     or a side that can't be read)."""
     if before is None or after is None:
         return "yes"
