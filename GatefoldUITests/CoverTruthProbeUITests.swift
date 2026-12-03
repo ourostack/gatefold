@@ -26,6 +26,7 @@ final class CoverTruthProbeUITests: XCTestCase {
             let start = Date()
             var lifted: Date?
             var shots = 0
+            var lastBare: Int?, firstInk: Int?
             while Date().timeIntervalSince(start) < 90 {
                 if lifted == nil {
                     if ready.exists, (ready.value as? String) == "1" { lifted = Date() } else { continue }
@@ -34,9 +35,10 @@ final class CoverTruthProbeUITests: XCTestCase {
                 let shot = XCUIScreen.main.screenshot()
                 let ms = Int(at.timeIntervalSince(lifted!) * 1000)
                 let ink = Self.ink(shot.image)
+                if ink > 150 { if firstInk == nil { firstInk = ms } } else { lastBare = ms }
                 print("probe-shot round \(round) at \(stamp.string(from: at))Z, \(ms) ms after the lift was read: ink \(ink) of 1200 cells")
                 if let proof, let jpeg = shot.image.jpegData(compressionQuality: 0.5) {
-                    try? jpeg.write(to: URL(fileURLWithPath: proof).appendingPathComponent("screen-r\(round)-\(stamp.string(from: at))-ink\(ink).jpg"))
+                    try? jpeg.write(to: URL(fileURLWithPath: proof).appendingPathComponent("screen-r\(round)-\(ms)ms-\(stamp.string(from: at))-ink\(ink).jpg"))
                 }
                 let attachment = XCTAttachment(screenshot: shot)
                 attachment.name = "round\(round)-\(ms)ms"
@@ -45,6 +47,7 @@ final class CoverTruthProbeUITests: XCTestCase {
                 shots += 1
                 if Date().timeIntervalSince(lifted!) > 4 { break }
             }
+            print("probe-shot round \(round) bounds: last bare shot at \(lastBare.map { "\($0) ms" } ?? "none"), first inked shot at \(firstInk.map { "\($0) ms" } ?? "none") after the lift was read")
             print("probe-shot round \(round): \(shots) shots, lift read \(lifted.map { stamp.string(from: $0) + "Z" } ?? "never")")
             app.terminate()
         }
