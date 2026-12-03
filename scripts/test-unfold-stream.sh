@@ -104,6 +104,8 @@ expect once "simctl's words stay out of reader.log" "$(count "$work/once/reader.
 expect once "says so, with the crash's signature" \
   "$(count "$work/once/said" "::warning::the app's log stream died (simctl abort: Invalid parameter not satisfying: devicePair)")" 1
 expect once "no fault" "$([ -f "$work/once/stream.fault" ] && echo yes || echo no)" no
+expect once "the restart is noted, with its time (scripts/log-stream.sh)" \
+  "$(grep -cE "^[0-9]{2}:[0-9]{2}:[0-9]{2} the app's log stream died \(simctl abort: Invalid parameter not satisfying: devicePair\); restarting$" "$work/once/stream.restarts" 2>/dev/null || echo 0)" 1
 
 # 3. It dies again in the redone round: a runner fault, named with the signature, and the place ends there.
 mkdir -p "$work/twice"
@@ -160,7 +162,9 @@ expect wiring "a redo starts folded" "$(count "$step" 'redo_from_folded() {')" 1
 # change to its workflow does (`changes`' reader step in app.yml).
 expect wiring "this test runs in CI" "$(count "$here/../.github/workflows/actions.yml" 'run: bash scripts/test-unfold-stream.sh')" 1
 reader="$(sed -nE "s/^ *if grep -E '(.*)' reader\.txt; then$/\1/p" "$here/../.github/workflows/app.yml")"
-for f in scripts/unfold-stream.sh scripts/unfold-verdicts.sh; do
+expect wiring "the place keeps its restarts" "$(count "$step" '${{ runner.temp }}/unfold/stream.restarts')" 1
+expect wiring "the start and restart are the shared helper's" "$(count "$here/unfold-stream.sh" '. "$(dirname "${BASH_SOURCE[0]}")/log-stream.sh"')" 1
+for f in scripts/unfold-stream.sh scripts/unfold-verdicts.sh scripts/log-stream.sh; do
   expect wiring "a change to $f unfolds" "$(echo "$f" | grep -cE "$reader" || true)" 1
 done
 

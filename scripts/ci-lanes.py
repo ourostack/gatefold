@@ -34,19 +34,25 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKFLOWS = os.path.join(ROOT, ".github", "workflows")
-# The matrix lanes, each shard's fallback when the picker writes nothing, and the lanes the picker gives out
-# (scripts/ci-lane-pick.py, POOL): within the pull requests' pool.
+# The matrix lanes, each shard's fallback when the picker writes nothing: within both shard pools.
 SHARD_LANES = 15
+# The lanes the picker gives a pull request's first tries (scripts/ci-lane-pick.py, POOL). From 2026-11-30 to 12-01
+# 08:20 pull requests' 16 shard lanes were full 70% of the time and a first try waited a median of 101 min from
+# `changes` to its start, while main ran a mean of 11.4 of its 19. Main's shard phase (a run's first shard to its
+# last, laid out longest first) is a median of 57 min on 19 lanes and 66 on 16; a pooled replay of the pull
+# requests' shards (inference) puts their median wait at 96 min on 16 lanes and 45 on 19. So 3 of main's lanes are
+# the pull requests' now: about 9 min more for a main run, about 50 min less for a pull request's shards.
+PICK_LANES = 18
 # The pool's last lane is its retries': a pull request's shard retry waits there, behind other retries only
 # (scripts/ci-lane-pick.py, RETRY_LANE). #632's run 46579994536 retried duo-place-finetune (job 142473294616) in its
 # first try's lane 3, where it waited from 07:27 behind every shard other pull requests had queued there since 06:55.
-RETRY_LANE = 16
+RETRY_LANE = PICK_LANES + 1
 # Pull requests' shards share one pool of lanes, and `changes` picks each shard's lane from the ones free now
 # (scripts/ci-lane-pick.py, POOL). Until 2026-11-28 odd and even pull requests each had 18 fixed lanes: on 11-28 about
 # 35 shards waited in lane 2 of each set while the other 34 lanes, and about 40 Macs, sat idle.
-SHARD_POOL = SHARD_LANES + 1  # and RETRY_LANE
+SHARD_POOL = RETRY_LANE  # PICK_LANES and the retries'
 # Main pushes' shards: main's own lanes, `changes` laying them out longest first (scripts/ci-lane-pick.py, MAIN_POOL).
-MAIN_SHARD_POOL = 19
+MAIN_SHARD_POOL = 16
 # What every shard caller passes as `lane`: the lane `changes` picked for it, or its matrix lane (1 to SHARD_LANES)
 # when the picker wrote nothing (a main push, dispatch, the merge queue, or a picker that failed).
 # A shard in a later attempt than `changes` ran in (a pull request's "Re-run failed jobs", which reuses attempt 1's
@@ -82,14 +88,14 @@ MAIN_PLACE_LANES = 3
 # never takes a Mac back, so from 2026-11-27 17:30 to 11-28 18:02 main's shards waited a median of 32 min for one,
 # behind pull-request shards that held them, while pull requests' 51 lanes alone could fill all 50 and main's (one per
 # job) were uncapped. Main's App run is in flight 95% of the day, so a fixed split costs little: main's pool is
-# MAIN_POOL lanes (19 shards, Release build, Unit tests, Real unfold's 3), the pull requests' PR_POOL (16 shards, 1 of
+# MAIN_POOL lanes (16 shards, Release build, Unit tests, Real unfold's 3), the pull requests' PR_POOL (19 shards, 1 of
 # them retries', 3 Unit tests: 2 by number and 1 for CI-only pull requests, Release build, the shared misc lane, Real
 # unfold's 1), and HEADROOM is for what isn't laned: Builds for testing
 # (EXEMPT; one per run being pushed), main's warm-sim and App Intents jobs, merge-queue and dispatch runs, and the
 # other ourostack repos (a median of 5 Macs that day). If spoonjoy rejoins the enterprise, shrink PR_POOL first.
 SLOTS = 50
-MAIN_POOL = 24
-PR_POOL = 22
+MAIN_POOL = 21
+PR_POOL = 25
 HEADROOM = 4
 # Lanes that several jobs wait in on purpose, counted once: a retry of the unit tests runs only after its first try
 # ended, and Duo tour, the cloud package and the screenshots run seldom (their paths) and briefly.
@@ -372,6 +378,9 @@ def check(files, limits, totals=None):
         errors.append(f"the pull requests' lanes add up to {total}, over their pool of {PR_POOL} (PR_POOL in scripts/ci-lanes.py)")
     if main_total > MAIN_POOL:
         errors.append(f"main's lanes add up to {main_total}, over its pool of {MAIN_POOL} (MAIN_POOL in scripts/ci-lanes.py)")
+    if SHARD_LANES > MAIN_SHARD_POOL:
+        errors.append(f"main's {MAIN_SHARD_POOL} shard lanes don't hold the matrix lanes, 1 to {SHARD_LANES}: a main push "
+                      "whose layout failed would put a shard in a main lane outside main's pool")
     if MAIN_POOL + PR_POOL + HEADROOM > SLOTS:
         errors.append(f"main's {MAIN_POOL} lanes, the pull requests' {PR_POOL} and {HEADROOM} to spare add up to "
                       f"{MAIN_POOL + PR_POOL + HEADROOM}, over the {SLOTS} slots: main would wait behind pull requests")
@@ -600,7 +609,7 @@ GOOD_PLACES = "jobs:\n  unfold:\n    strategy:\n      matrix:\n        include:\
     f'          - place: "p{i}"\n            lane: 1\n            main_lane: {1 + i % 3}\n' for i in range(1, 6)) + (
     "    uses: ./.github/workflows/real-unfold-place.yml\n    with:\n      lane: ${{ matrix.lane }}\n"
     "      main_lane: ${{ matrix.main_lane }}\n")
-NEW_PICKED_FIXTURE = "${{ github.event_name == 'pull_request' && needs.changes.outputs.attempt && needs.changes.outputs.attempt != github.run_attempt && 16 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}"
+NEW_PICKED_FIXTURE = "${{ github.event_name == 'pull_request' && needs.changes.outputs.attempt && needs.changes.outputs.attempt != github.run_attempt && 19 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}"
 OLD_PICKED_FIXTURE = "${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}"
 GOOD_CALLER = """
   changes:
@@ -627,7 +636,7 @@ GOOD_CALLER = """
     uses: ./.github/workflows/ui-tests.yml
     with:
       shard: ${{ matrix.shard }}
-      lane: ${{ github.event_name == 'pull_request' && needs.changes.outputs.attempt && needs.changes.outputs.attempt != github.run_attempt && 16 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
+      lane: ${{ github.event_name == 'pull_request' && needs.changes.outputs.attempt && needs.changes.outputs.attempt != github.run_attempt && 19 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
 """
 # A shard's retry in the same run (app.yml's retry-<group>): its matrix is the retry plan's.
 RETRY_CALLER = """
@@ -652,7 +661,7 @@ LIMITS = {"duo-a": 30, **{f"duo-{i}": 30 for i in range(1, SHARD_LANES + 1)}}
 
 
 def selftest():
-    global PR_POOL
+    global PR_POOL, MAIN_SHARD_POOL
     app = top("app-")
     good = {"app.yml": app + GOOD_JOB + GOOD_CALLER, "ui-tests.yml": GOOD_UI}
     places = lambda legs: good["app.yml"] + legs.replace("jobs:\n", "", 1)  # Real unfold's places, in App's run
@@ -696,7 +705,7 @@ def selftest():
                                  "changes must pick"),
         "pick never on pull requests": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("if: (github.event_name == 'pull_request' || github.event_name == 'push')", "if: false")},
                                         "must run on pull requests"),
-        # Main's shards fall back to the matrix lanes, 16 of main's 19, when nothing lays them out.
+        # Main's shards fall back to the matrix lanes, 15 of main's 16, when nothing lays them out.
         "pick never on main pushes": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace(" || github.event_name == 'push')", ")")},
                                       "and main pushes"),
         "main push picks from the pull requests' pool": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("        env:\n          EVENT: ${{ github.event_name }}\n", "")},
@@ -742,7 +751,7 @@ def selftest():
         "main in another job's lane": ({**good, "app.yml": good["app.yml"].replace("'gatefold-macos-main-lane-unit'\n", "'gatefold-macos-main-lane-release'\n")}, "own main lane"),
         # Until this split a main push's shards each had a lane of their own, 56 of them, uncapped, so main and pull
         # requests together asked for over 100 of the 50 slots.
-        "a main lane per shard": ({**good, "ui-tests.yml": GOOD_UI.replace("format('gatefold-macos-main-lane-shard-{0}', inputs.lane)", "format('gatefold-macos-main-lane-shard-{0}', inputs.shard)")}, "main's own 19 shard lanes"),
+        "a main lane per shard": ({**good, "ui-tests.yml": GOOD_UI.replace("format('gatefold-macos-main-lane-shard-{0}', inputs.lane)", "format('gatefold-macos-main-lane-shard-{0}', inputs.shard)")}, f"main's own {MAIN_SHARD_POOL} shard lanes"),
         "a main lane per place": ({**good, "app.yml": places(GOOD_PLACES), "real-unfold-place.yml": GOOD_PLACE.replace("inputs.main_lane)", "inputs.lane)")}, "main's own 3 unfold lanes"),
         "place drops main_lane": ({**good, "app.yml": places(GOOD_PLACES.replace("      main_lane: ${{ matrix.main_lane }}\n", "")), "real-unfold-place.yml": GOOD_PLACE}, "must pass `main_lane"),
         "places leave a main lane empty": ({**good, "app.yml": places(GOOD_PLACES.replace("main_lane: 3", "main_lane: 2")), "real-unfold-place.yml": GOOD_PLACE}, "every one of them used"),
@@ -792,6 +801,15 @@ def selftest():
     ok = not [e for e in under if "main's lanes" in e] and any("over its pool" in e for e in over)
     print(("ok   " if ok else "FAIL ") + f"main's pool holds {MAIN_POOL}, not one more: {over}")
     failed += not ok
+    # Main's shards fall back to the matrix lanes when nothing lays them out, so main's shard pool must hold them all.
+    saved, MAIN_SHARD_POOL = MAIN_SHARD_POOL, SHARD_LANES - 1
+    try:
+        errs = check(good, LIMITS)
+    finally:
+        MAIN_SHARD_POOL = saved
+    ok = any("don't hold the matrix lanes" in e for e in errs)
+    print(("ok   " if ok else "FAIL ") + f"main's shard pool holds every matrix lane: {errs}")
+    failed += not ok
     # The split itself: main, pull requests and the spare must fit the 50 slots, or main waits behind pull requests.
     saved, PR_POOL = PR_POOL, SLOTS - MAIN_POOL - HEADROOM + 1
     try:
@@ -812,7 +830,7 @@ def main(argv):
         totals = {}
         errors = check(read(), {s: v[0] for s, v in _shards().timeouts().items()}, totals)
         picker = open(PICKER, encoding="utf-8").read()
-        for key, want in (("POOL", SHARD_LANES), ("RETRY_LANE", RETRY_LANE), ("MAIN_POOL", MAIN_SHARD_POOL)):
+        for key, want in (("POOL", PICK_LANES), ("RETRY_LANE", RETRY_LANE), ("MAIN_POOL", MAIN_SHARD_POOL)):
             pool = re.search(rf"^{key} = (\d+)$", picker, re.M)
             if not pool or int(pool.group(1)) != want:
                 errors.append(f"scripts/ci-lane-pick.py's {key} must be {want}, as here: the picked shard lanes, "
