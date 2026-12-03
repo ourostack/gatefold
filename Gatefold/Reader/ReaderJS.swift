@@ -566,37 +566,46 @@ enum ReaderJS {
 
     /// Answers once the page is ready to be shown (`PageReady`, gatefold#850): its fonts are ready, the images in view
     /// are decoded, and two frames have passed with no resize of the scrolling element or the body. Resizes are heard
-    /// from a ResizeObserver, nothing reads sizes each frame; at 20 frames it answers anyway, unsettled. A function body
+    /// from a ResizeObserver, nothing reads sizes each frame; at 20 frames, or 2.5 s, it answers anyway, unsettled. A function body
     /// for `callAsyncJavaScript`: the host's await is the signal, and a document replaced while it waits fails the call.
     /// Answers `{href, frames, settled}` (`readyAnswer`).
     static let pageReady = """
-    if (document.fonts) await document.fonts.ready;
-    const vw = window.innerWidth, vh = window.innerHeight;
-    const inView = Array.from(document.images).filter((i) => {
-      const r = i.getBoundingClientRect();
-      return r.right > 0 && r.left < vw && r.bottom > 0 && r.top < vh;
-    });
-    await Promise.all(inView.map((i) => i.decode().catch(() => {})));
-    const root = document.scrollingElement || document.documentElement;
-    let resized = false;
-    const seen = new WeakSet();
-    // A resize observer reports each target once as it starts: that first report is no resize.
-    const watch = new ResizeObserver((entries) => {
-      for (const e of entries) { if (seen.has(e.target)) resized = true; else seen.add(e.target); }
-    });
-    watch.observe(root);
-    if (document.body && document.body !== root) watch.observe(document.body);
-    const frame = () => new Promise((done) => requestAnimationFrame(done));
-    let quiet = 0, frames = 0;
-    // Each frame, whether the page resized since the last: the observer reports after a frame's layout.
-    while (quiet < 2 && frames < 20) {
-      await frame();
-      frames += 1;
-      quiet = resized ? 0 : quiet + 1;
-      resized = false;
-    }
-    watch.disconnect();
-    return { href: location.href, frames: frames, settled: quiet >= 2 };
+    let frames = 0, quiet = 0, over = false, watch = null;
+    const work = (async () => {
+      if (document.fonts) await document.fonts.ready;
+      const vw = window.innerWidth, vh = window.innerHeight;
+      const inView = Array.from(document.images).filter((i) => {
+        const r = i.getBoundingClientRect();
+        return r.right > 0 && r.left < vw && r.bottom > 0 && r.top < vh;
+      });
+      await Promise.all(inView.map((i) => i.decode().catch(() => {})));
+      if (over) return false;
+      const root = document.scrollingElement || document.documentElement;
+      let resized = false;
+      const seen = new WeakSet();
+      // A resize observer reports each target once as it starts: that first report is no resize.
+      watch = new ResizeObserver((entries) => {
+        for (const e of entries) { if (seen.has(e.target)) resized = true; else seen.add(e.target); }
+      });
+      watch.observe(root);
+      if (document.body && document.body !== root) watch.observe(document.body);
+      const frame = () => new Promise((done) => requestAnimationFrame(done));
+      // Each frame, whether the page resized since the last: the observer reports after a frame's layout.
+      while (quiet < 2 && frames < 20 && !over) {
+        await frame();
+        frames += 1;
+        quiet = resized ? 0 : quiet + 1;
+        resized = false;
+      }
+      return !over;
+    })();
+    // A page that gets no frames (off screen, as a closed reader's is) answers by its own deadline, unsettled, so no
+    // call is left waiting on it. Past the host's own (2 s), so the host has already fallen back by then.
+    const late = new Promise((done) => setTimeout(() => done(false), 2500));
+    const finished = await Promise.race([work, late]);
+    over = true;
+    if (watch) watch.disconnect();
+    return { href: location.href, frames: frames, settled: finished && quiet >= 2 };
     """
 
     /// `pageReady`'s answer, as `callAsyncJavaScript` hands it back; nil for anything else.

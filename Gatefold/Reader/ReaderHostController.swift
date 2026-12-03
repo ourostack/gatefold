@@ -6700,7 +6700,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let started = CACurrentMediaTime()
         let webs = visibleWebViews()
         let asked = webs.map { $0.url?.absoluteString ?? "" }
-        let (answers, timedOut) = await askReady(webs, deadline: deadline)
+        let (answers, timedOut) = await Self.askReady(webs, deadline: deadline)
         let ms = Int(((CACurrentMediaTime() - started) * 1000).rounded())
         switch PageReady.judge(asked: asked, answers: answers, timedOut: timedOut) {
         case .ready:
@@ -6715,34 +6715,42 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     }
 
     /// Asks every web view in `webs` at once whether its page is ready; the answers in order (nil for a call that
-    /// failed), and whether `deadline` came first.
-    private func askReady(_ webs: [WKWebView], deadline: Duration) async -> ([PageReady.Answer?], Bool) {
+    /// failed or has not answered), and whether `deadline` came first. Asked with a completion handler, as `ask` does,
+    /// so nothing here holds a web view while its page has yet to answer: a closed reader's page gets no frames, and
+    /// a task awaiting its answer kept the web view alive (NavigatorReleaseTests, run 47057503560). The page also
+    /// answers by its own deadline (`ReaderJS.pageReady`).
+    static func askReady(_ webs: [WKWebView], deadline: Duration) async -> ([PageReady.Answer?], Bool) {
         final class Wait {
             var answers: [PageReady.Answer?]
             var left: Int
             var done: CheckedContinuation<Bool, Never>?
+            var timedOut: Bool?
             init(_ count: Int) { answers = Array(repeating: nil, count: count); left = count }
-            func end(timedOut: Bool) { done?.resume(returning: timedOut); done = nil }
+            func end(timedOut: Bool) {
+                guard self.timedOut == nil else { return }
+                self.timedOut = timedOut
+                done?.resume(returning: timedOut)
+                done = nil
+            }
         }
-        let wait = Wait(webs.count)
         guard !webs.isEmpty else { return ([], false) }
-        var timer: Task<Void, Never>?
-        let timedOut = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
-            wait.done = done
-            for (i, web) in webs.enumerated() {
-                Task { @MainActor in
-                    let reply = try? await web.callAsyncJavaScript(ReaderJS.pageReady, arguments: [:], contentWorld: .page)
-                    wait.answers[i] = ReaderJS.readyAnswer(reply)
-                    wait.left -= 1
-                    if wait.left == 0 { wait.end(timedOut: false) }
-                }
-            }
-            timer = Task { @MainActor in
-                try? await Task.sleep(for: deadline)
-                if !Task.isCancelled { wait.end(timedOut: true) }
+        let wait = Wait(webs.count)
+        for (i, web) in webs.enumerated() {
+            web.callAsyncJavaScript(ReaderJS.pageReady, arguments: [:], in: nil, in: .page) { result in
+                guard wait.timedOut == nil else { return }
+                wait.answers[i] = ReaderJS.readyAnswer(try? result.get())
+                wait.left -= 1
+                if wait.left == 0 { wait.end(timedOut: false) }
             }
         }
-        timer?.cancel()
+        let timer = Task { @MainActor in
+            try? await Task.sleep(for: deadline)
+            if !Task.isCancelled { wait.end(timedOut: true) }
+        }
+        let timedOut = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+            if let ended = wait.timedOut { done.resume(returning: ended) } else { wait.done = done }
+        }
+        timer.cancel()
         return (wait.answers, timedOut)
     }
 
