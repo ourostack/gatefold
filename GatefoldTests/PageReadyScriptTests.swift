@@ -133,6 +133,9 @@ struct PageReadyScriptTests {
         #expect(answer.frames == 20)
     }
 
+    /// Two quiet frames counted from the observer's first report, which comes after the first frame: counted from the
+    /// ask, a page that grew every frame answered settled after 2 (run 47062562857), its first growth swallowed as that
+    /// first report.
     @Test func aStillPageIsReadyAfterTwoQuietFrames() async throws {
         let server = Server()
         server.pages["/c.html"] = "<!doctype html><html><body><p>Still words.</p></body></html>"
@@ -142,7 +145,7 @@ struct PageReadyScriptTests {
         await until(3) { asked.came }
         let answer = try #require(asked.answer)
         #expect(answer.settled)
-        #expect(answer.frames == 2)
+        #expect(answer.frames == 3, "the first report's frame, then two quiet ones")
     }
 
     /// A page that gets no frames (its web view off screen, as a closed reader's is) still answers, unsettled, by its
