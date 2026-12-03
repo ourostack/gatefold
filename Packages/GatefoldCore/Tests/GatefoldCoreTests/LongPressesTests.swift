@@ -58,12 +58,12 @@ struct LongPressesTests {
         #expect(presses.take().recognizersNotFound == 0)
     }
 
-    @Test func aSelectedPressGivenWebKitsMenuIsCounted() {
+    @Test func aSelectedPressGivenTheReadersMenuLateIsCounted() {
         var presses = LongPresses()
         presses.add(.selected, firstSinceLaunch: true)
-        presses.webKitMenuOffered()
-        #expect(presses.take().webKitMenuOffered == 1)
-        #expect(presses.take().webKitMenuOffered == 0)
+        presses.lateMenuOffered()
+        #expect(presses.take().lateMenuOffered == 1)
+        #expect(presses.take().lateMenuOffered == 0)
     }
 
     @Test func aRecoveredPressIsCountedWithTheDropped() {
@@ -115,20 +115,20 @@ struct PressRecoveryTests {
     /// With main held past the lift, WebKit's selection can come with no menu: the page holds the word, and nothing
     /// offers Highlight (probe run 47109426924, `-GatefoldDropLongPress late`). A selected press whose lift reached the
     /// app late has WebKit's own menu offered for it; one heard on time is WebKit's to finish.
-    @Test func aSelectedPressWhoseLiftCameLateHasWebKitsMenuOffered() {
+    @Test func aSelectedPressWhoseLiftCameLateHasAMenuOffered() {
         let late = PressRecovery.lateLift
-        #expect(PressRecovery.decide(.selected, webKitBegan: true, waited: false, liftLate: late, scene: still) == .offerWebKitMenu)
-        #expect(PressRecovery.decide(.selected, webKitBegan: nil, waited: false, liftLate: late, scene: still) == .offerWebKitMenu)
+        #expect(PressRecovery.decide(.selected, webKitBegan: true, waited: false, liftLate: late, scene: still) == .offerMenu)
+        #expect(PressRecovery.decide(.selected, webKitBegan: nil, waited: false, liftLate: late, scene: still) == .offerMenu)
         #expect(PressRecovery.decide(.selected, webKitBegan: true, waited: false, liftLate: late - 0.01, scene: still) == .leave)
         let voiceOver = PressRecovery.Scene(voiceOver: true, controlsUp: false, panelOver: false, turning: false)
         #expect(PressRecovery.decide(.selected, webKitBegan: true, waited: false, liftLate: late, scene: voiceOver) == .leave)
         #expect(PressRecovery.decide(.offWords, webKitBegan: true, waited: false, liftLate: late, scene: still) == .leave)
-        // Above every lift a press without main's hold reached the app by (34 ms at most in probe run 47116189297),
-        // below the earliest at which WebKit lost its menu there (193 ms).
-        #expect(PressRecovery.lateLift == 0.15)
-        // Past the latest WebKit's own menu came after a first press's lift there (615 ms), so it is never offered
-        // over WebKit's menu still on its way.
-        #expect(PressRecovery.webKitMenuWait == 1.0)
+        // Above every lift a press without main's hold reached the app by (34 ms at most in probe runs 47116189297 and
+        // 47131634798), below the earliest at which WebKit lost its menu there (141 ms).
+        #expect(PressRecovery.lateLift == 0.1)
+        // Past the latest WebKit's own menu came after a first press's lift there (1081 ms after the reader heard the
+        // lift, in 47131634798), so the reader's is never offered over WebKit's still on its way.
+        #expect(PressRecovery.webKitMenuWait == 1.5)
     }
 
     @Test func aPressWebKitBeganOnWaitsForItsSelectionOnce() {

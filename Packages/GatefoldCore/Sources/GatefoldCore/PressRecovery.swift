@@ -15,9 +15,9 @@ import Foundation
 /// none came, so the reader never offers a second selection or menu beside WebKit's.
 public enum PressRecovery {
     /// `recover`: select the word and offer the reader's menu. `waitForWebKit`: give WebKit's selection `webKitWait`
-    /// first. `offerWebKitMenu`: WebKit selected, but its press was cut by main's hold, so its own menu is offered for
-    /// its selection. `leave`: nothing to do.
-    public enum Decision: Sendable, Equatable { case recover, waitForWebKit, offerWebKitMenu, leave }
+    /// first. `offerMenu`: WebKit selected, but its press was cut by main's hold and it may offer no menu, so the
+    /// reader offers its own once `webKitMenuWait` has passed with no menu up. `leave`: nothing to do.
+    public enum Decision: Sendable, Equatable { case recover, waitForWebKit, offerMenu, leave }
 
     /// What is on screen as the press lifts.
     public struct Scene: Sendable, Equatable {
@@ -42,14 +42,15 @@ public enum PressRecovery {
     public static let webKitWait: TimeInterval = 0.6
 
     /// How late a lift reaches the app before WebKit's selection is taken to be cut short: main was held across it.
-    /// In probe run 47116189297, WebKit offered no menu after each first press whose lift the app heard 193 to 999 ms
-    /// late (5 of 5), and offered it after those heard 2 to 15 ms late; presses with main left alone were heard 2 to
-    /// 34 ms late (22 presses). The line sits above all of those, below the first menu lost.
-    public static let lateLift: TimeInterval = 0.15
+    /// In probe runs 47116189297 and 47131634798, WebKit offered no menu after each first press whose lift the app
+    /// heard 141 to 999 ms late (7 of 7), and offered it after those heard 2 to 21 ms late; presses with main left
+    /// alone were heard 2 to 34 ms late. The line sits above all of those, below the first menu lost. A press it
+    /// takes for late whose menu came anyway is given nothing more (`webKitMenuWait`).
+    public static let lateLift: TimeInterval = 0.1
 
-    /// How long after a late lift WebKit's own menu is given to come before it is offered: past the latest it came
-    /// after a first press in probe run 47116189297 (615 ms). Offered while WebKit's own was on its way, both went.
-    public static let webKitMenuWait: TimeInterval = 1.0
+    /// How long after a late lift WebKit's own menu is given to come before the reader offers its own: past the latest
+    /// it came after a first press (1081 ms after the reader heard the lift, probe run 47131634798).
+    public static let webKitMenuWait: TimeInterval = 1.5
 
     /// What to do with a press that ended so: `webKitBegan` if WebKit's own selection press began during it, nil if
     /// the reader found none of WebKit's selection recognizers to hear it by; `waited` once it has had `webKitWait`;
@@ -59,14 +60,14 @@ public enum PressRecovery {
     /// WebKit's press began, the reader waits for its selection as if it had, then recovers: a menu `webKitWait` late
     /// rather than none, and never one beside WebKit's.
     ///
-    /// A selected press whose lift came `lateLift` or later has WebKit's own menu offered for its selection: with main
-    /// held across the lift, WebKit can select and offer no menu. The reader offers it only after `webKitMenuWait`, and
-    /// only if no menu is up by then, so it is one menu either way.
+    /// A selected press whose lift came `lateLift` or later may get the reader's menu: with main held across the lift,
+    /// WebKit can select and offer no menu, and presenting WebKit's own then brings none (probe run 47131634798). The
+    /// reader offers its menu only after `webKitMenuWait`, and only if no menu is up by then.
     public static func decide(_ ending: LongPresses.Ending, webKitBegan: Bool?, waited: Bool, liftLate: TimeInterval,
                               scene: Scene) -> Decision {
         guard scene.isStill else { return .leave }
         switch ending {
-        case .selected: return webKitBegan != false && liftLate >= lateLift ? .offerWebKitMenu : .leave
+        case .selected: return webKitBegan != false && liftLate >= lateLift ? .offerMenu : .leave
         case .offWords: return .leave
         case .dropped: return webKitBegan != false && !waited ? .waitForWebKit : .recover
         }

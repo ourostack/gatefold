@@ -26,15 +26,15 @@ public struct LongPresses: Sendable, Equatable {
         /// Presses on a page where the reader found none of WebKit's selection recognizers, so it couldn't hear WebKit's
         /// press begin: a new iOS that renamed or rebuilt them shows here first.
         public private(set) var recognizersNotFound = 0
-        /// Selected presses whose lift reached the app late, so WebKit's own menu was offered for its selection
-        /// (`PressRecovery.Decision.offerWebKitMenu`).
-        public private(set) var webKitMenuOffered = 0
+        /// Selected presses whose lift reached the app late and that had no menu after `PressRecovery.webKitMenuWait`,
+        /// so the reader offered its own (`PressRecovery.Decision.offerMenu`).
+        public private(set) var lateMenuOffered = 0
         public init() {}
-        public var isEmpty: Bool { total == 0 && offWords == 0 && recognizersNotFound == 0 && webKitMenuOffered == 0 }
+        public var isEmpty: Bool { total == 0 && offWords == 0 && recognizersNotFound == 0 && lateMenuOffered == 0 }
 
         mutating func addRecovered() { recovered += 1 }
         mutating func addRecognizersNotFound() { recognizersNotFound += 1 }
-        mutating func addWebKitMenuOffered() { webKitMenuOffered += 1 }
+        mutating func addLateMenuOffered() { lateMenuOffered += 1 }
 
         mutating func add(_ ending: Ending, firstSinceLaunch: Bool) {
             guard ending != .offWords else { offWords += 1; return }
@@ -70,9 +70,9 @@ public struct LongPresses: Sendable, Equatable {
         counts.addRecognizersNotFound()
     }
 
-    /// A selected press whose lift came late, given WebKit's own menu (`PressRecovery`).
-    public mutating func webKitMenuOffered() {
-        counts.addWebKitMenuOffered()
+    /// A selected press whose lift came late, given the reader's menu (`PressRecovery`).
+    public mutating func lateMenuOffered() {
+        counts.addLateMenuOffered()
     }
 
     /// What is counted and not yet sent, and a fresh start. Empty when there is nothing to send.

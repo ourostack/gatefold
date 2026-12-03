@@ -112,16 +112,6 @@ enum ReaderJS {
         """#
     }
 
-    /// The page's selection's rect in its viewport, as JSON `[x, y, width, height]`, or "" when nothing is selected.
-    static let selectionRect = #"""
-    (function () {
-      const s = window.getSelection();
-      if (!s || s.rangeCount === 0 || s.isCollapsed) { return ""; }
-      const b = s.getRangeAt(0).getBoundingClientRect();
-      return JSON.stringify([b.left, b.top, b.width, b.height]);
-    })()
-    """#
-
     /// A recovered press's selection (`selectWord`), cleared if the page's selection is still that word; anything else
     /// selected since is left alone.
     static let clearRecovered = #"""

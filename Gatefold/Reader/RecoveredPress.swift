@@ -1,13 +1,13 @@
 import UIKit
 import WebKit
 
-/// A long press WebKit dropped, recovered by the reader (`PressRecovery`): the word under it is selected on the page
-/// (`ReaderJS.selectWord`) and its menu offered at the word as the finger lifts: Highlight and Note, as WebKit's menu
-/// offers them (`ReaderHostController.highlightEditingActions`), then Copy and Look Up, on exactly that word.
+/// A long press WebKit dropped, or selected with no menu, recovered by the reader (`PressRecovery`): the word under it
+/// is selected on the page (`ReaderJS.selectWord`) and its menu offered at the word: Highlight and Note, as WebKit's
+/// menu offers them (`ReaderHostController.highlightEditingActions`), then Copy and Look Up, on exactly that word.
 ///
 /// It never touches first responder: WebKit's take of it in the middle of a press is what dropped the press (probe runs
-/// 47065485518 and 47082982285). So it has no drag handles to widen the selection, and its menu comes at the lift, not
-/// during the press.
+/// 47065485518 and 47082982285). Its menu comes at the lift, not during the press; WebKit draws the selection's
+/// handles, and dragging them is untested.
 ///
 /// It gives way to WebKit: once the page's selection is anything other than its word (WebKit's own selection come
 /// late, or a tap that cleared it), or WebKit's press begins again, its menu goes and the page's selection is left as
@@ -41,8 +41,9 @@ import WebKit
     var isShown: Bool { word != nil }
 
     /// Selects the word at `point` (in `web`'s own coordinates) and offers its menu. The word, or nil when the point
-    /// holds none.
-    func recover(at point: CGPoint, in web: WKWebView) async -> String? {
+    /// holds none. With `clearsOnDismiss`, the menu going with nothing chosen takes the selection with it; without, the
+    /// selection is left, as it was WebKit's before the reader offered its menu.
+    func recover(at point: CGPoint, in web: WKWebView, clearsOnDismiss: Bool) async -> String? {
         guard let host, let hostView = host.viewIfLoaded else { return nil }
         listen(to: web)
         guard let json = try? await web.evaluateJavaScript(ReaderJS.selectWord(x: point.x, y: point.y)) as? String,
@@ -51,7 +52,7 @@ import WebKit
         let rect = web.convert(CGRect(x: found.r[0], y: found.r[1], width: found.r[2], height: found.r[3]), to: hostView)
         if word != nil { menu?.dismissMenu() }
         word = Word(text: found.w, rect: rect, web: web)
-        settled = false
+        settled = !clearsOnDismiss
         let menu = menu ?? {
             let made = UIEditMenuInteraction(delegate: self)
             hostView.addInteraction(made)

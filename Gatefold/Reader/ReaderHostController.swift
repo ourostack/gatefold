@@ -4000,7 +4000,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             }
         case .recover:
             Task { @MainActor [weak self] in
-                guard let self, let word = await self.recoveredPress.recover(at: point, in: web) else {
+                guard let self, let word = await self.recoveredPress.recover(at: point, in: web, clearsOnDismiss: true) else {
                     readerLog.notice("long press: dropped, and no word to recover under it")
                     return
                 }
@@ -4010,8 +4010,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 if LaunchOptions.isUITest { self.recoveredWordProbe = word }
                 readerLog.notice("long press: recovered, its word selected and its menu offered")
             }
-        case .offerWebKitMenu:
-            // WebKit's own menu is given `webKitMenuWait` to come first: offered while it was on its way, both went.
+        case .offerMenu:
+            // WebKit's own menu is given `webKitMenuWait` to come first; presenting WebKit's own interaction once it
+            // has lost its menu brings none (probe run 47131634798), so the reader offers its own.
             DispatchQueue.main.asyncAfter(deadline: .now() + PressRecovery.webKitMenuWait) { [weak self, weak web] in
                 guard let self, let web, self.pressSerial == press, self.pressDown == nil,
                       self.pressScene().isStill else { return }
@@ -4020,29 +4021,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     return
                 }
                 Task { @MainActor [weak self] in
-                    guard let self, await self.offerWebKitMenu(on: web) == true,
-                          self.pressSerial == press, self.pressDown == nil else { return }
-                    self.longPresses.webKitMenuOffered()
-                    readerLog.notice("long press: its lift came \(Int(liftLate * 1000), privacy: .public) ms late, and no menu; WebKit's menu offered for its selection")
+                    guard let self,
+                          let word = await self.recoveredPress.recover(at: point, in: web, clearsOnDismiss: false) else { return }
+                    guard self.pressSerial == press, self.pressDown == nil else { self.recoveredPress.giveWay(); return }
+                    self.longPresses.lateMenuOffered()
+                    if LaunchOptions.isUITest { self.recoveredWordProbe = word }
+                    readerLog.notice("long press: its lift came \(Int(liftLate * 1000), privacy: .public) ms late, and no menu came; the reader's menu offered")
                 }
             }
         }
-    }
-
-    /// Offers WebKit's own edit menu over the page's selection on `web`: its `UIEditMenuInteraction`, found by type on
-    /// the page's content view, presented at the selection. Nil when there is no selection or no such interaction to
-    /// offer it through.
-    private func offerWebKitMenu(on web: WKWebView) async -> Bool? {
-        guard let content = web.scrollView.subviews.first(where: Self.isPageContent),
-              let menu = content.interactions.lazy.compactMap({ $0 as? UIEditMenuInteraction }).first else {
-            readerLog.notice("long press: WebKit's edit menu interaction was not found on the page")
-            return nil
-        }
-        guard let json = try? await web.evaluateJavaScript(ReaderJS.selectionRect) as? String,
-              let r = try? JSONDecoder().decode([CGFloat].self, from: Data(json.utf8)), r.count == 4 else { return nil }
-        let rect = web.convert(CGRect(x: r[0], y: r[1], width: r[2], height: r[3]), to: content)
-        menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: CGPoint(x: rect.midX, y: rect.minY)))
-        return true
     }
 
     /// What stands on screen as a press lifts (`PressRecovery.Scene`).
