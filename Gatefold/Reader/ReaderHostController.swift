@@ -2309,11 +2309,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                                                                    firstLift: self.namedAtLiftProbe.isEmpty) else { return }
                 once.resume(true)
             }
+            // The let-go's delay (`staleReportLetGoAfter`) doesn't count against the 3 s.
+            let letGoAfter = LaunchOptions.forceRevealDuringStaleWait ? LaunchOptions.staleReportLetGoAfter ?? 0 : 0
             let deadline = Task { @MainActor in
-                try? await Task.sleep(for: .seconds(3))
+                try? await Task.sleep(for: .seconds(3 + letGoAfter))
                 once.resume(false)
             }
-            if LaunchOptions.forceRevealDuringStaleWait { _ = try? await self.navigator.answer(ReaderJS.staleReportLetGo) }
+            if LaunchOptions.forceRevealDuringStaleWait {
+                if letGoAfter > 0 { try? await Task.sleep(for: .seconds(letGoAfter)) }
+                _ = try? await self.navigator.answer(ReaderJS.staleReportLetGo)
+            }
             _ = try? await self.navigator.answer(ReaderJS.reportScroll)
             let came = await withCheckedContinuation { once.wait($0) } ?? false
             self.staleReportArrived = nil

@@ -513,9 +513,11 @@ final class NavigationPlaceUITests: XCTestCase {
 
     /// The same, with the open's cover forced ready while the restore's cover waits for the stale report: main run
     /// 47051996225's order, where a first chapter 7.9 s slow let the forced reveal check Readium's place first. The
-    /// hook's premise must hold whichever cover lifts first.
+    /// hook's premise must hold whichever cover lifts first. The stale report is let go 2 s into the wait, so the
+    /// forced cover has lifted well before Readium names any place (main run 47094027092 read it in that gap).
     func testAReopenWhoseOpenIsForcedWhileTheStaleReportIsOnItsWayShowsThePlaceKept() {
-        reopenWithItsMoveReportLost("0.5", extra: ["-GatefoldForceRevealDuringStaleWait", "YES"])
+        reopenWithItsMoveReportLost("0.5", extra: ["-GatefoldForceRevealDuringStaleWait", "YES",
+                                                   "-GatefoldStaleReportLetGoAfter", "2"])
     }
 
     /// Jumps to chapter XL (0.78 into its file), leaves, and reopens with the page's first report of a place past its
@@ -537,7 +539,12 @@ final class NavigationPlaceUITests: XCTestCase {
         XCTAssertTrue(pageReady(), "the reopened page showed")
         // The test's own premise first: Readium named the stale place (or, its report lost, the file's start) as the
         // cover lifted. If the hook let the page's real report through, there was nothing to catch, and it says so.
-        let named = (app.descendants(matching: .any)["reader.namedAtLift"].value as? String) ?? ""
+        // The probe is set once the hook's wait for the stale report ends, which can come after the cover lifts (main
+        // run 47094027092 read it in that gap and found nothing): it is read once set, within 60 reads, past the
+        // wait's 3 s and any let-go delay.
+        let probe = app.descendants(matching: .any)["reader.namedAtLift"]
+        _ = readsUntil(60) { !((probe.value as? String) ?? "").isEmpty }
+        let named = (probe.value as? String) ?? ""
         let stale = Double(lose) ?? 0
         guard let heard = Double(named), abs(heard - stale) < 0.01 else {
             return XCTFail("the stale report didn't hold: Readium named \(named.isEmpty ? "nothing" : named) as the cover lifted, not \(stale)")

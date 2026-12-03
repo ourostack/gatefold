@@ -320,6 +320,13 @@ enum LaunchOptions {
     /// on main run 47051996225 when the first chapter took 7.9 s. Without the hold, the stale report reached Readium
     /// before the restore laid out, there was no wait, and the order never came (verify run 47075089211).
     static var forceRevealDuringStaleWait: Bool { isUITest && defaults.bool(forKey: "GatefoldForceRevealDuringStaleWait") }
+    /// UI tests only, with `forceRevealDuringStaleWait`: the held stale report is let go this many seconds after the
+    /// wait begins, so the open's forced cover has lifted well before Readium names any place. Main run 47094027092's
+    /// test read `reader.namedAtLift` as that cover lifted, before the wait (402 ms on #967's verify) had set it.
+    static var staleReportLetGoAfter: Double? {
+        guard isUITest, defaults.object(forKey: "GatefoldStaleReportLetGoAfter") != nil else { return nil }
+        return defaults.double(forKey: "GatefoldStaleReportLetGoAfter")
+    }
     /// UI tests only: a tap's turn holds this many seconds once Readium is on the page beneath, before its leaf
     /// falls and it lands, so a turn of the iPad straight after the tap always begins under the turn (gatefold#534).
     static var holdTapTurnLanding: Double? {
