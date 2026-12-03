@@ -398,6 +398,15 @@ struct GatefoldPlaceTelemetryTests {
         #expect(p["launch"] == .string("cold"))
     }
 
+    /// The reopen picture as he left (gatefold#850): how long its drawing held main, bucketed, and whether one was kept.
+    @Test func theReopenPictureSendsOnlyItsMainTimeAndWhetherItWasKept() {
+        let p = GatefoldTelemetry.reopenPictureProperties(mainMs: 340, kept: true)
+        #expect(Set(p.keys) == ["main_ms", "kept"])
+        #expect(p["main_ms"] == .int(500))
+        #expect(p["kept"] == .bool(true))
+        #expect(GatefoldTelemetry.reopenPictureProperties(mainMs: 4545, kept: false)["main_ms"] == .int(8000))
+    }
+
     /// An open's holds (gatefold#832): a count for each bucket from 100 ms, the longest's bucket, and whether it was the
     /// first open since launch. Nothing about the book.
     @Test func anOpensHoldsSendOnlyCounts() {

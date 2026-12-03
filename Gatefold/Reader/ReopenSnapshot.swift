@@ -227,6 +227,24 @@ enum ReopenSnapshot {
         try? Data().write(to: base.appendingPathExtension("json"))
     }
 
+    /// The window drawn from its layer tree in this process, with `hiding` (the page) hidden only for the drawing and
+    /// shown again before anything is committed.
+    static func windowPicture(of window: UIWindow, hiding page: CALayer? = nil) -> UIImage? {
+        let bounds = window.bounds
+        let format = UIGraphicsImageRendererFormat.preferred()
+        format.opaque = true
+        format.scale = window.screen.scale
+        return UIGraphicsImageRenderer(bounds: bounds, format: format).image { ctx in
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let hidden = page?.isHidden ?? false
+            page?.isHidden = true
+            window.layer.render(in: ctx.cgContext)
+            page?.isHidden = hidden
+            CATransaction.commit()
+        }
+    }
+
     /// The window drawn as it is on screen, with each web view's own rendering drawn over its frame
     /// where the window's drawing left it bare, then the window's overlays (the running head, the
     /// footer) drawn again on top.
@@ -241,16 +259,7 @@ enum ReopenSnapshot {
         // process, with the page's layer hidden only for the drawing and shown again before anything
         // is committed: the screen never sees it hidden. (`drawHierarchy` with screen updates committed
         // the hidden page, which blinked the page blank as he left, or pulled down Control Center.)
-        let pageLayer = host.navigator.view.layer
-        let overlays = UIGraphicsImageRenderer(bounds: bounds, format: format).image { ctx in
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            let hidden = pageLayer.isHidden
-            pageLayer.isHidden = true
-            window.layer.render(in: ctx.cgContext)
-            pageLayer.isHidden = hidden
-            CATransaction.commit()
-        }
+        guard let overlays = windowPicture(of: window, hiding: host.navigator.view.layer) else { return pageImage }
         let theme = host.weakModel?.theme
         let paper = theme?.uiBackground ?? .systemBackground
         let dark = theme?.palette.isDark ?? false
