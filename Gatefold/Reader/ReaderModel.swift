@@ -1109,12 +1109,16 @@ final class ReaderModel {
     /// The count gave up waiting for the reopen's picture: the picture's lift counts the book instead.
     @ObservationIgnored private var countsWhenPictureLifts = false
 
-    private func showPage() {
+    private func showPage(forced: Bool = false) {
         // Shown with no restore under way: nothing pending to put the open's bare place back.
         if keeper.reflowing == nil { openedOnBarePlace = nil }
         if landingGuardPlace != nil { Task { [weak self] in await self?.guardLanding() } }
         withAnimation(.easeOut(duration: 0.3)) { pageReady = true } completion: { [weak self] in self?.coverLifted = true }
         if LaunchOptions.isUITest { host?.notePageWebView() }
+        if LaunchOptions.isUITest, let host {
+            let restoring = keeper.reflowing != nil
+            Task { await host.checkLiftedPage(forced: forced, restoring: restoring) }
+        }
         // The open put the page on its place itself, with no restore to check Readium's place as its cover lifted: a
         // load's move Readium never heard of leaves it naming the file's start under his page (App run 46762668411:
         // h-5 shown at 0.154, Readium at 0.0), and the running head, the page number and the Cloud's "here" with it.
@@ -1244,7 +1248,7 @@ final class ReaderModel {
             readerLog.notice("first page forced ready after \(Date().timeIntervalSince(self.openedAt), privacy: .public) s")
             GatefoldTelemetry.shared.capture("gatefold_open", properties: GatefoldTelemetry.openProperties(
                 msToFirstPage: Int(Date().timeIntervalSince(self.openedAt) * 1000), behindShelf: self.isWarming, forced: true))
-            showPage()
+            showPage(forced: true)
         }
     }
 
