@@ -125,6 +125,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// at once with no script or wait; the script's measure only when the scroll view can't be read (a load under way).
     /// Not while the page has already been asked again.
     func checkReadiumAtOpenLift() async {
+        await letTheStaleReportReachReadium("open's cover")
         guard askedAgainAt == nil else { return }
         let generation = reflowGeneration
         if let now = screenNow() {
@@ -2253,7 +2254,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             weakModel?.reflowShown(shownNumber)
             return
         }
-        await letTheStaleReportReachReadium(generation: generation)
+        await letTheStaleReportReachReadium("restore's cover")
         guard generation == reflowGeneration, !Task.isCancelled else { return }
         reflowStage("cover lifts", generation: generation)
         let shownAtLift = await notePageAgainstReport("restore's cover lifts")
@@ -2268,39 +2269,50 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if let shownAtLift { askAgainIfReadiumNamesAnotherPage(shownAtLift, generation: generation) }
     }
 
-    /// UI tests only (`-GatefoldLoseMoveReport <progression>`): the restore's first cover lifts once Readium names the
-    /// stale place the hook reports, so the test has its premise whatever the runner's speed
-    /// (`ReaderJS.staleReportStillOnItsWay`). The page is asked to report, which the hook turns into the stale place, and
-    /// Readium's next location (`locationDidChange`) that names it ends the wait; one 3 s timer ends it otherwise, the
-    /// cover lifts, and the test says its premise didn't hold. Never in the app, never with the report lost, and never
-    /// past the first lift.
-    private func letTheStaleReportReachReadium(generation: Int) async {
+    /// UI tests only (`-GatefoldLoseMoveReport <progression>`): the first cover to lift in this launch, the restore's or
+    /// the open's, lifts once Readium names the stale place the hook reports, so the test has its premise whatever the
+    /// runner's speed (`ReaderJS.staleReportStillOnItsWay`). The page is asked to report, which the hook turns into the
+    /// stale place, and Readium's next location (`locationDidChange`) that names it ends the wait; one 3 s timer ends it
+    /// otherwise, the cover lifts, and the test says its premise didn't hold. One wait, however many lifts come during
+    /// it: while the restore's cover waited, the open's forced reveal checked Readium's place first and found the file's
+    /// start, before any report (main run 47051996225, ipad-place-rest). Never in the app, never with the report lost,
+    /// and never past the first lift.
+    private func letTheStaleReportReachReadium(_ lift: String) async {
+        if let staleWait { await staleWait.value; return }
         let stale = LaunchOptions.loseMoveReport.flatMap(Double.init)
         guard ReaderJS.staleReportStillOnItsWay(stale: stale, named: navigator.currentLocation?.locations.progression,
                                                 firstLift: namedAtLiftProbe.isEmpty) else { return }
-        let started = ContinuousClock.now
+        let wait = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let started = ContinuousClock.now
+            let once = AnswerOnce<Bool>()
+            self.staleReportArrived = { [weak self] locator in
+                guard let self, !ReaderJS.staleReportStillOnItsWay(stale: stale, named: locator.locations.progression,
+                                                                   firstLift: self.namedAtLiftProbe.isEmpty) else { return }
+                once.resume(true)
+            }
+            let deadline = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(3))
+                once.resume(false)
+            }
+            if LaunchOptions.forceRevealDuringStaleWait { _ = try? await self.navigator.answer(ReaderJS.staleReportLetGo) }
+            _ = try? await self.navigator.answer(ReaderJS.reportScroll)
+            let came = await withCheckedContinuation { once.wait($0) } ?? false
+            self.staleReportArrived = nil
+            deadline.cancel()
+            let named = self.navigator.currentLocation?.locations.progression ?? -1
+            readerLog.notice("UI test: the \(lift, privacy: .public) waited \(ReaderModel.ms(since: started), privacy: .public) ms for the stale report, \(came ? "which came" : "which never came", privacy: .public); Readium names @\(named, privacy: .public) (GatefoldLoseMoveReport)")
+        }
+        staleWait = wait
         if LaunchOptions.forceRevealDuringStaleWait {
-            readerLog.notice("UI test: the open's cover is forced ready as the restore's cover waits for the stale report (GatefoldForceRevealDuringStaleWait)")
+            readerLog.notice("UI test: the open's cover is forced ready as the \(lift, privacy: .public) waits for the stale report (GatefoldForceRevealDuringStaleWait)")
             weakModel?.forceReady()
         }
-        let once = AnswerOnce<Bool>()
-        staleReportArrived = { [weak self] locator in
-            guard let self, !ReaderJS.staleReportStillOnItsWay(stale: stale, named: locator.locations.progression,
-                                                               firstLift: self.namedAtLiftProbe.isEmpty) else { return }
-            once.resume(true)
-        }
-        let deadline = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(3))
-            once.resume(false)
-        }
-        if LaunchOptions.forceRevealDuringStaleWait { _ = try? await navigator.answer(ReaderJS.staleReportLetGo) }
-        _ = try? await navigator.answer(ReaderJS.reportScroll)
-        let came = await withCheckedContinuation { once.wait($0) } ?? false
-        staleReportArrived = nil
-        deadline.cancel()
-        let named = navigator.currentLocation?.locations.progression ?? -1
-        readerLog.notice("UI test: the restore's cover waited \(ReaderModel.ms(since: started), privacy: .public) ms for the stale report, \(came ? "which came" : "which never came", privacy: .public); Readium names @\(named, privacy: .public) (GatefoldLoseMoveReport)")
+        await wait.value
+        staleWait = nil
     }
+    /// UI tests only: the stale-report hook's wait under way (`letTheStaleReportReachReadium`), which a second lift joins.
+    private var staleWait: Task<Void, Never>?
     /// UI tests only: while the restore's first cover waits for the stale-report hook's place, each location Readium names.
     private var staleReportArrived: ((Locator) -> Void)?
 
