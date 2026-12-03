@@ -48,27 +48,33 @@ struct PageReadyScriptTests {
     }
 
     private final class Loaded: NSObject, WKNavigationDelegate {
-        var done: CheckedContinuation<Void, Never>?
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { done?.resume(); done = nil }
+        var finished = false
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finished = true }
     }
 
-    /// A web view on screen (a page off screen gets no frames) showing `path`.
-    private func show(_ path: String, server: Server) async throws -> (WKWebView, UIWindow) {
-        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
-        let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(x: 0, y: 200, width: 320, height: 240)
+    /// A web view showing `path`, on screen unless `onScreen` is false (a page off screen gets no frames). Waits for the
+    /// page's load to finish, at most 5 s, unless `untilLoaded` is false: a held font holds the load back.
+    private func show(_ path: String, server: Server, onScreen: Bool = true,
+                      untilLoaded: Bool = true) async throws -> (WKWebView, UIWindow?, Loaded) {
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(server, forURLScheme: Server.scheme)
-        let web = WKWebView(frame: window.bounds, configuration: config)
-        window.addSubview(web)
-        window.isHidden = false
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), configuration: config)
+        var window: UIWindow?
+        if onScreen {
+            let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+            window = UIWindow(windowScene: scene)
+            window?.frame = CGRect(x: 0, y: 200, width: 320, height: 240)
+            window?.addSubview(web)
+            window?.isHidden = false
+        }
         let loaded = Loaded()
         web.navigationDelegate = loaded
-        await withCheckedContinuation { continuation in
-            loaded.done = continuation
-            web.load(URLRequest(url: URL(string: "\(Server.scheme)://book\(path)")!))
+        web.load(URLRequest(url: URL(string: "\(Server.scheme)://book\(path)")!))
+        if untilLoaded {
+            await until(5) { loaded.finished }
+            try #require(loaded.finished, "\(path) loaded")
         }
-        return (web, window)
+        return (web, window, loaded)
     }
 
     /// Asks `web` whether it is ready, the answer landing in `answer` when it comes.
@@ -96,8 +102,8 @@ struct PageReadyScriptTests {
         body { font: 24px Held, serif; }
         </style></head><body><p>Call me Ishmael.</p></body></html>
         """
-        let (web, window) = try await show("/a.html", server: server)
-        defer { window.isHidden = true }
+        let (web, window, loaded) = try await show("/a.html", server: server, untilLoaded: false)
+        defer { window?.isHidden = true; withExtendedLifetime(loaded) {} }
         await until(2) { server.fontAsked }
         try #require(server.fontAsked, "the page asked for its font")
         let asked = ask(web)
@@ -118,8 +124,8 @@ struct PageReadyScriptTests {
         requestAnimationFrame(grow);
         </script></body></html>
         """
-        let (web, window) = try await show("/b.html", server: server)
-        defer { window.isHidden = true }
+        let (web, window, loaded) = try await show("/b.html", server: server)
+        defer { window?.isHidden = true; withExtendedLifetime(loaded) {} }
         let asked = ask(web)
         await until(3) { asked.came }
         let answer = try #require(asked.answer)
@@ -130,12 +136,48 @@ struct PageReadyScriptTests {
     @Test func aStillPageIsReadyAfterTwoQuietFrames() async throws {
         let server = Server()
         server.pages["/c.html"] = "<!doctype html><html><body><p>Still words.</p></body></html>"
-        let (web, window) = try await show("/c.html", server: server)
-        defer { window.isHidden = true }
+        let (web, window, loaded) = try await show("/c.html", server: server)
+        defer { window?.isHidden = true; withExtendedLifetime(loaded) {} }
         let asked = ask(web)
         await until(3) { asked.came }
         let answer = try #require(asked.answer)
         #expect(answer.settled)
         #expect(answer.frames == 2)
+    }
+
+    /// A page that gets no frames (its web view off screen, as a closed reader's is) still answers, unsettled, by its
+    /// own deadline: a call left waiting held the web view, and with it a closed reader's page (NavigatorReleaseTests,
+    /// 2 of 3 closed readers' web views still alive in run 47057503560).
+    @Test func aPageWithNoFramesAnswersUnsettledByItsOwnDeadline() async throws {
+        let server = Server()
+        server.pages["/d.html"] = "<!doctype html><html><body><p>Words off screen.</p></body></html>"
+        let (web, _, loaded) = try await show("/d.html", server: server, onScreen: false)
+        defer { withExtendedLifetime(loaded) {} }
+        let asked = ask(web)
+        await until(8) { asked.came }
+        let answer = try #require(asked.answer, "an answer from a page that gets no frames")
+        #expect(!answer.settled)
+        #expect(answer.frames < 2)
+    }
+
+    /// Asking leaves nothing holding the web views once the deadline has passed: a closed reader's web view goes.
+    @Test func askingAPageWithNoFramesLetsGoOfItsWebViewAtTheDeadline() async throws {
+        let server = Server()
+        server.pages["/e.html"] = "<!doctype html><html><body><p>Words off screen.</p></body></html>"
+        weak var gone: WKWebView?
+        let loaded: Loaded
+        do {
+            let (web, _, shownLoaded) = try await show("/e.html", server: server, onScreen: false)
+            loaded = shownLoaded
+            gone = web
+            let started = Date()
+            let (answers, timedOut) = await ReaderHostController.askReady([web], deadline: .milliseconds(300))
+            #expect(timedOut)
+            #expect(answers == [nil])
+            #expect(Date().timeIntervalSince(started) < 2, "the deadline ends the wait")
+        }
+        defer { withExtendedLifetime(loaded) {} }
+        await until(10) { gone == nil }
+        #expect(gone == nil, "the asked web view is freed once nothing else holds it")
     }
 }
