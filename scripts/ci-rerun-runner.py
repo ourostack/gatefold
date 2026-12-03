@@ -81,6 +81,10 @@ def superseded(run, newest_id):
     return run["event"] == "pull_request" and newer
 
 
+def head_run(run, head, at_head):
+    return None  # red first: not written yet
+
+
 def gh(*args):
     return subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
 
@@ -227,6 +231,25 @@ def selftest():
             bad += 1
             print(f"FAIL: superseded({run}, {newest}) is not {want}")
     cases += runs
+    # The run list can miss newer runs for minutes; main's ref can't. 2026-12-02 17:06:26Z: asked for main's newest App push
+    # run, the list answered 46915450757 itself, though 46930154067 had run since 17:02 and 46931249527 was made at 17:04.
+    # When main's ref names another commit that has a push run of App, that run decides.
+    ghost = {"id": 46915450757, "event": "push", "head_branch": "main", "head_sha": "9aeee88d5" + "0" * 31}
+    newer = {"id": 46931249527, "event": "push", "head_branch": "main", "head_sha": "6ed5b8e31" + "0" * 31}
+    dispatch = {"id": 46931645620, "event": "workflow_dispatch", "head_branch": "main", "head_sha": newer["head_sha"]}
+    heads = [
+        ((ghost, newer["head_sha"], [newer]), newer["id"]),
+        ((ghost, newer["head_sha"], []), None),  # a push App's paths-ignore skipped: no other verdict is coming
+        ((ghost, newer["head_sha"], [dispatch]), None),  # a verify run at main's head is no push run
+        ((ghost, ghost["head_sha"], [ghost]), None),  # main still at its commit
+        ((ghost, None, [newer]), None),  # the ref couldn't be read: the list alone decides
+    ]
+    for (r, head, at), want in heads:
+        got = head_run(r, head, at)
+        if (got or {}).get("id") != want:
+            bad += 1
+            print(f"FAIL: head_run(run {r['id']}, head {head and head[:9]}, {[x['id'] for x in at]}) is {got}, not {want}")
+    cases += heads
     # Two pages, as `gh api --paginate --jq '...|tojson'` prints them (run 44673477325 had more than 100 jobs).
     pages = '{"id":1,"name":"a","conclusion":"success"}\n{"id":2,"name":"b","conclusion":"cancelled"}\n\n'
     if [j["id"] for j in job_lines(pages)] != [1, 2]:
