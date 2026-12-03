@@ -83,6 +83,16 @@ public struct StalledLoads<ID: Hashable & Sendable>: Sendable {
         return Self.replaceAfter
     }
 
+    /// A step of the fresh page replacing a load: its document request reached the server, was answered, or its
+    /// navigation committed.
+    public enum FreshStep: Hashable, Sendable { case requested, answered, committed }
+
+    /// The longest the host waits on a fresh page to load before it is dropped.
+    public static var freshPageLimit: Duration { replaceAfter + messageAfter }
+
+    /// The fresh page replacing load `id` took `step` at `ms`. Today: nothing.
+    public mutating func freshPageMoved(_ id: ID, _ step: FreshStep, ms: Int) -> Duration? { nil }
+
     /// The wait on load `id` ran out at `ms`, with the load still standing still: what is due. Nil for a load no
     /// longer waited on. `heldMs`: how long main was held between two of these ms, each moment once with `also`
     /// (`MainHolds.heldMs`); the host asks main's frames (`HeldMain`).
