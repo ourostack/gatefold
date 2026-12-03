@@ -248,15 +248,17 @@ enum WebWarmup {
         // UIKit's animation each time the status bar shows or hides with the reader's controls, and a UI test's
         // taps wait on those animations (one that never stopped held every tap after it 60 s).
         tripOut = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(500))
+            try? await Task.sleep(for: tripOutAfter)
             guard !Task.isCancelled, run == mine else { return }
             OwnLaunchWork.measure("web warm-up: out of the window") { web.removeFromSuperview() }
         }
     }
 
-    /// The web view's trip out of the window, 500 ms after its trip in: its run's, called off when that run is
+    /// The web view's trip out of the window, `tripOutAfter` after its trip in: its run's, called off when that run is
     /// forgotten (`forgetForTest`).
     private static var tripOut: Task<Void, Never>?
+    /// How long the web view stays in the window: 500 ms. Tests slow it, to prove they wait on the trip itself.
+    static var tripOutAfter: Duration = .milliseconds(500)
     /// Tests: the newest warm-up's trip out of the window (`tripOut`).
     static var tripOutForTest: Task<Void, Never>? { tripOut }
 
