@@ -16,12 +16,14 @@ fails=0
 
 # Fake xcrun. `simctl spawn <udid> log stream ...` prints the lines the "app" appends to $FAKE/app.log from its start on.
 # It aborts as simctl did when $FAKE/die appears, at its start while $FAKE/refuse exists, and prints nothing (but runs)
-# while $FAKE/silent exists. Each start is counted in $FAKE/starts.
+# while $FAKE/silent exists. With $FAKE/stuck at its start it ignores SIGTERM, as job 144026158352's simctl did. Each
+# start is counted in $FAKE/starts.
 cat > "$work/bin/xcrun" <<'FAKE'
 #!/usr/bin/env bash
 case "$*" in
   "simctl spawn "*" log stream "*)
     echo x >> "$FAKE/starts"
+    [ ! -f "$FAKE/stuck" ] || trap '' TERM
     abort() {
       echo "*** Terminating app due to uncaught exception 'NSInternalInconsistencyException', reason: 'Invalid parameter not satisfying: devicePair'" >&2
       kill -ABRT $$
@@ -121,7 +123,31 @@ expect refuses "gave up, noted" "$(note refuses "the app's log stream died \(sim
 expect refuses "red, with that word" \
   "$(count "$work/refuses/said" "^::error::reader.log is empty though 4 tests ran: .* gave nothing \(the app's log stream died \(simctl abort: .*\) after 3 restarts; no more\)$")" 1
 
-# 5. No test ran (or ui.log says nothing): an empty reader.log isn't this check's to judge.
+# 5. Job 144026158352's shape (#959's verify run 47040124896, ipad-place-rest): the stream gave nothing, and its simctl
+# didn't end at the close's SIGTERM, nor at the step's pkill; only the runner's orphan cleanup ended it, after the job.
+# The keeper waited on it the whole time, so it noted nothing, and the check named only the stream's start. Now the
+# close kills a stream that won't end, and the check names that.
+mkdir -p "$work/stuck/fake"; touch "$work/stuck/fake/silent" "$work/stuck/fake/stuck"
+begin stuck
+say stuck 1
+close stuck
+check stuck 9
+expect stuck "the stream is gone after the close" "$(kill -0 "$(cat "$work/stuck/.app-log-stream.pid")" 2>/dev/null && echo running || echo gone)" gone
+expect stuck "and so is the script" "$(kill -0 "$(cat "$work/stuck/.app-log.pid")" 2>/dev/null && echo running || echo gone)" gone
+expect stuck "noted, last" "$(tail -1 "$work/stuck/app-log.err" | grep -cE "^[0-9:]{8} the app's log stream was stuck: simctl didn't end when closed, so it was killed$" | tr -d ' ')" 1
+expect stuck "the check names it" \
+  "$(count "$work/stuck/said" "^::error::reader.log is empty though 9 tests ran: the app's log stream \(scripts/ci-app-log.sh\) gave nothing \(the app's log stream was stuck: simctl didn't end when closed, so it was killed\)$")" 1
+
+# 6. The keeper (ci-app-log.sh itself) is gone before the close, with its stream, and noted nothing: the close says so.
+begin orphaned
+say orphaned 1
+keeper="$(cat "$work/orphaned/.app-log.pid")"
+{ pkill -KILL -P "$keeper"; kill -KILL "$keeper" "$(cat "$work/orphaned/.app-log-stream.pid")"; } 2>/dev/null; sleep 0.3
+close orphaned
+expect orphaned "noted, last" "$(tail -1 "$work/orphaned/app-log.err" | grep -cE "^[0-9:]{8} the app's log stream and its keeper had ended without a note$" | tr -d ' ')" 1
+expect healthy "a close that went as planned notes no such thing" "$(note healthy "the app's log stream (was stuck|and its keeper)")" 0
+
+# 7. No test ran (or ui.log says nothing): an empty reader.log isn't this check's to judge.
 mkdir -p "$work/notests"
 : > "$work/notests/reader.log"
 check notests 0
@@ -130,7 +156,7 @@ rm -f "$work/notests/ui.log"
 check notests ""
 expect notests "no ui.log: passes" "$(cat "$work/notests/code")" 0
 
-# 6. The shard uses it: the close goes through --close before the stream is killed, then --check; app-log.err is
+# 8. The shard uses it: the close goes through --close before the stream is killed, then --check; app-log.err is
 # uploaded; the stream comes from the shared helper; this test runs in CI.
 wf="$here/../.github/workflows/ui-tests.yml"
 close_step="$(awk '/- name: The app.s place log, closed off/ { on = 1; next } on && /^      - / { exit } on' "$wf")"
@@ -143,6 +169,6 @@ expect wiring "the shared restart" "$(grep -c 'log_stream_restart ' "$here/ci-ap
 expect wiring "no stream of its own" "$(grep -c 'simctl spawn' "$here/ci-app-log.sh" | tr -d ' ')" 0
 expect wiring "this test runs in CI" "$(grep -c 'bash scripts/test-ci-app-log.sh' "$here/../.github/workflows/app.yml" | tr -d ' ')" 1
 
-pkill -f "$work/" 2>/dev/null || true
+pkill -f "$work/" 2>/dev/null || true; pkill -KILL -f "$work/" 2>/dev/null || true
 echo "$fails failed"
 [ "$fails" = 0 ]
