@@ -59,7 +59,8 @@ enum ReaderJS {
     /// A dropped long press's recovery (`RecoveredPress`): selects the word at (`x`, `y`) in the page's viewport and
     /// returns it with its rect, as JSON `{"w": word, "r": [x, y, width, height]}`, or "" when no word is there. The
     /// word is the one Intl.Segmenter finds around the caret's offset, or failing that the run of letters and digits
-    /// there. Once the page's selection is anything else, the page says so (`RecoveredPress.goneMessage`), once.
+    /// there. Once the page's selection is anything else, the page says so (`RecoveredPress.goneMessage`), once. The
+    /// first mousedown within `RecoveredPress.ownClickWindow` is the press's own click, and doesn't clear the word.
     static func selectWord(x: CGFloat, y: CGFloat) -> String {
         #"""
         (function (x, y) {
@@ -92,6 +93,17 @@ enum ReaderJS {
           sel.removeAllRanges();
           sel.addRange(range);
           window.gatefoldRecovered = { node: node, start: at[0], end: at[1] };
+          // WebKit sends a press it didn't take as a tap, just after the word is selected (10-42 ms, probe run
+          // 47177731474), and that click's mousedown would clear the word: the first mousedown in the window is kept off.
+          window.gatefoldRecoveredClick = { at: performance.now() };
+          if (!window.gatefoldRecoveredClickWatch) {
+            window.gatefoldRecoveredClickWatch = true;
+            document.addEventListener("mousedown", function (e) {
+              const c = window.gatefoldRecoveredClick;
+              window.gatefoldRecoveredClick = null;
+              if (c && performance.now() - c.at <= \#(Int(RecoveredPress.ownClickWindow * 1000))) { e.preventDefault(); }
+            }, true);
+          }
           if (!window.gatefoldRecoveredWatch) {
             window.gatefoldRecoveredWatch = true;
             document.addEventListener("selectionchange", function () {
