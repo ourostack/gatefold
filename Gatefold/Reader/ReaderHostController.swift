@@ -6857,7 +6857,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// Returns once every page in view says it is ready to be shown (`PageReady`, `ReaderJS.pageReady`): no pictures
     /// taken. All visible web views are asked at once, once none is loading and Readium shows them, and the wait is one. With no answer by
-    /// `deadline` (counted once the loads have ended, `readyLoadLimit` at most), a page replaced
+    /// `deadline` (counted once the loads have ended, `readyLoadLimit` at most, and Readium shows the pages,
+    /// `readyShowLimit` at most), a page replaced
     /// while asked, or one still resizing, it falls back to `waitForSettledPage`, logged as `ready: fallback`. In UI
     /// tests only, a page said ready is checked against the old wait (`checkReadyPage`).
     func waitForReadyPage(why: String, deadline: Duration = .seconds(2)) async {
@@ -6884,6 +6885,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// iPad took to answer an open's first chapter (verify run 47062793779), short of the open's forced reveal.
     static let readyLoadLimit: Duration = .seconds(10)
 
+    /// How long, after its load, a page may stay hidden by Readium before the reveal falls back: past the longest show
+    /// CI's iPad took, 1.6 s (verify run 47154069849, ipad-place-rest).
+    static let readyShowLimit: Duration = .seconds(2)
+
     /// What asking the pages in view came to (`askReadyOnceLoaded`).
     struct ReadyAsk: Equatable {
         /// Each page's document as it was asked, once its load had ended.
@@ -6905,22 +6910,24 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// `loadLimit`; then the pages have `deadline` to answer.
     /// A page is asked only once Readium shows it too (`waitForShown`): Readium keeps a spread's scroll view at alpha 0
     /// until its load is done and it has gone to its place (`EPUBSpreadView.showSpread`), and a page asked before then
-    /// said it was ready over bare paper (7 of 30 reveals, verify run 47097864366). That wait counts against `deadline`;
-    /// a page still hidden at the deadline isn't asked (`shown` false), and the reveal falls back.
-    static func askReadyOnceLoaded(_ webs: [WKWebView], loadLimit: Duration, deadline: Duration) async -> ReadyAsk {
+    /// said it was ready over bare paper (7 of 30 reveals, verify run 47097864366). That wait has its own share,
+    /// `showLimit`, and `deadline` starts once the pages are shown: shows of 1.4 and 1.6 s left the cover too little of
+    /// a shared 2 s to answer (verify run 47154069849). A page still hidden at `showLimit` isn't asked (`shown` false),
+    /// and the reveal falls back. After the load, the wait is at most `showLimit` + `deadline`.
+    static func askReadyOnceLoaded(_ webs: [WKWebView], loadLimit: Duration, showLimit: Duration = readyShowLimit,
+                                   deadline: Duration) async -> ReadyAsk {
         let started = CACurrentMediaTime()
         let loaded = await waitForLoads(webs, limit: loadLimit)
         let loadMs = Int(((CACurrentMediaTime() - started) * 1000).rounded())
         let loadEnded = CACurrentMediaTime()
-        let shown = await waitForShown(webs, limit: deadline)
+        let shown = await waitForShown(webs, limit: showLimit)
         let hiddenMs = Int(((CACurrentMediaTime() - loadEnded) * 1000).rounded())
         let asked = webs.map { $0.url?.absoluteString ?? "" }
         guard shown else {
             return ReadyAsk(asked: asked, answers: webs.map { _ in nil }, timedOut: true, loaded: loaded, loadMs: loadMs,
                             shown: false, hiddenMs: hiddenMs)
         }
-        let left = max(.zero, deadline - .milliseconds(hiddenMs))
-        let (answers, timedOut) = await askReady(webs, deadline: left)
+        let (answers, timedOut) = await askReady(webs, deadline: deadline)
         return ReadyAsk(asked: asked, answers: answers, timedOut: timedOut, loaded: loaded, loadMs: loadMs,
                         shown: true, hiddenMs: hiddenMs)
     }
