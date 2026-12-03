@@ -71,6 +71,7 @@ on:
           few minutes of the 30 for setup, while the simulator boots.
         type: boolean
         default: false
+      # A pull request's shard rerun by hand (a later attempt than `changes`') waits in lane 19 too (app.yml).
       lane:
         description: >-
           The lane this shard waits in, 1 to 19 on a pull request and 1 to 16 on a main push: the one `changes` picked

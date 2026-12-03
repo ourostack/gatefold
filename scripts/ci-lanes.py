@@ -16,7 +16,8 @@ that never share one. See "macOS lanes" at the top of app.yml. This fails when
   - App's run-level group doesn't have main's pushes share one group that never cancels its run in progress,
   - two jobs share a lane name, so one would wait on the other's lanes, unless SHARED lists them (they count once),
   - a pull request's shard doesn't wait in the one shared pool of SHARD_POOL lanes, or its caller doesn't pass the
-    lane `changes` picked (PICKED, scripts/ci-lane-pick.py, falling back to `matrix.lane`), or a retry caller doesn't
+    lane `changes` picked (PICKED, scripts/ci-lane-pick.py, falling back to `matrix.lane`; RETRY_LANE in a later
+    attempt than `changes`', which needs `changes` to output `attempt`), or a retry caller doesn't
     pass the retries' lane on a pull request (RETRY_PICKED), or the picker's POOL or RETRY_LANE differs,
   - a shard has no `lane` between 1 and SHARD_LANES (its fallback, and what balances the lanes when nothing is busy),
   - one shard lane's limits (scripts/ci-shards.py `timeouts`, from the store) add up to more than LANE_SHARE times
@@ -54,7 +55,13 @@ SHARD_POOL = RETRY_LANE  # PICK_LANES and the retries'
 MAIN_SHARD_POOL = 16
 # What every shard caller passes as `lane`: the lane `changes` picked for it, or its matrix lane (1 to SHARD_LANES)
 # when the picker wrote nothing (a main push, dispatch, the merge queue, or a picker that failed).
-PICKED = "${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}"
+# A shard in a later attempt than `changes` ran in (a pull request's "Re-run failed jobs", which reuses attempt 1's
+# picks) waits in RETRY_LANE: in its first try's lane it queued behind every shard put there since (#932's run
+# 46916889141, ipad-reviewer-controls in lane 15 from 20:52 behind #795's 56 shards from 18:35). "Re-run all jobs"
+# runs `changes` again, so its shards take the new picks.
+PICKED = ("${{ github.event_name == 'pull_request' && needs.changes.outputs.attempt"
+          " && needs.changes.outputs.attempt != github.run_attempt && " + str(RETRY_LANE)
+          + " || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}")
 # What a retry caller (retry-<group>) passes: RETRY_LANE on a pull request; on a main push the lane its first try was
 # laid out in, which no other run uses; elsewhere a group of its own.
 RETRY_PICKED = ("${{ github.event_name == 'pull_request' && " + str(RETRY_LANE)
@@ -452,6 +459,9 @@ def check_shards(app, ui, limits):
         if not re.search(r"^    name: What this change touches\s*$", changes, re.M):
             errors.append("app.yml: changes must keep its name, 'What this change touches': scripts/ci-lane-pick.py "
                           "reads the other runs' picks from the job of that name")
+        if not re.search(r"^      attempt: \$\{\{ github\.run_attempt \}\}\s*$", changes, re.M):
+            errors.append("app.yml: changes must output `attempt: ${{ github.run_attempt }}`, so a shard rerun by hand "
+                          "in a later attempt waits in the retries' lane")
         if not re.search(r"^      checks: read\s*$", changes, re.M):
             errors.append("app.yml: changes needs `checks: read`, or it can't read the other runs' picks (annotations)")
     for job, block in jobs(app):
@@ -599,12 +609,15 @@ GOOD_PLACES = "jobs:\n  unfold:\n    strategy:\n      matrix:\n        include:\
     f'          - place: "p{i}"\n            lane: 1\n            main_lane: {1 + i % 3}\n' for i in range(1, 6)) + (
     "    uses: ./.github/workflows/real-unfold-place.yml\n    with:\n      lane: ${{ matrix.lane }}\n"
     "      main_lane: ${{ matrix.main_lane }}\n")
+NEW_PICKED_FIXTURE = "${{ github.event_name == 'pull_request' && needs.changes.outputs.attempt && needs.changes.outputs.attempt != github.run_attempt && 19 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}"
+OLD_PICKED_FIXTURE = "${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}"
 GOOD_CALLER = """
   changes:
     name: What this change touches
     runs-on: ubuntu-latest
     outputs:
       lanes: ${{ steps.lanes.outputs.lanes }}
+      attempt: ${{ github.run_attempt }}
     permissions:
       checks: read
     steps:
@@ -623,7 +636,7 @@ GOOD_CALLER = """
     uses: ./.github/workflows/ui-tests.yml
     with:
       shard: ${{ matrix.shard }}
-      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
+      lane: ${{ github.event_name == 'pull_request' && needs.changes.outputs.attempt && needs.changes.outputs.attempt != github.run_attempt && 19 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
 """
 # A shard's retry in the same run (app.yml's retry-<group>): its matrix is the retry plan's.
 RETRY_CALLER = """
@@ -677,6 +690,13 @@ def selftest():
                                                    "duo must pass"),
         "a matrix lane is the retries'": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("lane: 3\n", f"lane: {RETRY_LANE}\n")},
                                           "needs `lane:`"),
+        # #932's run 46916889141: "Re-run failed jobs" reused attempt 1's `changes`, so ipad-reviewer-controls waited
+        # in its first try's lane 15 from 20:52 behind the 56 shards #795's run had queued there at 18:35.
+        "a shard rerun by hand waits in its first try's lane": (
+            {**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace(NEW_PICKED_FIXTURE, OLD_PICKED_FIXTURE)}, "duo must pass"),
+        "changes doesn't say which attempt picked": (
+            {**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("      attempt: ${{ github.run_attempt }}\n", "")},
+            "attempt: ${{ github.run_attempt }}"),
         "caller doesn't need changes": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("    needs: changes\n", "")},
                                         "must need `changes`"),
         "nothing picks": ({**good, "app.yml": app + GOOD_JOB + GOOD_CALLER.replace("python3 -I scripts/ci-lane-pick.py pick", "true")},

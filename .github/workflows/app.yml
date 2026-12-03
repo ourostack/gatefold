@@ -115,7 +115,9 @@ concurrency:
 #   - UI test shards: 19 lanes. `changes` picks each shard's lane from 18 of them when the run begins: the one with the
 #     fewest minutes of other pull requests' shards ahead of it, longest shard first, and records its picks for the
 #     runs after it. The 19th is for shard retries (`retry-<group>`), so a retry waits behind other retries only, not
-#     behind every shard queued in its first try's lane since (#632's run 46579994536 waited there from 07:27).
+#     behind every shard queued in its first try's lane since (#632's run 46579994536 waited there from 07:27). A
+#     shard rerun by hand ("Re-run failed jobs", a later attempt than `changes`') waits there too (#932's run
+#     46916889141 waited in lane 15 from 20:52 behind #795's shards from 18:35).
 #     Fixed lanes made shards queue behind a busy lane while others sat empty (11-27 to 11-28: 40,082 job-minutes of
 #     waiting with 10 or more Macs free). If the pick fails, a shard waits in its matrix `lane`, 1 to 15, balanced by
 #     limit: no lane's shard limits (derived from scripts/ci-shards/) may sum past LANE_SHARE of the mean
@@ -169,6 +171,9 @@ jobs:
       release: ${{ steps.verify.outputs.release || steps.diff.outputs.release }}
       unit: ${{ steps.verify.outputs.unit || steps.diff.outputs.unit }}
       lanes: ${{ steps.lanes.outputs.lanes }}
+      # The attempt `changes` ran in: a pull request's shard in a later one ("Re-run failed jobs" reuses these picks)
+      # waits in the retries' lane 19, not behind every shard queued in its first try's lane since (scripts/ci-lanes.py).
+      attempt: ${{ github.run_attempt }}
       timeouts: ${{ steps.timeouts.outputs.timeouts }}
       lists: ${{ steps.lists.outputs.lists }}
     # Its own token scope: the proof reads which pull request was merged as this commit, and the lane pick reads the
@@ -950,7 +955,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
+      lane: ${{ github.event_name == 'pull_request' && needs.changes.outputs.attempt && needs.changes.outputs.attempt != github.run_attempt && 19 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
 
   ipad-undo:
     name: iPad undo shard (${{ matrix.shard }})
@@ -1016,7 +1021,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
+      lane: ${{ github.event_name == 'pull_request' && needs.changes.outputs.attempt && needs.changes.outputs.attempt != github.run_attempt && 19 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
 
   ipad-taps:
     name: iPad taps shard (${{ matrix.shard }})
@@ -1123,7 +1128,7 @@ jobs:
       full: ${{ needs.changes.outputs.full }}
       cold: ${{ matrix.cold }}
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
+      lane: ${{ github.event_name == 'pull_request' && needs.changes.outputs.attempt && needs.changes.outputs.attempt != github.run_attempt && 19 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
 
   ipad-reviewer:
     name: iPad reviewer shard (${{ matrix.shard }})
@@ -1237,7 +1242,7 @@ jobs:
       # On a pull request that runs the PR lists, a smoke shard that also runs the classes it edits gets their slowest
       # passes too (`changes`' step `timeouts`; gatefold#260).
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
+      lane: ${{ github.event_name == 'pull_request' && needs.changes.outputs.attempt && needs.changes.outputs.attempt != github.run_attempt && 19 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
 
   duo:
     name: Duo shard (${{ matrix.shard }})
@@ -1446,7 +1451,7 @@ jobs:
       # On a pull request that runs the PR lists, a smoke shard that also runs the classes it edits gets their slowest
       # passes too (`changes`' step `timeouts`; gatefold#260).
       timeout: ${{ fromJSON(needs.changes.outputs.timeouts)[matrix.shard] }}
-      lane: ${{ fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
+      lane: ${{ github.event_name == 'pull_request' && needs.changes.outputs.attempt && needs.changes.outputs.attempt != github.run_attempt && 19 || fromJSON(needs.changes.outputs.lanes || '{}')[matrix.shard] || matrix.lane }}
 
   # A shard GitHub cancelled from outside (about 1 in 12, during the simulator's first boot; gatefold#404) runs again in
   # this run, on a fresh runner, as soon as its own group of shards has ended: each group has its own `retry-plan-*`,
