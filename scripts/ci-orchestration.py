@@ -17,8 +17,12 @@ scripts, and would have run every macOS shard). A macOS step that runs a file th
 answer falls back to the fixed list below, and `check` (in `CI scripts, offline`) fails. A change that reaches them but
 not how a shard runs (helpers they run or load, a step of a job of theirs that isn't a shard, a workflow they call other
 than ui-tests.yml) answers "canary": one shard per device runs, not every shard, and main's full run is its full test.
-One that changes how a shard runs (ui-tests.yml's shard job or its inputs, or what app.yml passes it) answers "shards":
-the full suite runs on its pull request, since it can break every shard and a red main holds back every TestFlight build.
+So does one to the lane a shard waits in (the `lane` app.yml passes it, a matrix entry's lane, the lane group), a retry
+caller (retry-<group>, which runs only after a shard failed) or the shard job's steps after "This shard's tests" (what
+it reports), and an input's description runs nothing. One that changes how a shard runs (the runner, the simulator,
+the app's build, the test harness: the shard job's keys and its steps through its tests, its other inputs, or what else
+app.yml passes it) answers "shards": the full suite runs on its pull request, since it can break every shard and a red
+main holds back every TestFlight build.
 
     python3 -I scripts/ci-orchestration.py reaches <file> --base <rev> --head <rev> --jobs unit,unit-retry,build
 
@@ -257,9 +261,39 @@ def side_parts(text, read):
     return code("\n".join(kept)), {name: code(jobs[name]) for name in side}
 
 
-def caller_inputs(body):
-    """What app.yml passes a shard: the workflow it calls, its inputs and the matrix they're drawn from."""
-    return "\n".join(code(job_key(body, key)) for key in ("uses", "with", "strategy"))
+def caller_inputs(body, lane=True):
+    """What app.yml passes a shard: the workflow it calls, its inputs and the matrix they're drawn from; with
+    lane=False, without the `lane` input and the matrix entries' `lane:`, which pick only the lane group it waits in."""
+    text = "\n".join(code(job_key(body, key)) for key in ("uses", "with", "strategy"))
+    if lane:
+        return text
+    return "\n".join(line for line in text.splitlines()
+                     if not re.match(r"      lane:", line) and not re.match(r"\s+lane: \d+\s*$", line))
+
+
+# The shard job's step that runs its tests: the steps after it only report (why a test failed, the logs, the uploads).
+TESTS_STEP = "      - name: This shard's tests"
+RETRY_CALLER = re.compile(r"retry-")
+
+
+def lane_in_group_only(text):
+    """Does the shards' workflow read `inputs.lane` in its jobs' lane groups (`concurrency`) alone? Unreadable: no."""
+    if text is None:
+        return False
+    _, jobs = workflow_parts(text)
+    return all("inputs.lane" not in code(without_key(body, "concurrency")) for body in jobs.values())
+
+
+def through_tests(body):
+    """The shard job up to and including its tests step (its keys, setup, the simulator and the tests), or None when
+    it has no tests step."""
+    lines = code(body).splitlines()
+    at = next((i for i, line in enumerate(lines) if line.rstrip() == TESTS_STEP), None)
+    if at is None:
+        return None
+    end = next((i for i in range(at + 1, len(lines)) if lines[i].startswith("      - ") or
+                (lines[i].strip() and len(lines[i]) - len(lines[i].lstrip()) <= 4)), len(lines))
+    return "\n".join(lines[:end])
 
 
 def app_change(before, after, read_base, read_head):
@@ -276,16 +310,36 @@ def app_change(before, after, read_base, read_head):
         return "yes"
     if top_b != top_a:
         return "yes"
+    lanes_only = lane_in_group_only(read_base(SHARDS)) and lane_in_group_only(read_head(SHARDS))
     kind = "same"
     for name in sorted(set(jobs_b) | set(jobs_a)):
         if jobs_b.get(name) == jobs_a.get(name):
             continue
         bodies = [all_b.get(name), all_a.get(name)]
         callers = [b for b in bodies if b is not None and called(b) == SHARDS]
-        if callers and (len(callers) < 2 or caller_inputs(bodies[0]) != caller_inputs(bodies[1])):
+        # A retry caller (retry-<group>) runs only after a shard failed, so the full suite proves no more of it than a
+        # canary does; a change to the lane a caller passes picks only the lane group its shard waits in, while the
+        # shards' workflow reads it there alone.
+        if callers and not RETRY_CALLER.match(name) and (
+                len(callers) < 2 or caller_inputs(bodies[0], lane=not lanes_only) != caller_inputs(bodies[1], lane=not lanes_only)):
             return "shards"
         kind = "canary"
     return kind
+
+
+def undescribed(lines):
+    """A workflow's keys without comments or its inputs' `description:` (and a folded one's lines): they document."""
+    out, at = [], None
+    for line in code("\n".join(lines)).splitlines():
+        indent = len(line) - len(line.lstrip())
+        if at is not None and (not line.strip() or indent > at):
+            continue
+        at = None
+        if re.match(r"\s+description:", line):
+            at = indent
+            continue
+        out.append(line)
+    return "\n".join(out)
 
 
 def shards_change(before, after):
@@ -295,7 +349,7 @@ def shards_change(before, after):
         return "shards"
     top_b, jobs_b = workflow_parts(before)
     top_a, jobs_a = workflow_parts(after)
-    if code("\n".join(top_b)) != code("\n".join(top_a)):
+    if undescribed(top_b) != undescribed(top_a):
         return "shards"
     kind = "same"
     for name in sorted(set(jobs_b) | set(jobs_a)):
@@ -304,7 +358,10 @@ def shards_change(before, after):
             continue
         mac = any(x is not None and not (job_field(x, "runs-on") or "").startswith("ubuntu") for x in (b, a))
         if mac and (b is None or a is None or code(without_key(b, "concurrency")) != code(without_key(a, "concurrency"))):
-            return "shards"
+            # Only the steps after its tests step changed (what it reports): the canary runs them on each device.
+            before = b and through_tests(without_key(b, "concurrency"))
+            if before is None or before != (a and through_tests(without_key(a, "concurrency"))):
+                return "shards"
         kind = "canary"
     return kind
 
@@ -863,6 +920,11 @@ jobs:
     steps:
       # A comment
       - run: bash scripts/ci-shard.sh
+      - name: This shard's tests
+        run: echo tests
+      - name: Why each failed test failed
+        if: always()
+        run: echo why
 """,
         ".github/workflows/place.yml": "on: workflow_call\njobs:\n  place:\n    runs-on: xcode-27\n    steps:\n      - run: echo unfold\n",
         ".github/workflows/other.yml": "jobs:\n  x:\n    runs-on: xcode-27\n    steps:\n      - run: sh scripts/ci-other.sh\n",
@@ -985,6 +1047,49 @@ jobs:
     ):
         got = answered(path, old, new)
         check(got == want, f"{what}: {want}, not {got}")
+    # A CI-only change runs the full suite only when it changes how a shard runs (the runner, the simulator, the app's
+    # build, the test harness), not when it changes the lane a shard waits in, its retries or what it reports after its
+    # tests (2026-12-02: #932's rerun waited from 20:52 in lane 15 behind two CI pull requests' full suites, 112 shards
+    # in the four CI lanes, and #944, which changes only the lane app.yml passes, would have queued 56 more).
+    for path, old, new, want, what in (
+            (APP, "      lane: ${{ matrix.lane }}", "      lane: ${{ github.run_attempt != '1' && 16 || matrix.lane }}",
+             "canary", "the lane app.yml passes a shard"),
+            (APP, "            lane: 1\n", "            lane: 2\n", "canary", "a shard's matrix lane"),
+            (".github/workflows/ui-tests.yml", "run: echo why", "run: echo why; echo more", "canary",
+             "a step after the shard's tests"),
+            (".github/workflows/ui-tests.yml", "        run: echo why\n", "        run: echo why\n      - run: echo upload\n",
+             "canary", "a step added after the shard's tests"),
+            (".github/workflows/ui-tests.yml", "run: echo tests", "run: echo tests --more", "shards", "the shard's tests step"),
+            (".github/workflows/ui-tests.yml", "      - name: This shard's tests\n", "      - name: Its tests\n", "shards",
+             "a shards' workflow without its tests step"),
+            (".github/workflows/ui-tests.yml", "    runs-on: xcode-27\n    concurrency",
+             "    runs-on: xcode-27\n    timeout-minutes: 9\n    concurrency", "shards", "the shard job's own keys"),
+    ):
+        got = answered(path, old, new)
+        check(got == want, f"{what}: {want}, not {got}")
+    # An input's description documents it, like a comment (#932 renumbered the lanes in the `lane` input's description).
+    got = answered(".github/workflows/ui-tests.yml", "      device:\n        type: string",
+                   "      device:\n        description: >-\n          The device.\n        type: string")
+    check(got == "no", f"an input's description: no, not {got}")
+    got = answered(".github/workflows/ui-tests.yml", "      device:\n        type: string",
+                   "      device:\n        description: The device.\n        type: number")
+    check(got == "shards", f"an input's type beside its description: shards, not {got}")
+    # The lane is only lane picking while the shards' workflow reads it in the lane group alone.
+    reads_lane = {**repo, ".github/workflows/ui-tests.yml": repo[".github/workflows/ui-tests.yml"].replace(
+        "run: echo tests", "run: echo tests ${{ inputs.lane }}")}
+    moved = {**reads_lane, APP: reads_lane[APP].replace("            lane: 1\n", "            lane: 2\n")}
+    got = answer_of([APP], *tree(moved, reads_lane))
+    check(got == "shards", f"a lane a shard's step reads: shards, not {got}")
+    # A retry caller (retry-<group>) runs only after a shard failed, so the full suite proves no more of it than a canary.
+    retry = ("  retry-shard:\n    needs: changes\n    strategy:\n      matrix: ${{ fromJSON(needs.changes.outputs.retry) }}\n"
+             "    uses: ./.github/workflows/ui-tests.yml\n    with:\n      device: iPad\n      lane: 16\n")
+    with_retry = {**repo, APP: repo[APP].replace("  unfold:\n", retry + "  unfold:\n")}
+    got = answer_of([APP], *tree(with_retry))
+    check(got == "canary", f"a retry caller added: canary, not {got}")
+    got = answer_of([APP], *tree({**with_retry, APP: with_retry[APP].replace("      lane: 16\n", "      lane: 16\n      try: -retry\n")}, with_retry))
+    check(got == "canary", f"a retry caller's inputs: canary, not {got}")
+    got = answer_of([APP], *tree({**with_retry, APP: with_retry[APP].replace("      device: iPad\n      lane: ${{", "      device: iPhone\n      lane: ${{")}, with_retry))
+    check(got == "shards", f"a first try's inputs beside a retry caller: shards, not {got}")
     shards_too = {**repo, APP: repo[APP].replace("device: iPad", "device: iPhone")}
     check(answer_of(["scripts/ci-sim.py", APP], *tree(shards_too)) == "shards", "a helper beside a shard's inputs: the full suite")
     gone = {**repo, ".github/workflows/ui-tests.yml": None}
