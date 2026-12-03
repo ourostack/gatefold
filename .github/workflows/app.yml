@@ -1544,6 +1544,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
+          GROUP: ipad-place
         run: python3 -I scripts/ci-retry.py verdict
 
   retry-plan-ipad-undo:
@@ -1623,6 +1624,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
+          GROUP: ipad-undo
         run: python3 -I scripts/ci-retry.py verdict
 
   retry-plan-ipad-taps:
@@ -1702,6 +1704,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
+          GROUP: ipad-taps
         run: python3 -I scripts/ci-retry.py verdict
 
   retry-plan-ipad-reviewer:
@@ -1781,6 +1784,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
+          GROUP: ipad-reviewer
         run: python3 -I scripts/ci-retry.py verdict
 
   retry-plan-duo:
@@ -1860,6 +1864,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
+          GROUP: duo
         run: python3 -I scripts/ci-retry.py verdict
 
   # Real unfold: opens and shuts an iPhone Duo simulator's hinge through DeviceHub (the Duo tour's helper) with a book

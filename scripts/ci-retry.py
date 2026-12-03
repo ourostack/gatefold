@@ -42,7 +42,10 @@ under it after unfolds began (`host_crashed`): a launch found it shut down, SimL
 has no Gatefold or SpringBoard report; main's run 46847953337 failed 0.12 that way after 4 of 6 unfolds. So is one whose
 app was found gone after an unfold with SimLaunchHost crashed (main's run 46964257648, 0.66). So is a shard whose app log
 stream gave nothing while its tests ran (`log_empty`, scripts/ci-app-log.sh --check): run 46871562341's ipad-place-rest
-passed 9 tests with every log empty. So is a place whose DeviceHub lost a control the place had pressed before
+passed 9 tests with every log empty. So is a shard whose simulator lost its device (`sim_lost`, scripts/ci-app-log.sh
+--check: simctl answered "Bad or unknown session" for it), whatever else failed beside it, since nothing the shard
+reported can be trusted then: main's run 47094027092 failed ipad-place-scroll-stalled that way, two tests red on a
+runner that crawled. So is a place whose DeviceHub lost a control the place had pressed before
 (`hub_lost`): main's run 47040260751 failed 0.31 that way after 5 of 6 unfolds. Any other failure, an assertion above
 all, is not retried and keeps its gate red. A failed shard is retried once too when a "Launch bot.ouro.gatefold" made
 no app process (`launch_hung`): ci-within.py stops it 90 s on with "The app never launched", where xcodebuild would
@@ -246,6 +249,44 @@ def log_empty(annotations):
 LOST = re.compile(r"The hosted runner lost communication with the server")
 
 
+SIM_LOST = re.compile(r'^the simulator lost its device at [0-9:]{8}: CoreSimulator answered "Bad or unknown session" for '
+                      r'\S+ \(scripts/ci-app-log\.sh\), so nothing this shard reported can be trusted$')
+
+
+def sim_lost(annotations):
+    """`annotations` of one failed shard. True when one error says CoreSimulator lost its device (scripts/ci-app-log.sh
+    --check). Its other errors may be anything, test failures included: once the device is lost, nothing the shard
+    reported can be trusted."""
+    errors = [a.get("message", "") for a in annotations if a.get("annotation_level") == "failure"]
+    return any(SIM_LOST.search(m) for m in errors)
+
+
+def test_failures(annotations):
+    """`annotations` of one failed shard: its tests' own failures, each "<test>: <message>" (an annotation with a title,
+    the test's name), without the step's exit codes or ci-app-log.sh's line about the lost device."""
+    return [f"{a.get('title')}: {a.get('message', '')}" for a in annotations
+            if a.get("annotation_level") == "failure" and a.get("title") and not SIM_LOST.search(a.get("message", ""))]
+
+
+def under_lost_device(jobs, prefixes, group=None):
+    """Lines naming each first-try test failure of a shard whose simulator lost its device (`sim_lost`), with its
+    retry's outcome, for the run summary: a retry that passes doesn't erase them, so a real flake that shared a run
+    with a lost device is still counted. With `group`, only that group's shards."""
+    retried = {m["shard"]: j["conclusion"] for j in jobs for m in [RETRY.match(j["name"])] if m and m["inner"] == "Tests"}
+    lines = []
+    for j in jobs:
+        m = FIRST.match(j["name"])
+        if not (m and m["inner"] == "Tests" and j.get("sim_lost") is True):
+            continue
+        if group and m["prefix"] != prefixes.get(group):
+            continue
+        outcome = retried.get(m["shard"])
+        said = ("its retry passed" if outcome == "success" else "not retried" if outcome is None
+                else f"its retry: {outcome}")
+        lines += [f"{m['shard']} (job {j.get('id')}), under a lost device ({said}): {f}" for f in j.get("test_failures") or []]
+    return lines
+
+
 def lost_runner(annotations):
     """`annotations` of one failed job. True when one of its errors says its runner was lost and every other is a step's
     exit code: an assertion, a failed test case or a crash beside it means a test failed first, and keeps it failed."""
@@ -323,8 +364,8 @@ def real_places(text):
 
 
 def classify(jobs, prefixes, group=None):
-    """`jobs`: [{name, conclusion, starved?, no_app_code?, launch_hung?, log_empty?, shut_down?, log_lost?, hub_lost?, host_crashed?,
-    lost_runner?, failed_test?}] of one run (`starved`, `no_app_code`, `launch_hung`, `log_empty`, `shut_down`, `log_lost`,
+    """`jobs`: [{name, conclusion, starved?, no_app_code?, launch_hung?, log_empty?, sim_lost?, shut_down?, log_lost?, hub_lost?, host_crashed?,
+    lost_runner?, failed_test?}] of one run (`starved`, `no_app_code`, `launch_hung`, `log_empty`, `sim_lost`, `shut_down`, `log_lost`,
     `lost_runner`: a failed job's annotations pass that test; `failed_test`: a cancelled job's or a lost one's log passes
     `failed_test`, and such a shard counts as failed). Returns ({job id: "ok" | "bad"}, [shards to retry]): a cancelled
     shard or place, one whose runner was lost, a failed shard that is starved, ran no app code, whose launch hung or
@@ -344,7 +385,8 @@ def classify(jobs, prefixes, group=None):
                 continue
             again = cancelled or lost or (j["conclusion"] == "failure" and (j.get("starved") is True or j.get("no_app_code") is True
                                                                           or j.get("launch_hung") is True
-                                                                          or (m["inner"] == "Tests" and j.get("log_empty") is True)
+                                                                          or (m["inner"] == "Tests" and (j.get("log_empty") is True
+                                                                                                         or j.get("sim_lost") is True))
                                                                           or (m["inner"] == "Place" and (j.get("shut_down") is True
                                                                                                          or j.get("log_lost") is True
                                                                                                          or j.get("hub_lost") is True
@@ -613,7 +655,7 @@ def gh_lines(path, jq):
 
 def gh_jobs(run_id):
     """The run's latest jobs; every failed job gets `lost_runner`, and a shard's first try that failed also gets
-    `starved`, `no_app_code`, `launch_hung` and `log_empty`, from its annotations (needs checks: read). A lost shard or place gets `failed_test`
+    `starved`, `no_app_code`, `launch_hung`, `log_empty` and `sim_lost`, from its annotations (needs checks: read). A lost shard or place gets `failed_test`
     from its log."""
     jobs = gh_lines(f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/jobs?filter=latest", ".jobs[]|{id, name, conclusion}|tojson")
     for j in jobs:
@@ -629,6 +671,8 @@ def gh_jobs(run_id):
                 j["no_app_code"] = no_app_code(annotations)
                 j["launch_hung"] = launch_hung(annotations)
                 j["log_empty"] = log_empty(annotations)
+                j["sim_lost"] = sim_lost(annotations)
+                j["test_failures"] = test_failures(annotations)
             if place:
                 j["shut_down"] = shut_down(annotations)
                 j["log_lost"] = log_lost(annotations)
@@ -687,6 +731,7 @@ def main(mode):
                                    else "its app log stream died for good" if j.get("log_lost")
                                    else "DeviceHub lost a control it had pressed" if j.get("hub_lost")
                                    else "its app log stream gave nothing while its tests ran" if j.get("log_empty")
+                                   else "its simulator lost its device" if j.get("sim_lost")
                                    else "the simulator's launch host crashed under it" if j.get("host_crashed")
                                    else "a starved runner failed it")
         print(f"Shards to retry{f' in {group}' if group else ''}: "
@@ -702,6 +747,17 @@ def main(mode):
         emit(matrix=json.dumps({"include": todo}, separators=(",", ":")), count=len(todo), lost=len(lost))
     else:
         print("\n".join(f"{job}: {v}" for job, v in verdict.items()))
+        # A retried shard's first-try failures under a lost device stay on the record, in the log, as warnings and in
+        # the run summary: the retry's pass decides the gate, not whether they happened.
+        listed = under_lost_device(jobs, prefixes, group)
+        for line in listed:
+            print(f"::warning title=Under a lost device::{line}")
+        path = os.environ.get("GITHUB_STEP_SUMMARY")
+        if listed and path:
+            with open(path, "a") as f:
+                f.write("### Test failures under a lost device\n\nThe simulator lost its device (scripts/ci-app-log.sh), so "
+                        "these shards ran again; their first try's failures, kept here:\n\n"
+                        + "".join(f"- {line}\n" for line in listed) + "\n")
         emit(**verdict)
 
 
@@ -1179,6 +1235,63 @@ def selftest():
     check(r[0]["ipad-place"] == "bad", f"a retry whose log was empty too is bad: one retry only: {r}")
     r = classify([{**u("0.83", "failure"), "log_empty": True}], groups)
     check(r[1] == [], "the rule is a shard's: a place's failure isn't read for it")
+    # A shard whose simulator lost its device (scripts/ci-app-log.sh --check): main's run 47094027092 at c51dce5b,
+    # ipad-place-scroll-stalled (job 144215829933). Its tests crawled (782 s and 798 s), two failed, the app wouldn't
+    # terminate, and the app log stream died with simctl's "Bad or unknown session" for the device. Once CoreSimulator
+    # has lost the device nothing the shard reported can be trusted, its failures included, so it is retried once,
+    # whatever else failed. These are that job's annotations as GitHub gave them, with the check's own words beside them.
+    with tempfile.TemporaryDirectory() as d:
+        with open(os.path.join(d, "reader.log"), "w") as f:
+            f.write("open: page 1\n")
+        with open(os.path.join(d, "ui.log"), "w") as f:
+            f.write("\t Executed 3 tests, with 2 failures (0 unexpected) in 1880.881 (1880.914) seconds\n")
+        with open(os.path.join(d, "app-log.err"), "w") as f:
+            f.write("12:43:11 the app's log stream died (simctl signal 21: \tBad or unknown session: "
+                    "com.apple.CoreSimulator.SimDevice.E0F7045D-4422-4022-AB1F-53DE03C586BA) after 3 restarts; no more\n")
+        said = subprocess.run(["sh", os.path.join(HERE, "ci-app-log.sh"), "--check", d], capture_output=True, text=True).stdout
+        gone = [err(line[len("::error::"):]) for line in said.splitlines() if line.startswith("::error::")]
+    check(len(gone) == 1 and "Bad or unknown session" in gone[0]["message"], f"scripts/ci-app-log.sh names a lost device: {gone}")
+    terminate = {"annotation_level": "failure", "title": "NavigationPlaceUITests/testScrolledAfterASwitchToScrollWhoseScriptStalledKeepsWhereHeScrolled()",
+                 "message": "Failed to terminate bot.ouro.gatefold:23577: Failed to terminate bot.ouro.gatefold:0"}
+    not_nil = {"annotation_level": "failure", "title": "NavigationPlaceUITests/testScrolledAfterAStalledSwitchToScrollKeepsWhereHeScrolled()",
+               "message": "XCTAssertNotNil failed (text withheld)"}
+    exit65 = {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 65."}
+    check(not sim_lost([terminate, not_nil, exit65]), "job 144215829933 as it was, with no note of the lost device: not this")
+    check(sim_lost([terminate, not_nil, exit65] + gone + [exit1]),
+          f"job 144215829933 with the check's note: a runner fault, its failures included: {gone}")
+    check(sim_lost(gone + [exit1]), "the note alone, its tests green: retried too")
+    check(not sim_lost([not_nil, exit65] + empty + [exit1]), "an empty reader.log is log_empty's, not this")
+    sl = lambda s, v: {**t("iPad place", s, "failure"), "sim_lost": v}
+    r = classify([sl("ipad-place-scroll-stalled", True)], prefixes, "ipad-place")
+    check(r[1] == ["ipad-place-scroll-stalled"], f"a shard whose simulator lost its device is planned for retry: {r}")
+    r = classify([sl("ipad-place-scroll-stalled", True),
+                  {**j("Retry (ipad-place-scroll-stalled) / Tests", "failure"), "sim_lost": True}], prefixes, "ipad-place")
+    check(r[0]["ipad-place"] == "bad", f"a retry that lost its device too is bad: one retry only: {r}")
+    r = classify([{**u("0.83", "failure"), "sim_lost": True}], groups)
+    check(r[1] == [], "the rule is a shard's: a place's failure isn't read for it")
+    # A retried shard's first-try failures stay in the run summary, marked as under a lost device: a real flake that
+    # shared a run with a lost device is counted, not erased by the retry's pass.
+    fails = test_failures([terminate, not_nil, exit65] + gone + [exit1])
+    check(fails == ["NavigationPlaceUITests/testScrolledAfterASwitchToScrollWhoseScriptStalledKeepsWhereHeScrolled(): "
+                    "Failed to terminate bot.ouro.gatefold:23577: Failed to terminate bot.ouro.gatefold:0",
+                    "NavigationPlaceUITests/testScrolledAfterAStalledSwitchToScrollKeepsWhereHeScrolled(): "
+                    "XCTAssertNotNil failed (text withheld)"],
+          f"job 144215829933's test failures, without exit codes or the lost device's own line: {fails}")
+    first_try = {**sl("ipad-place-scroll-stalled", True), "id": 144215829933, "test_failures": fails}
+    retry_ok = j("Retry (ipad-place-scroll-stalled) / Tests", "success")
+    listed = under_lost_device([first_try, retry_ok], prefixes, "ipad-place")
+    check(len(listed) == 2 and all(line.startswith("ipad-place-scroll-stalled (job 144215829933), under a lost device "
+                                                   "(its retry passed): NavigationPlaceUITests/") for line in listed),
+          f"a retried shard's first-try failures are listed under a lost device: {listed}")
+    check(under_lost_device([first_try, retry_ok], prefixes, "duo") == [], "only its own group's")
+    check(under_lost_device([{**first_try, "sim_lost": False}, retry_ok], prefixes, "ipad-place") == [],
+          "a shard that didn't lose its device isn't listed here")
+    red_retry = j("Retry (ipad-place-scroll-stalled) / Tests", "failure")
+    check(all("(its retry: failure)" in line for line in under_lost_device([first_try, red_retry], prefixes, "ipad-place")),
+          "a retry that failed too says so")
+    judges = re.findall(r"^  retry-verdict-([\w-]+):\n((?:    .*\n|\s*\n)+?)(?=^  \S)", text, re.M)
+    check(len(judges) >= 5 and all(re.search(rf"^          GROUP: {g}$", body, re.M) for g, body in judges),
+          f"each verdict job names its group, so it lists only its own shards: {[g for g, _ in judges]}")
     # A job whose runner dropped: main's Real unfold run 46419964540 at 5b2df8b6, "Unfold at 0.12" (job 141865828626),
     # whose one annotation this is, as GitHub gave it. It counts as failed, not cancelled, so it wasn't retried, and
     # rerun-runner skips a run a newer push replaced. A runner starved of memory can drop this way.
