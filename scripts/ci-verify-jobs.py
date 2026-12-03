@@ -470,6 +470,19 @@ def selftest():
     ):
         got = run(names, ref)
         expect(got == want, f"{note}: (exit, unfold, only) {got}, wants {want}")
+    # The notice says who chose the jobs: run 47014470855, a person's verify run of fix/zoom-only-from-a-cover asking for
+    # the unit tests alone, said "(red-main's failed jobs)" (2026-12-03).
+    def notice(names, ref):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), _env({"VERIFY_JOBS": names, "TIMEOUTS": json.dumps(shards),
+                                                    "GITHUB_REF_NAME": ref, "GITHUB_OUTPUT": ""}):
+            main(["ci-verify-jobs.py"])
+        return "\n".join(line for line in out.getvalue().splitlines() if line.startswith("::notice::"))
+    said = notice("Unit tests (iPhone Duo)", "fix/zoom-only-from-a-cover")
+    expect("Verify run: only unit (asked for in verify_jobs)" in said and "red-main" not in said,
+           f"a person's verify run of the unit tests says they were asked for: {said!r}")
+    said = notice("Unit tests (iPhone Duo)", red_main)
+    expect("Verify run: only unit (red-main's failed jobs)" in said, f"red-main's verify run says so: {said!r}")
     expect(run(duo, probe, timeouts="") == (0, "true", "the full suite"),
            f"a shard list it can't read: the full suite, places and all: {run(duo, probe, timeouts='')}")
     expect('"Unfold at 0.12 / Place"' in (problem("Unfold at 0.12", shards) or ""),
