@@ -1451,6 +1451,34 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         readerLog.notice("UI test: the page is \(file, privacy: .public) in web view \(number, privacy: .public)")
     }
 
+    /// UI tests: what the reader's view shows now, copied as the screen last drew it (`drawHierarchy`, no new
+    /// render). A web view's own `takeSnapshot` pictures its painted page even while the reader's view is hidden
+    /// over it (a restore not yet laid out), so it said the cover page was there while the screen showed paper and
+    /// the loading sign; this copy agreed with screenshots of the screen both ways (gatefold#964).
+    func screenCopy() -> UIImage {
+        let host = navigator.view!
+        let format = UIGraphicsImageRendererFormat.preferred()
+        format.opaque = true
+        return UIGraphicsImageRenderer(bounds: host.bounds, format: format).image { _ in
+            host.drawHierarchy(in: host.bounds, afterScreenUpdates: false)
+        }
+    }
+
+    /// UI tests: the open's cover has just lifted (`ReaderModel.showPage`): is the page he now sees bare or black, and
+    /// was a restore still placing it? Logged as `lift: checked (tests only)`; it runs after the lift, never before.
+    func checkLiftedPage(forced: Bool, restoring: Bool) async {
+        let started = CACurrentMediaTime()
+        let file = navigator.viewIfLoaded.flatMap { Self.webViewOnScreen(in: $0) }?.url?.lastPathComponent ?? "none"
+        let hidden = reflowCover != nil || navigator.view.alpha < 0.01
+        let paper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
+        guard let signature = await PageSignature.of(screenCopy()) else {
+            readerLog.notice("lift: checked (tests only), \(file, privacy: .public): no signature")
+            return
+        }
+        let ms = Int(((CACurrentMediaTime() - started) * 1000).rounded())
+        readerLog.notice("lift: checked (tests only), \(file, privacy: .public)\(forced ? " (forced)" : "", privacy: .public): bare=\(signature.isBare(paper: paper), privacy: .public) black=\(signature.isBlack(paper: paper), privacy: .public) restoring=\(restoring, privacy: .public) hidden=\(hidden, privacy: .public), in \(ms, privacy: .public) ms")
+    }
+
     nonisolated(unsafe) private static var webViewNumberKey: UInt8 = 0
     private static var webViewsSeen = 0
 
