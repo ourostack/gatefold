@@ -36,7 +36,28 @@ JOB_IF = "github.event.workflow_run.event == 'pull_request' && github.event.work
 def decide(run, prs):
     """`run`: the App run as the API gives it; `prs`: its branch's pull requests as the API gives them, or [] when
     none was found. Returns (cancel?, line)."""
-    raise NotImplementedError  # red: the tests come first
+    sha, attempt = run.get("head_sha") or "", int(run.get("run_attempt") or 1)
+    if run.get("event") != "pull_request":
+        return False, f"Left alone: run {run.get('id')} is a {run.get('event')} run, not a pull request's."
+    if attempt < 2:
+        return False, f"Left alone: run {run.get('id')} is a first attempt; a newer push cancels those itself."
+    if run.get("status") == "completed":
+        return False, f"Left alone: run {run.get('id')}'s attempt {attempt} has already ended."
+    if not prs:
+        return False, (f"Left alone: no pull request found for run {run.get('id')}'s branch "
+                       f"{run.get('head_branch')}, so it can't tell whether {sha[:8]} is still the head.")
+    open_prs = [p for p in prs if p.get("state") == "open"]
+    for p in open_prs:
+        if ((p.get("head") or {}).get("sha") or "").lower() == sha.lower():
+            return False, f"Left alone: run {run.get('id')}'s attempt {attempt} tests #{p.get('number')}'s head, {sha[:8]}."
+    if open_prs:
+        p = open_prs[0]
+        return True, (f"Cancelled run {run.get('id')}'s attempt {attempt}: it tests {sha[:8]}, but pull request "
+                      f"#{p.get('number')}'s head is now {(p.get('head') or {}).get('sha', '')[:8]}. A newer push "
+                      "replaced that commit, so a rerun of it tests nothing that can merge.")
+    numbers = ", ".join(f"#{p.get('number')}" for p in prs)
+    return True, (f"Cancelled run {run.get('id')}'s attempt {attempt}: it tests {sha[:8]}, and pull request {numbers} "
+                  "is closed, so a rerun of it tests nothing that can merge.")
 
 
 def gh(*args):
@@ -61,7 +82,26 @@ def pulls_of(repo, run, get=api):
 
 
 def stop(env, get=api, cancel=None, out=print):
-    raise NotImplementedError  # red: the tests come first
+    repo, run_id = env["GH_REPO"], env["RUN_ID"]
+    cancel = cancel or (lambda: gh("-X", "POST", f"repos/{repo}/actions/runs/{run_id}/cancel"))
+    try:
+        run = get(f"repos/{repo}/actions/runs/{run_id}")
+        prs = pulls_of(repo, run, get) if run.get("event") == "pull_request" and int(run.get("run_attempt") or 1) > 1 else []
+    except Exception as e:  # noqa: BLE001 - what it can't read, it leaves alone
+        out(f"::warning title=Rerun left alone::Couldn't read run {run_id} or its pull request ({e}), so it's left alone.")
+        return 0
+    yes, line = decide(run, prs)
+    if not yes:
+        out(line)
+        return 0
+    try:
+        cancel()
+    except Exception as e:  # noqa: BLE001
+        out(f"::error title=Couldn't cancel a stale rerun::{line.replace('Cancelled', 'Tried to cancel', 1)} The cancel "
+            f"failed: {e}")
+        return 1
+    out(f"::notice title=Cancelled a rerun of a replaced commit::{line}")
+    return 0
 
 
 def job_if(block):
@@ -74,7 +114,29 @@ def job_if(block):
 
 def workflow_errors(files):
     """`files`: {workflow file name: text}."""
-    raise NotImplementedError  # red: the tests come first
+    errors = []
+    if not re.search(r"^name: App\s*$", files.get("app.yml", ""), re.M):
+        errors.append("app.yml: its name must be App, the workflow stale-rerun.yml listens for")
+    text = files.get("stale-rerun.yml")
+    if text is None:
+        return errors + ["stale-rerun.yml is missing: a rerun of a replaced pull request commit runs on Macs"]
+    on = re.search(r"^on:\n((?:  .*\n)+)", text, re.M)
+    on = on.group(1) if on else ""
+    if not re.search(r"^  workflow_run:\n    workflows: \[App\]\n    types: \[requested\]\s*$", on, re.M) or \
+            re.search(r"^  (?!workflow_run:)\S", on, re.M):
+        errors.append("stale-rerun.yml: must run on App's workflow_run `requested` alone, when a rerun is asked for")
+    jobs = re.findall(r"^  ([\w-]+):\n((?:(?:    .*)?\n)+)", text.split("\njobs:\n", 1)[-1] + "\n", re.M)
+    if len(jobs) != 1:
+        errors.append("stale-rerun.yml: must have one job")
+    for name, block in jobs:
+        if job_if(block) != JOB_IF:
+            errors.append(f"stale-rerun.yml: {name}: its `if` must be {JOB_IF}, so it never touches a first attempt "
+                          "or a run that isn't a pull request's")
+        if STOP not in block:
+            errors.append(f"stale-rerun.yml: {name}: must run `{STOP}`")
+        if re.search(r"^\s+ref:", block, re.M):
+            errors.append(f"stale-rerun.yml: {name}: must check out the default branch, never the run's code")
+    return errors
 
 
 def selftest():
