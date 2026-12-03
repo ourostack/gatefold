@@ -3,7 +3,8 @@
 #   ci-app-log.sh <udid> <dir>   run in the background; writes <dir>/place.log, rb.log and reader.log, and notes the
 #                                stream's start, each death and restart, and its end, each with its time, in
 #                                <dir>/app-log.err (simctl's own errors: <dir>/app-log.stream.err)
-#   ci-app-log.sh --close <dir>  ends it: the stream stops without a restart, and the end is noted
+#   ci-app-log.sh --close <dir>  ends it: the stream stops without a restart, and the end is noted; a stream that
+#                                won't end is killed, and that, or a keeper already gone without a note, is noted last
 #   ci-app-log.sh --check <dir>  fails, naming the stream's last note, when <dir>/ui.log says tests ran and reader.log
 #                                is empty: the stream gave nothing, the runner's fault (scripts/ci-retry.py's
 #                                `log_empty` runs the shard once more)
@@ -106,14 +107,34 @@ stream() {
   done
 }
 
+# Whether a pid runs: one that has died but isn't reaped yet still answers kill -0, and its state says so (Z).
+alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null && ! ps -o stat= -p "$1" 2>/dev/null | grep -q Z; }
+
+# Waits, 0.1 s at a time and at most $2 tenths, for pid $1 to end.
+await_end() {
+  await_waited=0
+  while alive "$1" && [ "$await_waited" -lt "$2" ]; do sleep 0.1; await_waited=$((await_waited + 1)); done
+}
+
+# Job 144026158352 (#959's verify run 47040124896, ipad-place-rest) passed 9 tests with reader.log empty: its simctl gave
+# nothing and outlived this close's SIGTERM and the step's pkill, until the runner's orphan cleanup after the job. The
+# script waited on it, so it noted nothing, and --check named only the stream's start. A stream that won't end is now
+# killed and named, and so is a script found gone without a note; either note comes last, so --check names it.
 close() {
-  dir="$1" waited=0
+  dir="$1"
+  keeper="$(cat "$dir/.app-log.pid" 2>/dev/null)" stream="$(cat "$dir/.app-log-stream.pid" 2>/dev/null)"
+  had_keeper=no; alive "$keeper" && had_keeper=yes
   touch "$dir/.app-log-stop"
-  kill "$(cat "$dir/.app-log-stream.pid" 2>/dev/null)" 2>/dev/null || true
+  kill "$stream" 2>/dev/null || true
   # The script notes the close as it ends; 5 s at most.
-  while kill -0 "$(cat "$dir/.app-log.pid" 2>/dev/null)" 2>/dev/null && [ "$waited" -lt 50 ]; do
-    sleep 0.1; waited=$((waited + 1))
-  done
+  await_end "$keeper" 50
+  if alive "$stream"; then
+    kill -KILL "$stream" 2>/dev/null || true
+    await_end "$keeper" 20
+    echo "$(date -u +%T) the app's log stream was stuck: simctl didn't end when closed, so it was killed" >> "$dir/app-log.err"
+  elif [ "$had_keeper" = no ] && ! tail -1 "$dir/app-log.err" 2>/dev/null | grep -q 'no more$'; then
+    echo "$(date -u +%T) the app's log stream and its keeper had ended without a note" >> "$dir/app-log.err"
+  fi
   tail -1 "$dir/app-log.err" 2>/dev/null || true
 }
 
