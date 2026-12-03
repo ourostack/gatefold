@@ -3,7 +3,7 @@ import QuartzCore
 import UIKit
 
 /// Measurement only (UI tests, never merged): what the shelf, left in the window under the reader's full-screen
-/// cover, costs while reading. The reader's time is cut into 15 s spans that take turns: the shelf as it is, then the
+/// cover, costs while reading. The reader's time is cut into 5 s spans, from 10 s after it appears, that take turns: the shelf as it is, then the
 /// shelf's view hidden. Each span logs its frames, the late ones, the longest gap, the render server's CPU time
 /// (this simulator's backboardd, the one that shares the app's parent) and the app's own CPU time.
 @MainActor
@@ -35,7 +35,10 @@ final class ShelfProbe: NSObject {
     private var serverStart: UInt64 = 0
     private var appStart: UInt64 = 0
     private var span = 0
-    private static let length: CFTimeInterval = 15
+    private static let length: CFTimeInterval = 5
+    /// The open's own work is over by then: spans start this long after the reader appears.
+    private static let settle: CFTimeInterval = 10
+    private var opened: CFTimeInterval = 0
 
     private init(window: UIWindow, root: UIViewController) {
         self.window = window
@@ -44,6 +47,7 @@ final class ShelfProbe: NSObject {
 
     private func begin() {
         logLayers()
+        opened = CACurrentMediaTime()
         startSpan()
         let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
         link.add(to: .main, forMode: .common)
@@ -69,6 +73,7 @@ final class ShelfProbe: NSObject {
     }
 
     @objc private func tick(_ link: CADisplayLink) {
+        if link.timestamp - opened < Self.settle { startSpan(); return }
         if last > 0 {
             let gap = link.timestamp - last
             if gap > link.duration * 1.5 { late += 1 }
