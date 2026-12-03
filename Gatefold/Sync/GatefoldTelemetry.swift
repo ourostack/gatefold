@@ -280,6 +280,18 @@ final class GatefoldTelemetry: @unchecked Sendable {
         ["longest_hold": .string(LaunchHold.bucket(ms: ms)), "launch": .string(kind.rawValue)]
     }
 
+    /// The reopen picture as he left (`ReopenSnapshot`): how long its drawing held main, bucketed, and whether a
+    /// picture was kept. Nothing about the book or the page.
+    static func reopenPictureProperties(mainMs: Int, kept: Bool) -> [String: Value] {
+        ["main_ms": .int(msBucket(mainMs)), "kept": .bool(kept)]
+    }
+
+    /// The reopen picture's hold, kept for the next launch or return: it is drawn as he leaves, and iOS may end
+    /// Gatefold before anything is sent.
+    func captureReopenPictureLater(mainMs: Int, kept: Bool) {
+        keep(Deferred(event: "gatefold_reopen_picture", properties: Self.reopenPictureProperties(mainMs: mainMs, kept: kept)))
+    }
+
     /// An open's holds (`OpenHolds`): in the 30 s after he asked for the book, how many gaps between frames fell in each
     /// bucket from 100 ms, the longest gap's bucket, and whether it was the first open since launch. Counts only,
     /// nothing about the book.
