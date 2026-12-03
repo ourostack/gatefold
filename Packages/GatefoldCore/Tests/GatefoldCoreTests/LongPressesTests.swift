@@ -58,6 +58,14 @@ struct LongPressesTests {
         #expect(presses.take().recognizersNotFound == 0)
     }
 
+    @Test func aSelectedPressGivenWebKitsMenuIsCounted() {
+        var presses = LongPresses()
+        presses.add(.selected, firstSinceLaunch: true)
+        presses.webKitMenuOffered()
+        #expect(presses.take().webKitMenuOffered == 1)
+        #expect(presses.take().webKitMenuOffered == 0)
+    }
+
     @Test func aRecoveredPressIsCountedWithTheDropped() {
         var presses = LongPresses()
         presses.add(.dropped, firstSinceLaunch: true)
@@ -78,9 +86,9 @@ struct PressRecoveryTests {
     private let still = PressRecovery.Scene(voiceOver: false, controlsUp: false, panelOver: false, turning: false)
 
     @Test func onlyADroppedPressIsRecovered() {
-        #expect(PressRecovery.decide(.dropped, webKitBegan: false, waited: false, scene: still) == .recover)
-        #expect(PressRecovery.decide(.selected, webKitBegan: false, waited: false, scene: still) == .leave)
-        #expect(PressRecovery.decide(.offWords, webKitBegan: false, waited: false, scene: still) == .leave)
+        #expect(PressRecovery.decide(.dropped, webKitBegan: false, waited: false, liftLate: 0, scene: still) == .recover)
+        #expect(PressRecovery.decide(.selected, webKitBegan: false, waited: false, liftLate: 0, scene: still) == .leave)
+        #expect(PressRecovery.decide(.offWords, webKitBegan: false, waited: false, liftLate: 0, scene: still) == .leave)
     }
 
     @Test func notUnderVoiceOverNorWithAnythingElseUnderWay() {
@@ -91,23 +99,37 @@ struct PressRecoveryTests {
             PressRecovery.Scene(voiceOver: false, controlsUp: false, panelOver: false, turning: true),
         ]
         for scene in scenes {
-            #expect(PressRecovery.decide(.dropped, webKitBegan: false, waited: false, scene: scene) == .leave)
-            #expect(PressRecovery.decide(.dropped, webKitBegan: true, waited: true, scene: scene) == .leave)
+            #expect(PressRecovery.decide(.dropped, webKitBegan: false, waited: false, liftLate: 0, scene: scene) == .leave)
+            #expect(PressRecovery.decide(.dropped, webKitBegan: true, waited: true, liftLate: 0, scene: scene) == .leave)
         }
     }
 
     /// A new iOS can rename or rebuild WebKit's selection recognizers, and the reader then can't hear WebKit's press
     /// begin. Not knowing, it waits for WebKit's selection as if the press had begun, then recovers.
     @Test func aPressWhoseWebKitRecognizersWereNotFoundWaitsThenRecovers() {
-        #expect(PressRecovery.decide(.dropped, webKitBegan: nil, waited: false, scene: still) == .waitForWebKit)
-        #expect(PressRecovery.decide(.dropped, webKitBegan: nil, waited: true, scene: still) == .recover)
-        #expect(PressRecovery.decide(.selected, webKitBegan: nil, waited: true, scene: still) == .leave)
+        #expect(PressRecovery.decide(.dropped, webKitBegan: nil, waited: false, liftLate: 0, scene: still) == .waitForWebKit)
+        #expect(PressRecovery.decide(.dropped, webKitBegan: nil, waited: true, liftLate: 0, scene: still) == .recover)
+        #expect(PressRecovery.decide(.selected, webKitBegan: nil, waited: true, liftLate: 0, scene: still) == .leave)
+    }
+
+    /// With main held past the lift, WebKit's selection can come with no menu: the page holds the word, and nothing
+    /// offers Highlight (probe run 47109426924, `-GatefoldDropLongPress late`). A selected press whose lift reached the
+    /// app late has WebKit's own menu offered for it; one heard on time is WebKit's to finish.
+    @Test func aSelectedPressWhoseLiftCameLateHasWebKitsMenuOffered() {
+        let late = PressRecovery.lateLift
+        #expect(PressRecovery.decide(.selected, webKitBegan: true, waited: false, liftLate: late, scene: still) == .offerWebKitMenu)
+        #expect(PressRecovery.decide(.selected, webKitBegan: nil, waited: false, liftLate: late, scene: still) == .offerWebKitMenu)
+        #expect(PressRecovery.decide(.selected, webKitBegan: true, waited: false, liftLate: late - 0.01, scene: still) == .leave)
+        let voiceOver = PressRecovery.Scene(voiceOver: true, controlsUp: false, panelOver: false, turning: false)
+        #expect(PressRecovery.decide(.selected, webKitBegan: true, waited: false, liftLate: late, scene: voiceOver) == .leave)
+        #expect(PressRecovery.decide(.offWords, webKitBegan: true, waited: false, liftLate: late, scene: still) == .leave)
+        #expect(PressRecovery.lateLift == 0.1)
     }
 
     @Test func aPressWebKitBeganOnWaitsForItsSelectionOnce() {
-        #expect(PressRecovery.decide(.dropped, webKitBegan: true, waited: false, scene: still) == .waitForWebKit)
-        #expect(PressRecovery.decide(.dropped, webKitBegan: true, waited: true, scene: still) == .recover)
-        #expect(PressRecovery.decide(.selected, webKitBegan: true, waited: true, scene: still) == .leave,
+        #expect(PressRecovery.decide(.dropped, webKitBegan: true, waited: false, liftLate: 0, scene: still) == .waitForWebKit)
+        #expect(PressRecovery.decide(.dropped, webKitBegan: true, waited: true, liftLate: 0, scene: still) == .recover)
+        #expect(PressRecovery.decide(.selected, webKitBegan: true, waited: true, liftLate: 0, scene: still) == .leave,
                 "WebKit's selection came in the wait")
         #expect(PressRecovery.webKitWait > 0.35 && PressRecovery.webKitWait < 1)
     }

@@ -309,9 +309,11 @@ struct GatefoldPlaceTelemetryTests {
         presses.add(.offWords, firstSinceLaunch: false)
         presses.recovered()
         presses.recognizersNotFound()
+        presses.webKitMenuOffered()
         let p = GatefoldTelemetry.longPressesProperties(presses.take(), sent: .closed)
         #expect(Set(p.keys) == ["long_press_total", "long_press_dropped", "long_press_recovered", "first_total",
-                                "first_dropped", "off_words", "recognizers_not_found", "sent"])
+                                "first_dropped", "off_words", "recognizers_not_found", "webkit_menu_offered", "sent"])
+        #expect(p["webkit_menu_offered"] == .int(1))
         #expect(p["long_press_recovered"] == .int(1))
         #expect(p["recognizers_not_found"] == .int(1))
         #expect(p["long_press_total"] == .int(2))
