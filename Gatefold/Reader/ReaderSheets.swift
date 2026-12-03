@@ -159,7 +159,8 @@ struct ContentsSheet: View {
     }
 
     /// UI tests: the touches begun in the app so far (`TouchCount`), so a swipe test can tell a swipe the runner
-    /// never delivered from one Contents kept itself up through.
+    /// never delivered from one Contents kept itself up through. The times the app stopped being active are on the reader's
+    /// own marker, `reader.resignedActive`, which stays up after Contents closes.
     @ViewBuilder private var touchesProbe: some View {
         #if DEBUG
         if LaunchOptions.isUITest {

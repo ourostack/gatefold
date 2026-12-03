@@ -82,21 +82,33 @@ import WebKit
     /// it shows the loading sign, or no veil and a page with words or Readium's spinner. A veil held with no sign, or a
     /// bare page with none, is blank. A blank stretch runs from the last sample that wasn't, or from 1 s after the tap
     /// (a veil needs no sign before then). Returns the longest and whether `done` came.
-    private static func jump(_ rig: Rig, until done: () -> Bool, seconds: Int = 90) async throws -> (blank: Duration, done: Bool) {
+    /// `skipsBlankLimit`: once the page is bare, the host's deadline clock is skipped past `NeverPlaced.blankLimit`
+    /// until the judge calls it, rather than the test sitting out 3 s in which nothing happens. Off where a test watches
+    /// that wait itself (the screen through it, a resend within it) or races another clock against it.
+    private static func jump(_ rig: Rig, until done: () -> Bool, seconds: Int = 90,
+                             skipsBlankLimit: Bool = false) async throws -> (blank: Duration, done: Bool) {
         rig.host.loseNextChapterLoad = true
         let tapped = ContinuousClock.now
         Task { await rig.model.go(to: rig.entry) }
-        return try await watch(rig, from: tapped, until: done, seconds: seconds)
+        return try await watch(rig, from: tapped, until: done, seconds: seconds, skipsBlankLimit: skipsBlankLimit)
     }
 
     /// Samples the screen every 100 ms from a tap at `tapped` until `done` or `seconds`, as `jump` does.
     private static func watch(_ rig: Rig, from tapped: ContinuousClock.Instant, until done: () -> Bool,
-                              seconds: Int) async throws -> (blank: Duration, done: Bool) {
+                              seconds: Int, skipsBlankLimit: Bool = false) async throws -> (blank: Duration, done: Bool) {
         let allowed = tapped + .seconds(1)
         var worst: Duration = .zero, lastFine = tapped, blank = false
+        var skippedAt: ContinuousClock.Instant?
         while !done(), ContinuousClock.now - tapped < .seconds(seconds) {
             let now = ContinuousClock.now
             let screen = rig.host.screenForTest
+            // Once a skip every 400 ms, longer than one of the placement watch's looks (250 ms): a skip made before the
+            // page's look settled is followed by another once it has (`skipPastBlankLimit`).
+            if skipsBlankLimit, rig.host.neverPlacedAt == nil, screen.page == .bare,
+               skippedAt.map({ now - $0 >= .milliseconds(400) }) ?? true {
+                rig.host.deadlines.skip(NeverPlaced.blankLimit)
+                skippedAt = now
+            }
             if screen.sign || (!screen.veil && screen.page != .bare) {
                 lastFine = now
                 blank = false
@@ -127,6 +139,41 @@ import WebKit
         }
         await refresh()
         return done()
+    }
+
+    /// Skips the host's deadline clock past `NeverPlaced.blankLimit` until the judge calls the hidden page (its look
+    /// unchanged since before the skip), at most `seconds` of real time. The page is bare when it starts. Returns how long
+    /// the verdict took from the later of that and Readium's spinner going, or nil if it never came.
+    ///
+    /// Readium's spinner can come up after the page first shows bare, and it stays up until Readium's own 2 s timeout,
+    /// which no skip of this clock shortens. On CI's Duo (run 46984459749) the verdict came 2.56 s after the first skip,
+    /// which fits a spinner that came up as the chapter's request was answered. Its going is a change of the page's look,
+    /// so the judge's 3 s start again there: a skip that did nothing leaves the verdict at least `blankLimit` after it
+    /// (less one 100 ms look here), and a skip that works brings it within one skip and one of the judge's looks.
+    private static func skipPastBlankLimit(_ host: ReaderHostController, seconds: Int = 10) async -> Duration? {
+        let started = ContinuousClock.now
+        var spinnerUp: ContinuousClock.Instant?, spinnerGone: ContinuousClock.Instant?
+        while host.neverPlacedAt == nil, ContinuousClock.now - started < .seconds(seconds) {
+            host.deadlines.skip(NeverPlaced.blankLimit)
+            // Longer than one of the placement watch's looks (250 ms), so a skip is seen before the next.
+            for _ in 0..<4 where host.neverPlacedAt == nil {
+                try? await Task.sleep(for: .milliseconds(100))
+                switch host.screenForTest.page {
+                case .spinner:
+                    if spinnerUp == nil { spinnerUp = .now }
+                    spinnerGone = nil
+                case .bare:
+                    if spinnerUp != nil, spinnerGone == nil { spinnerGone = .now }
+                case .words:
+                    break
+                }
+            }
+        }
+        if let spinnerUp {
+            print("LASTRESORT Readium's spinner came up \(spinnerUp - started) after the first skip and went \(spinnerGone.map { "\($0 - started)" } ?? "never")")
+        }
+        let from = max(started, spinnerGone ?? started)
+        return host.neverPlacedAt.map { $0 - from }
     }
 
     private static func file(_ locator: Locator?) -> String {
@@ -167,6 +214,24 @@ import WebKit
         }
     }
 
+    /// The line between the two recoveries of a jump's chapter: one whose web view loaded but never placed its page
+    /// (its spread's load messages lost) also stands still to `StalledLoads`, 3 s after its request. It stays its
+    /// placement watch's (`NeverPlaced`, its reload, the last resort), never the fresh page's as the jump's reload,
+    /// which is for a chapter still loading (gatefold#931 first gave it this one, and every test here ran out its time).
+    @Test(.timeLimit(.minutes(4)), .noPageCount) func aJumpsChapterLoadedButNeverPlacedStaysWithItsPlacementWatch() async throws {
+        let rig = try await Self.rig("loaded-never-placed-owner")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        let before = host.stalledJumpOwnersForTest.count
+        let run = try await Self.jump(rig, until: {
+            host.reloadedForTest == Self.chapterFile && !host.screenForTest.veil && host.screenForTest.page == .words
+        }, seconds: 120)
+        let owners = Array(host.stalledJumpOwnersForTest.dropFirst(before))
+        try #require(!owners.isEmpty, "premise: the jump's chapter, loaded but never placed, stood still to StalledLoads; reloaded \(host.reloadedForTest ?? "none")")
+        #expect(owners == ["watch"], "the stalled chapter went to \(owners), not only its placement watch")
+        #expect(run.done, "the placement watch's reload brought the chapter and its words showed; reloaded \(host.reloadedForTest ?? "none"), screen \(host.screenForTest)")
+    }
+
     /// The jump whose chapter never placed is sent once, as reloaded. Its move (Readium's go) is the one that lost its
     /// load messages, so it may never return: the never-placed verdict starts its arrival, and the reload is marked in
     /// the same step as the swap, before the reload's page can report itself or show its words (gatefold#632).
@@ -177,7 +242,7 @@ import WebKit
         let before = host.arrivalReportsForTest.count
         let run = try await Self.jump(rig, until: {
             host.reloadedForTest == Self.chapterFile && !host.screenForTest.veil && host.screenForTest.page == .words
-        }, seconds: 120)
+        }, seconds: 120, skipsBlankLimit: true)
         try #require(run.done, "the reload brought the chapter and its words showed; reloaded \(host.reloadedForTest ?? "none")")
         // The watch looks every 50 ms: its report comes within a few looks of the words.
         _ = await Self.waitFor(5) { host.arrivalReportsForTest.count > before }
@@ -222,7 +287,7 @@ import WebKit
         let elsewhere = try #require(rig.model.toc.first { $0.link.href.contains("pgepubid00096") }, "a chapter in h-3")
         let elsewhereFile = "909196632077550380_1342-h-3.htm.html"
         host.holdReloadForTest = true
-        let first = try await Self.jump(rig, until: { host.heldReloadLoadedForTest }, seconds: 90)
+        let first = try await Self.jump(rig, until: { host.heldReloadLoadedForTest }, seconds: 90, skipsBlankLimit: true)
         try #require(first.done, "Chapter XXXVII's reload, held, loaded its page within 90 s")
         let before = host.jumpsStartedForTest
         Task { await rig.model.go(to: elsewhere) }
@@ -278,7 +343,7 @@ import WebKit
         let host = rig.host
         let next = try #require(rig.model.toc.first { $0.link.href.contains("pgepubid00307") }, "Chapter XXXIX is in the contents")
         host.holdReloadForTest = true
-        let first = try await Self.jump(rig, until: { host.heldReloadLoadedForTest }, seconds: 90)
+        let first = try await Self.jump(rig, until: { host.heldReloadLoadedForTest }, seconds: 90, skipsBlankLimit: true)
         try #require(first.done, "Chapter XXXVII's reload, held, loaded its page within 90 s")
         let before = host.jumpsStartedForTest
         Task { await rig.model.go(to: next) }
@@ -310,8 +375,15 @@ import WebKit
         let place = chapter.copy(locations: { $0.fragments = []; $0.progression = 0.8; $0.totalProgression = nil; $0.position = nil },
                                  text: { $0 = Locator.Text() })
         host.holdReloadForTest = true
-        let first = try await Self.jump(rig, until: { host.neverPlacedAt != nil }, seconds: 90)
-        try #require(first.done, "the judge called Chapter XXXVII within 90 s, its reload held")
+        // The never-placed verdict runs on the host's deadline clock (`DeadlineClock`): skipped past its 3 s once the
+        // page is bare, the chapter is judged at once, as the reader's would be 3 s on. The other tests skip that wait,
+        // in which nothing happens, on the strength of this.
+        let bare = try await Self.jump(rig, until: { host.screenForTest.page == .bare }, seconds: 30)
+        try #require(bare.done && host.neverPlacedAt == nil, "Chapter XXXVII's page went bare, not yet judged; screen \(host.screenForTest)")
+        let judged = await Self.skipPastBlankLimit(host)
+        print("LASTRESORT skipped past the blank limit: judged \(judged.map { "\($0)" } ?? "never") after the page went bare or, if later, its spinner went")
+        let took = try #require(judged, "the judge called Chapter XXXVII within 10 s of the first skip, its reload held")
+        #expect(took < .milliseconds(1_500), "judged \(took) after the page went bare or, if later, its spinner went, its clock skipped past the 3 s limit, not at once")
         let before = host.jumpsStartedForTest
         Task { await rig.model.go(to: place, rememberBack: true) }
         try #require(await Self.waitFor(10) { host.jumpsStartedForTest > before }, "the jump to 0.8 into h-9 began")
@@ -361,7 +433,7 @@ import WebKit
         defer { rig.model.close(); rig.window.isHidden = true }
         let host = rig.host
         host.reloadFailsForTest = true
-        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil })
+        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil }, skipsBlankLimit: true)
         try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
         #expect(run.blank <= .seconds(1), "the screen showed no words, no veil with its sign and no loading sign for \(run.blank) after the first second")
         try await Self.expectHisAnchor(host, "the reload failed")
@@ -375,7 +447,7 @@ import WebKit
         let host = rig.host
         host.chapterLoadsToLose = 2
         host.reloadLimitForTest = Self.reloadLimit
-        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil }, seconds: 150)
+        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil }, seconds: 150, skipsBlankLimit: true)
         try #require(run.done, "the last resort showed the chapter within 150 s and the veil lifted; screen \(host.screenForTest)")
         #expect(host.reloadedForTest == nil, "the reload never loaded, so it was never swapped in; swapped in \(host.reloadedForTest ?? "none")")
         #expect(run.blank <= .seconds(1), "the screen showed no words, no veil with its sign and no loading sign for \(run.blank) after the first second")
@@ -391,7 +463,7 @@ import WebKit
         let elsewhere = try #require(rig.model.toc.first { $0.link.href.contains("pgepubid00096") }, "a chapter in h-3")
         let elsewhereFile = "909196632077550380_1342-h-3.htm.html"
         host.reloadFailsForTest = true
-        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil })
+        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil }, skipsBlankLimit: true)
         try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
         host.reloadFailsForTest = false
         Task { await rig.model.go(to: elsewhere) }
@@ -411,7 +483,7 @@ import WebKit
         let host = rig.host
         let next = try #require(rig.model.toc.first { $0.link.href.contains("pgepubid00307") }, "Chapter XXXIX is in the contents")
         host.reloadFailsForTest = true
-        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil })
+        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil }, skipsBlankLimit: true)
         try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
         host.reloadFailsForTest = false
         Task { await rig.model.go(to: next) }
@@ -450,7 +522,7 @@ import WebKit
         let host = rig.host
         host.reloadFailsForTest = true
         host.scriptsDeadForTest = true
-        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil })
+        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil }, skipsBlankLimit: true)
         try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
         let shown = try #require(host.lastResortShown)
         #expect(shown.how == "an estimate")
@@ -470,7 +542,7 @@ import WebKit
         let host = rig.host
         host.reloadFailsForTest = true
         host.scriptsSlowForTest = true
-        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil })
+        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil }, skipsBlankLimit: true)
         try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
         #expect(host.lastResortShown?.how == "an estimate")
         try await Self.expectHisAnchor(host, "its scripts answered too late to land it")
@@ -508,12 +580,19 @@ import WebKit
         try await Self.expectAPage(host, "jumped back to its cover")
     }
 
-    /// For 5 s, longer than the never-placed judge's 3 s and the bare page's 1 s to its sign: the page shows, with no
-    /// sign and no veil, and nothing judged, reloaded or shown by the last resort.
+    /// Past the never-placed judge's 3 s and the bare page's 1 s to its sign: the page shows, with no sign and no veil,
+    /// and nothing judged, reloaded or shown by the last resort.
+    /// The judge's 3 s is skipped on the host's deadline clock (`DeadlineClock`), at the start and again a second on,
+    /// so a look first seen after the first skip has its 3 s passed too; the 1 s to the sign is real, and watched for 2.
     private static func expectAPage(_ host: ReaderHostController, _ what: String) async throws {
-        let until = ContinuousClock.now + .seconds(5)
-        var looks = 0, wrong: [String] = []
+        let started = ContinuousClock.now
+        let until = started + .seconds(2)
+        var looks = 0, wrong: [String] = [], skips = 0
         while ContinuousClock.now < until {
+            if skips < 2, ContinuousClock.now - started >= .seconds(skips) {
+                host.deadlines.skip(NeverPlaced.blankLimit)
+                skips += 1
+            }
             let screen = host.screenForTest
             if screen.page != .words || screen.sign || screen.veil { wrong.append("\(screen)") }
             looks += 1
