@@ -17,7 +17,7 @@ reruns the failed jobs, once (the run's first attempt only), when every failed o
 
 A run with a cancelled job ends "cancelled", not "failure" (main's App run 44021756211 at 4688f6d: five iPad shards
 stopped from outside, and the rerun workflow skipped it twice), so both conclusions come here. A pull request's run
-cancelled because a newer push replaced it (app.yml's cancel-in-progress) is left alone: its newer run is the one.
+that a newer push has a run for is left alone, however it ended: its newer run is the one.
 
 A run a person cancelled is left alone: GitHub notes "The run was canceled by @<login>." on a job that was running
 then, and a rerun would take back the Macs they had just given back (dispatch run 46726004688, cancelled by hand at
@@ -70,14 +70,15 @@ def decide(failed):
 
 def superseded(run, newest_id):
     """`run`: the App run ({id, conclusion, event, head_branch}); `newest_id`: the newest App run of its branch and
-    event. True when there is nothing to rerun: a pull request's run a newer push cancelled (only pull requests cancel
-    in progress), or a main push run, however it ended, once a newer main push run exists: that newer run covers this
+    event. True when there is nothing to rerun: a pull request's run, however it ended, once a newer push has a run
+    (only its latest is ever rerun: a rerun of 46903976244 after 6c13adb8 replaced it cancelled #928's current run
+    46995324466 on 2026-12-02, and tests an old commit either way), or a main push run, however it ended, once a newer main push run exists: that newer run covers this
     commit, so a rerun of this one would spend Macs on a verdict main already has coming. (Until 2026-12-01 such a rerun
     also waited in main's group and replaced the newer run; now a rerun waits in a group of its own run, app.yml.)"""
     newer = newest_id not in (None, run["id"])
     if run["event"] == "push" and run.get("head_branch") == "main":
         return newer
-    return run["conclusion"] == "cancelled" and run["event"] == "pull_request" and newer
+    return run["event"] == "pull_request" and newer
 
 
 def gh(*args):
@@ -126,7 +127,7 @@ def main(run_id):
     run = json.loads(gh("api", f"{repo}/actions/runs/{run_id}",
                         "--jq", "{id, conclusion, event, head_branch, workflow_id}"))
     main_push = run["event"] == "push" and run["head_branch"] == "main"
-    if main_push or (run["conclusion"] == "cancelled" and run["event"] == "pull_request"):
+    if main_push or run["event"] == "pull_request":
         newest = json.loads(gh("api", f"{repo}/actions/workflows/{run['workflow_id']}/runs", "-X", "GET",
                                "-f", f"branch={run['head_branch']}", "-f", f"event={run['event']}", "-f", "per_page=1",
                                "--jq", "[.workflow_runs[].id]"))

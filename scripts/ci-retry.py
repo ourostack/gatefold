@@ -347,7 +347,9 @@ def proof_job(text):
 # never after a test failed or crashed. Main's App run 46238422178 (job 141273691229) failed Unit tests on "Mach error
 # -308 - (ipc/mig) server died" as GatefoldTests launched, and 46689373993 (job 142809689532) when they ran out of time
 # with every test passed; nothing ran either again.
-UNIT_RETRY_IF = "${{ !cancelled() && needs.unit.result == 'failure' && needs.unit.outputs.launch == 'true' }}"
+# `needs.current` is the stale-rerun guard every macOS job waits for (scripts/ci-stale-run.py).
+UNIT_RETRY_IF = ("${{ !cancelled() && needs.current.result != 'failure' && needs.unit.result == 'failure' "
+                 "&& needs.unit.outputs.launch == 'true' }}")
 UNIT_GATE = "UNIT: ${{ needs.unit.result == 'failure' && needs.unit-retry.result || needs.unit.result }}"
 
 
@@ -1152,7 +1154,7 @@ def selftest():
     # the gate. Each break below must be caught.
     check(unit_retry_problems(text) == [], f"Unit tests' retry is wired: {unit_retry_problems(text)}")
     breaks = {
-        "a retry on any failure": text.replace(UNIT_RETRY_IF, "${{ !cancelled() && needs.unit.result == 'failure' }}"),
+        "a retry on any failure": text.replace(UNIT_RETRY_IF, "${{ !cancelled() && needs.current.result != 'failure' && needs.unit.result == 'failure' }}"),
         "a gate that ignores the retry": text.replace(UNIT_GATE, "UNIT: ${{ needs.unit.result }}"),
         "launch on any failure": text.replace('if why=$(python3 -I scripts/ci-bootstrap.py why "$RUNNER_TEMP/unit.log"); then\n            echo "launch=true" >> "$GITHUB_OUTPUT"',
                                               'echo "launch=true" >> "$GITHUB_OUTPUT"\n          if why=$(python3 -I scripts/ci-bootstrap.py why "$RUNNER_TEMP/unit.log"); then'),

@@ -35,7 +35,14 @@ MAC_RUNNER = re.compile(r"^    runs-on: .*\b(xcode|macos)", re.M)
 
 def verdict(pr, head):
     """`pr`: the pull request as the API gives it; `head`: the commit this run tests. Returns (go on?, line)."""
-    raise NotImplementedError  # red: the tests come first
+    number, now = pr.get("number"), (pr.get("head") or {}).get("sha") or ""
+    if pr.get("state") != "open":
+        return False, (f"::error title=Pull request closed::This rerun tests {head[:8]}, but pull request #{number} is "
+                       "closed, so it stops before any Mac starts.")
+    if now.lower() != head.lower():
+        return False, (f"::error title=Replaced by a newer push::This rerun tests {head[:8]}, but pull request "
+                       f"#{number}'s head is now {now[:8]}: a newer push replaced it, so it stops before any Mac starts.")
+    return True, f"This rerun tests pull request #{number}'s head, {head[:8]}, so it goes on."
 
 
 def gh_pull(repo, number):
@@ -47,7 +54,16 @@ def gh_pull(repo, number):
 
 
 def check(env, pull=gh_pull, out=print):
-    raise NotImplementedError  # red: the tests come first
+    number, head = env["PR"], env["HEAD"]
+    try:
+        pr = pull(env["GH_REPO"], number)
+    except Exception as e:  # noqa: BLE001 - an unreadable pull request lets the rerun go
+        out(f"::warning title=Pull request unread::Couldn't read pull request #{number} ({e}), so this rerun of "
+            f"{head[:8]} goes on.")
+        return 0
+    ok, line = verdict(pr, head)
+    out(line)
+    return 0 if ok else 1
 
 
 def jobs(text):
@@ -88,7 +104,29 @@ def condition(block):
 
 
 def workflow_errors(text):
-    raise NotImplementedError  # red: the tests come first
+    found = dict(jobs(text))
+    errors = []
+    guard = found.get(GUARD)
+    if guard is None:
+        errors.append(f"app.yml: no job `{GUARD}`: a rerun of a run a newer push replaced would start its Macs")
+    else:
+        if condition(guard) != GUARD_IF:
+            errors.append(f"app.yml: {GUARD}: its `if` must be {GUARD_IF}, so it's skipped on a first attempt and runs "
+                          "again on every rerun")
+        if "scripts/ci-stale-run.py check" not in guard:
+            errors.append(f"app.yml: {GUARD}: must run `python3 -I scripts/ci-stale-run.py check`")
+        if MAC_RUNNER.search(guard):
+            errors.append(f"app.yml: {GUARD}: must run on Linux, before any Mac starts")
+    for name, block in found.items():
+        if name == GUARD or not (MAC_RUNNER.search(block) or MAC_CALLEE.search(block)):
+            continue
+        if GUARD not in needs(block):
+            errors.append(f"app.yml: {name}: starts a Mac, so it must need `{GUARD}`")
+        if not re.search(r"(^|\s|\()" + re.escape(PASSES) + r"(\s|\)|$)", condition(block)) or \
+                "!cancelled()" not in condition(block):
+            errors.append(f"app.yml: {name}: its `if` must have !cancelled() and {PASSES}, so it runs when "
+                          f"`{GUARD}` is skipped and not when it failed")
+    return errors
 
 
 def selftest():

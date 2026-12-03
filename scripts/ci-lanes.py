@@ -346,10 +346,29 @@ def check(files, limits, totals=None):
         elif not rerun:
             errors.append(f"{fname}: a rerun of a main push must wait in a group of its own run, or a newer push "
                           "replaces it before it starts")
+        # cancel-in-progress as GitHub evaluates it: a pull request's newer push cancels its run in progress, a rerun
+        # never does (2026-12-02: a rerun of #928's replaced run 46903976244 cancelled its current run 46995324466),
+        # and main's run is never cancelled.
         cancel = re.search(r"^  cancel-in-progress: (.+)$", text, re.M)
-        if not cancel or cancel.group(1).strip() != "${{ github.event_name == 'pull_request' }}":
-            errors.append(f"{fname}: cancel-in-progress must be ${{{{ github.event_name == 'pull_request' }}}}, so a "
-                          "newer push never cancels main's run in progress")
+
+        def cancels(event, attempt):
+            expr = cancel.group(1).strip()
+            m = re.fullmatch(r"\$\{\{(.*)\}\}", expr)
+            ctx = {"github.event_name": event, "github.run_attempt": attempt}
+            return bool(GATE.evaluate(m.group(1), ctx)) if m else expr == "true"
+        try:
+            got = {k: cancels(*k) for k in (("push", "1"), ("push", "2"), ("pull_request", "1"), ("pull_request", "2"))}
+        except Exception:  # noqa: BLE001 - an expression the evaluator can't read proves nothing
+            got = None
+        if not cancel or got is None or got[("push", "1")] or got[("push", "2")]:
+            errors.append(f"{fname}: cancel-in-progress must be ${{{{ github.event_name == 'pull_request' && "
+                          "github.run_attempt == '1' }}}}, so a newer push never cancels main's run in progress")
+        elif not got[("pull_request", "1")]:
+            errors.append(f"{fname}: cancel-in-progress must be true for a pull request's first attempt, or a newer push "
+                          "to a pull request cancels nothing and both run")
+        elif got[("pull_request", "2")]:
+            errors.append(f"{fname}: cancel-in-progress must be false on a rerun (run_attempt > 1), so a rerun never "
+                          "cancels the pull request's run in progress")
     errors += product_first(files.get("app.yml", ""))
     errors += check_shards(files.get("app.yml", ""), files.get("ui-tests.yml", ""), limits)
     errors += check_places(files.get("app.yml", ""), files.get("real-unfold-place.yml", ""))
