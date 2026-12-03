@@ -1119,8 +1119,17 @@ def selftest():
         under = [exit1, err("the simulator's launch host (SimLaunchHost) crashed under the app after the early unfold "
                             "at 0.66, so the unfolds after it never ran (5 of 6 begun)")]
         check(fell_over(under), "0.66 at d6ee738a: the launch host crashed under the app after 5 of 6 unfolds began")
-        check(not fell_over([exit1, err("the app was gone after the early unfold at 0.66, so the unfolds after it "
-                                        "never ran (5 of 6 begun)")]), "the app gone with no launch host named: stays red")
+        # Main's run 47137841934, 0.47 at de61ec46 (job 144404461385): `gone` looked at 16:30:44 and saw no crash
+        # report, so it named the app; SimLaunchHost's report (SIGBUS, KERN_MEMORY_ERROR) is stamped 16:30:46, and the
+        # job's crash step listed it 31 s later. The app gone is judged by that later list (host_crashed), not `gone`'s.
+        gone = [exit1, err("the app was gone after the early unfold at 0.47, so the unfolds after it never ran (5 of 6 "
+                           "begun)")]
+        check(fell_over(gone), "0.47 at de61ec46: the app gone after 5 of 6 unfolds began, its crash list decides")
+        check(host_crashed(listed(seen[:-2] + ["SimLaunchHost.arm64-2026-12-03-163046.ips"])),
+              "0.47's list: SimLaunchHost crashed after `gone` looked, and Gatefold didn't")
+        check(not fell_over([exit1, err("the app was gone after the early unfold at 0.47, so the unfolds after it never "
+                                        "ran (0 of 6 begun)")]), "the app gone before any unfold began: stays red")
+        check(not fell_over(gone + [assertion]) and not fell_over(gone + under[1:]), "another error beside it: stays red")
         check(not fell_over(under + [assertion]) and not fell_over(under + [err("press Open stalled twice")]),
               "another error beside it: stays red")
         check(not fell_over(under + [fell[2]]), "two causes named: stays red")
