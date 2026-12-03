@@ -17,23 +17,36 @@ the UI test classes it edits, and can run well past the usual longest. Never a g
 a Real unfold place (app.yml's `unfold`, timeout 77) counts App's limit, its slowest shard's 118. A job is stuck when
 it has been in_progress for that limit plus GRACE minutes, counted from its own `started_at` (a job waiting in a
 lane is queued, not in_progress, so its wait never counts). Merge-group runs go first, then pull requests, then the
-rest. A run younger than its workflow's limit plus GRACE can't have a stuck job, so its jobs are never read: a
-quiet tick reads one page of runs. HTTP 403 or 429 stops it at once, with a warning, and it acts no further.
+rest. A run younger than its workflow's limit plus GRACE can't have a stuck job, so its jobs are never read. HTTP 403 or 429 stops it at once, with a warning, and it acts no further.
+
+It also cancels a ghost (#971): a run GitHub left `queued` with no job in its latest attempt, which no job timeout
+can catch. App run 46915450757, a push to main, ran its first attempt; a rerun asked for at 17:07:08Z never got its
+attempt, and the run sat queued for about 20 h while later App runs on main ran. A run counts as a ghost once it has
+been queued GHOST_AFTER (60) min since it was last asked for (created, or rerun) with no job in its latest attempt,
+while a run of its workflow and branch created since has run;
+it is cancelled, force-cancelled after the same wait if it is still open, and listed in the step summary. A queued
+run with a job is waiting for a runner, and a `pending` run is held by its concurrency group: neither counts. A quiet
+tick reads two pages of runs, the in-progress ones and the queued ones.
 """
+import contextlib
 import datetime
 import importlib.util
+import io
 import json
 import os
 import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 GRACE = 5  # minutes past the limit before a job counts as stuck
 DEFAULT = 360  # GitHub's job timeout when a job sets none
 FORCE_AFTER = 120  # seconds between the cancel and the force-cancel
+GHOST_AFTER = 60  # minutes a run may sit queued with no job before it can count as a ghost (#971)
+STARTED = {"success", "failure", "timed_out", "neutral"}  # conclusions only a run that started can reach
 DERIVED = "fromJSON(needs.changes.outputs.timeouts)[matrix.shard]"  # what App's shard jobs pass as `timeout`
 LIMITS_TITLE = "Shard limits"  # the annotation App's `changes` job records each shard's limit in, for this run
 CHANGES = "What this change touches"  # that job's name
@@ -130,9 +143,37 @@ def shard_limit(job, own, run, lim):
     return max(own.get(m.group("shard"), lim), lim)
 
 
-def ghosts(queued, now, job_count, newer):
-    return []  # red first: the rule isn't written yet
+def ran(run):
+    """True for a run that got past GitHub's queue: in progress, or ended with its jobs' own conclusion. A run that
+    was replaced while pending, or skipped, ends cancelled or skipped without ever starting, so it shows nothing."""
+    return run.get("status") == "in_progress" or run.get("conclusion") in STARTED
 
+
+def asked(run):
+    """When a run was last asked for: its `run_started_at`, which a rerun resets, or its `created_at`."""
+    return run.get("run_started_at") or run["created_at"]
+
+
+def ghosts(queued, now, job_count, newer):
+    """[(ghost run, the later run that shows GitHub moved past it)], merge groups first (#971). A ghost is a run
+    still `queued` GHOST_AFTER minutes after it was last asked for (`asked`: created, or rerun), whose latest attempt
+    has no job at all, while a run of its workflow and branch created since has run (`ran`). A queued run that has a
+    job is waiting for a runner, and one that is `pending` is held by its concurrency group: neither is a ghost.
+    `job_count(run id)` reads how many jobs the run's latest attempt has; `newer(run)` lists recent runs of its
+    workflow and branch. Neither is read for a run asked for under GHOST_AFTER ago."""
+    found = []
+    for run in sorted(queued, key=lambda r: (ORDER.get(r.get("event"), 2), r["id"])):
+        if run.get("status") != "queued" or minutes(asked(run), now) < GHOST_AFTER:
+            continue
+        if job_count(run["id"]):
+            continue
+        since = datetime.datetime.fromisoformat(asked(run).replace("Z", "+00:00"))
+        later = [r for r in newer(run) if r["id"] != run["id"] and ran(r)
+                 and r.get("workflow_id") == run.get("workflow_id") and r.get("head_branch") == run.get("head_branch")
+                 and datetime.datetime.fromisoformat(r["created_at"].replace("Z", "+00:00")) > since]
+        if later:
+            found.append((run, max(later, key=lambda r: r["id"])))
+    return found
 
 def recorded_limits(annotations):
     """The {shard: minutes} a run's `changes` job recorded (annotation LIMITS_TITLE), or None."""
@@ -176,6 +217,17 @@ class Api:
 
     def runs(self):
         return self.call("actions/runs?status=in_progress&per_page=100").get("workflow_runs", [])
+
+    def queued(self):
+        return self.call("actions/runs?status=queued&per_page=100").get("workflow_runs", [])
+
+    def job_count(self, run_id):
+        return self.call(f"actions/runs/{run_id}/jobs?filter=latest&per_page=1").get("total_count", 0)
+
+    def newer(self, run):
+        branch = urllib.parse.quote(run.get("head_branch") or "", safe="")
+        return self.call(f"actions/workflows/{run['workflow_id']}/runs?branch={branch}&per_page=50").get(
+            "workflow_runs", [])
 
     def run(self, run_id):
         return self.call(f"actions/runs/{run_id}")
@@ -232,19 +284,36 @@ def summary(line):
 def check(api, act, now=None, wait=time.sleep):
     now = now or datetime.datetime.now(datetime.timezone.utc)
     found = stuck(api.runs(), limits_here(), api.jobs, now, api.recorded)
+    lost = ghosts(api.queued(), now, api.job_count, api.newer)
+    what = "cancel" if act else "would cancel (dry run)"
     if not found:
         summary("No run has a job past its timeout.")
-        return []
-    summary("| Run | Event | Job | In progress | Its limit + grace | Action |\n|---|---|---|---|---|---|")
+    else:
+        summary("| Run | Event | Job | In progress | Its limit + grace | Action |\n|---|---|---|---|---|---|")
     for run, job, m, lim in found:
-        what = "cancel" if act else "would cancel (dry run)"
         summary(f"| [{run['id']}]({run.get('html_url', '')}) {run.get('name', '')} | {run.get('event')} | "
                 f"{job.get('name')} | {int(m)} min | {lim} + {GRACE} min | {what} |")
         if act:
             api.call(f"actions/runs/{run['id']}/cancel", "POST")
-    if not act:
-        return found
+    if not lost:
+        summary(f"No run is a ghost (queued with no job for {GHOST_AFTER} min while a later run of its workflow "
+                "and branch ran).")
+    else:
+        summary("| Ghost run | Event | Branch | Queued since | Later run that ran | Action |\n|---|---|---|---|---|---|")
+    for run, later in lost:
+        summary(f"| [{run['id']}]({run.get('html_url', '')}) {run.get('name', '')} | {run.get('event')} | "
+                f"{run.get('head_branch')} | {asked(run)}, no job, {int(minutes(asked(run), now))} "
+                f"min | [{later['id']}]({later.get('html_url', '')}) | {what} |")
+        if act:
+            api.call(f"actions/runs/{run['id']}/cancel", "POST")
+    if not act or not (found or lost):
+        return found + lost
     wait(FORCE_AFTER)
+    for run, *_ in lost:
+        status = api.run(run["id"]).get("status")
+        if status != "completed":
+            api.call(f"actions/runs/{run['id']}/force-cancel", "POST")
+            summary(f"Ghost run {run['id']} was still {status} {FORCE_AFTER} s after the cancel: force-cancelled.")
     for run, job, m, lim in found:
         if api.run(run["id"]).get("status") != "completed":
             api.call(f"actions/runs/{run['id']}/force-cancel", "POST")
@@ -256,8 +325,7 @@ def check(api, act, now=None, wait=time.sleep):
                 f"in progress for {int(m)} min, past its {lim}-min timeout: its runner was lost and "
                 f"GitHub never ended it. The stuck-run watchdog cancelled the run (scripts/ci-stuck.py). "
                 "Requeue this pull request to test it again.")})
-    return found
-
+    return found + lost
 
 class Fake:
     def __init__(self, runs, jobs, notes=None):
@@ -375,19 +443,22 @@ def selftest():
     # Real unfold's places are App's jobs (`unfold`, 77 min each), so App's limit covers them.
     assert 30 <= here[APP] < DEFAULT and here[APP] >= 77, f"this repository's limits: {here}"
     assert RU not in here, f"real-unfold.yml is folded into App: {here}"
-    # A ghost (#971): App run 46915450757, a push to main created at 15:30:36Z, sat queued with 0 jobs for about 22 h
-    # (GitHub last touched it at 17:07:08Z) while later runs of App on main ran. Nothing above saw it: it has no job.
+    # A ghost (#971): App run 46915450757, a push to main created at 15:30:36Z, ran its first attempt (206 jobs, failed
+    # at 17:02). A rerun asked for at 17:07:08Z never got its attempt: the run sat queued with no job in its latest
+    # attempt for about 20 h while later runs of App on main ran. Nothing above saw it: it has no job in progress.
     t = lambda s: datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
     later = t("2026-12-03T13:30:00Z")
     APP_ID, OTHER_ID = 403147850, 1
 
-    def queued(i, created="2026-12-02T15:30:36Z", branch="main", wf=APP_ID, event="push", status="queued"):
+    def queued(i, created="2026-12-02T15:30:36Z", asked="2026-12-02T17:07:08Z", branch="main", wf=APP_ID,
+               event="push", status="queued"):
         return {"id": i, "status": status, "conclusion": None, "event": event, "head_branch": branch,
-                "workflow_id": wf, "path": APP, "created_at": created, "run_started_at": "2026-12-02T17:07:08Z",
-                "updated_at": "2026-12-02T17:07:08Z", "name": "App"}
+                "workflow_id": wf, "path": APP, "created_at": created, "run_started_at": asked, "updated_at": asked,
+                "name": "App"}
 
-    def other(i, status="completed", conclusion="success", branch="main", wf=APP_ID):
-        return {"id": i, "status": status, "conclusion": conclusion, "head_branch": branch, "workflow_id": wf}
+    def other(i, status="completed", conclusion="success", branch="main", wf=APP_ID, created="2026-12-03T12:50:08Z"):
+        return {"id": i, "status": status, "conclusion": conclusion, "head_branch": branch, "workflow_id": wf,
+                "created_at": created}
 
     ghost = queued(46915450757)
     ran = [other(47109518841, conclusion="failure"), other(47069939603), other(47117135267, conclusion="cancelled")]
@@ -395,14 +466,21 @@ def selftest():
         ("run 46915450757: queued with 0 jobs for 22 h while later App runs on main ran", [ghost], {}, ran,
          [(46915450757, 47109518841)]),
         ("a queued run with a job is waiting for a runner, not a ghost", [ghost], {46915450757: 1}, ran, []),
-        ("59 min after it was created, it may still get its jobs", [queued(2, created="2026-12-03T12:31:00Z")], {},
-         [other(3)], []),
+        ("59 min after it was created, it may still get its jobs",
+         [queued(2, created="2026-12-03T12:31:00Z", asked="2026-12-03T12:31:00Z")], {}, [other(3)], []),
+        # Its first attempt ran 206 jobs and failed at 17:02; a rerun asked for at 17:07:08Z (its `run_started_at`)
+        # never got its attempt. Its latest attempt's jobs are what count, and its age runs from that ask.
+        ("59 min after a rerun of a day-old run was asked for, the rerun may still get its jobs",
+         [queued(6, asked="2026-12-03T12:31:00Z")], {}, ran, []),
+        ("a later run created before the rerun was asked for shows nothing about it", [ghost], {},
+         [other(46920000000, created="2026-12-02T16:00:00Z")], []),
         ("with no later run of its workflow and branch, nothing shows GitHub moved past it", [ghost], {}, [], []),
         ("later runs replaced while pending never started: they show nothing", [ghost], {},
          [other(47117135267, conclusion="cancelled"), other(47117135268, conclusion="skipped")], []),
         ("a later run that is in progress has started", [ghost], {}, [other(47122028682, "in_progress", None)],
          [(46915450757, 47122028682)]),
-        ("an earlier run that ran shows nothing about a later ghost", [ghost], {}, [other(46900000000)], []),
+        ("an earlier run that ran shows nothing about a later ghost", [ghost], {},
+         [other(46900000000, created="2026-12-02T15:00:00Z")], []),
         ("a later run of another branch or workflow shows nothing", [ghost], {},
          [other(47109518841, branch="fix/x"), other(47109518842, wf=OTHER_ID)], []),
         ("a run that is pending (held by its concurrency group) isn't queued", [queued(4, status="pending")], {},
@@ -415,7 +493,7 @@ def selftest():
             return counts.get(i, 0)
         got = [(r["id"], n["id"]) for r, n in ghosts(runs, later, count, lambda run, n=newer_runs: n)]
         assert got == want, f"{name}: got {got}, want {want}"
-        if "59 min" in name or "pending" in name:
+        if name.startswith(("59 min", "a run that is pending")):
             assert read == [], f"{name}: read jobs of {read}"
 
     class Live:
@@ -432,13 +510,20 @@ def selftest():
         def call(self, path, method="GET", body=None):
             self.posts.append(path)
             return {}
-    live, waited = Live(), []
-    found = check(live, True, later, waited.append)
+    step_summary = os.environ.pop("GITHUB_STEP_SUMMARY", None)  # the selftest's rows stay out of a real summary
+    live, waited, out = Live(), [], io.StringIO()
+    with contextlib.redirect_stdout(out):
+        check(live, True, later, waited.append)
     assert live.posts == ["actions/runs/46915450757/cancel", "actions/runs/46915450757/force-cancel"], live.posts
     assert waited == [FORCE_AFTER], f"waits {waited}"
-    live = Live()
-    check(live, False, later, waited.append)
-    assert live.posts == [], f"a dry run cancels nothing: {live.posts}"
+    assert "| [46915450757]() App | push | main | 2026-12-02T17:07:08Z, no job, 1222 min | [47109518841]() | cancel |" \
+        in out.getvalue() and "force-cancelled" in out.getvalue(), out.getvalue()
+    live, out = Live(), io.StringIO()
+    with contextlib.redirect_stdout(out):
+        check(live, False, later, waited.append)
+    assert live.posts == [] and "would cancel (dry run)" in out.getvalue(), f"a dry run cancels nothing: {live.posts}"
+    if step_summary is not None:
+        os.environ["GITHUB_STEP_SUMMARY"] = step_summary
     print(f"ci-stuck selftest: {len(cases) + len(ghost_cases) + 23} cases pass")
 
 
