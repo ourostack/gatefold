@@ -23,10 +23,14 @@ public struct LongPresses: Sendable, Equatable {
         public private(set) var offWords = 0
         /// Dropped presses the reader recovered, selecting the word under them itself (`PressRecovery`).
         public private(set) var recovered = 0
+        /// Presses on a page where the reader found none of WebKit's selection recognizers, so it couldn't hear WebKit's
+        /// press begin: a new iOS that renamed or rebuilt them shows here first.
+        public private(set) var recognizersNotFound = 0
         public init() {}
-        public var isEmpty: Bool { total == 0 && offWords == 0 }
+        public var isEmpty: Bool { total == 0 && offWords == 0 && recognizersNotFound == 0 }
 
         mutating func addRecovered() { recovered += 1 }
+        mutating func addRecognizersNotFound() { recognizersNotFound += 1 }
 
         mutating func add(_ ending: Ending, firstSinceLaunch: Bool) {
             guard ending != .offWords else { offWords += 1; return }
@@ -55,6 +59,11 @@ public struct LongPresses: Sendable, Equatable {
     /// A dropped press the reader recovered (`PressRecovery`). Counted with its drop, which `add` has counted.
     public mutating func recovered() {
         counts.addRecovered()
+    }
+
+    /// A press on a page where none of WebKit's selection recognizers was found (`PressRecovery`).
+    public mutating func recognizersNotFound() {
+        counts.addRecognizersNotFound()
     }
 
     /// What is counted and not yet sent, and a fresh start. Empty when there is nothing to send.

@@ -123,12 +123,15 @@ enum LaunchOptions {
     /// `-GatefoldDropLongPress YES` it is dropped: the page's selection recognizers (the loupe and its refinement) are
     /// switched off, so a press selects nothing while the glass still times it. With `-GatefoldDropLongPress late`
     /// they stay on and main is held `droppedPressHoldMs` as WebKit's press begins, past the lift, as WebKit's take of
-    /// first responder held it (probe run 47082982285). Nil, the default: WebKit's recognizers are left alone.
-    enum DroppedPress { case dropped, late }
+    /// first responder held it (probe run 47082982285). With `-GatefoldDropLongPress unheard` it is dropped and the
+    /// reader finds none of the recognizers, as on an iOS that renamed them. Nil, the default: WebKit's recognizers
+    /// are left alone.
+    enum DroppedPress { case dropped, unheard, late }
     static var dropLongPress: DroppedPress? {
         guard isUITest else { return nil }
         switch defaults.string(forKey: "GatefoldDropLongPress") {
         case "late": return .late
+        case "unheard": return .unheard
         case "YES", "1", "true": return .dropped
         default: return nil
         }

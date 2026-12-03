@@ -38,10 +38,14 @@ public enum PressRecovery {
     /// first presses), short enough that the menu still answers the lift.
     public static let webKitWait: TimeInterval = 0.6
 
-    /// What to do with a press that ended so: `webKitBegan` if WebKit's own selection press began during it, `waited`
-    /// once it has had `webKitWait`.
-    public static func decide(_ ending: LongPresses.Ending, webKitBegan: Bool, waited: Bool, scene: Scene) -> Decision {
+    /// What to do with a press that ended so: `webKitBegan` if WebKit's own selection press began during it, nil if
+    /// the reader found none of WebKit's selection recognizers to hear it by; `waited` once it has had `webKitWait`.
+    ///
+    /// The recognizers are found in WebKit's own view tree, which a new iOS can rename or rebuild. Not knowing whether
+    /// WebKit's press began, the reader waits for its selection as if it had, then recovers: a menu `webKitWait` late
+    /// rather than none, and never one beside WebKit's.
+    public static func decide(_ ending: LongPresses.Ending, webKitBegan: Bool?, waited: Bool, scene: Scene) -> Decision {
         guard ending == .dropped, scene.isStill else { return .leave }
-        return webKitBegan && !waited ? .waitForWebKit : .recover
+        return webKitBegan != false && !waited ? .waitForWebKit : .recover
     }
 }

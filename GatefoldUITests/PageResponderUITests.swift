@@ -352,8 +352,9 @@ final class PageResponderUITests: XCTestCase {
     /// A long press WebKit drops still selects the word under it and offers Highlight, with the controls down: on a
     /// loaded runner the app's first press began no selection, its take of first responder holding main past the lift
     /// (main run 47035371719; probe runs 47065485518, 47082982285). Here WebKit's selection recognizers are off
-    /// (`-GatefoldDropLongPress`), so every press is dropped, and the reader recovers it. Then, on a launch with no
-    /// seam, a press WebKit selects offers its one menu, with nothing of the reader's beside it.
+    /// (`-GatefoldDropLongPress`), so every press is dropped, and the reader recovers it; also where it finds none of
+    /// those recognizers (`unheard`), as on an iOS that renamed them. Then, on a launch with no seam, a press offers one
+    /// menu.
     func testADroppedLongPressStillSelectsItsWord() {
         openBook(["-GatefoldDropLongPress", "YES"])
         toProse()
@@ -373,6 +374,17 @@ final class PageResponderUITests: XCTestCase {
         XCTAssertTrue(readsUntil(reads: 50) { Int(el("reader.copies").value as? String ?? "") ?? 0 > copies }, "Copy copied")
         XCTAssertEqual(el("reader.lastCopy").value as? String, word, "Copy copied the recovered word")
         XCTAssertTrue(readsUntil(reads: 50) { !highlightOffered() }, "the menu went with the copy")
+
+        // A page where the reader finds none of WebKit's selection recognizers, as on an iOS that renamed them: the
+        // dropped press is still recovered, after the reader's wait for WebKit's selection.
+        app.terminate()
+        openBook(["-GatefoldDropLongPress", "unheard"])
+        toProse()
+        XCTAssertTrue(select("a press WebKit dropped, unheard"), "a dropped press with no recognizer found still offers Highlight")
+        XCTAssertTrue(readsUntil(reads: 50) { (counted.value as? String ?? "").hasPrefix("1 on words, 1 dropped, 1 recovered") },
+                      "the unheard press is counted dropped and recovered: \(counted.value as? String ?? "")")
+        XCTAssertEqual(highlights(), 1, "one Highlight offered")
+        XCTAssertFalse(el("reader.close").exists, "it brings no controls")
 
         app.terminate()
         openBook()

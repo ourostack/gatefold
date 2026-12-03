@@ -379,7 +379,8 @@ final class GatefoldTelemetry: @unchecked Sendable {
         ["long_press_total": .int(counts.total), "long_press_dropped": .int(counts.dropped),
          "long_press_recovered": .int(counts.recovered),
          "first_total": .int(counts.firstTotal), "first_dropped": .int(counts.firstDropped),
-         "off_words": .int(counts.offWords), "sent": .string(sent.rawValue)]
+         "off_words": .int(counts.offWords), "recognizers_not_found": .int(counts.recognizersNotFound),
+         "sent": .string(sent.rawValue)]
     }
 
     /// Long presses, sent now (`longPressesProperties`). Nothing when none is counted.

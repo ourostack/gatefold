@@ -47,6 +47,17 @@ struct LongPressesTests {
         #expect(presses.take().isEmpty)
     }
 
+    @Test func pressesWhoseWebKitRecognizersWereNotFoundAreCounted() {
+        var presses = LongPresses()
+        presses.add(.selected, firstSinceLaunch: true)
+        presses.recognizersNotFound()
+        presses.add(.dropped, firstSinceLaunch: false)
+        presses.recognizersNotFound()
+        let counts = presses.take()
+        #expect(counts.recognizersNotFound == 2)
+        #expect(presses.take().recognizersNotFound == 0)
+    }
+
     @Test func aRecoveredPressIsCountedWithTheDropped() {
         var presses = LongPresses()
         presses.add(.dropped, firstSinceLaunch: true)
@@ -83,6 +94,14 @@ struct PressRecoveryTests {
             #expect(PressRecovery.decide(.dropped, webKitBegan: false, waited: false, scene: scene) == .leave)
             #expect(PressRecovery.decide(.dropped, webKitBegan: true, waited: true, scene: scene) == .leave)
         }
+    }
+
+    /// A new iOS can rename or rebuild WebKit's selection recognizers, and the reader then can't hear WebKit's press
+    /// begin. Not knowing, it waits for WebKit's selection as if the press had begun, then recovers.
+    @Test func aPressWhoseWebKitRecognizersWereNotFoundWaitsThenRecovers() {
+        #expect(PressRecovery.decide(.dropped, webKitBegan: nil, waited: false, scene: still) == .waitForWebKit)
+        #expect(PressRecovery.decide(.dropped, webKitBegan: nil, waited: true, scene: still) == .recover)
+        #expect(PressRecovery.decide(.selected, webKitBegan: nil, waited: true, scene: still) == .leave)
     }
 
     @Test func aPressWebKitBeganOnWaitsForItsSelectionOnce() {

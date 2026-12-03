@@ -3953,6 +3953,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let first = !Self.longPressSeen
         Self.longPressSeen = true
         let press = pressSerial
+        let heard = hearsSelectionPress(on: web)
+        if !heard {
+            longPresses.recognizersNotFound()
+            readerLog.notice("long press: none of WebKit's selection recognizers was found on the page")
+        }
         let at = web.convert(down.point, from: page)
         Task { @MainActor [weak self] in
             let answer = try? await web.evaluateJavaScript(ReaderJS.pressEnding(x: at.x, y: at.y)) as? String
@@ -3965,7 +3970,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             case .offWords: self.longPressesProbe.offWords += 1
             }
             readerLog.notice("long press: held \(heldMs, privacy: .public) ms, \(ending.rawValue, privacy: .public)\(first ? " (the first since launch)" : "", privacy: .public)")
-            self.recover(ending, at: at, in: web, press: press, webKitBegan: self.webKitPressAt >= down.time, waited: false)
+            self.recover(ending, at: at, in: web, press: press, webKitBegan: heard ? self.webKitPressAt >= down.time : nil,
+                         waited: false)
         }
     }
 
@@ -3973,7 +3979,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// (`PressRecovery`, `RecoveredPress`). If WebKit's own press began, its selection is given `webKitWait` to come
     /// first, and the page asked again.
     private func recover(_ ending: LongPresses.Ending, at point: CGPoint, in web: WKWebView, press: Int,
-                         webKitBegan: Bool, waited: Bool) {
+                         webKitBegan: Bool?, waited: Bool) {
         guard pressSerial == press, pressDown == nil else { return } // another press has begun
         switch PressRecovery.decide(ending, webKitBegan: webKitBegan, waited: waited, scene: pressScene()) {
         case .leave:
@@ -3985,7 +3991,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 Task { @MainActor [weak self] in
                     let answer = try? await web.evaluateJavaScript(ReaderJS.pressEnding(x: point.x, y: point.y)) as? String
                     let again = answer.flatMap(LongPresses.Ending.init(rawValue:)) ?? .offWords
-                    self?.recover(again, at: point, in: web, press: press, webKitBegan: true, waited: true)
+                    self?.recover(again, at: point, in: web, press: press, webKitBegan: webKitBegan, waited: true)
                 }
             }
         case .recover:
@@ -4069,8 +4075,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     scroll.panGestureRecognizer.addTarget(self, action: #selector(pagePanned(_:)))
                 }
             }
-            if String(describing: type(of: v)).hasPrefix("WKContentView") {
+            if Self.isPageContent(v) {
                 for r in v.gestureRecognizers ?? [] where r.name.map(Self.selectionRecognizers.contains) == true {
+                    // UI tests only (`-GatefoldDropLongPress unheard`): none is found, and the press is dropped.
+                    if LaunchOptions.dropLongPress == .unheard { r.isEnabled = false; continue }
                     if !heardSelectionPresses.contains(r) {
                         heardSelectionPresses.add(r)
                         r.addTarget(self, action: #selector(webKitSelectionPress(_:)))
@@ -4084,8 +4092,25 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         walk(navigator.view)
     }
 
-    /// The page's recognizers whose long press begins WebKit's selection: the loupe and its refinement.
+    /// The page's recognizers whose long press begins WebKit's selection: the loupe and its refinement, by the names
+    /// UIKit's text interaction gives them (a press that selects begins the refinement's: probe run 47082982285, 198 of
+    /// 198). Their classes are private, so names are what there is to find them by. A new iOS may rename them: then
+    /// none is found, the reader can't hear WebKit's press begin, and it waits for WebKit's selection as if it had
+    /// (`PressRecovery.decide`), counting the press (`LongPresses.recognizersNotFound`).
     private static let selectionRecognizers: Set<String> = ["UITextInteractionNameInteractiveRefinement", "UITextInteractionNameLoupe"]
+
+    /// WebKit's view that holds a page's text, by what it is rather than its private class's name: the view in a web
+    /// view's scroll view that takes text input.
+    private static func isPageContent(_ v: UIView) -> Bool {
+        v is UITextInput && v.superview is UIScrollView && v.superview?.superview is WKWebView
+    }
+
+    /// Whether the reader hears WebKit's selection press begin on `web`'s page: one of its selection recognizers was
+    /// found there (`selectionRecognizers`).
+    private func hearsSelectionPress(on web: WKWebView) -> Bool {
+        guard let content = web.scrollView.subviews.first(where: Self.isPageContent) else { return false }
+        return (content.gestureRecognizers ?? []).contains { heardSelectionPresses.contains($0) }
+    }
     /// The page's selection recognizers already heard (`webKitSelectionPress`), held weakly.
     private let heardSelectionPresses = NSHashTable<UIGestureRecognizer>.weakObjects()
 
