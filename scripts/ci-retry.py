@@ -42,7 +42,10 @@ under it after unfolds began (`host_crashed`): a launch found it shut down, SimL
 has no Gatefold or SpringBoard report; main's run 46847953337 failed 0.12 that way after 4 of 6 unfolds. So is one whose
 app was found gone after an unfold with SimLaunchHost crashed (main's run 46964257648, 0.66). So is a shard whose app log
 stream gave nothing while its tests ran (`log_empty`, scripts/ci-app-log.sh --check): run 46871562341's ipad-place-rest
-passed 9 tests with every log empty. So is a place whose DeviceHub lost a control the place had pressed before
+passed 9 tests with every log empty. So is a shard whose simulator lost its device (`sim_lost`, scripts/ci-app-log.sh
+--check: simctl answered "Bad or unknown session" for it), whatever else failed beside it, since nothing the shard
+reported can be trusted then: main's run 47094027092 failed ipad-place-scroll-stalled that way, two tests red on a
+runner that crawled. So is a place whose DeviceHub lost a control the place had pressed before
 (`hub_lost`): main's run 47040260751 failed 0.31 that way after 5 of 6 unfolds. Any other failure, an assertion above
 all, is not retried and keeps its gate red. A failed shard is retried once too when a "Launch bot.ouro.gatefold" made
 no app process (`launch_hung`): ci-within.py stops it 90 s on with "The app never launched", where xcodebuild would
@@ -246,6 +249,18 @@ def log_empty(annotations):
 LOST = re.compile(r"The hosted runner lost communication with the server")
 
 
+SIM_LOST = re.compile(r'^the simulator lost its device at [0-9:]{8}: CoreSimulator answered "Bad or unknown session" for '
+                      r'\S+ \(scripts/ci-app-log\.sh\), so nothing this shard reported can be trusted$')
+
+
+def sim_lost(annotations):
+    """`annotations` of one failed shard. True when one error says CoreSimulator lost its device (scripts/ci-app-log.sh
+    --check). Its other errors may be anything, test failures included: once the device is lost, nothing the shard
+    reported can be trusted."""
+    errors = [a.get("message", "") for a in annotations if a.get("annotation_level") == "failure"]
+    return any(SIM_LOST.search(m) for m in errors)
+
+
 def lost_runner(annotations):
     """`annotations` of one failed job. True when one of its errors says its runner was lost and every other is a step's
     exit code: an assertion, a failed test case or a crash beside it means a test failed first, and keeps it failed."""
@@ -323,8 +338,8 @@ def real_places(text):
 
 
 def classify(jobs, prefixes, group=None):
-    """`jobs`: [{name, conclusion, starved?, no_app_code?, launch_hung?, log_empty?, shut_down?, log_lost?, hub_lost?, host_crashed?,
-    lost_runner?, failed_test?}] of one run (`starved`, `no_app_code`, `launch_hung`, `log_empty`, `shut_down`, `log_lost`,
+    """`jobs`: [{name, conclusion, starved?, no_app_code?, launch_hung?, log_empty?, sim_lost?, shut_down?, log_lost?, hub_lost?, host_crashed?,
+    lost_runner?, failed_test?}] of one run (`starved`, `no_app_code`, `launch_hung`, `log_empty`, `sim_lost`, `shut_down`, `log_lost`,
     `lost_runner`: a failed job's annotations pass that test; `failed_test`: a cancelled job's or a lost one's log passes
     `failed_test`, and such a shard counts as failed). Returns ({job id: "ok" | "bad"}, [shards to retry]): a cancelled
     shard or place, one whose runner was lost, a failed shard that is starved, ran no app code, whose launch hung or
@@ -344,7 +359,8 @@ def classify(jobs, prefixes, group=None):
                 continue
             again = cancelled or lost or (j["conclusion"] == "failure" and (j.get("starved") is True or j.get("no_app_code") is True
                                                                           or j.get("launch_hung") is True
-                                                                          or (m["inner"] == "Tests" and j.get("log_empty") is True)
+                                                                          or (m["inner"] == "Tests" and (j.get("log_empty") is True
+                                                                                                         or j.get("sim_lost") is True))
                                                                           or (m["inner"] == "Place" and (j.get("shut_down") is True
                                                                                                          or j.get("log_lost") is True
                                                                                                          or j.get("hub_lost") is True
@@ -613,7 +629,7 @@ def gh_lines(path, jq):
 
 def gh_jobs(run_id):
     """The run's latest jobs; every failed job gets `lost_runner`, and a shard's first try that failed also gets
-    `starved`, `no_app_code`, `launch_hung` and `log_empty`, from its annotations (needs checks: read). A lost shard or place gets `failed_test`
+    `starved`, `no_app_code`, `launch_hung`, `log_empty` and `sim_lost`, from its annotations (needs checks: read). A lost shard or place gets `failed_test`
     from its log."""
     jobs = gh_lines(f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/jobs?filter=latest", ".jobs[]|{id, name, conclusion}|tojson")
     for j in jobs:
@@ -629,6 +645,7 @@ def gh_jobs(run_id):
                 j["no_app_code"] = no_app_code(annotations)
                 j["launch_hung"] = launch_hung(annotations)
                 j["log_empty"] = log_empty(annotations)
+                j["sim_lost"] = sim_lost(annotations)
             if place:
                 j["shut_down"] = shut_down(annotations)
                 j["log_lost"] = log_lost(annotations)
@@ -687,6 +704,7 @@ def main(mode):
                                    else "its app log stream died for good" if j.get("log_lost")
                                    else "DeviceHub lost a control it had pressed" if j.get("hub_lost")
                                    else "its app log stream gave nothing while its tests ran" if j.get("log_empty")
+                                   else "its simulator lost its device" if j.get("sim_lost")
                                    else "the simulator's launch host crashed under it" if j.get("host_crashed")
                                    else "a starved runner failed it")
         print(f"Shards to retry{f' in {group}' if group else ''}: "

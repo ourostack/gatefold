@@ -7,7 +7,8 @@
 #                                won't end is killed, and that, or a keeper already gone without a note, is noted last
 #   ci-app-log.sh --check <dir>  fails, naming the stream's last note, when <dir>/ui.log says tests ran and reader.log
 #                                is empty: the stream gave nothing, the runner's fault (scripts/ci-retry.py's
-#                                `log_empty` runs the shard once more)
+#                                `log_empty` runs the shard once more); and fails, naming when, when a note says
+#                                simctl answered "Bad or unknown session": CoreSimulator lost the device (`sim_lost`)
 #   ci-app-log.sh --split <dir>  the same split, of compact log lines on stdin
 #   ci-app-log.sh --selftest
 # Run 46871562341's ipad-place-rest (job 143426904527) passed 9 tests with all three logs empty: the stream gave nothing
@@ -166,6 +167,16 @@ close() {
 
 check() {
   dir="$1"
+  # CoreSimulator lost the device: simctl answered "Bad or unknown session" for it (main's run 47094027092,
+  # ipad-place-scroll-stalled, job 144215829933). Nothing the shard reported can be trusted then, its failures
+  # included, so this is red whatever the tests did, and scripts/ci-retry.py's `sim_lost` runs the shard once more.
+  lost="$(grep -m1 'Bad or unknown session' "$dir/app-log.err" 2>/dev/null || true)"
+  if [ -n "$lost" ]; then
+    at="$(printf '%s\n' "$lost" | cut -c1-8)"
+    device="$(printf '%s\n' "$lost" | sed -nE 's/.*com\.apple\.CoreSimulator\.SimDevice\.([0-9A-Fa-f-]+).*/\1/p')"
+    echo "::error::the simulator lost its device at $at: CoreSimulator answered \"Bad or unknown session\" for ${device:-it} (scripts/ci-app-log.sh), so nothing this shard reported can be trusted"
+    return 1
+  fi
   # In a variable: bash 3.2, macOS's sh, misreads the parentheses of a quoted sed script inside $( ).
   executed='s/.*Executed ([0-9]+) tests?, with .*/\1/p'
   tests="$(sed -nE "$executed" "$dir/ui.log" 2>/dev/null | tail -1)"
