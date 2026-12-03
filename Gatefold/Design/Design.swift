@@ -253,6 +253,12 @@ enum LaunchOptions {
         guard isUITest, defaults.object(forKey: "GatefoldLateLayout") != nil else { return nil }
         return defaults.double(forKey: "GatefoldLateLayout")
     }
+    /// Probe only: the book's cover picture is served redrawn at this many times its width and height (2 is 4x the
+    /// pixels, 0.5 a quarter), to see whether the bare window after the open's reveal grows with the cover's pixels.
+    static var probeCoverSide: Double? {
+        guard isUITest, defaults.object(forKey: "GatefoldProbeCoverSide") != nil else { return nil }
+        return defaults.double(forKey: "GatefoldProbeCoverSide")
+    }
     /// UI tests only: as `lateLayout`, but each chapter lays out the first half of its paragraphs as it loads and the rest
     /// this many seconds after (`BookStyle.layingOutParagraphsLate`): the page is never bare, and a load sent to the
     /// chapter's end finds its first page there (gatefold#586).

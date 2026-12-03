@@ -9,13 +9,17 @@ final class CoverTruthProbeUITests: XCTestCase {
         let stamp = DateFormatter()
         stamp.dateFormat = "HH:mm:ss.SSS"
         stamp.timeZone = TimeZone(identifier: "UTC")
-        for round in 0..<10 {
+        let sides = [0.5, 1.0, 2.0]
+        for round in 0..<12 {
+            let side = sides[round % sides.count]
             let app = XCUIApplication()
             app.launchArguments = [
                 "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldReset", "YES", "-GatefoldSkipWelcome", "YES",
                 "-GatefoldSignedIn", "YES", "-GatefoldDownloadAll", "YES",
                 "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldTheme", "vellum",
+                "-GatefoldProbeCoverSide", "\(side)",
             ]
+            print("probe-shot round \(round): the cover is served at \(side) times its sides")
             let proof = ProcessInfo.processInfo.environment["GATEFOLD_PROOF_SHOTS"]
             if let proof {
                 try? FileManager.default.createDirectory(atPath: proof, withIntermediateDirectories: true)
@@ -38,7 +42,7 @@ final class CoverTruthProbeUITests: XCTestCase {
                 if ink > 150 { if firstInk == nil { firstInk = ms } } else { lastBare = ms }
                 print("probe-shot round \(round) at \(stamp.string(from: at))Z, \(ms) ms after the lift was read: ink \(ink) of 1200 cells")
                 if let proof, let jpeg = shot.image.jpegData(compressionQuality: 0.5) {
-                    try? jpeg.write(to: URL(fileURLWithPath: proof).appendingPathComponent("screen-r\(round)-\(ms)ms-\(stamp.string(from: at))-ink\(ink).jpg"))
+                    try? jpeg.write(to: URL(fileURLWithPath: proof).appendingPathComponent("screen-r\(round)-side\(side)-\(ms)ms-\(stamp.string(from: at))-ink\(ink).jpg"))
                 }
                 let attachment = XCTAttachment(screenshot: shot)
                 attachment.name = "round\(round)-\(ms)ms"
@@ -47,7 +51,7 @@ final class CoverTruthProbeUITests: XCTestCase {
                 shots += 1
                 if Date().timeIntervalSince(lifted!) > 4 { break }
             }
-            print("probe-shot round \(round) bounds: last bare shot at \(lastBare.map { "\($0) ms" } ?? "none"), first inked shot at \(firstInk.map { "\($0) ms" } ?? "none") after the lift was read")
+            print("probe-shot round \(round) side \(side) bounds: last bare shot at \(lastBare.map { "\($0) ms" } ?? "none"), first inked shot at \(firstInk.map { "\($0) ms" } ?? "none") after the lift was read")
             print("probe-shot round \(round): \(shots) shots, lift read \(lifted.map { stamp.string(from: $0) + "Z" } ?? "never")")
             app.terminate()
         }

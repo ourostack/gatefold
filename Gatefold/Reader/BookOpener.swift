@@ -33,6 +33,7 @@ final class BookOpener {
     private let freezeNextChapter = LaunchOptions.freezeNextChapterLoads
     private let lateParagraphs = LaunchOptions.lateParagraphs
     private let launchLabel = LaunchOptions.launchLabelSuffix
+    private let coverSide = LaunchOptions.probeCoverSide
 
     private let httpClient = DefaultHTTPClient()
     private lazy var assetRetriever = AssetRetriever(httpClient: httpClient)
@@ -42,7 +43,7 @@ final class BookOpener {
             assetRetriever: assetRetriever,
             pdfFactory: DefaultPDFDocumentFactory()
         ),
-        onCreatePublication: { [lateLayout, lateParagraphs, holdNextChapter, freezeNextChapter, launchLabel] manifest, container, _ in
+        onCreatePublication: { [lateLayout, lateParagraphs, holdNextChapter, freezeNextChapter, launchLabel, coverSide] manifest, container, _ in
             if holdNextChapter != nil, manifest.readingOrder.count > 1 {
                 let next = manifest.readingOrder[1].url().normalized.string
                 BookOpener.nextChapterHold.withLock { _ = $0.hrefs.insert(next) }
@@ -59,6 +60,9 @@ final class BookOpener {
             }
             // Gatefold's own few lines of CSS in every chapter (see `BookStyle`).
             container = container.map { href, resource in
+                if let coverSide, BookOpener.isCoverPicture(href.string) {
+                    return resource.map { data in BookOpener.redrawn(data, side: coverSide) }
+                }
                 guard BookStyle.applies(toPath: href.string) else { return resource }
                 let path = href.normalized.string
                 return resource.mapAsString { html in
@@ -74,6 +78,25 @@ final class BookOpener {
             }
         }
     )
+
+    /// Probe only: a cover picture's href (…cover.jpg, .jpeg or .png).
+    nonisolated static func isCoverPicture(_ href: String) -> Bool {
+        let name = href.lowercased()
+        return ["cover.jpg", "cover.jpeg", "cover.png"].contains { name.hasSuffix($0) }
+    }
+
+    /// Probe only: `data`'s picture redrawn at `side` times its width and height, as a JPEG.
+    nonisolated static func redrawn(_ data: Data, side: Double) -> Data {
+        guard let image = UIImage(data: data) else { return data }
+        let size = CGSize(width: (image.size.width * image.scale * side).rounded(), height: (image.size.height * image.scale * side).rounded())
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let out = UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 0.9) { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+        readerLog.notice("probe: the cover picture is served at \(Int(size.width), privacy: .public) x \(Int(size.height), privacy: .public) (side \(side, privacy: .public)), \(out.count, privacy: .public) bytes, from \(data.count, privacy: .public)")
+        return out
+    }
 
     /// UI tests only: `path` is a held chapter's: waits until `seconds` after the first turn landed, or the hold's limit.
     nonisolated private static func waitOutNextChapterHold(_ path: String, seconds: Double) async {
