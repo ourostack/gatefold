@@ -327,7 +327,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             // off before this touch can drag the page sideways under the curl.
             self?.disablePanningIfNeeded()
             self?.weakModel?.noteInteraction()
-        }, onDrag: { [weak self] in self?.weakModel?.noteDrag() })
+        }, onDrag: { [weak self] in self?.weakModel?.noteDrag() },
+        onFirstDown: { [weak self] point, time in self?.pageTaps.glassDown(at: point, time: time) },
+        onFirstLift: { [weak self] time in self?.pageTaps.glassLifted(time: time) },
+        onFirstDrag: { [weak self] in self?.pageTaps.glassDragged() })
         noticer.delegate = self
         self.noticer = noticer
 
@@ -6962,8 +6965,14 @@ struct ReaderHostView: UIViewControllerRepresentable {
 
 /// Readium's tap, with a memory that a fresh touch can clear. Readium's own waited for ever on a
 /// finger whose web view went away before it reported lifting, and no tap was answered again (gatefold#321).
+/// A long press is never a tap, however late the page sees its selection: the glass times each touch (`HeldTouches`).
 @MainActor private final class PageTapObserver: InputObserving {
     private var tracker = TapTracker<AnyHashable>()
+    private var held = HeldTouches()
+    /// The glass's first finger now down.
+    private var onGlass: Int?
+    /// The glass's touch each finger the page reported down is.
+    private var claims: [AnyHashable: Int] = [:]
     private let onTap: @MainActor (PointerEvent) async -> Bool
 
     init(onTap: @escaping @MainActor (PointerEvent) async -> Bool) {
@@ -6971,6 +6980,22 @@ struct ReaderHostView: UIViewControllerRepresentable {
     }
 
     func aloneOnTheGlass() { tracker.aloneOnTheGlass() }
+
+    /// The glass's first finger went down at `point` (in the navigator's view) at `time` (`UITouch.timestamp`).
+    func glassDown(at point: CGPoint, time: TimeInterval) { onGlass = held.began(at: point, time: time) }
+
+    /// That finger travelled a drag's distance: no tap, however its page reports the drift.
+    func glassDragged() {
+        guard let onGlass else { return }
+        held.dragged(onGlass)
+    }
+
+    /// That finger lifted, or its touch was cancelled.
+    func glassLifted(time: TimeInterval) {
+        guard let onGlass else { return }
+        held.lifted(onGlass, time: time)
+        self.onGlass = nil
+    }
 
     func didReceive(_ event: PointerEvent) async -> Bool {
         // Taps only: a mouse or trackpad click is Readium's, as it was with `.tap`.
@@ -6981,7 +7006,16 @@ struct ReaderHostView: UIViewControllerRepresentable {
         case .up: .up
         case .cancel: .cancel
         }
-        guard tracker.receive(phase, id: event.pointer.id, at: event.location, plain: event.modifiers == []) else { return false }
+        let id = event.pointer.id
+        if phase == .down { claims[id] = held.claim(at: event.location, time: ProcessInfo.processInfo.systemUptime) }
+        let claim = claims[id]
+        if phase == .up || phase == .cancel { claims[id] = nil }
+        guard tracker.receive(phase, id: id, at: event.location, plain: event.modifiers == []) else { return false }
+        if held.isNoTap(claim) {
+            let ms = Int((held.held(claim) ?? 0) * 1000)
+            readerLog.notice("tap: none; the glass held that touch \(ms, privacy: .public) ms or saw it drag, no tap, at x \(Int(event.location.x), privacy: .public) y \(Int(event.location.y), privacy: .public)")
+            return false
+        }
         return await onTap(event)
     }
 
@@ -6993,13 +7027,23 @@ private final class TouchNoticer: UIGestureRecognizer {
     /// Called with true when no other finger is on the glass, and where the finger went down in the view.
     private let onTouch: (Bool, CGPoint) -> Void
     private let onDrag: () -> Void
+    /// The first finger down, where and when (`UITouch.timestamp`), and when it lifted or was cancelled; the page's
+    /// tap times its touches by these (`PageTapObserver`).
+    private let onFirstDown: (CGPoint, TimeInterval) -> Void
+    private let onFirstLift: (TimeInterval) -> Void
+    private let onFirstDrag: () -> Void
     /// The first finger down and where it went down, until it travels far enough to be a drag (a tap
     /// never does). Only that finger is measured: two fingers apart are no drag.
     private var first: (touch: UITouch, at: CGPoint)?
 
-    init(onTouch: @escaping (Bool, CGPoint) -> Void, onDrag: @escaping () -> Void) {
+    init(onTouch: @escaping (Bool, CGPoint) -> Void, onDrag: @escaping () -> Void,
+         onFirstDown: @escaping (CGPoint, TimeInterval) -> Void, onFirstLift: @escaping (TimeInterval) -> Void,
+         onFirstDrag: @escaping () -> Void) {
         self.onTouch = onTouch
         self.onDrag = onDrag
+        self.onFirstDown = onFirstDown
+        self.onFirstLift = onFirstLift
+        self.onFirstDrag = onFirstDrag
         super.init(target: nil, action: nil)
         cancelsTouchesInView = false
         delaysTouchesBegan = false
@@ -7013,7 +7057,10 @@ private final class TouchNoticer: UIGestureRecognizer {
         }
         let down = event.allTouches?.filter { $0.phase != .ended && $0.phase != .cancelled }.count ?? touches.count
         onTouch(down <= touches.count, touches.first?.location(in: view) ?? .zero)
-        if first == nil, let touch = touches.first { first = (touch, touch.location(in: view)) }
+        if first == nil, let touch = touches.first {
+            first = (touch, touch.location(in: view))
+            onFirstDown(touch.location(in: view), touch.timestamp)
+        }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -7021,12 +7068,26 @@ private final class TouchNoticer: UIGestureRecognizer {
         let here = first.touch.location(in: view)
         guard hypot(here.x - first.at.x, here.y - first.at.y) > 10 else { return }
         self.first = nil
+        onFirstDrag()
         onDrag()
         state = .failed
     }
 
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        lift(touches)
+        state = .failed
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        lift(touches)
+        state = .failed
+    }
+
+    private func lift(_ touches: Set<UITouch>) {
+        guard let first, touches.contains(first.touch) else { return }
+        onFirstLift(first.touch.timestamp)
+    }
+
     override func reset() { first = nil }
 }
 
