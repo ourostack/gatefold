@@ -612,6 +612,7 @@ struct BookTile: View {
                     .frame(width: width)
                     .frame(maxWidth: width == nil ? .infinity : nil)
                     .matchedTransitionSource(id: book.id, in: namespace)
+                    .modifier(CoverInView(id: book.id))
                 VStack(alignment: .leading, spacing: 3) {
                     if shelf == .readingNow {
                         Text(BookTitle.short(book.title))
@@ -1196,6 +1197,49 @@ extension EnvironmentValues {
     /// cover's light, the dusting shelf's breath, the sync line's arrows) run only then: under the reader's
     /// full-screen cover the sync line's arrows went on turning for good (`NothingAnimatesUnseenUITests`).
     @Entry var shelfInView = true
+    #if DEBUG
+    /// Tests only: told where each cover on the shelf is laid out, in the window, as it moves (`CoverZoomTests`). Nil in
+    /// the app, where no cover reads its frame.
+    @Entry var coverFrameForTest: ((String, CGRect) -> Void)? = nil
+    #endif
+}
+
+/// Tells the app when most of a cover on the shelf comes into view and when it goes, from the cover's own visibility
+/// events: a reader opened for a book zooms from its cover only while it is in view (`AppModel.zoomsFromCover`).
+private struct CoverInView: ViewModifier {
+    @Environment(AppModel.self) private var app
+    #if DEBUG
+    @Environment(\.coverFrameForTest) private var frameForTest
+    #endif
+    let id: String
+    /// This cover is counted in the app's covers in view, so its going takes it off once.
+    @State private var counted = false
+
+    func body(content: Content) -> some View {
+        probed(content)
+            // Half or more of the cover inside the shelf's scroll view; one mostly under an edge isn't in view.
+            .onScrollVisibilityChange(threshold: 0.5) { note($0) }
+            // A lazy row or grid lets go of a cover out of view without saying it left.
+            .onDisappear { note(false) }
+    }
+
+    private func note(_ shown: Bool) {
+        guard shown != counted else { return }
+        counted = shown
+        app.coverInView(id, shown)
+    }
+
+    @ViewBuilder private func probed(_ content: Content) -> some View {
+        #if DEBUG
+        if let frameForTest {
+            content.onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frameForTest(id, $0) }
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
 }
 
 /// The shelf header's measurements (`[drop, width, trailing inset, occlusions]`), held while a book covers the shelf
