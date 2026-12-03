@@ -653,10 +653,11 @@ enum ReaderJS {
     """
 
     /// Answers once the page is ready to be shown (`PageReady`, gatefold#850): its fonts are ready, the images in view
-    /// are decoded, and two frames have passed with no resize of the scrolling element or the body. Resizes are heard
-    /// from a ResizeObserver, nothing reads sizes each frame; at 20 frames, or 2.5 s, it answers anyway, unsettled. A function body
-    /// for `callAsyncJavaScript`: the host's await is the signal, and a document replaced while it waits fails the call.
-    /// Answers `{href, frames, settled}` (`readyAnswer`).
+    /// are decoded, and two frames have passed with no resize of the scrolling element or the body, counted once the
+    /// observer's first report is in. Resizes are heard from a ResizeObserver, nothing reads sizes each frame; at 20
+    /// frames, or after 2.5 s, it answers anyway, unsettled. A function body for `callAsyncJavaScript`: the host's
+    /// await is the signal, and a document replaced while it waits fails the call. Answers `{href, frames, settled}`
+    /// (`readyAnswer`).
     static let pageReady = """
     let frames = 0, quiet = 0, over = false, watch = null;
     const work = (async () => {
@@ -669,19 +670,25 @@ enum ReaderJS {
       await Promise.all(inView.map((i) => i.decode().catch(() => {})));
       if (over) return false;
       const root = document.scrollingElement || document.documentElement;
-      let resized = false;
+      let resized = false, first = 0;
       const seen = new WeakSet();
       // A resize observer reports each target once as it starts: that first report is no resize.
       watch = new ResizeObserver((entries) => {
-        for (const e of entries) { if (seen.has(e.target)) resized = true; else seen.add(e.target); }
+        for (const e of entries) {
+          if (seen.has(e.target)) resized = true; else { seen.add(e.target); first += 1; }
+        }
       });
-      watch.observe(root);
-      if (document.body && document.body !== root) watch.observe(document.body);
+      const targets = [root];
+      if (document.body && document.body !== root) targets.push(document.body);
+      targets.forEach((t) => watch.observe(t));
       const frame = () => new Promise((done) => requestAnimationFrame(done));
-      // Each frame, whether the page resized since the last: the observer reports after a frame's layout.
+      // Each frame, whether the page resized since the last: the observer reports after a frame's layout, so a
+      // resize in one frame is heard in the next. Quiet frames count only once every first report is in: a resize
+      // in the frame of the first report is folded into it, unheard.
       while (quiet < 2 && frames < 20 && !over) {
         await frame();
         frames += 1;
+        if (first < targets.length) { resized = false; continue; }
         quiet = resized ? 0 : quiet + 1;
         resized = false;
       }
