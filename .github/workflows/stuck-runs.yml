@@ -3,8 +3,10 @@ name: Stuck-run watchdog
 # Every 5 min: cancel a run whose job has outlived its workflow's timeout by 5 min, and force-cancel it 2 min later if
 # it is still running (scripts/ci-stuck.py). A lost runner leaves its job in_progress forever, and a merge queue behind
 # it waits: merge-group run 44213268613 stalled the queue for about 2 h until it was force-cancelled by hand. Each
-# cancel is listed in the step summary, and a merge-group run's pull request gets a comment. Linux only, one page of
-# runs per quiet tick; HTTP 403 or 429 stops it. On a pull request that edits it or any workflow, only its selftest
+# cancel is listed in the step summary, and a merge-group run's pull request gets a comment. It also cancels a ghost
+# run (#971): one queued for 60 min with no job in its latest attempt while a later run of its workflow and branch ran,
+# as App run 46915450757's rerun sat for about 20 h. Linux only, two pages of runs (in progress, queued) per quiet
+# tick; HTTP 403 or 429 stops it. On a pull request that edits it or any workflow, only its selftest
 # runs: the selftest reads every workflow's limit (App's shards' from scripts/ci-shards/), and #580's build timeout
 # broke it on main unseen.
 on:
@@ -48,7 +50,7 @@ jobs:
             .github/workflows
       - name: The decision logic passes its selftest
         run: python3 -I scripts/ci-stuck.py --selftest
-      - name: Cancel runs with a job past its timeout
+      - name: Cancel runs with a job past its timeout, and ghost runs
         if: github.event_name != 'pull_request' && github.repository == 'ourostack/gatefold'
         env:
           GITHUB_TOKEN: ${{ github.token }}
