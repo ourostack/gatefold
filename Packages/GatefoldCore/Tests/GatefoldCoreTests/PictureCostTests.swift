@@ -15,7 +15,27 @@ struct PictureCostTests {
         #expect(cost.slow == 0)
         cost.add(serverMs: [200], drawingMs: 50)
         #expect(cost.slow == 1, "a picture that held main 250 ms or more is slow")
-        #expect(cost.line == "3 pictures (4 web view snapshots), 550 ms on main: 430 waiting on the render server, 120 drawing; 1 of 250 ms or more")
+        #expect(cost.line == "3 pictures, 0 used and 3 only judging the page (4 web view snapshots), 550 ms on main: 0 used, 550 judging; 430 waiting on the render server, 120 drawing; 1 of 250 ms or more")
+    }
+
+    /// A picture is taken to judge whether the page is ready until its pixels are kept (the veil, the curl's
+    /// pages, the unfold's held page): the split says whether the looks or the kept pictures cost main.
+    @Test func aPictureWhosePixelsAreKeptCountsAsUsed() {
+        var cost = PictureCost()
+        let judged = cost.add(serverMs: [100], drawingMs: 20)
+        let kept = cost.add(serverMs: [200, 40], drawingMs: 60)
+        #expect(judged == 120)
+        cost.markUsed(kept)
+        #expect(cost.used == 1)
+        #expect(cost.judging == 1)
+        #expect(cost.usedMs == 300)
+        #expect(cost.judgingMs == 120)
+        #expect(cost.line == "2 pictures, 1 used and 1 only judging the page (3 web view snapshots), 420 ms on main: 300 used, 120 judging; 340 waiting on the render server, 80 drawing; 1 of 250 ms or more")
+        let began = cost
+        cost.add(serverMs: [10], drawingMs: 5)
+        cost.markUsed(15)
+        #expect(cost.since(began).used == 1)
+        #expect(cost.since(began).usedMs == 15)
     }
 
     @Test func whatALandingCostIsTheTallySinceItBegan() {
