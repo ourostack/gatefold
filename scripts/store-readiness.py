@@ -122,6 +122,9 @@ TELEMETRY_EVENTS = {
     # How long the page count behind an open book took, in all and per chapter, in wide steps, with the book's chapters
     # in wide steps, its counters, whether it finished and whether it waited for turns (#832). Performance data.
     "gatefold_page_count": {"NSPrivacyCollectedDataTypePerformanceData"},
+    # How long the picture of the page kept for a later reopen held the main thread when he looked away from the app,
+    # in buckets, and whether a picture was kept (#850). Performance data.
+    "gatefold_reopen_picture": {"NSPrivacyCollectedDataTypePerformanceData"},
 }
 TELEMETRY_DATA = set().union(*TELEMETRY_EVENTS.values())
 DEVICE_ID = "NSPrivacyCollectedDataTypeDeviceID"
