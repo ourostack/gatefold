@@ -16,14 +16,16 @@ fails=0
 
 # Fake xcrun. `simctl spawn <udid> log stream ...` prints the lines the "app" appends to $FAKE/app.log from its start on.
 # It aborts as simctl did when $FAKE/die appears, at its start while $FAKE/refuse exists, and prints nothing (but runs)
-# while $FAKE/silent exists. With $FAKE/stuck at its start it ignores SIGTERM, as job 144026158352's simctl did. Each
-# start is counted in $FAKE/starts.
+# while $FAKE/silent exists. With $FAKE/stuck at its start it ignores SIGTERM, as job 144026158352's simctl did; with
+# $FAKE/stuck-once, only this start does, and it prints nothing (the file goes). Each start is counted in $FAKE/starts.
 cat > "$work/bin/xcrun" <<'FAKE'
 #!/usr/bin/env bash
 case "$*" in
   "simctl spawn "*" log stream "*)
     echo x >> "$FAKE/starts"
     [ ! -f "$FAKE/stuck" ] || trap '' TERM
+    mute=no
+    if [ -f "$FAKE/stuck-once" ]; then rm -f "$FAKE/stuck-once"; trap '' TERM; mute=yes; fi
     abort() {
       echo "*** Terminating app due to uncaught exception 'NSInternalInconsistencyException', reason: 'Invalid parameter not satisfying: devicePair'" >&2
       kill -ABRT $$
@@ -34,7 +36,7 @@ case "$*" in
     while :; do
       if [ -f "$FAKE/die" ]; then rm -f "$FAKE/die"; abort; fi
       size="$(wc -c < "$FAKE/app.log" | tr -d ' ')"
-      if [ ! -f "$FAKE/silent" ] && [ "$size" -gt "$seen" ]; then
+      if [ ! -f "$FAKE/silent" ] && [ "$mute" = no ] && [ "$size" -gt "$seen" ]; then
         tail -c +"$((seen + 1))" "$FAKE/app.log" | head -c "$((size - seen))"
       fi
       seen=$size
@@ -59,6 +61,7 @@ say() { printf '%s\n' "2026-12-02 11:43:2$2.000 Df Gatefold[9302:932a] [bot.ouro
 begin() {
   mkdir -p "$work/$1/fake"
   (cd "$work/$1" && FAKE="$work/$1/fake" PATH="$work/bin:$PATH" LOG_STREAM_SETTLE=0.3 \
+    APP_LOG_FIRST_LINE_WITHIN="${FIRST_LINE_WITHIN:-180}" \
     nohup sh "$here/ci-app-log.sh" U-1 "$work/$1" > /dev/null 2>&1 &)
   sleep 0.6
 }
@@ -138,7 +141,26 @@ expect stuck "noted, last" "$(tail -1 "$work/stuck/app-log.err" | grep -cE "^[0-
 expect stuck "the check names it" \
   "$(count "$work/stuck/said" "^::error::reader.log is empty though 9 tests ran: the app's log stream \(scripts/ci-app-log.sh\) gave nothing \(the app's log stream was stuck: simctl didn't end when closed, so it was killed\)$")" 1
 
-# 6. The keeper (ci-app-log.sh itself) is gone before the close, with its stream, and noted nothing: the close says so.
+# 6. The same stream, stuck at its start, is caught early: a stream that has given no line APP_LOG_FIRST_LINE_WITHIN
+# seconds after it started is killed and started again, as a death is, so the shard keeps its logs and isn't run
+# again (job 144026158352's rerun took about 60 Mac-min).
+mkdir -p "$work/early/fake"; touch "$work/early/fake/stuck-once"
+FIRST_LINE_WITHIN=1 begin early
+sleep 1.5
+say early 1; say early 2
+close early
+check early 9
+expect early "a second stream" "$(grep -c "" "$work/early/fake/starts")" 2
+expect early "the first noted as stuck at its start" \
+  "$(note early "the app's log stream was stuck at its start \(no line in 1 s\), so it was killed; restarting$")" 1
+expect early "the app's lines after it kept" "$(count "$work/early/reader.log" 'open: page')" 2
+expect early "its close counts the restart" "$(note early "the app's log stream closed with the step, after 1 restarts$")" 1
+expect early "the check passes: the shard isn't run again" "$(cat "$work/early/code")" 0
+expect early "no stream left" "$(pgrep -f "$work/early/fake" > /dev/null && echo running || echo gone)" gone
+# A stream that gave its first line in time is left alone.
+expect healthy "not counted as stuck" "$(note healthy "stuck at its start")" 0
+
+# 7. The keeper (ci-app-log.sh itself) is gone before the close, with its stream, and noted nothing: the close says so.
 begin orphaned
 say orphaned 1
 keeper="$(cat "$work/orphaned/.app-log.pid")"
@@ -147,7 +169,7 @@ close orphaned
 expect orphaned "noted, last" "$(tail -1 "$work/orphaned/app-log.err" | grep -cE "^[0-9:]{8} the app's log stream and its keeper had ended without a note$" | tr -d ' ')" 1
 expect healthy "a close that went as planned notes no such thing" "$(note healthy "the app's log stream (was stuck|and its keeper)")" 0
 
-# 7. No test ran (or ui.log says nothing): an empty reader.log isn't this check's to judge.
+# 8. No test ran (or ui.log says nothing): an empty reader.log isn't this check's to judge.
 mkdir -p "$work/notests"
 : > "$work/notests/reader.log"
 check notests 0
@@ -156,7 +178,7 @@ rm -f "$work/notests/ui.log"
 check notests ""
 expect notests "no ui.log: passes" "$(cat "$work/notests/code")" 0
 
-# 8. The shard uses it: the close goes through --close before the stream is killed, then --check; app-log.err is
+# 9. The shard uses it: the close goes through --close before the stream is killed, then --check; app-log.err is
 # uploaded; the stream comes from the shared helper; this test runs in CI.
 wf="$here/../.github/workflows/ui-tests.yml"
 close_step="$(awk '/- name: The app.s place log, closed off/ { on = 1; next } on && /^      - / { exit } on' "$wf")"
