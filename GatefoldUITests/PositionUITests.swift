@@ -115,6 +115,25 @@ final class PositionUITests: XCTestCase {
         }
     }
 
+    /// The launch's turn and the posture switches need the open's cover gone. The page's first place ("ready" on
+    /// `reader.anchorCheck`) can be taken seconds before the cover lifts: on main run 47153574164 the launch jump held
+    /// the cover 7 s past it, the launch's turn tap landed on the cover and brought up the controls, and a posture
+    /// switch's tap later went to the page beneath them. The cover is held here, 40 s past the first place, so a test
+    /// that reads "ready" always does so under the cover (CI's launch alone can take 30 s before the first read).
+    func testAPostureWalkAfterACoverThatLiftsLateStillSwitches() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        launch(["-GatefoldHoldOpeningCover", "40"])
+        let size = app.windows.firstMatch.frame.size
+        try XCTSkipIf(size.width < 700 || size.width <= size.height,
+                      "a \(Int(size.width)) x \(Int(size.height)) pt screen can't show a spread")
+        XCTAssertFalse(app.descendants(matching: .any)["reader.close"].exists,
+                       "the launch's turn tap reached the page, not the opening cover: the controls are down")
+        for posture in ["spread", "tabletop", "single"] {
+            app.buttons["debug.posture.\(posture)"].tap()
+            expectPosture(posture)
+        }
+    }
+
     func testRotationKeepsThePlace() throws {
         launch()
         let before = app.windows.firstMatch.frame.size

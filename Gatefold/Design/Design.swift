@@ -327,6 +327,13 @@ enum LaunchOptions {
         guard isUITest, defaults.object(forKey: "GatefoldStaleReportLetGoAfter") != nil else { return nil }
         return defaults.double(forKey: "GatefoldStaleReportLetGoAfter")
     }
+    /// UI tests only: the open's cover stays this many seconds after the page is ready, so the page's first place is
+    /// taken (`reader.anchorCheck` reads "ready") well before the cover lifts, as on main run 47153574164, where the
+    /// launch jump held the cover 7 s past that and a test's turn tap landed on the cover and brought up the controls.
+    static var holdOpeningCover: Double? {
+        guard isUITest, defaults.object(forKey: "GatefoldHoldOpeningCover") != nil else { return nil }
+        return defaults.double(forKey: "GatefoldHoldOpeningCover")
+    }
     /// UI tests only: a tap's turn holds this many seconds once Readium is on the page beneath, before its leaf
     /// falls and it lands, so a turn of the iPad straight after the tap always begins under the turn (gatefold#534).
     static var holdTapTurnLanding: Double? {
