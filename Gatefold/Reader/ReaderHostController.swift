@@ -5097,7 +5097,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let stage: RequestServe.Stage = switch serve.stage {
         case .started: .started
         case .resourceReady: .resourceReady
-        case .lengthRead: .lengthRead
+        case .lengthRead, .fileOpened, .bodyRead: .lengthRead
         case .readDone: .readDone
         case .responseSent: .responseSent
         }
