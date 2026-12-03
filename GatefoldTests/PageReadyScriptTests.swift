@@ -215,4 +215,28 @@ struct PageReadyScriptTests {
         #expect(ask.answers.first??.href == "\(Server.scheme)://book/f.html")
         #expect(ask.answers.first??.settled == true)
     }
+
+    /// A page Readium still keeps hidden is asked once Readium shows it. Readium keeps a spread's scroll view at alpha 0
+    /// until its load is done and it has gone to its place (`EPUBSpreadView.showSpread`), and the page can say it's
+    /// ready before then: 7 of 30 reveals that waited on their chapter's load lifted onto bare paper (verify run
+    /// 47097864366, ipad-place-rest and ipad-rotate-restore).
+    @Test func aPageReadiumKeepsHiddenIsAskedOnceItIsShown() async throws {
+        let server = Server()
+        server.pages["/h.html"] = "<!doctype html><html><body><p>Words behind the veil.</p></body></html>"
+        let (web, window, loaded) = try await show("/h.html", server: server)
+        defer { window?.isHidden = true; withExtendedLifetime(loaded) {} }
+        web.scrollView.alpha = 0
+        final class Result { var ask: ReaderHostController.ReadyAsk? }
+        let result = Result()
+        Task { @MainActor in
+            result.ask = await ReaderHostController.askReadyOnceLoaded([web], loadLimit: .seconds(5), deadline: .seconds(2))
+        }
+        try? await Task.sleep(for: .milliseconds(500))
+        #expect(result.ask == nil, "no answer while Readium keeps the page hidden")
+        web.scrollView.alpha = 1
+        await until(4) { result.ask != nil }
+        let ask = try #require(result.ask)
+        #expect(!ask.timedOut)
+        #expect(ask.answers.first??.settled == true)
+    }
 }
