@@ -7052,8 +7052,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// UI tests only: the page said ready, would the old wait (`waitForSettledPage`) have lifted by now? It is pictured
     /// twice, 50 ms apart, as that wait's quickest lift does: neither black nor bare, the two the same, and Readium's
-    /// spinner down. The pass bars are no black or bare page, and no reveal lifting before the old wait would have
-    /// (`settled=false` or `loading=true`). Its pictures aren't counted in `pictureCost`; its ms delay the lift in tests.
+    /// spinner down. Its bar is no reveal lifting before the old wait would have (`settled=false` or `loading=true`).
+    /// It judges as the old wait did, from the web views' own snapshots, so its bare and black share that wait's blind
+    /// spot (a painted page the reader's view still hides); what he sees at the lift is `checkLiftedPage`'s.
+    /// Its pictures aren't counted in `pictureCost`; its ms delay the lift in tests.
     private func checkReadyPage(why: String) async {
         let started = CACurrentMediaTime()
         let loading = isLoadingPage
