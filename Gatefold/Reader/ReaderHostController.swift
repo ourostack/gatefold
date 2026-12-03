@@ -219,6 +219,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// The turns' longest frames since the book opened, sent every `TurnFrames.batch` turns, when the book closes and
     /// when he leaves the app.
     private var turnFrames = TurnFrames()
+    /// Long presses on the page and how many selected nothing, counted for telemetry (`LongPresses`).
+    private var longPresses = LongPresses()
+    /// The glass's first finger now down: where (in the navigator's view), when, and whether it has dragged.
+    private var pressDown: (point: CGPoint, time: TimeInterval, dragged: Bool)?
+    /// Whether this launch has seen a long press yet: its first is counted apart, as the cold one.
+    private static var longPressSeen = false
+    /// UI tests: the long presses counted so far in this reader (`reader.longPresses`).
+    private var longPressesProbe = (total: 0, dropped: 0, offWords: 0)
     /// How long each chapter's request took to reach the server, counted for telemetry (gatefold#832).
     private var serverWaits = ServerWaits()
     /// Page loads whose request stood still unanswered at the server, counted in `serverWaits` once each.
@@ -328,9 +336,18 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             self?.disablePanningIfNeeded()
             self?.weakModel?.noteInteraction()
         }, onDrag: { [weak self] in self?.weakModel?.noteDrag() },
-        onFirstDown: { [weak self] point, time in self?.pageTaps.glassDown(at: point, time: time) },
-        onFirstLift: { [weak self] time in self?.pageTaps.glassLifted(time: time) },
-        onFirstDrag: { [weak self] in self?.pageTaps.glassDragged() })
+        onFirstDown: { [weak self] point, time in
+            self?.pageTaps.glassDown(at: point, time: time)
+            self?.pressDown = (point, time, false)
+        },
+        onFirstLift: { [weak self] time in
+            self?.pageTaps.glassLifted(time: time)
+            self?.noteLongPress(liftedAt: time)
+        },
+        onFirstDrag: { [weak self] in
+            self?.pageTaps.glassDragged()
+            self?.pressDown?.dragged = true
+        })
         noticer.delegate = self
         self.noticer = noticer
 
@@ -538,6 +555,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         turnInput = nil
         frames.stop(counting: false)
         GatefoldTelemetry.shared.capture(turnFrames.take(), sent: .closed)
+        GatefoldTelemetry.shared.capture(longPresses.take(), sent: .closed)
         GatefoldTelemetry.shared.capture(serverWaits.take(), sent: .closed)
         endArrival()
         endLoadsWatch()
@@ -3892,6 +3910,35 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return true
     }
 
+    /// The glass's first finger lifted at `time`: if it was a long press, the page is asked whether it holds a selection,
+    /// and the press is counted (`LongPresses`). Asked after the lift, the page's answer comes after any selection
+    /// WebKit's press sent it: both go to the page's process in order, and its press ends on main before the lift does.
+    private func noteLongPress(liftedAt time: TimeInterval) {
+        guard let down = pressDown else { return }
+        pressDown = nil
+        let heldMs = Int((time - down.time) * 1000)
+        guard LongPresses.isPress(heldFor: time - down.time, dragged: down.dragged),
+              let page = navigator.viewIfLoaded else { return }
+        var under = page.hitTest(down.point, with: nil)
+        while let v = under, !(v is WKWebView) { under = v.superview }
+        guard let web = under as? WKWebView else { return }
+        let first = !Self.longPressSeen
+        Self.longPressSeen = true
+        let at = web.convert(down.point, from: page)
+        Task { @MainActor [weak self] in
+            let answer = try? await web.evaluateJavaScript(ReaderJS.pressEnding(x: at.x, y: at.y)) as? String
+            guard let self else { return }
+            let ending = answer.flatMap(LongPresses.Ending.init(rawValue:)) ?? .offWords
+            self.longPresses.add(ending, firstSinceLaunch: first)
+            switch ending {
+            case .selected: self.longPressesProbe.total += 1
+            case .dropped: self.longPressesProbe.total += 1; self.longPressesProbe.dropped += 1
+            case .offWords: self.longPressesProbe.offWords += 1
+            }
+            readerLog.notice("long press: held \(heldMs, privacy: .public) ms, \(ending.rawValue, privacy: .public)\(first ? " (the first since launch)" : "", privacy: .public)")
+        }
+    }
+
     /// In curl and fade modes the page must not also slide under the finger. Readium's row of chapters
     /// slides only where it can scroll at all: in scroll mode it can't (`disablePageTurnsWhileScrolling`),
     /// and a pan switched back on here would let a sideways swipe change chapter again (Ari, build 39).
@@ -4741,6 +4788,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             ("reader.keysHolder", { [weak self] in self?.keysHolder().rawValue ?? "" }),
             ("reader.keysBeforeSearch", { [weak self] in self?.keysBeforePanel?.rawValue ?? "" }),
             ("reader.keysAtArrival", { [weak self] in self?.keysAtArrivalProbe ?? "" }),
+            ("reader.longPresses", { [weak self] in
+                self.map { "\($0.longPressesProbe.total) on words, \($0.longPressesProbe.dropped) dropped, \($0.longPressesProbe.offWords) off words" } ?? ""
+            }),
             ("reader.copies", { String(Self.copiesForTest) }),
         ]
         copiesWatch = NotificationCenter.default.addObserver(forName: UIPasteboard.changedNotification, object: nil,
@@ -5047,6 +5097,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     self.endArrival()
                     // Kept, not sent: iOS may end the app before a send finishes. Sent at the next launch or return.
                     GatefoldTelemetry.shared.captureLater(self.turnFrames.take(), sent: .left)
+                    GatefoldTelemetry.shared.captureLater(self.longPresses.take(), sent: .left)
                     GatefoldTelemetry.shared.captureLater(self.serverWaits.take(), sent: .left)
                 }
             },
