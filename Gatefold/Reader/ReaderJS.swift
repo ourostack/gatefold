@@ -59,9 +59,11 @@ enum ReaderJS {
     /// A dropped long press's recovery (`RecoveredPress`): selects the word at (`x`, `y`) in the page's viewport and
     /// returns it with its rect, as JSON `{"w": word, "r": [x, y, width, height]}`, or "" when no word is there. The
     /// word is the one Intl.Segmenter finds around the caret's offset, or failing that the run of letters and digits
-    /// there. Once the page's selection is anything else, the page says so (`RecoveredPress.goneMessage`), once. The
-    /// first mousedown within `RecoveredPress.ownClickWindow` is the press's own click, and doesn't clear the word.
-    static func selectWord(x: CGFloat, y: CGFloat) -> String {
+    /// there. Once the page's selection is anything else, the page says so (`RecoveredPress.goneMessage`), once. With
+    /// `clickToCome` (a press WebKit dropped, whose own click WebKit sends just after), the first mousedown within
+    /// `RecoveredPress.ownClickWindow` and `RecoveredPress.ownClickRadius` of the press is that click, and doesn't clear
+    /// the word.
+    static func selectWord(x: CGFloat, y: CGFloat, clickToCome: Bool) -> String {
         #"""
         (function (x, y) {
           const r = document.caretRangeFromPoint(x, y);

@@ -7,7 +7,7 @@ import WebKit
 /// A dropped press's recovered word (`ReaderJS.selectWord`) against the press's own click. WebKit sends a press it
 /// didn't take as a tap: mousedown, mouseup and click on the page 10-42 ms after the reader selected the word (probe run
 /// 47177731474, 4 of 4 launches), and that mousedown cleared the word and took its menu (verify runs 47133262800 and
-/// 47158880860).
+/// 47158880860). Only a dropped press's own click is kept off, and only at the press's point.
 @MainActor
 @Suite(.serialized)
 struct RecoveredWordTests {
@@ -53,13 +53,13 @@ struct RecoveredWordTests {
     @Test func thePresssOwnClickLeavesItsWordSelected() async throws {
         let (window, web) = try await loadedPage()
         defer { window.isHidden = true }
-        let json = try #require(try await web.evaluateJavaScript(ReaderJS.selectWord(x: 40, y: 24)) as? String)
+        let json = try #require(try await web.evaluateJavaScript(ReaderJS.selectWord(x: 40, y: 24, clickToCome: true)) as? String)
         #expect(json.contains(#""w":"#), "a word under the press: \(json)")
         let word = try #require(try await web.evaluateJavaScript("String(window.getSelection())") as? String)
         #expect(!word.isEmpty)
 
-        // The press's own click, just after: kept off the word.
-        #expect(await mousedown(web, 40, 24) == "kept \(word)")
+        // The press's own click, just after and at its point: kept off the word.
+        #expect(await mousedown(web, 40 + 12, 24 - 12) == "kept \(word)")
         // Once only: the next mousedown is his.
         #expect(await mousedown(web, 40, 24).hasPrefix("went"))
     }
@@ -67,9 +67,25 @@ struct RecoveredWordTests {
     @Test func aMousedownPastTheWindowIsHis() async throws {
         let (window, web) = try await loadedPage()
         defer { window.isHidden = true }
-        _ = try await web.evaluateJavaScript(ReaderJS.selectWord(x: 40, y: 24))
+        _ = try await web.evaluateJavaScript(ReaderJS.selectWord(x: 40, y: 24, clickToCome: true))
         // As if the recovery were older than the window the press's own click comes in.
         _ = try await web.evaluateJavaScript("window.gatefoldRecoveredClick.at -= \(Int(RecoveredPress.ownClickWindow * 1000) + 1)")
+        #expect(await mousedown(web, 40, 24).hasPrefix("went"))
+    }
+
+    @Test func aMousedownAwayFromThePressIsHis() async throws {
+        let (window, web) = try await loadedPage()
+        defer { window.isHidden = true }
+        _ = try await web.evaluateJavaScript(ReaderJS.selectWord(x: 40, y: 24, clickToCome: true))
+        let away = 40 + Int(RecoveredPress.ownClickRadius) + 1
+        #expect(await mousedown(web, away, 24).hasPrefix("went"))
+    }
+
+    /// A late press's menu comes 1.5 s after its lift: its own click came and went long before.
+    @Test func aLatePresssWordTakesNoClickAsItsOwn() async throws {
+        let (window, web) = try await loadedPage()
+        defer { window.isHidden = true }
+        _ = try await web.evaluateJavaScript(ReaderJS.selectWord(x: 40, y: 24, clickToCome: false))
         #expect(await mousedown(web, 40, 24).hasPrefix("went"))
     }
 }

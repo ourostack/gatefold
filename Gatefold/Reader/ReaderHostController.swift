@@ -4000,7 +4000,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             }
         case .recover:
             Task { @MainActor [weak self] in
-                guard let self, let word = await self.recoveredPress.recover(at: point, in: web, clearsOnDismiss: true) else {
+                guard let self, let word = await self.recoveredPress.recover(at: point, in: web, clearsOnDismiss: true, clickToCome: true) else {
                     readerLog.notice("long press: dropped, and no word to recover under it")
                     return
                 }
@@ -4022,7 +4022,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 }
                 Task { @MainActor [weak self] in
                     guard let self,
-                          let word = await self.recoveredPress.recover(at: point, in: web, clearsOnDismiss: false) else { return }
+                          let word = await self.recoveredPress.recover(at: point, in: web, clearsOnDismiss: false, clickToCome: false) else { return }
                     guard self.pressSerial == press, self.pressDown == nil else { self.recoveredPress.giveWay(); return }
                     self.longPresses.lateMenuOffered()
                     if LaunchOptions.isUITest { self.recoveredWordProbe = word }

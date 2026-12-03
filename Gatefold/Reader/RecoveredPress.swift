@@ -17,6 +17,8 @@ import WebKit
     nonisolated static let goneMessage = "gatefoldRecoveredGone"
     /// How long after the word is selected the press's own click is kept off it (`ReaderJS.selectWord`).
     nonisolated static let ownClickWindow: TimeInterval = 0.5
+    /// How near the press's point, in points each way, a mousedown must be to be its own click.
+    nonisolated static let ownClickRadius: CGFloat = 20
 
     private struct Word {
         let text: String
@@ -44,11 +46,12 @@ import WebKit
 
     /// Selects the word at `point` (in `web`'s own coordinates) and offers its menu. The word, or nil when the point
     /// holds none. With `clearsOnDismiss`, the menu going with nothing chosen takes the selection with it; without, the
-    /// selection is left, as it was WebKit's before the reader offered its menu.
-    func recover(at point: CGPoint, in web: WKWebView, clearsOnDismiss: Bool) async -> String? {
+    /// selection is left, as it was WebKit's before the reader offered its menu. With `clickToCome` (a press WebKit
+    /// dropped), the press's own click, which WebKit sends just after, is kept off the word (`ReaderJS.selectWord`).
+    func recover(at point: CGPoint, in web: WKWebView, clearsOnDismiss: Bool, clickToCome: Bool) async -> String? {
         guard let host, let hostView = host.viewIfLoaded else { return nil }
         listen(to: web)
-        guard let json = try? await web.evaluateJavaScript(ReaderJS.selectWord(x: point.x, y: point.y)) as? String,
+        guard let json = try? await web.evaluateJavaScript(ReaderJS.selectWord(x: point.x, y: point.y, clickToCome: clickToCome)) as? String,
               let found = try? JSONDecoder().decode(Found.self, from: Data(json.utf8)), found.r.count == 4,
               !found.w.isEmpty else { return nil }
         let rect = web.convert(CGRect(x: found.r[0], y: found.r[1], width: found.r[2], height: found.r[3]), to: hostView)
