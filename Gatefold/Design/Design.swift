@@ -136,7 +136,11 @@ enum LaunchOptions {
         default: return nil
         }
     }
-    static let droppedPressHoldMs = 900
+    /// How long the late press holds main: 900 ms, or `-GatefoldDroppedPressHoldMs <ms>` (UI tests only).
+    static var droppedPressHoldMs: Int {
+        let ms = isUITest ? defaults.integer(forKey: "GatefoldDroppedPressHoldMs") : 0
+        return ms > 0 ? ms : 900
+    }
 
     /// UI tests only: the hidden posture switches at the page's top centre. Only a test that walks the
     /// postures asks for them: anywhere else a tap in the page's top margin (a review driver's, gatefold#303)

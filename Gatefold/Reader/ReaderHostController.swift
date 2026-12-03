@@ -3970,7 +3970,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             case .dropped: self.longPressesProbe.total += 1; self.longPressesProbe.dropped += 1
             case .offWords: self.longPressesProbe.offWords += 1
             }
-            readerLog.notice("long press: held \(heldMs, privacy: .public) ms, \(ending.rawValue, privacy: .public)\(first ? " (the first since launch)" : "", privacy: .public)")
+            readerLog.notice("long press: held \(heldMs, privacy: .public) ms, its lift heard \(Int(liftLate * 1000), privacy: .public) ms late, \(ending.rawValue, privacy: .public)\(first ? " (the first since launch)" : "", privacy: .public)")
             self.recover(ending, at: at, in: web, press: press, webKitBegan: heard ? self.webKitPressAt >= down.time : nil,
                          waited: false, liftLate: liftLate)
         }
