@@ -572,14 +572,29 @@ enum ReaderJS {
     /// (`readyAnswer`).
     static let pageReady = """
     let frames = 0, quiet = 0, over = false, watch = null;
+    const syncDecode = false;
+    const t0 = performance.now();
+    const ms = () => Math.round(performance.now() - t0);
+    const trace = { t0: t0, syncDecode: syncDecode, all: document.images.length, imgs: [], maxGap: 0, afterGap: 0 };
+    window.gatefoldReadyTrace = trace;
     const work = (async () => {
       if (document.fonts) await document.fonts.ready;
+      trace.fonts = ms();
       const vw = window.innerWidth, vh = window.innerHeight;
       const inView = Array.from(document.images).filter((i) => {
         const r = i.getBoundingClientRect();
         return r.right > 0 && r.left < vw && r.bottom > 0 && r.top < vh;
       });
-      await Promise.all(inView.map((i) => i.decode().catch(() => {})));
+      await Promise.all(inView.map((i) => {
+        const r = i.getBoundingClientRect();
+        const rec = { src: (i.currentSrc || i.src || '').split('/').pop(), complete: i.complete, w: i.naturalWidth,
+                      h: i.naturalHeight, box: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)],
+                      decoding: i.decoding };
+        trace.imgs.push(rec);
+        if (syncDecode) i.decoding = 'sync';
+        return i.decode().then(() => { rec.decoded = ms(); }, (e) => { rec.failed = String(e); rec.decoded = ms(); });
+      }));
+      trace.decoded = ms();
       if (over) return false;
       const root = document.scrollingElement || document.documentElement;
       let resized = false, first = 0;
@@ -597,9 +612,13 @@ enum ReaderJS {
       // Each frame, whether the page resized since the last: the observer reports after a frame's layout, so a
       // resize in one frame is heard in the next. Quiet frames count only once every first report is in: a resize
       // in the frame of the first report is folded into it, unheard.
+      let last = performance.now();
       while (quiet < 2 && frames < 20 && !over) {
         await frame();
         frames += 1;
+        const now = performance.now();
+        trace.maxGap = Math.max(trace.maxGap, Math.round(now - last));
+        last = now;
         if (first < targets.length) { resized = false; continue; }
         quiet = resized ? 0 : quiet + 1;
         resized = false;
@@ -612,6 +631,13 @@ enum ReaderJS {
     const finished = await Promise.race([work, late]);
     over = true;
     if (watch) watch.disconnect();
+    trace.answered = ms();
+    // After the answer, the longest gap between frames for 1.5 s: WebContent's main thread held by a paint.
+    let prev = performance.now();
+    const until = prev + 1500;
+    const tick = () => { const n = performance.now(); trace.afterGap = Math.max(trace.afterGap, Math.round(n - prev));
+      prev = n; if (n < until) requestAnimationFrame(tick); else trace.afterDone = ms(); };
+    requestAnimationFrame(tick);
     return { href: location.href, frames: frames, settled: finished && quiet >= 2 };
     """
 

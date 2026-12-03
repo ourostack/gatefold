@@ -6869,6 +6869,48 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return
         }
         readerLog.notice("ready: checked (tests only), \(why, privacy: .public): bare=\(signature.isBare(paper: paper), privacy: .public) black=\(signature.isBlack(paper: paper), privacy: .public) settled=\(signature.matches(again), privacy: .public) loading=\(loading, privacy: .public), in \(ms, privacy: .public) ms")
+        probeCover(why: why, started: started, bare: signature.isBare(paper: paper), paper: paper)
+    }
+
+    /// Probe only (gatefold#850, the cover's bare reveal): each page's ready trace and its images now, the time until a
+    /// bare page first shows ink (pictured every 100 ms, 3 s at most), and the longest frame gap after the answer.
+    /// Runs beside the lift, not before it.
+    private func probeCover(why: String, started: CFTimeInterval, bare: Bool, paper: UInt8) {
+        let webs = visibleWebViews()
+        let read = """
+        const t = window.gatefoldReadyTrace || null;
+        const imgs = Array.from(document.images).map((i) => ({ src: (i.currentSrc || i.src || '').split('/').pop(),
+          complete: i.complete, w: i.naturalWidth, decoding: i.decoding }));
+        return JSON.stringify({ href: location.href.split('/').pop(), age: t ? Math.round(performance.now() - t.t0) : null,
+          trace: t, imgs: imgs });
+        """
+        func readAll(_ label: String) async {
+            for (n, web) in webs.enumerated() {
+                let got = try? await web.callAsyncJavaScript(read, arguments: [:], in: nil, contentWorld: .page)
+                let line = (got as? String) ?? "nil"
+                readerLog.notice("probe: \(label, privacy: .public) \(why, privacy: .public) web \(n, privacy: .public) at \(Int(((CACurrentMediaTime() - started) * 1000).rounded()), privacy: .public) ms after the check began: \(line, privacy: .public)")
+            }
+        }
+        Task { @MainActor [weak self] in
+            await readAll("trace at check")
+            if bare {
+                var pictures = 0
+                var ink: Int?
+                while let self, CACurrentMediaTime() - started < 3 {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    let shot = await self.snapshot(tallied: false)
+                    pictures += 1
+                    if let sig = await PageSignature.of(shot), !sig.isBare(paper: paper) {
+                        ink = Int(((CACurrentMediaTime() - started) * 1000).rounded())
+                        break
+                    }
+                }
+                readerLog.notice("probe: ink \(why, privacy: .public): \(ink.map { "first ink \($0) ms after the check began" } ?? "still bare at 3 s", privacy: .public), \(pictures, privacy: .public) pictures")
+            }
+            let waited = CACurrentMediaTime() - started
+            if waited < 1.8 { try? await Task.sleep(for: .milliseconds(Int((1.8 - waited) * 1000))) }
+            await readAll("trace after")
+        }
     }
 
     /// The web views in view, as `snapshot()` pictures them.
