@@ -1057,6 +1057,7 @@ def write_overlay(store, root, runs):
 
 
 def selftest():
+    # Its plan() calls pass placed={}: the synthetic workflows below must not meet the real store's placements.
     tests = tests_in("""
 final class AUITests: XCTestCase {
     func testOne() {}
@@ -1136,7 +1137,7 @@ jobs:
     assert [(j, d, s["shard"]) for j, d, s in found] == [
         ("one", "iPad Pro 13-inch", "s1"), ("one", "iPad Pro 13-inch", "s2"), ("one", "iPad Pro 13-inch", "s3")], found
     assert found[0][2]["tests"] == "AUITests/testOne" and found[0][2]["timeout"] == "30", found[0]
-    problems, runs = plan(ok, tests)
+    problems, runs = plan(ok, tests, placed={})
     assert problems == [], problems
     assert runs[("main", "iPad Pro 13-inch", "AUITests/testTwo")] == ["s2"]
     assert ("pr", "iPad Pro 13-inch", "AUITests/testTwo") not in runs  # pr_tests: none
@@ -1148,11 +1149,11 @@ jobs:
 """, """          - shard: s1
             tests: >-
               BUITests/testThree
-"""), tests)[0]
+"""), tests, placed={})[0]
     assert any("skips AUITests/testOne, which no other shard runs" in p for p in orphan), orphan
 
     def problems_of(entries):
-        return plan(wf(entries), tests)[0]
+        return plan(wf(entries), tests, placed={})[0]
 
     base = "            timeout: 30\n            cold: {cold}"
     dup = problems_of("""          - shard: s1
@@ -1217,7 +1218,7 @@ jobs:
 """ + base.format(cold="true") + """
           - shard: s2
             tests: ""
-""" + base.format(cold="false")), tests)
+""" + base.format(cold="false")), tests, placed={})
     assert ("pr", "iPad Pro 13-inch", "AUITests/testOne") not in cold[1], cold[1]
     assert cold[1][("main", "iPad Pro 13-inch", "AUITests/testOne")] == ["s1"], cold[1]
     assert any("s2" in p and "no tests listed" in p for p in cold[0]), cold[0]
@@ -1249,7 +1250,7 @@ jobs:
           - shard: s2
             tests: BUITests
             cold: false""")
-        problems = plan(text, tests, lists)[0]
+        problems = plan(text, tests, lists, placed={})[0]
         assert problems == [], problems
         return limits_of(lists, 30, known), limit_problems(lists, 30, known, shard_timeouts(text))
 
@@ -1298,7 +1299,7 @@ jobs:
             tests: AUITests
             skip: AUITests/testTwo
           - shard: s2
-            tests: AUITests/testTwo BUITests"""), tests, lists)
+            tests: AUITests/testTwo BUITests"""), tests, lists, placed={})
     assert lists[0][3]["main"] == {"AUITests/testOne"}, lists
     # The callers: each shard job passes the limit `changes` derived (a smoke shard may put its own first), and
     # `changes` derives them on every event.
@@ -1343,7 +1344,7 @@ jobs:
             pr_tests: BUITests/testThree
             pr_when: smoke
           - shard: s2
-            tests: AUITests/testTwo BUITests/testThree"""), tests, lists)
+            tests: AUITests/testTwo BUITests/testThree"""), tests, lists, placed={})
     plain = limits_of(lists, 30, times)
     edited = limits_of(lists, 30, times, tests, {"iPad Pro 13-inch": ["AUITests"]})
     assert plain["s1"][0] == need(5.0) and edited["s1"][0] == need(10.8), (plain, edited)  # 300 + 120 + 228
