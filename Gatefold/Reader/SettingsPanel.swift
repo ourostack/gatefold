@@ -417,7 +417,8 @@ private struct RoundIcon: View {
     }
 }
 
-/// How the search sheet closes, on a result's tap or its X: editing ends first, then the sheet goes (gatefold#871).
+/// How the search sheet closes, on a result's tap or its X: editing ends first (the reader takes the keys), then the
+/// sheet goes (gatefold#871).
 /// Closed with the keyboard still up, the sheet laid itself out again, without animation, as the keyboard started down,
 /// and SwiftUI then worked through trait changes down its views: main was held 1.2 to 1.4 s on CI's iPad before the
 /// jump could move the page. With editing ended first, the hold's median over five search jumps fell from 1744 to
@@ -428,8 +429,11 @@ enum SearchClose {
     /// before the first (`reader.searchClose`).
     static var probe = ""
 
-    static func close(_ dismiss: DismissAction) {
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    /// `host`: the reader under the sheet, which takes the keys (`holdKeysThroughClose`); without it, editing just ends.
+    static func close(_ dismiss: DismissAction, host: ReaderHostController?) {
+        if host?.holdKeysThroughClose() != true {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
         if LaunchOptions.isUITest { probe = editing() ? "editing" : "ended" }
         dismiss()
     }
@@ -462,7 +466,7 @@ struct SearchSheet: View {
                 ForEach(Array(results.enumerated()), id: \.offset) { index, locator in
                     Button {
                         Task { await model.go(to: locator, rememberBack: true, markingTheMatch: true) }
-                        SearchClose.close(dismiss)
+                        SearchClose.close(dismiss, host: model.host)
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             // The last few words before the match, so the match shows in the first lines.
@@ -493,14 +497,13 @@ struct SearchSheet: View {
             .toolbar {
                 // Closed the way every panel over the page is: an X at the top trailing corner, never Done.
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(role: .close) { SearchClose.close(dismiss) }
+                    Button(role: .close) { SearchClose.close(dismiss, host: model.host) }
                         .accessibilityLabel("Close")
                         .accessibilityIdentifier("search.close")
                 }
             }
         }
         .presentationDetents([.medium, .large])
-        .onAppear { model.host?.panelOpening() }
     }
 
     private func search() async {

@@ -226,7 +226,11 @@ struct ReaderChrome: View {
             }
             .padding(.horizontal, 4)
             .readerGlass(model.theme.background.opacity(0.7), interactive: true, in: Capsule(style: .continuous))
-            GlassIconButton(systemName: "magnifyingglass", label: "Search in Book", id: "reader.search") { showSearch = true }
+            GlassIconButton(systemName: "magnifyingglass", label: "Search in Book", id: "reader.search") {
+                // The reader takes the keys before the sheet is up: UIKit gives them back to whoever held them then.
+                model.host?.panelOpening()
+                showSearch = true
+            }
         }
         .foregroundStyle(model.theme.text)
     }

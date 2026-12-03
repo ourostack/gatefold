@@ -1314,10 +1314,27 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// UI tests: who held the keys as the newest search jump was done (`reader.keysAtArrival`).
     private var keysAtArrivalProbe = ""
 
-    /// A search sheet opens over the page.
+    /// A search sheet is about to open over the page: the reader takes the keys first. UIKit gives them back, as the
+    /// sheet goes, to whoever held them when it came up, and left with the page's web view they went back to it: the
+    /// reader took them as the sheet closed and the page held them again 2 s later, at the jump's end (App run
+    /// 46998065253). Taken now, it is the reader they go back to. Called before the sheet is asked for, not from it.
     func panelOpening() {
         keysBeforePanel = keysHolder()
-        readerLog.notice("keys: a search sheet opens; the keys were the \(self.keysBeforePanel?.rawValue ?? "", privacy: .public)'s")
+        let took = keysBeforePanel == .reader || becomeFirstResponder()
+        readerLog.notice("keys: a search sheet opens; the keys were the \(self.keysBeforePanel?.rawValue ?? "", privacy: .public)'s, the reader \(took ? "holds" : "was refused", privacy: .public) them")
+    }
+
+    /// A search sheet closes: the reader takes the keys, which ends his typing in its field, and keeps them until his
+    /// next touch on the page gives them to the page itself. Left to UIKit, the keys went back to the page's web view as
+    /// the sheet went, and WebKit's take of them (`becomeFirstResponderForWebView`, then `stopDeferringInputViewUpdates`
+    /// waiting on the page's process) fell in main's hold after the tap (tap-to-words probe run 46855618995, at 1053 and
+    /// 1280 ms). A view controller's take costs nothing like it. Nothing the page answers needs its web view to hold
+    /// them: the arrows and space are the reader's own keys (`ReaderKeys`), and a selection to copy comes from a touch.
+    /// Says whether the reader took them.
+    func holdKeysThroughClose() -> Bool {
+        let took = becomeFirstResponder()
+        readerLog.notice("keys: the search sheet closes; the reader \(took ? "holds" : "was refused", privacy: .public) the keys")
+        return took
     }
 
     /// A search jump is done: its veil lifted, or with no veil its page arrived.
