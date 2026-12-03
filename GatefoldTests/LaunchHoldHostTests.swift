@@ -16,7 +16,13 @@ final class LaunchHoldHostTests: XCTestCase {
     override func tearDown() {
         OwnLaunchWork.observe = nil
         OwnLaunchWork.standIn = [:]
+        WebWarmup.tripOutAfter = .milliseconds(500)
     }
+
+    /// The warm-up's trip out of the window takes this long in the tests that read it: longer than any fixed wait
+    /// would allow on a loaded runner, so they pass only by waiting on the trip itself. #963's unit run
+    /// (47059225658, job 144090742786) read 3 of the 4 names: its trip out was still to come 800 ms after the start.
+    private static let slowTripOut: Duration = .milliseconds(1500)
 
     /// Spends `seconds` of this thread's CPU time.
     private static func spin(_ seconds: Double) {
@@ -83,6 +89,7 @@ final class LaunchHoldHostTests: XCTestCase {
     /// `bookIsOpening`) would end it after its web view, so it is cleared first.
     func testTheWarmUpHoldsNoPieceOfOursOverTheBarWhenAPageLoadIsSlow() async throws {
         OwnLaunchWork.standIn = ["web warm-up: page": { Self.spin(0.15) }]
+        WebWarmup.tripOutAfter = Self.slowTripOut
         WebWarmup.forgetForTest()
         let opening = WebWarmup.bookIsOpening
         WebWarmup.bookIsOpening = false
@@ -108,6 +115,7 @@ final class LaunchHoldHostTests: XCTestCase {
     /// the window", "network", "window", "out of the window"]. Here the first warm-up stands in for the launch's,
     /// forgotten 50 ms in, after its trip into the window.
     func testAWarmUpForgottenOnItsWayMeasuresNoPieceInTheNextOne() async throws {
+        WebWarmup.tripOutAfter = Self.slowTripOut
         WebWarmup.forgetForTest()
         let opening = WebWarmup.bookIsOpening
         WebWarmup.bookIsOpening = false
