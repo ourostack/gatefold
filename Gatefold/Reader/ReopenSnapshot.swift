@@ -84,17 +84,17 @@ enum ReopenSnapshot {
         return Picture(image: image, meta: meta, adapted: true)
     }
 
-    /// `picture`, as kept at launch, set into a window of `size`: the iPad turned while it still shows. As `load` sets a
-    /// picture kept in another window into this one, so it shows his page at its own shape, with no leaf to lift.
-    /// `picture` itself when the window is its size again.
-    static func refit(_ picture: Picture, to size: CGSize) -> Picture? {
+    /// `picture`, as kept at launch, in a window of `size`: the iPad turned while it still shows. Its image stays his
+    /// page as pictured, which the view shows at its own shape in any frame (`ReopenPictureView`), with no leaf to lift
+    /// and the live page faded in over it. Not redrawn for the new window: the new image showed at once while its frame
+    /// still moved from the upright window's, his page squeezed to 0.56 of its width for a frame of the turn (verify
+    /// run 47346237893). `picture` itself when the window is its size again.
+    static func refit(_ picture: Picture, to size: CGSize) -> Picture {
         let sameSize = abs(picture.meta.width - size.width) < 1 && abs(picture.meta.height - size.height) < 1
         guard !sameSize else { return picture }
-        guard let theme = ReaderTheme(rawValue: picture.meta.theme),
-              let image = adapt(picture, to: size, sameSize: false, from: theme, to: theme) else { return nil }
         var meta = picture.meta
         meta.width = size.width; meta.height = size.height; meta.page = nil; meta.navigator = nil; meta.columns = nil
-        return Picture(image: image, meta: meta, adapted: true)
+        return Picture(image: picture.image, meta: meta, adapted: true)
     }
 
     /// The same place: the same file, the same words opening the page, the same progression. A picture

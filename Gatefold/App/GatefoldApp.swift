@@ -439,16 +439,16 @@ struct RootView: View {
         readerLog.notice("reopen: \(id, privacy: .public) at \(Int(full.width), privacy: .public)x\(Int(full.height), privacy: .public), picture \(reopenPicture != nil, privacy: .public), at \(LaunchClock.sinceLaunch, privacy: .public) s after launch")
     }
 
-    /// The window changed size while the reopen picture shows (he turned the iPad as it reopened): the picture is set
-    /// into the new window as a launch in that window would set it, his page at its own shape, never stretched
-    /// (gatefold#970). The reader's copy too, once the reader is up over it.
+    /// The window changed size while the reopen picture shows (he turned the iPad as it reopened): the picture stays
+    /// his page at its own shape, never stretched (gatefold#970), now with no leaf to lift and faded from when the live
+    /// page lifts it (`ReopenSnapshot.refit`). The reader's copy too, once the reader is up over it.
     private func refitReopenPicture() {
         guard let found = reopenFound, let shown = reopenPicture else { return }
         guard reader == nil || reader?.reopenPicture != nil else { reopenFound = nil; return }
         let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow ?? ($0 as? UIWindowScene)?.windows.first }.first
         guard let full = window?.bounds.size,
               abs(shown.meta.width - full.width) >= 1 || abs(shown.meta.height - full.height) >= 1 else { return }
-        guard let fitted = ReopenSnapshot.refit(found, to: full) else { return }
+        let fitted = ReopenSnapshot.refit(found, to: full)
         reopenPicture = fitted
         if let model = reader, model.reopenPicture != nil {
             model.reopenPicture = fitted.image
