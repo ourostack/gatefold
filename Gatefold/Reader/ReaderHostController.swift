@@ -3792,7 +3792,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 let resume = { if !resumed { resumed = true; c.resume() } }
                 withAnimation(complete ? landing.animation : .timingCurve(0.3, 0.1, 0.25, 1, duration: duration), completionCriteria: .removed) {
                     curl.finger = target
-                } completion: { resume() }
+                } completion: { [weak self] in
+                    // UI tests: the landing itself, not the timer backing it up, says a deferred swipe's turn finished.
+                    if complete { self?.deferredSwipe?.add(.landed) }
+                    resume()
+                }
                 Task { @MainActor in
                     try? await Task.sleep(for: .seconds(duration + 0.25))
                     resume()
