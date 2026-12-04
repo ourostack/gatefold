@@ -61,6 +61,7 @@ final class ControlsSettleUITests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
         XCTAssertTrue(el("reader.anchorCheck").label.hasPrefix("ready"), "the first page is ready within \(reads) reads")
+        XCTAssertNotNil(CoverLift.lifted(app, "the book"), "the opening cover lifts before the test taps the page")
         XCTAssertTrue(census.contains("XCTest waits on"), "the app keeps XCTest's ledger (\(census.prefix(200)))")
 
         let steps: [(String, CGVector, CGFloat)] = [
@@ -110,6 +111,7 @@ final class ControlsSettleUITests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
         XCTAssertTrue(el("reader.anchorCheck").label.hasPrefix("ready"), "the first page is ready within \(reads) reads")
+        XCTAssertNotNil(CoverLift.lifted(app, "the book"), "the opening cover lifts before the test taps the page")
         _ = timedTap("the first tap, the controls up (the app strands the count a second after it)", at: CGVector(dx: 0.5, dy: 0.5))
         // The strand shows in the census as one open on no layer, until the count is put back; 30 s past it at most.
         var since: Int?

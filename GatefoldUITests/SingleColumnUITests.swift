@@ -106,6 +106,7 @@ final class SingleColumnUITests: XCTestCase {
         let size = app.windows.firstMatch.frame.size
         try XCTSkipIf(size.width > size.height, "a \(Int(size.width)) x \(Int(size.height)) screen is not a one-page screen")
         XCTAssertTrue(readsUntil(reads: 450) { el("reader.anchorCheck").label.hasPrefix("ready") }.ok, "the first page is ready")
+        XCTAssertNotNil(CoverLift.lifted(app, "the book"), "the opening cover lifts before the test taps the page")
         expectOneColumn("opened")
 
         turn()
