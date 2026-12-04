@@ -1497,6 +1497,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// page", "onto a bare page", "onto a hidden page", each "of <file>", ", forced" at the cap); copied from the
     /// screen as the cover lifts, never before.
     func checkLiftedPage(forced: Bool, restoring: Bool, hidden: Bool) async {
+        if let openedAt = weakModel?.openedAt { markForTest("reader.openLiftAfter", "\(Int(Date().timeIntervalSince(openedAt) * 1000))") }
         let started = CACurrentMediaTime()
         let file = navigator.viewIfLoaded.flatMap { Self.webViewOnScreen(in: $0) }?.url?.lastPathComponent ?? "none"
         let paper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
@@ -5014,6 +5015,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     func tapForTest(at point: CGPoint) { _ = handleTap(at: point) }
 
     /// UI tests: a 1-point marker `id`, its value `value`, kept from then on.
+    /// UI tests: the open's cover cap first fired this many ms after the open (`ReaderModel.forceReady`); kept at the first.
+    func markCoverCapFired(afterMs: Int) {
+        guard testMarkers["reader.coverCapFired"] == nil else { return }
+        markForTest("reader.coverCapFired", "\(afterMs)")
+    }
+
     private func markForTest(_ id: String, _ value: String) {
         guard LaunchOptions.isUITest else { return }
         let marker = testMarkers[id] ?? {

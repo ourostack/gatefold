@@ -19,6 +19,36 @@ final class OpenLiftUITests: XCTestCase {
         try checkLifts(.portrait)
     }
 
+    /// The cover's last resort, at its real 11.5 s cap (no `-GatefoldCoverCap`): a page that answers none of the app's
+    /// scripts (`-GatefoldStallOpenScripts`, 2400 looks, at least 120 s) still shows, forced, well before it answers.
+    /// The two tests above move the cap to 40 s to judge the lift the page's ready answer makes, so this one keeps the
+    /// cap path itself covered: the cap must fire within 15 s of the open, measured by the app.
+    func testTheOpeningCoverLiftsAtItsCapWhenThePageNeverAnswers() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldReset", "YES", "-GatefoldSkipWelcome", "YES",
+            "-GatefoldSignedIn", "YES", "-GatefoldDownloadAll", "YES",
+            "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldTheme", "vellum",
+            "-GatefoldStallOpenScripts", "2400",
+        ]
+        let launched = Date()
+        app.launch()
+        let lift = app.descendants(matching: .any)["reader.openLift"]
+        // 90 s is inside the stall's 120 s at the least, so a lift seen here came while the page answered nothing.
+        XCTAssertTrue(lift.waitForExistence(timeout: 90), "the open's cover lifts though the page never answers")
+        let value = lift.value as? String ?? ""
+        // Both measured by the app from the open (`ReaderModel.openedAt`): when the cap fired, and when the cover lifted.
+        func ms(_ id: String) -> Int? { Int(app.descendants(matching: .any)[id].value as? String ?? "") }
+        let fired = ms("reader.coverCapFired"), lifted = ms("reader.openLiftAfter")
+        print("OPENLIFT at the cap: \(value); the cap fired \(fired.map(String.init) ?? "never") ms after the open, the cover "
+              + "lifted \(lifted.map(String.init) ?? "unread") ms after it, \(Int(Date().timeIntervalSince(launched))) s after launch")
+        XCTAssertTrue(value.hasSuffix(", forced"), "the lift was forced at the cover's cap; lift: \(value)")
+        // The cap is 11.5 s; 15 s is its slack on CI's runner, so a cap that broke and fired at 60 s, or not at all, fails.
+        XCTAssertLessThanOrEqual(fired ?? .max, 15_000, "the cover's cap fired near its 11.5 s; fired: \(fired.map(String.init) ?? "never")")
+        app.terminate()
+    }
+
     private func checkLifts(_ orientation: UIDeviceOrientation) throws {
         XCUIDevice.shared.orientation = orientation
         let side = orientation == .portrait ? "upright" : "sideways"

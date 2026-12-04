@@ -1217,6 +1217,8 @@ final class ReaderModel {
     /// The cover placeholder's own timeout: a page that never reports in still shows.
     func forceReady() {
         guard !pageReady else { return }
+        // UI tests: when the cap first fired, from the open, so a test can hold the cap to its 11.5 s (OpenLiftUITests).
+        if LaunchOptions.isUITest { host?.markCoverCapFired(afterMs: Int(Date().timeIntervalSince(openedAt) * 1000)) }
         Task {
             // The open's settle on his words is bounded in rounds; this bounds the wait for it in looks,
             // so a settle whose page never answers can't leave him looking at the cover.
