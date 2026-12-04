@@ -491,8 +491,10 @@ def selftest():
     check("b" not in medians and "c" not in medians and "d" not in medians,
           f"a failed or cancelled try, or a job that isn't the tests, isn't a time: {sorted(medians)}")
     hist_jobs[2] = None
-    medians, used = history(lambda p, k: (_ for _ in ()).throw(RuntimeError("502")) if p == "actions/runs/2/jobs?filter=latest&per_page=50" else hist_api(p, k))
+    warned = []  # its warning kept, not printed: that would be a real annotation on every run (ci-quiet-selftests.py)
+    medians, used = history(lambda p, k: (_ for _ in ()).throw(RuntimeError("502")) if p == "actions/runs/2/jobs?filter=latest&per_page=50" else hist_api(p, k), warn=warned.append)
     check(used == [1, 3, 5, 6, 7], f"a run it can't read is skipped, not the history: {used}")
+    check(warned == ["::warning::Could not read main run 2's shard times (RuntimeError); skipped."], f"and says so: {warned}")
 
     # A main push reads main's own history, never a pull request's run, and fills main's own pool.
     def no_reads(path, key):

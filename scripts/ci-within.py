@@ -349,12 +349,15 @@ def selftest():
     start = time.monotonic()
     assert run(30, [sys.executable, "-c", "pass"]) == 0
     assert run(30, [sys.executable, "-c", "raise SystemExit(3)"]) == 3
-    # Ends on SIGINT, as xcodebuild does.
-    assert run(1, [sys.executable, "-c", "import time; time.sleep(60)"], settle=10) == 124
+    # Ends on SIGINT, as xcodebuild does. Its stop's `::error::` is captured: printed here, it would be a real annotation
+    # on every run (ci-quiet-selftests.py).
+    with redirect_stdout(io.StringIO()) as said:
+        assert run(1, [sys.executable, "-c", "import time; time.sleep(60)"], settle=10) == 124
+    assert said.getvalue().startswith("::error::Still running 0 min 1 s in: stopping it"), said.getvalue()
     # Ignores SIGINT, and has started a child of its own: both killed after the settle time.
     ignore = ("import signal, subprocess, sys, time; signal.signal(signal.SIGINT, signal.SIG_IGN); "
               "p = subprocess.Popen(['sleep', '60']); open(sys.argv[1], 'w').write(str(p.pid)); time.sleep(60)")
-    with tempfile.TemporaryDirectory() as scratch:
+    with tempfile.TemporaryDirectory() as scratch, redirect_stdout(io.StringIO()):
         pidfile = os.path.join(scratch, "pid")
         status = run(1, [sys.executable, "-c", ignore, pidfile], settle=2)
         grandchild = int(open(pidfile).read())

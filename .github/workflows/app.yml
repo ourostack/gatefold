@@ -744,6 +744,10 @@ jobs:
         run: |
           python3 -I scripts/ci-awaited-expect.py --selftest
           python3 -I scripts/ci-awaited-expect.py check
+      - name: No selftest prints a workflow command, which GitHub would turn into a real annotation on every run
+        run: |
+          python3 -I scripts/ci-quiet-selftests.py --selftest
+          python3 -I scripts/ci-quiet-selftests.py check
 
   # A CI pull request's full suite, its first stage (`changes`' `staged`): each device's smoke shard with its
   # pull-request list, the same canary a CI pull request that doesn't need the full suite runs. The five groups below
