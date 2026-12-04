@@ -2366,7 +2366,7 @@ jobs:
       queue: max
     # The shards' formula: 30 min of setup (the simulator wait step's own limit; gatefold#198), twice the slowest green
     # unit step (7.8 min, run 42746464846; median 4.8 on main), and 12 for the logs after the tests (gatefold#141).
-    timeout-minutes: 58 # 30 + 2 x 7.8 + 12
+    timeout-minutes: 150 # probe branch only (gatefold#989)
     permissions:
       contents: read
       actions: write
@@ -2431,7 +2431,7 @@ jobs:
       - id: left_unit
         uses: ./.github/actions/time-left
         with:
-          limit: "58" # the job's timeout-minutes
+          limit: "150" # the job's timeout-minutes
           boot: "30" # the simulator wait step's timeout-minutes
       - name: Unit tests
         id: tests
@@ -2440,10 +2440,7 @@ jobs:
           STEP_UNTIL: ${{ steps.left_unit.outputs.until }}
         run: |
           set -o pipefail
-          python3 -I scripts/ci-within.py --until "$STEP_UNTIL" -- xcodebuild test-without-building -xctestrun "$XCTESTRUN" \
-            -destination "$DESTINATION" \
-            -only-testing:GatefoldTests \
-            -resultBundlePath "$RUNNER_TEMP/unit.xcresult" 2>&1 | tee "$RUNNER_TEMP/unit.log" | tail -200
+          bash scripts/probe/probe-989.sh 2>&1 | tee "$RUNNER_TEMP/unit.log"
       # The test runner never started, for a reason in the machine (scripts/ci-bootstrap.py; gatefold#135): main's App
       # run 46238422178 (job 141273691229) failed here on "Mach error -308 - (ipc/mig) server died" as GatefoldTests
       # launched, and nothing ran it again, so TestFlight waited. `unit-retry` runs the job once more on a fresh runner;
