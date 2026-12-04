@@ -196,6 +196,41 @@ final class HitchUITests: XCTestCase {
         }
     }
 
+    /// What main spends opening Contents and Search doing (the hold rank's sheet presentations, 142 s in 7 main runs,
+    /// most just after the controls came up), and turning on its side and back (its rotations, 40 s).
+    func testProfileSheetsAndRotation() {
+        guard launch(profiles: true) else { return }
+        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'contents.entry.'"))
+        for i in 0..<3 {
+            guard let contents = controlsUp(then: "reader.contents") else { return }
+            profile(i == 0 ? "Contents opens (first, profiled)" : "Contents opens (profiled)", tail: 3) { tap(point: contents) }
+            guard readsUntil(reads: 150, { rows.firstMatch.exists }) else { XCTFail("the Contents list is up"); return }
+            let close = app.buttons["contents.close"].firstMatch
+            guard close.waitForExistence(timeout: 10) else { XCTFail("Contents' close button"); return }
+            close.tap()
+            _ = readsUntil(reads: 150) { !rows.firstMatch.exists }
+            settle("contents closed")
+        }
+        for i in 0..<2 {
+            guard let search = controlsUp(then: "reader.search") else { return }
+            profile(i == 0 ? "Search opens (first, profiled)" : "Search opens (profiled)", tail: 3) { tap(point: search) }
+            let close = el("search.close")
+            guard close.waitForExistence(timeout: 30) else { XCTFail("Search's close button"); return }
+            close.tap()
+            settle("search closed")
+        }
+        if el("reader.close").exists { tap(at: Self.onThePage) }
+        settle("controls down")
+        for i in 0..<3 {
+            profile(i == 0 ? "rotate to landscape (first, profiled)" : "rotate to landscape (profiled)", tail: 4) {
+                XCUIDevice.shared.orientation = .landscapeLeft
+            }
+            settle("landscape")
+            profile("rotate to portrait (profiled)", tail: 4) { XCUIDevice.shared.orientation = .portrait }
+            settle("portrait")
+        }
+    }
+
     /// Logs and profiles `action`, printing its frames as a `HITCH` line and its profile as `HITCH-PROFILE` lines,
     /// and attaching the profile.
     private func profile(_ name: String, tail: TimeInterval = HitchUITests.tail, _ action: () -> Void) {
