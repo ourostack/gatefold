@@ -23,6 +23,7 @@ public enum CameraBand {
         let left = (pageFrame.minX + max(side, leadingClear), min(pageFrame.maxX - side, camera.minX - 14))
         let right = (max(pageFrame.minX + side, camera.maxX + 14), pageFrame.maxX - side)
         let (start, end) = left.1 - left.0 >= right.1 - right.0 ? left : right
-        return start...max(start, end)
+        guard end - start >= leastRoom else { return nil }
+        return start...end
     }
 }
