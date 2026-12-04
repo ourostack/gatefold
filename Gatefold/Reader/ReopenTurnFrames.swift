@@ -4,7 +4,9 @@ import UIKit
 
 /// UI tests only (gatefold#970): every frame of a turn of the device while the reopen picture shows, copied from the
 /// screen as it last drew it (`drawHierarchy`, no new render, as the open's lift check copies it, gatefold#964) and
-/// judged by its block of words (`InkBlock`) against the picture's own: blank, or stretched out of its shape.
+/// judged by its words' shape from their lines (`InkBlock.lineShape`) against the picture's own: blank, or stretched out
+/// of its shape. By lines, not the block's box: a frame as the turn begins shows the upright page cut off by the turned
+/// window, beside its room not yet drawn, black (verify run 47346237893), which the box read 1.56 times as wide.
 /// Runs from the turn's start (`viewWillTransition`) until its animation completes, or until the picture lifts.
 @MainActor
 final class ReopenTurnFrames: NSObject {
@@ -28,7 +30,7 @@ final class ReopenTurnFrames: NSObject {
     private let began = CACurrentMediaTime()
     /// Starts watching, or returns nil with no picture to judge against.
     init?(window: UIWindow, picture: UIImage, pictureShows: @escaping () -> Bool, done: @escaping (Report) -> Void) {
-        guard let own = Self.block(of: picture) else { return nil }
+        guard let own = Self.shape(of: picture) else { return nil }
         self.window = window
         self.pictureShows = pictureShows
         self.done = done
@@ -50,7 +52,7 @@ final class ReopenTurnFrames: NSObject {
         guard pictureShows() else { stop(); return }
         let size = window.bounds.size
         guard size.width > 0, size.height > 0 else { return }
-        // One pixel a point, as the block is measured (`InkBlock.ratio(points:)`).
+        // One pixel a point, as the lines are measured (`InkBlock.lineShape(points:)`).
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
@@ -60,43 +62,23 @@ final class ReopenTurnFrames: NSObject {
         report.frames += 1
         let at = Int((CACurrentMediaTime() - began) * 1000)
         keep(copy, at: at)
-        guard let ratio = Self.block(of: copy) else {
+        guard let ratio = Self.shape(of: copy) else {
             report.blank += 1
             readerLog.notice("reopen: the turn's frame \(self.report.frames, privacy: .public) at \(at, privacy: .public) ms: blank")
             return
         }
-        readerLog.notice("reopen: the turn's frame \(self.report.frames, privacy: .public) at \(at, privacy: .public) ms: \(String(format: "%.3f", ratio), privacy: .public) wide to tall")
+        readerLog.notice("reopen: the turn's frame \(self.report.frames, privacy: .public) at \(at, privacy: .public) ms: \(String(format: "%.3f", ratio), privacy: .public) wide to its lines' pitch")
         if !InkBlock.keepsShape(ratio, of: report.picture) { report.stretched += 1 }
         let off = ratio / report.picture
         if abs(off - 1) > abs(report.worst - 1) { report.worst = off }
     }
 
-    /// Tests only: each frame kept where the test asks (`GATEFOLD_REOPEN_TURN_SHOTS`), to be looked at, and the turns
-    /// on the screen's layers as the frame was copied.
+    /// Each frame kept where the test asks (`GATEFOLD_REOPEN_TURN_SHOTS`), to be looked at.
     private func keep(_ copy: UIImage, at ms: Int) {
-        readerLog.notice("reopen: the turn's frame \(self.report.frames, privacy: .public) layers: \(Self.turns(of: self.window.layer), privacy: .public)")
         guard let dir = ProcessInfo.processInfo.environment["GATEFOLD_REOPEN_TURN_SHOTS"] else { return }
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let name = "reopen-turn-\(ProcessInfo.processInfo.processIdentifier)-frame\(report.frames)-\(ms)ms.jpg"
         try? copy.jpegData(compressionQuality: 0.8)?.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
-    }
-
-    /// Every layer down four deep whose presented transform isn't the identity: its kind, angle and presented size.
-    private static func turns(of layer: CALayer, depth: Int = 0) -> String {
-        let shown = layer.presentation() ?? layer
-        var out: [String] = []
-        let t = shown.transform
-        if !CATransform3DIsIdentity(t) {
-            let angle = atan2(t.m12, t.m11) * 180 / .pi
-            out.append("\(depth):\(layer.delegate.map { String(describing: type(of: $0)) } ?? String(describing: type(of: layer))) \(String(format: "%.1f", angle))deg "
-                + "\(Int(shown.bounds.width))x\(Int(shown.bounds.height)) scale \(String(format: "%.3f", hypot(t.m11, t.m12)))")
-        }
-        guard depth < 4 else { return out.joined(separator: "; ") }
-        for sub in layer.sublayers ?? [] {
-            let inner = turns(of: sub, depth: depth + 1)
-            if !inner.isEmpty { out.append(inner) }
-        }
-        return out.isEmpty ? (depth == 0 ? "none" : "") : out.joined(separator: "; ")
     }
 
     private func stop() {
@@ -106,10 +88,9 @@ final class ReopenTurnFrames: NSObject {
         done(report)
     }
 
-    /// The block of words in `image`, as the screen shows it (`InkBlock.ratio(points:)`): the home indicator left out,
-    /// as from a screenshot, so the picture's own block and a frame's are measured alike.
-    static func block(of image: UIImage) -> Double? {
-        InkBlock.ratio(points: image.size, leavingOutBottom: InkBlock.homeIndicator) { ctx, rect in
+    /// The words' shape in `image` from their lines, as the screen shows it (`InkBlock.lineShape(points:)`).
+    static func shape(of image: UIImage) -> Double? {
+        InkBlock.lineShape(points: image.size) { ctx, rect in
             UIGraphicsPushContext(ctx)
             image.draw(in: rect)
             UIGraphicsPopContext()

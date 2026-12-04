@@ -106,6 +106,73 @@ struct InkBlockScreenTests {
         #expect(InkBlock.keepsShape(refit, of: upright))
     }
 
+    /// A frame the app copied from the screen as the iPad turned (verify run 47346237893, its second reopen), grey.
+    func frame(_ name: String) throws -> Double? {
+        let url = try #require(Bundle.module.url(forResource: name, withExtension: "jpg", subdirectory: "Fixtures/InkBlock"))
+        let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        return InkBlock.lineShape(points: CGSize(width: image.width, height: image.height)) { ctx, rect in
+            ctx.saveGState()
+            ctx.translateBy(x: 0, y: rect.height)
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.draw(image, in: rect)
+            ctx.restoreGState()
+        }
+    }
+
+    /// Lines of words 4 points tall, one every 12 points, in a column 536 points wide.
+    func lines(_ ctx: CGContext, _ rect: CGRect, from top: Int = 80, to bottom: Int = 896) {
+        ctx.setFillColor(gray: 1, alpha: 1)
+        ctx.fill(rect)
+        ctx.setFillColor(gray: 0.25, alpha: 1)
+        for y in stride(from: top, through: bottom, by: 12) { ctx.fill(CGRect(x: 420, y: y, width: 536, height: 4)) }
+    }
+
+    @Test func theLinesShapeIsTheColumnsWidthOverTheLinesPitch() throws {
+        let shape = try #require(InkBlock.lineShape(points: CGSize(width: 1376, height: 1032)) { lines($0, $1) })
+        #expect(abs(shape - 536.0 / 12.0) < 0.01)
+    }
+
+    /// The window turned before its frame was drawn again: the upright page cut off at the turned window's foot, and
+    /// the window's new room not yet drawn, black. The lines keep their shape; the block's box doesn't.
+    @Test func linesCutOffAndTheUndrawnRoomKeepTheShape() throws {
+        let shape = try #require(InkBlock.lineShape(points: CGSize(width: 1376, height: 1032)) { ctx, rect in
+            lines(ctx, rect, from: 500, to: 1030)
+            ctx.setFillColor(gray: 0, alpha: 1)
+            ctx.fill(CGRect(x: 1032, y: 0, width: 344, height: 1032))
+        })
+        #expect(abs(shape - 536.0 / 12.0) < 0.01)
+    }
+
+    @Test func aBlankFrameHasNoLines() {
+        #expect(InkBlock.lineShape(points: CGSize(width: 100, height: 100)) { ctx, rect in
+            ctx.setFillColor(gray: 1, alpha: 1)
+            ctx.fill(rect)
+        } == nil)
+    }
+
+    /// The frames of the turn the app copied (verify run 47346237893): the upright page cut off by the turned window
+    /// keeps its shape, the picture of the turned window drawn into the upright one's room is squeezed to 0.56 of its
+    /// width, and the turned page keeps its shape. The block's box read the first 1.56 times as wide, stretched.
+    @Test func theTurnsFramesAreJudgedByTheirLines() throws {
+        let upright = try #require(try frame("reopen-upright"))
+        let turning = try #require(try frame("reopen-frame-turning-upright"))
+        let squeezed = try #require(try frame("reopen-frame-turning-squeezed"))
+        let turned = try #require(try frame("reopen-frame-turned"))
+        #expect(InkBlock.keepsShape(turning, of: upright))
+        #expect(!InkBlock.keepsShape(squeezed, of: upright))
+        #expect(abs(squeezed / upright - 0.56) < 0.02)
+        #expect(InkBlock.keepsShape(turned, of: upright))
+    }
+
+    /// The lines still catch the stretch the block caught (probe run 47291203680): 1.79 times as wide over the pitch.
+    @Test func thePictureStretchedIntoTheTurnedIPadIsOutOfShapeByItsLines() throws {
+        let upright = try #require(try frame("reopen-upright"))
+        let stretched = try #require(try frame("reopen-stretched-turned"))
+        #expect(!InkBlock.keepsShape(stretched, of: upright))
+        #expect(abs(stretched / upright - 1.79) < 0.03)
+    }
+
     /// The context's origin is its top left, as UIKit draws: ink drawn at the top is at the top.
     @Test func inkDrawnAtTheTopIsNotLeftOut() {
         let ratio = InkBlock.ratio(points: CGSize(width: 100, height: 100), leavingOutBottom: 50) { ctx, rect in

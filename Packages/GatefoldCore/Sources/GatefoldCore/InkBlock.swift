@@ -22,6 +22,36 @@ public enum InkBlock {
         return Double(right - left + 1) / Double(bottom - top + 1)
     }
 
+    /// The words' shape in `gray` from its lines: the width of their column over the pitch from one line to the next
+    /// (the median, so a paragraph's gap is no line's). Unlike the block's box, a page cut off by the screen's edge
+    /// keeps it, and columns of solid ink (a window's room not yet drawn, black) are no words. Nil with fewer than
+    /// three lines (a blank picture).
+    public static func lineShape(gray: [UInt8], width: Int, height: Int) -> Double? {
+        guard width > 0, height > 0, gray.count >= width * height else { return nil }
+        var cols = [Int](repeating: 0, count: width)
+        for y in 0..<height {
+            for x in 0..<width where gray[y * width + x] < ink { cols[x] += 1 }
+        }
+        let words = cols.map { $0 >= 2 && Double($0) < 0.9 * Double(height) }
+        guard let left = words.firstIndex(of: true), let right = words.lastIndex(of: true), right > left else { return nil }
+        var starts: [Int] = [], run = 0
+        for y in 0...height {
+            var inked = 0
+            if y < height {
+                for x in left...right where words[x] && gray[y * width + x] < ink { inked += 1 }
+            }
+            if inked >= 2 { run += 1; continue }
+            if run >= minimumLine { starts.append(y - run) }
+            run = 0
+        }
+        guard starts.count >= 3 else { return nil }
+        let pitches = zip(starts, starts.dropFirst()).map { $1 - $0 }.sorted()
+        return Double(right - left + 1) / Double(pitches[pitches.count / 2])
+    }
+
+    /// Rows of ink fewer than this are no line of words (a comma's tail, a rule).
+    static let minimumLine = 4
+
     /// How far a drawing of the page may change its block's shape: stretched into the turned iPad it was 2.3 times
     /// (probe run 47291203680).
     public static let tolerance = 0.08
@@ -48,6 +78,20 @@ extension InkBlock {
     /// blank (fix-verify run 47333848734).
     public static func ratio(points: CGSize, leavingOutBottom bottom: Double = 0,
                              draw: (CGContext, CGRect) -> Void) -> Double? {
+        guard let (gray, w, h) = gray(points: points, leavingOutBottom: bottom, draw: draw) else { return nil }
+        return ratio(gray: gray, width: w, height: h)
+    }
+
+    /// The words' shape from their lines (`lineShape(gray:)`) in a picture of the screen `points` in size, drawn as
+    /// `ratio(points:)` draws it: for a frame copied from the screen as the iPad turns, which can show the upright page
+    /// cut off by the turned window (verify run 47346237893).
+    public static func lineShape(points: CGSize, draw: (CGContext, CGRect) -> Void) -> Double? {
+        guard let (gray, w, h) = gray(points: points, draw: draw) else { return nil }
+        return lineShape(gray: gray, width: w, height: h)
+    }
+
+    private static func gray(points: CGSize, leavingOutBottom bottom: Double = 0,
+                             draw: (CGContext, CGRect) -> Void) -> ([UInt8], Int, Int)? {
         let w = Int(points.width.rounded()), h = Int(points.height.rounded())
         let kept = h - Int(bottom.rounded())
         guard w > 0, kept > 0 else { return nil }
@@ -60,7 +104,7 @@ extension InkBlock {
             draw(ctx, CGRect(x: 0, y: 0, width: w, height: h))
             return true
         }
-        return drawn ? ratio(gray: Array(gray[0..<(w * kept)]), width: w, height: kept) : nil
+        return drawn ? (Array(gray[0..<(w * kept)]), w, kept) : nil
     }
 }
 #endif
