@@ -1654,6 +1654,9 @@ final class ReaderModel {
     func acceptSuggestion() async {
         guard let s = suggestion, !isClosed else { return }
         hisMoves += 1
+        // His tap is this landing's move: any move of his after it (a scrub while the page still loads, or while the
+        // veil pictures the page he left) is newer, and the landing gives way to it (his jump beats our own).
+        let hisAtTap = hisSteps
         withAnimation(Motion.banner) { suggestion = nil }
         hideSlip()
         let locator = suggestionLocator, aim = suggestionRemote, cloud = suggestionCloud
@@ -1670,12 +1673,12 @@ final class ReaderModel {
         // Readium refuses a jump then, and the landing's few reads can't outwait a chapter's load. The
         // landing goes once the page shows, which the cover itself bounds (`forceReady`); counted in looks.
         for _ in 0..<Self.catchUpReadyLooks where !pageReady && !isClosed { try? await Task.sleep(for: .milliseconds(50)) }
-        guard !isClosed else { return }
+        guard !isClosed, hisSteps == hisAtTap else { return }
         // The pages riffle past on the way, the way a thumb finds a place in a real book.
         var back: Int?
         let jump = await veiled(riffle: true, forward: s.targetProgression >= totalProgression) {
             back = await self.land(on: locator, progression: s.targetProgression, target: aim, cloud: cloud,
-                                   rememberBack: !own, publishes: false)
+                                   rememberBack: !own, publishes: false, hisAtTap: hisAtTap)
         }
         // Overtaken past its veil by a move of his: it didn't land where he sees it, so no way back to
         // offer and no success.
@@ -2074,11 +2077,12 @@ final class ReaderModel {
     /// only if the landing wasn't ended quietly past its veil (`acceptSuggestion`).
     @discardableResult
     private func land(on locator: Locator?, progression: Double, target: ReadingPosition?, cloud: Double? = nil,
-                      rememberBack: Bool, publishes: Bool = true) async -> Int? {
-        guard !isClosed else { return nil }
+                      rememberBack: Bool, publishes: Bool = true, hisAtTap: Int? = nil) async -> Int? {
         // A swipe of his meanwhile takes a step without counting a move: past its veil, the landing gives
-        // way to it too, and writes nothing (gatefold#173 re-review).
-        let hisAtStart = hisSteps
+        // way to it too, and writes nothing (gatefold#173 re-review). A landing he asked for (catch-up) counts from
+        // his tap, so a move of his while it waited for the page or its veil is newer, and it never goes.
+        let hisAtStart = hisAtTap ?? hisSteps
+        guard !isClosed, hisSteps == hisAtStart else { return nil }
         // A Cloud landing makes his own place's offer stale.
         if offersHisPlace { dismissSuggestion() }
         guard let locator else {
@@ -2094,7 +2098,7 @@ final class ReaderModel {
             landingStep = Self.outerVeil ?? steps
             landingAim = progression
             landingAimFile = file(atTotal: progression)
-            await go(toProgression: progression, rememberBack: false, his: false)
+            await go(toProgression: progression, rememberBack: false, his: false, unless: { [weak self] in self?.hisSteps != hisAtStart })
             guard moves == move, hisSteps == hisAtStart, !isClosed else {
                 if landingMove == move { landingMove = nil }
                 return back
@@ -2127,8 +2131,11 @@ final class ReaderModel {
         landingAimFile = locator.href.string
         defer { if landingMove == move { landingMove = nil } }
         let started = ContinuousClock.now
-        let ready = await page?.promoteStandby(for: locator) ?? false
+        let stillWanted = { [weak self] in self.map { $0.moves == move && $0.hisSteps == hisAtStart && !$0.isClosed } ?? false }
+        let ready = await page?.promoteStandby(for: locator, stillWanted: stillWanted) ?? false
         if ready, keeper.reflowing != nil { endReflowForSwap() }
+        // The wait for the Cloud's page can be up to 1.5 s: a move of his meanwhile owns the page.
+        guard ready || stillWanted() else { return back }
         if !ready { await page?.go(to: locator) }
         let went = Self.ms(since: started)
         // Opening another chapter, Readium places the page by progression before the chapter has laid
@@ -4303,9 +4310,10 @@ final class ReaderModel {
     /// `his`: false for a landing's own percent step (the Cloud's place), which is not a move of his.
     /// True when it has no way back: a move of his ended it quietly while it was past its veil (`endedQuietly`), or it
     /// never went (`RefusedJumps`). `again`: what the pill's try again sends, if not this jump (a bookmark's own).
+    /// `unless`: our own landing's (`his: false`) check that a move of his hasn't overtaken it, asked once the place is found.
     @discardableResult
     func go(toProgression progression: Double, rememberBack: Bool, his: Bool = true, path: RefusedJumpCounts.Path = .scrubber,
-            again: (() async -> Void)? = nil) async -> Bool {
+            again: (() async -> Void)? = nil, unless overtaken: () -> Bool = { false }) async -> Bool {
         reflowTouches = 0
         if his { hisMoves += 1 }
         hasMoved = true
@@ -4318,7 +4326,7 @@ final class ReaderModel {
             if his, LaunchOptions.isUITest { noteHisJumpForProbe(locator) }
             // A newer move began while this one found its place in the book: it is that move's page now, and this
             // one is never sent after it (`HisJumpWinsTests`).
-            guard moves == move else { return true }
+            guard moves == move, !overtaken() else { return true }
             // His own jumps only: a Cloud landing (`his: false`) records its place once it has settled.
             if his { jumpOnItsWay = (locator, move, lastReported ?? page?.currentLocation) }
             isJumpingToPlace = his
