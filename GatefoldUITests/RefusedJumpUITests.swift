@@ -38,7 +38,9 @@ final class RefusedJumpUITests: XCTestCase {
     }
 
     /// His finger on the scrubber, three times, quickly, into one slow chapter: the third is made while the second
-    /// waits for the first's chapter to load. Through the real chrome and hit-testing, not the probe.
+    /// waits for the first's chapter to load. Through the real chrome and hit-testing, not the probe. Each drag is 0.03
+    /// of the bar or more: one under the scrubber's 12 pt is no jump (verify 47315995236: 0.01 of it made none). The
+    /// chapter (h-4) is 0.229 to 0.300 of the book, so the three land at about 0.15, 0.79 and 0.36 of it.
     func testTwoQuickScrubsIntoSlowChaptersLandOnTheSecond() {
         let what = "two quick scrubs"
         launch(["-GatefoldSlowChapterSeconds", "4"])
@@ -46,9 +48,9 @@ final class RefusedJumpUITests: XCTestCase {
         let scrubber = el("reader.scrubber")
         XCTAssertTrue(scrubber.waitForExistence(timeout: 10), "\(what): the scrubber is up")
         let at = { (x: Double) in scrubber.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.5)) }
-        at(0.085).press(forDuration: 0.05, thenDragTo: at(0.25))
-        at(0.25).press(forDuration: 0.05, thenDragTo: at(0.28))
-        at(0.28).press(forDuration: 0.05, thenDragTo: at(0.27))
+        at(0.085).press(forDuration: 0.05, thenDragTo: at(0.24))
+        at(0.24).press(forDuration: 0.05, thenDragTo: at(0.285))
+        at(0.285).press(forDuration: 0.05, thenDragTo: at(0.255))
         let jumps = hisJumps(what, ends: 3)
         print("REFUSEDJUMP \(what): targets \(jumps.targets.joined(separator: " ")), ends \(jumps.ends.joined(separator: " "))")
         XCTAssertEqual(Set(jumps.targets.map { Self.place($0).file }).count, 1,
@@ -182,7 +184,10 @@ final class RefusedJumpUITests: XCTestCase {
         guard let last = targets.last.map(Self.place) else { return XCTFail("\(what): no target") }
         let shown = Self.place(landed(what, on: last.file))
         let off = abs(shown.progression - last.progression)
-        for earlier in targets.dropLast().map(Self.place) where earlier.file == last.file {
+        // A target at the last one's own place (the pill's Try again sends the jump that gave up once more) is no
+        // earlier jump to be nearer.
+        for earlier in targets.dropLast().map(Self.place)
+        where earlier.file == last.file && abs(earlier.progression - last.progression) > 0.001 {
             XCTAssertLessThan(off, abs(shown.progression - earlier.progression),
                               "\(what): the page shows \(shown), nearer an earlier jump's \(earlier) than the last's \(last)")
         }
