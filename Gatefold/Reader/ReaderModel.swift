@@ -919,6 +919,11 @@ final class ReaderModel {
             guard !pageReady, !isClosed else { revealing = false; return }
             Task { [weak self] in await self?.host?.logTypography() }
             await holdForOpenPlace()
+            // A restore still hiding the page (an iPad opened on its side lays out upright first, then turns) keeps
+            // the cover up until it has laid the page out and shown it: lifted sooner, the cover gave way to paper and
+            // the loading sign, then the page (gatefold#964). Its own uncovering ends the wait; the cap below still
+            // lifts the cover if it never comes.
+            await host?.untilPageUncovered()
             revealing = false
             guard !pageReady, !isClosed else { return }
             readerLog.notice("first page ready after \(Date().timeIntervalSince(self.isWarming ? self.openedAt : self.askedAt), privacy: .public) s\(self.isWarming ? " (behind the shelf)" : "", privacy: .public)")
@@ -1102,6 +1107,7 @@ final class ReaderModel {
         if keeper.reflowing == nil { openedOnBarePlace = nil }
         if landingGuardPlace != nil { Task { [weak self] in await self?.guardLanding() } }
         withAnimation(.easeOut(duration: 0.3)) { pageReady = true } completion: { [weak self] in self?.coverLifted = true }
+        host?.resumeIfUncovered(all: true)
         if LaunchOptions.isUITest { host?.notePageWebView() }
         if LaunchOptions.isUITest, let host {
             let restoring = keeper.reflowing != nil, hidden = host.pageHiddenByRestore

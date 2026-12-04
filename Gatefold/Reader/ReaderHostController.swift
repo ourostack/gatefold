@@ -152,7 +152,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Tests only (`-GatefoldSlowRestorePage`): when the slow reflow's page starts answering.
     private var slowRestoreDeadline: ContinuousClock.Instant?
     /// The old page, held over the web view while it repaginates, so a reflow never shows bare paper.
-    private var reflowCover: UIView?
+    private var reflowCover: UIView? {
+        didSet { if reflowCover == nil { resumeIfUncovered() } }
+    }
     /// Set while a reflow from one page to a spread is the unfold.
     private var unfolding = false
     /// The first words of the pages a tap's turn from here reaches, forward and back, read once the page has sat still
@@ -590,6 +592,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             closePicture = picture
         }
         Self.retire(navigator)
+        resumeIfUncovered(all: true)
     }
 
     /// The page as it is on screen. A page not yet drawn even once has no picture to take from what is on screen,
@@ -1468,6 +1471,27 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// The screen shows paper there (and, past a second, the loading sign), whatever the web view has painted.
     var pageHiddenByRestore: Bool { reflowCover != nil || navigator.view.alpha < 0.01 }
 
+    /// The open's reveal, waiting for the restore to show the page it has laid out (`untilPageUncovered`).
+    private var uncoverWaiters: [CheckedContinuation<Void, Never>] = []
+
+    /// Returns once no restore hides the reader's view: at once if none does, otherwise when the restore uncovers the
+    /// page it has laid out (or the watchdog shows it as it is), the book closes, or the open's cover lifts anyway (its
+    /// cap). No timer: each place that uncovers the page says so (`resumeIfUncovered`). Lifted while a restore still
+    /// hid the page, the opening cover showed paper and the loading sign until it laid out, then the page (gatefold#964).
+    func untilPageUncovered() async {
+        guard pageHiddenByRestore, !closed, weakModel?.pageReady == false else { return }
+        await withCheckedContinuation { uncoverWaiters.append($0) }
+    }
+
+    /// Lets the open's reveal go once the page is no longer hidden (`untilPageUncovered`); `all` lets it go whatever
+    /// the page shows (the book closed, or the cover lifted at its cap).
+    func resumeIfUncovered(all: Bool = false) {
+        guard !uncoverWaiters.isEmpty, all || closed || !pageHiddenByRestore else { return }
+        let waiters = uncoverWaiters
+        uncoverWaiters = []
+        waiters.forEach { $0.resume() }
+    }
+
     /// UI tests: the open's cover has just lifted (`ReaderModel.showPage`): is the page he now sees bare or black, and
     /// was a restore still placing it? Logged as `lift: checked (tests only)`; it runs after the lift, never before.
     func checkLiftedPage(forced: Bool, restoring: Bool, hidden: Bool) async {
@@ -2080,6 +2104,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             self.navigator.view.alpha = 1
             cover?.alpha = 0
         } completion: { _ in cover?.removeFromSuperview() }
+        resumeIfUncovered()
     }
     private var settledGeneration = -1 {
         didSet { if LaunchOptions.isUITest { pageLaidFor = navigator.view.bounds.size } }
@@ -2331,6 +2356,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // the new page ghosted through the old (the hunt at 617eeb37, gatefold#648 and #649).
         navigator.view.layer.removeAnimation(forKey: "opacity")
         UIView.performWithoutAnimation { navigator.view.alpha = 1 }
+        resumeIfUncovered()
         cover?.removeFromSuperview()
         weakModel?.reflowShown(shownNumber)
         if let shownAtLift { askAgainIfReadiumNamesAnotherPage(shownAtLift, generation: generation) }
@@ -2838,6 +2864,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let page = navigator.view!
         guard let container = page.superview else {
             page.alpha = 1
+            resumeIfUncovered()
             cover?.removeFromSuperview()
             dropLeaf()
             return
@@ -2994,6 +3021,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             }
         }
         page.alpha = 1
+        resumeIfUncovered()
         left.removeFromSuperview()
         right.removeFromSuperview()
         cover?.removeFromSuperview()
