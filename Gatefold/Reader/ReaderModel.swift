@@ -290,7 +290,10 @@ final class ReaderModel {
     @ObservationIgnored private(set) var hisMoves = 0 { didSet { if hisMoves > oldValue { hisSteps += 1 } } }
     /// Every move of his, a swipe too (which counts no move): a jump that outlived its veil gives way
     /// only to one of these, never to a landing of ours (gatefold#173).
-    @ObservationIgnored private var hisSteps = 0
+    @ObservationIgnored private var hisSteps = 0 {
+        // Any move of his since: a jump that gave up is no longer the one he wants, and the pill's try again goes.
+        didSet { if jumpGaveUp { clearJumpRetry() } }
+    }
     /// Set from the moment the reader closes; nothing moves the page or records a place after it.
     private(set) var isClosed = false
     /// While a landing settles, the navigator's in-between locations are not places: the landing
@@ -1686,6 +1689,7 @@ final class ReaderModel {
     /// What the pill says: the start, or just "where you were" (a counted page number could still be the
     /// page before a jump within the chapter, and Readium's positions are not the pages he sees).
     var backLabel: String {
+        if jumpGaveUp { return "Couldn't get there. Try again" }
         if backGaveUp { return "Couldn't go back. Try again" }
         if (backLocator?.locations.totalProgression ?? 1) < 0.005 { return "Back to the start" }
         return "Back to where you were"
@@ -4247,9 +4251,11 @@ final class ReaderModel {
     // MARK: Jumps
 
     /// `his`: false for a landing's own percent step (the Cloud's place), which is not a move of his.
-    /// True when a move of his ended it quietly while it was past its veil (`endedQuietly`).
+    /// True when it has no way back: a move of his ended it quietly while it was past its veil (`endedQuietly`), or it
+    /// never went (`RefusedJumps`). `again`: what the pill's try again sends, if not this jump (a bookmark's own).
     @discardableResult
-    func go(toProgression progression: Double, rememberBack: Bool, his: Bool = true) async -> Bool {
+    func go(toProgression progression: Double, rememberBack: Bool, his: Bool = true, path: RefusedJumpCounts.Path = .scrubber,
+            again: (() async -> Void)? = nil) async -> Bool {
         reflowTouches = 0
         if his { hisMoves += 1 }
         hasMoved = true
@@ -4261,9 +4267,18 @@ final class ReaderModel {
             let move = moves
             if his { jumpOnItsWay = (locator, move, lastReported ?? page?.currentLocation) }
             isJumpingToPlace = his
-            let jump = await veiled(toward: locator.href) { _ = await self.page?.go(to: locator) }
+            var outcome = RefusedJumps.Outcome.taken
+            let jump = await veiled(toward: locator.href) {
+                if his { outcome = await self.page?.go(his: locator, path: path, limit: self.refusedJumpLimit) ?? .taken } else { _ = await self.page?.go(to: locator) }
+            }
             isJumpingToPlace = false
             if endedQuietly(jump, back: back) { return true }
+            guard outcome.went else {
+                jumpDidNotGo(outcome, path: path, back: back, again: again ?? { [weak self] in
+                    _ = await self?.go(toProgression: progression, rememberBack: rememberBack, path: path)
+                })
+                return true
+            }
             if his { placeCheckedForMove = move }
             await keepPlaceNeverReported()
             await captureAnchor()
@@ -4295,11 +4310,19 @@ final class ReaderModel {
         // Scrolled, Readium's own fragment scroll finds the chapter: only columns lose it.
         if pageTurn != .scroll, let fragment = entry.link.url().fragment?.removingPercentEncoding, !fragment.isEmpty {
             let move = moves, step = takeStep()
-            let jump = await veiled(step: step, toward: toward, from: .contents) { await self.land(on: entry.link, inside: fragment, placed: entry.placedInFile ? entry.progression : nil, move: move, jump: step) }
+            var outcome = RefusedJumps.Outcome.taken
+            let jump = await veiled(step: step, toward: toward, from: .contents) {
+                outcome = await self.land(on: entry.link, inside: fragment, placed: entry.placedInFile ? entry.progression : nil, move: move, jump: step)
+            }
             if endedQuietly(jump, back: back) { return }
+            guard outcome.went else { return jumpDidNotGo(outcome, path: .contents, back: back) { [weak self] in await self?.go(to: entry) } }
         } else {
-            let jump = await veiled(toward: toward, from: .contents) { await self.page?.go(to: entry.link) }
+            var outcome = RefusedJumps.Outcome.taken
+            let jump = await veiled(toward: toward, from: .contents) {
+                outcome = await self.page?.go(his: entry.link, path: .contents, limit: self.refusedJumpLimit) ?? .taken
+            }
             if endedQuietly(jump, back: back) { return }
+            guard outcome.went else { return jumpDidNotGo(outcome, path: .contents, back: back) { [weak self] in await self?.go(to: entry) } }
         }
         await captureAnchor()
     }
@@ -4314,7 +4337,8 @@ final class ReaderModel {
     /// the layout is done, and the page is sent to it (`JumpLanding`). All of it runs under the jump's veil,
     /// which lifts on the landed page: he sees one move, to the chapter he chose. Readium's reports on the
     /// way are not places; the place is written once, where the jump ends.
-    private func land(on link: ReadiumShared.Link, inside fragment: String, placed: Double?, move: Int, jump: Int) async {
+    /// How its first send ended (`RefusedJumps`): one Readium refused and never took is not landed, and nothing is read.
+    private func land(on link: ReadiumShared.Link, inside fragment: String, placed: Double?, move: Int, jump: Int) async -> RefusedJumps.Outcome {
         fragmentJumpMove = move
         let href = link.url().removingFragment().string
         // His page from the moment he takes it: a turn (a new move), or, with no veil over the page (one
@@ -4329,7 +4353,11 @@ final class ReaderModel {
             if contentsJumpOnItsWay?.move == move { contentsJumpOnItsWay = nil }
             if contentsLeftMove == move { contentsLeftMove = nil }
         }
-        await page?.go(to: link)
+        let sent = await page?.go(his: link, path: .contents, limit: refusedJumpLimit) ?? .taken
+        // Replaced, dropped or given up while held, it never lands. Refused with Readium idle, the reads below send it
+        // again, as they do a send a load lost, and it lands as before.
+        guard sent.went || sent == .refused else { return sent }
+        let went: RefusedJumps.Outcome = sent == .refused ? .taken : sent
         let heTookOver = { [weak self] in self.map { $0.unveiledInputs != inputsAtStart } ?? false }
         let wanted = { [weak self] in self.map { $0.moves == move && !$0.isClosed && !heTookOver() } ?? false }
         var target: Double?, lastRead: Double?
@@ -4434,7 +4462,7 @@ final class ReaderModel {
         // One move, one place: kept where the jump ended. Overtaken (another move of his, or the close),
         // it writes nothing: reports were held only while this jump was the newest move, so the newer one
         // keeps its own place.
-        guard moves == move, !isClosed else { return }
+        guard moves == move, !isClosed else { return went }
         // Left on its way (the app gone inactive), its target was written as he left: the landing is his
         // move all the same, never "already kept" by that write, and writes over it.
         let leftOnItsWay = contentsLeftMove == move
@@ -4446,9 +4474,9 @@ final class ReaderModel {
                 if owedJumpTarget?.1 == move { owedJumpTarget = nil }
                 contentsLeftMove = nil
             }
-            return
+            return went
         }
-        guard let here = byScreen ?? page?.currentLocation else { return }
+        guard let here = byScreen ?? page?.currentLocation else { return went }
         layoutOnly = false
         if leftOnItsWay {
             if owedJumpTarget?.1 == move { owedJumpTarget = nil }
@@ -4467,6 +4495,7 @@ final class ReaderModel {
             // One leave, one landing: the gate is spent.
             contentsLeftMove = nil
         }
+        return went
     }
     /// A contents jump inside its file still on its way: while it is the newest move, its reports are not
     /// places (`land(on:inside:move:)`).
@@ -4526,8 +4555,12 @@ final class ReaderModel {
         moves += 1
         let back = rememberPlace()
         defer { publishBack(back) }
-        let jump = await veiled(toward: AnyURL(url: link.url().removingFragment().url), from: .link) { await self.page?.go(to: link) }
+        var outcome = RefusedJumps.Outcome.taken
+        let jump = await veiled(toward: AnyURL(url: link.url().removingFragment().url), from: .link) {
+            outcome = await self.page?.go(his: link, path: .link, limit: self.refusedJumpLimit) ?? .taken
+        }
         if endedQuietly(jump, back: back) { return }
+        guard outcome.went else { return jumpDidNotGo(outcome, path: .link, back: back) { [weak self] in await self?.follow(link) } }
         await captureAnchor()
     }
 
@@ -4565,8 +4598,12 @@ final class ReaderModel {
         // (`JumpLanding.veils`; probe run 46685892098: 1.0 to 1.5 s of veil for no reflow).
         let shown = (lastReported ?? page?.currentLocation)?.href.string
         let unveiled = !JumpLanding.veils(from: shown, to: locator.href.string)
+        let path: RefusedJumpCounts.Path = markingTheMatch ? .search : .highlight
+        var outcome = RefusedJumps.Outcome.taken
         let jump = await veiled(toward: locator.href, recheck: recheck, unveiled: unveiled) {
-            _ = await self.page?.go(to: locator)
+            outcome = await self.page?.go(his: locator, path: path, limit: self.refusedJumpLimit) ?? .taken
+            // A jump that never went has no match on its page to settle on.
+            guard outcome.went else { return }
             // Into another chapter, Readium places the page by progression before the chapter has laid out, so the
             // match can be pages on; once it has, its words are found and gone to, as a landing's are (CI App run
             // 45096599422: a search jump into the preface showed the page before the match, its mark off screen).
@@ -4575,6 +4612,12 @@ final class ReaderModel {
             if markingTheMatch { await self.settle(on: match, move: move, his: hisAtStart) }
         }
         if endedQuietly(jump, back: back) { return }
+        guard outcome.went else {
+            backUp = true
+            return jumpDidNotGo(outcome, path: path, back: back) { [weak self] in
+                await self?.go(to: locator, rememberBack: rememberBack, markingTheMatch: markingTheMatch)
+            }
+        }
         if markingTheMatch { host?.searchJumpDone() }
         // Its veil let go before its page was pictured (his tap, or its limit: every search on CI's Duo took 5.4 to 12 s
         // to arrive), the look for a match that slipped off its page is still owed. On the folded Duo the page moves on
@@ -4667,8 +4710,9 @@ final class ReaderModel {
     func go(to bookmark: Bookmark) async {
         let back = rememberPlace()
         defer { publishBack(back) }
-        // Ended quietly by a move of his: no way back for it, as for any other jump.
-        if await go(toProgression: bookmark.totalProgression, rememberBack: false), pendingBack?.jump == back { pendingBack = nil }
+        // Ended quietly by a move of his, or never went: no way back for it, as for any other jump.
+        if await go(toProgression: bookmark.totalProgression, rememberBack: false, path: .bookmark, again: { [weak self] in await self?.go(to: bookmark) }),
+           pendingBack?.jump == back { pendingBack = nil }
     }
 
     /// Back is a jump too: the page it leaves gets its own way back, so a stray tap on it is undone
@@ -4677,6 +4721,10 @@ final class ReaderModel {
         guard let back = backLocator, goingBack == nil else { return }
         backGaveUp = false
         reflowTouches = 0
+        // Back is his newest move: a jump of his still held for Readium never goes after it. Back's is the only move
+        // that can come while one is held: Readium takes no touch on the page while it is busy (its pagination view's
+        // `blocksTouches`), and a newer jump of his replaces the held one itself.
+        page?.dropHeldJump(.hisMove)
         hisMoves += 1
         backTrips += 1
         let trip = backTrips
@@ -4991,14 +5039,50 @@ final class ReaderModel {
 
     // MARK: His jumps Readium refuses
 
-    /// His last jump never went: the pill says so until he taps it or moves.
+    /// How long his jump waits on a Readium that refuses it while busy (`RefusedJumps`): the veil's limit, or a UI test's
+    /// own (`-GatefoldVeilLimitSeconds`).
+    private var refusedJumpLimit: Duration {
+        (LaunchOptions.isUITest ? LaunchOptions.veilLimitSeconds : nil).map { .seconds($0) } ?? JumpLanding.veilLimit
+    }
+
+    /// His jump never went: Readium still refused it at its limit, or refused it while idle, or a newer jump of his or
+    /// Back took its place. He never left his page, so it puts up no way back. One Readium refused is never a silent
+    /// flash: the pill says so, as Back's does when its trip gives up, and one more tap sends it again (`again`).
+    private func jumpDidNotGo(_ outcome: RefusedJumps.Outcome, path: RefusedJumpCounts.Path, back: Int?,
+                              again: @escaping () async -> Void) {
+        if let back, pendingBack?.jump == back { pendingBack = nil }
+        guard outcome == .gaveUp || outcome == .refused, !isClosed else { return }
+        readerLog.notice("jump: his \(path.rawValue, privacy: .public) jump never went (\(outcome == .gaveUp ? "still refused at its limit" : "refused with Readium idle", privacy: .public)); the pill says so, and a tap tries again")
+        jumpAgain = again
+        backEdge = .foot
+        withAnimation(Motion.chrome) { jumpGaveUp = true }
+    }
+
+    /// The pill's tap while it says his jump didn't go: the jump, sent again.
+    func tryTheJumpAgain() async {
+        guard let again = jumpAgain else { return }
+        clearJumpRetry()
+        await again()
+    }
+
+    private func clearJumpRetry() {
+        jumpAgain = nil
+        withAnimation(Motion.chrome) { jumpGaveUp = false }
+    }
+
+    /// His last jump never went (`jumpDidNotGo`): the pill says so until he taps it or moves.
     private(set) var jumpGaveUp = false
-    /// The pill is up with the controls down.
-    var pillUp: Bool { showJumpBack && backLocator != nil }
-    /// The pill has something to say.
-    var hasPill: Bool { backLocator != nil }
-    /// The pill's tap.
-    func pillTapped() async { await goBack() }
+    @ObservationIgnored private var jumpAgain: (() async -> Void)?
+
+    /// The pill is up with the controls down: the way back after a jump, or a jump that didn't go.
+    var pillUp: Bool { jumpGaveUp || (showJumpBack && backLocator != nil) }
+    /// The pill has something to say: a way back, or a jump that didn't go.
+    var hasPill: Bool { jumpGaveUp || backLocator != nil }
+
+    /// The pill's tap: his jump that didn't go, sent again, or the way back.
+    func pillTapped() async {
+        if jumpGaveUp { await tryTheJumpAgain() } else { await goBack() }
+    }
 
     // MARK: Bookmarks
 

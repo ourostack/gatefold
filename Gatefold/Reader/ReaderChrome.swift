@@ -31,7 +31,7 @@ struct ReaderChrome: View {
             // No dim and no paper under the controls: the page shows as it is, every line where it was (build 53).
             // After a Jump the way back stays up for a while without the controls, low on the page, or at its top
             // when the search match he jumped to lies under it there (gatefold#652).
-            if !model.chromeVisible, model.showJumpBack, model.backLocator != nil {
+            if !model.chromeVisible, model.pillUp {
                 let atTop = model.backEdge == .top
                 backButton
                     .padding(atTop ? .top : .bottom, atTop ? backTopPad : backFootPad)
@@ -62,7 +62,7 @@ struct ReaderChrome: View {
         .onChange(of: backPlaces, initial: true) { _, places in model.backPlaces = places }
         .animation(Motion.chrome, value: up)
         .animation(Motion.chrome, value: showAppearance)
-        .animation(Motion.chrome, value: model.showJumpBack)
+        .animation(Motion.chrome, value: model.pillUp)
         .tint(model.theme.text)
         .environment(\.glassTint, model.theme.background.opacity(0.7))
     }
@@ -112,9 +112,9 @@ struct ReaderChrome: View {
 
     private var backButton: some View {
         Button {
-            Task { await model.goBack() }
+            Task { await model.pillTapped() }
         } label: {
-            Label(model.backLabel, systemImage: "arrow.uturn.backward")
+            Label(model.backLabel, systemImage: model.jumpGaveUp ? "arrow.clockwise" : "arrow.uturn.backward")
                 .font(.subheadline.weight(.medium))
                 .lineLimit(1)
                 .padding(.horizontal, 14)
@@ -169,7 +169,7 @@ struct ReaderChrome: View {
             }
             // An overlay never changes the bar's layout, so the bar holds still when the way back comes.
             .overlay(alignment: .top) {
-                if model.backLocator != nil, !inline {
+                if model.hasPill, !inline {
                     measuredBack
                         // Its own height and a gap above the bar's top: an alignment guide here was ignored, and
                         // the pill sat on the bar over the scrubber and the tools (App run 45077295788).
@@ -182,7 +182,7 @@ struct ReaderChrome: View {
         HStack(alignment: .center, spacing: 10) {
             // One pill for every way back (no identity per place): Back leaves a way back of its own, and a new
             // identity tore the tapped pill out from under his finger.
-            if model.backLocator != nil, inline {
+            if model.hasPill, inline {
                 measuredBack
             }
             if !showAppearance {
