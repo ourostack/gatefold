@@ -1,0 +1,2 @@
+main|iPad Pro 13-inch|ipad-place-scroll-stalled
+iPad Pro 13-inch	1500	# a probe: eight cold launches, each about 50 s on CI's iPad (FirstTurnUITests, probe run 46796136828)
