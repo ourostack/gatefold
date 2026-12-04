@@ -61,6 +61,31 @@ final class RefusedJumpUITests: XCTestCase {
         landed(what, onLastOf: jumps.targets)
     }
 
+    /// His scrub back to the left, made while his scrub before it waits under its veil for a slow chapter, is a jump of
+    /// its own. It isn't yet (gatefold#994): in two verifies a drag left by 0.01 or 0.03 of the bar made no jump while one
+    /// right by 0.03 did. The expected failure stays until #994 is fixed; then this passes and the wrapper fails it, so
+    /// it comes off.
+    func testAScrubBackToTheLeftUnderAVeilIsAJump() {
+        let what = "a scrub back to the left"
+        launch(["-GatefoldSlowChapterSeconds", "4"])
+        app.descendants(matching: .any)["reader.page"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let scrubber = el("reader.scrubber")
+        XCTAssertTrue(scrubber.waitForExistence(timeout: 10), "\(what): the scrubber is up")
+        let at = { (x: Double) in scrubber.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.5)) }
+        at(0.085).press(forDuration: 0.05, thenDragTo: at(0.265))
+        at(0.265).press(forDuration: 0.05, thenDragTo: at(0.235))
+        let targets = { () -> [String] in
+            let fields = self.value("reader.hisJumps").components(separatedBy: "; ")
+            return fields.first { $0.hasPrefix("targets ") }.map { $0.dropFirst("targets ".count).split(separator: " ").map(String.init) } ?? []
+        }
+        // Each drag's jump is noted as it finds its place, well within 15 s even under a veil.
+        let both = readsUntil(reads: 75) { targets().count >= 2 }
+        print("REFUSEDJUMP \(what): targets \(targets().joined(separator: " "))")
+        XCTExpectFailure("gatefold#994: a scrub back to the left under a veil makes no jump") {
+            XCTAssertTrue(both, "\(what): the drag back made no jump; reader.hisJumps reads \(value("reader.hisJumps"))")
+        }
+    }
+
     /// Three quick scrubs into one slow chapter: the third is made while the second waits for the chapter to load.
     func testTwoQuickJumpsIntoSlowChaptersLandOnTheSecond() {
         probe("quick jumps", ["-GatefoldProbeJumps", "0.25@0,0.28@1.0,0.27@1.6", "-GatefoldSlowChapterSeconds", "2"])
