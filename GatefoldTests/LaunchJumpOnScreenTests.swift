@@ -21,7 +21,9 @@ import Testing
     }
 
     /// A launch jump to a place well inside a later file, with Readium's report staying on the book's first page.
-    private func open(screenStaysPut: Bool, cap: Duration = .seconds(15)) async throws -> Opened {
+    /// `holdsFirstJump`: the jump is held until the test lets it go, as a chapter's load holds Readium's go; that first
+    /// go then opens the file's first page and drops the place inside it.
+    private func open(screenStaysPut: Bool, cap: Duration = .seconds(15), holdsFirstJump: Bool = false) async throws -> Opened {
         let publication = try await ReaderSyncTests.publication()
         var goTo = 0.0
         var target: Locator?
@@ -45,6 +47,10 @@ import Testing
         page.readiumStaysPut = true
         page.screenStaysPut = screenStaysPut
         page.screen = page.screenShowing(opening)
+        if holdsFirstJump {
+            page.holdsJumps = true
+            page.dropsPlaceInFile = 1
+        }
         // A beat as a device's: 200 ms. Its reads run out only after 30 s.
         let model = ReaderModel(book: book, publication: publication, app: app, page: page, goTo: goTo,
                                 jumpBeat: { try? await Task.sleep(for: .milliseconds(200)) })
@@ -77,6 +83,34 @@ import Testing
         let kept = try #require(saved(o), "the launch jump kept no place")
         #expect(kept.href.string == o.target.href.string && ScriptedPage.shows(kept, on: screen),
                 "kept \(ReaderModel.placeTag(kept)), not the jump's page the screen shows, \(ReaderModel.placeTag(o.target))")
+        o.model.close()
+        await o.load.value
+    }
+
+    /// Run 47221739074, duo-reviewer-rest (`ReviewerChecksUITests.testTheLastPagesNumberIsTheCount`): a launch jump to
+    /// 0.993 whose chapter's document reached the server 10.6 s late. Readium's go came back about 13 s into the 15 s cap
+    /// with the page on its file's first page, the place inside it dropped (as `JumpLanding` says a loading web view
+    /// does), and main held up to 1.3 s at a time, so the landing's first look came after the cap. It was finished from
+    /// the screen without a read or a resend: the chapter's first page, 68 pages short of the jump, kept as the place,
+    /// and the test ran out of turns. The cap judges the landing, not the load: it counts from the go's return, so the
+    /// landing reads the page, sends the jump again, and lands.
+    @Test func aLaunchJumpWhoseLoadOutlastsItsCapStillLandsOnItsPlace() async throws {
+        // A 3 s cap, past the landing's first resend (`JumpLanding.resendEvery` reads of 200 ms beats: 2 s).
+        let o = try await open(screenStaysPut: false, cap: .seconds(3), holdsFirstJump: true)
+        for _ in 0..<200 where o.page.heldJumps == 0 { try await Task.sleep(for: .milliseconds(25)) }
+        try #require(o.page.heldJumps == 1, "the launch jump was never sent")
+        // The chapter loads past the cap; then the go comes back, its place dropped.
+        try await Task.sleep(for: .milliseconds(3500))
+        o.page.holdsJumps = false
+        o.page.releaseJumps()
+        let ready = try await readyWithin(10, o.model)
+        #expect(ready, "the page is still not ready 10 s after the launch jump came back")
+        #expect(o.page.dropsPlaceInFile == 0, "the dropped go never happened")
+        #expect(o.page.jumps.count >= 2, "the launch jump was never sent again after its go dropped the place (\(o.page.jumps.count) sent)")
+        for _ in 0..<60 where saved(o).map({ ($0.locations.progression ?? 0) > 0 }) != true { try await Task.sleep(for: .milliseconds(50)) }
+        let kept = try #require(saved(o), "the launch jump kept no place")
+        #expect(kept.href.string == o.target.href.string && abs((kept.locations.progression ?? -1) - (o.target.locations.progression ?? 0)) < 0.05,
+                "kept \(ReaderModel.placeTag(kept)), not the launch jump's \(ReaderModel.placeTag(o.target))")
         o.model.close()
         await o.load.value
     }

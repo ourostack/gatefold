@@ -819,14 +819,24 @@ final class ReaderModel {
             // with no progression in its file can't be checked, so it is sent once and not called landed.
             let target = locator.locations.totalProgression ?? goTo
             let landed: Bool
-            // Past the cap.
+            // Past the cap. It counts from the first go's return, not its send: into another chapter Readium's go comes
+            // back only once the chapter has loaded and Readium has made its own move there, and the cap judges the
+            // landing, not the load. Counted from the send, a load that took most of it left the landing no read or
+            // resend (run 47221739074, duo-reviewer-rest: the document reached the server 10.6 s late, the go came back
+            // with the page on its file's first page, the first look came past the cap, and the jump to 0.993 was
+            // finished on 0.938). The load itself isn't bounded here: `stillWanted` is asked only once a go is back.
             var capped = false
-            let capAt = ContinuousClock.now + landingCap
+            var capAt: ContinuousClock.Instant?
+            let cap = landingCap
             if let inFile = locator.locations.progression {
                 let aim = ReadingAnchor(href: locator.href.string, progression: inFile, text: nil)
                 landed = await JumpLanding.land(
                     target: aim,
-                    go: { [weak self] in await self?.page?.go(to: locator) == true },
+                    go: { [weak self] in
+                        let went = await self?.page?.go(to: locator) == true
+                        if capAt == nil { capAt = ContinuousClock.now + cap }
+                        return went
+                    },
                     visible: { [weak self] in await self?.page?.pageRange() },
                     // Where the page is: Readium's report, or the scroll view when it shows the jump's page and Readium's
                     // report hasn't caught up (main run 46790996619, duo-position-rest: the page at 4660 of 32154 pt for
@@ -837,7 +847,7 @@ final class ReaderModel {
                     // So does the cap: past it the landing is finished from the screen.
                     stillWanted: { [weak self] in
                         guard let self, self.moves == jumpMove, !self.isClosed else { return false }
-                        if ContinuousClock.now >= capAt { capped = true; return false }
+                        if let capAt, ContinuousClock.now >= capAt { capped = true; return false }
                         return true
                     },
                     beat: jumpBeat)
@@ -859,10 +869,10 @@ final class ReaderModel {
             } else if landed, !byScreen {
                 if let here = page?.currentLocation { await locationDidChange(here) }
             } else if capped, let shown = placeAsShown(naming: locator) {
-                // Not judged done by the cap, and the screen shows another page: that page is his, as he sees it, and the
-                // cover lifts on it.
+                // Not judged done by the cap, and the screen shows another page: that page is the place, as he sees it, and
+                // the cover lifts on it. Its write is named the cap's, not a move of his: he never moved there.
                 readerLog.notice("open: the launch jump finished from the screen at its cap: the scroll view shows \(Self.placeTag(shown), privacy: .public), not the jump's \(Self.placeTag(locator), privacy: .public)")
-                await locationDidChange(shown, placeOnly: true)
+                await locationDidChange(shown, placeOnly: true, writtenAs: "the launch jump's cap, as the screen shows it")
             } else {
                 // Not landed (the page never showed it, or Readium's own report never caught up), or landed on the screen
                 // ahead of Readium's report: the place kept is where he was sent, never the file start it passed through.
@@ -1080,8 +1090,10 @@ final class ReaderModel {
         return page?.currentLocation.map { ReadingAnchor(href: $0.href.string, progression: $0.locations.progression ?? 0, text: nil) }
     }
 
-    /// How long a landing may take to be judged done before it is finished from the screen and says why: 15 s, as the
-    /// reflow's cover waits for his words (gatefold#868). Past it the page shown stays shown, and the cover lifts.
+    /// How long a test's launch jump may take to be judged done before it is finished from the screen and says why: 15 s,
+    /// as the reflow's cover waits for his words (gatefold#868), counted from its first go's return (its load isn't
+    /// counted). Past it the page shown stays shown, and the cover lifts. The launch jump's alone: a contents jump and Back
+    /// have no clock, and read and resend within `JumpLanding`'s budget.
     @ObservationIgnored var landingCap: Duration = .seconds(15)
 
     /// The cover gives way to the page. A reopen's picture of the page stays over it a moment longer,
@@ -3390,8 +3402,9 @@ final class ReaderModel {
         }
     }
 
+    /// `writtenAs`: what the place write's log line calls the place, in place of "his move" (a place he never moved to).
     func locationDidChange(_ locator: Locator, duringTurn: Bool = false, hisMove: Bool = false, placeOnly: Bool = false,
-                           leaving: Bool = false) async {
+                           leaving: Bool = false, writtenAs: String? = nil) async {
         locationReports += 1
         guard !isClosed || leaving else { return }
         // Readium's own report of the page just reported as it stands, coming in late (`reportedAsItStands`): taken in
@@ -3719,7 +3732,7 @@ final class ReaderModel {
                 savedWordsProbe = here.text.highlight.map(ReaderJS.normalize) ?? ""
                 savedPlaceProbe = Self.probeTag(here)
             }
-            readerLog.notice("place write [r\(self.readerNumber, privacy: .public)]: his move (\(here.text.highlight != nil ? "his first words" : "Readium's boundary", privacy: .public)) \(Self.placeTag(here), privacy: .public); reported \(Self.placeTag(locator), privacy: .public); move \(self.moves, privacy: .public), touched \(self.touchedSinceLocation, privacy: .public), layoutOnly \(self.layoutOnly, privacy: .public)")
+            readerLog.notice("place write [r\(self.readerNumber, privacy: .public)]: \(writtenAs ?? "his move", privacy: .public) (\(here.text.highlight != nil ? "his first words" : "Readium's boundary", privacy: .public)) \(Self.placeTag(here), privacy: .public); reported \(Self.placeTag(locator), privacy: .public); move \(self.moves, privacy: .public), touched \(self.touchedSinceLocation, privacy: .public), layoutOnly \(self.layoutOnly, privacy: .public)")
             placeRecords += 1
             placeWrittenFor = max(placeWrittenFor, keeping)
             app.library.recordPlace(
