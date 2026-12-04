@@ -13,6 +13,10 @@ final class CurlModel {
     var top: UIImage?
     /// The destination page; nil while it's still rendering underneath.
     var beneath: UIImage?
+    /// Where `beneath` sits on the paper, when it is only the web view's own picture (gatefold#991); nil when it is the
+    /// whole page. The strips around the web view are the paper either way: the running head and page number are drawn
+    /// live above the overlay (`ReaderScreen`), never in a picture.
+    var beneathFrame: CGRect?
     /// True when turning backward: everything is mirrored so the leaf lifts from the left edge.
     var mirrored = false
     var size: CGSize = .zero
@@ -58,6 +62,7 @@ final class CurlModel {
         holding = false
         top = nil
         beneath = nil
+        beneathFrame = nil
         fade = 0
     }
 }
@@ -71,7 +76,14 @@ struct CurlOverlay: View {
             ZStack(alignment: .topLeading) {
                 model.paper
                 if let beneath = model.beneath {
-                    page(beneath)
+                    if let frame = model.beneathFrame {
+                        Image(uiImage: beneath)
+                            .resizable()
+                            .frame(width: frame.width, height: frame.height)
+                            .offset(x: frame.minX, y: frame.minY)
+                    } else {
+                        page(beneath)
+                    }
                 }
                 switch model.style {
                 case .fade:
@@ -117,7 +129,8 @@ struct CurlOverlay: View {
                     .float(model.radius),
                     .color(model.paper),
                     .color(model.ink),
-                    .float(model.isSpread && beneath != nil ? 1 : 0),
+                    // Only a whole page's picture can be the leaf's back: a spread's never keeps a frame.
+                    .float(model.isSpread && beneath != nil && model.beneathFrame == nil ? 1 : 0),
                     .float(model.isDark ? 1 : 0),
                     .image(back),
                     .float(model.mirrored ? 1 : 0)
