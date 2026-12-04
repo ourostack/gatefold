@@ -1464,12 +1464,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
     }
 
+    /// The reader's view is hidden by a restore still placing the page: its cover over it, or the view faded out.
+    /// The screen shows paper there (and, past a second, the loading sign), whatever the web view has painted.
+    var pageHiddenByRestore: Bool { reflowCover != nil || navigator.view.alpha < 0.01 }
+
     /// UI tests: the open's cover has just lifted (`ReaderModel.showPage`): is the page he now sees bare or black, and
     /// was a restore still placing it? Logged as `lift: checked (tests only)`; it runs after the lift, never before.
-    func checkLiftedPage(forced: Bool, restoring: Bool) async {
+    func checkLiftedPage(forced: Bool, restoring: Bool, hidden: Bool) async {
         let started = CACurrentMediaTime()
         let file = navigator.viewIfLoaded.flatMap { Self.webViewOnScreen(in: $0) }?.url?.lastPathComponent ?? "none"
-        let hidden = reflowCover != nil || navigator.view.alpha < 0.01
+        markForTest("reader.openLift", "\(hidden ? "onto a hidden page" : "onto the page")\(forced ? ", forced" : "")")
         let paper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
         guard let signature = await PageSignature.of(screenCopy()) else {
             readerLog.notice("lift: checked (tests only), \(file, privacy: .public): no signature")

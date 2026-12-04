@@ -1104,8 +1104,8 @@ final class ReaderModel {
         withAnimation(.easeOut(duration: 0.3)) { pageReady = true } completion: { [weak self] in self?.coverLifted = true }
         if LaunchOptions.isUITest { host?.notePageWebView() }
         if LaunchOptions.isUITest, let host {
-            let restoring = keeper.reflowing != nil
-            Task { await host.checkLiftedPage(forced: forced, restoring: restoring) }
+            let restoring = keeper.reflowing != nil, hidden = host.pageHiddenByRestore
+            Task { await host.checkLiftedPage(forced: forced, restoring: restoring, hidden: hidden) }
         }
         // The open put the page on its place itself, with no restore to check Readium's place as its cover lifted: a
         // load's move Readium never heard of leaves it naming the file's start under his page (App run 46762668411:
