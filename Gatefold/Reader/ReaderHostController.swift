@@ -1451,35 +1451,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         super.viewWillTransition(to: size, with: coordinator)
         // `size` is the window's; the page's own new size is known only at its next layout.
         guard !closed else { return }
-        if LaunchOptions.isUITest { watchTurnFrames(); watchReopenTurn(with: coordinator) }
+        if LaunchOptions.isUITest { watchTurnFrames() }
         holdTurnPicture()
         readScrollUnderTurn()
         // A turn that reflowed nothing (the same layout either way) leaves no picture behind.
         coordinator.animate(alongsideTransition: nil) { [weak self] _ in self?.turnPicture = nil }
-    }
-
-    /// UI tests (gatefold#970): the frames of this turn while the reopen picture shows (`ReopenTurnFrames`).
-    private var reopenTurnFrames: ReopenTurnFrames?
-
-    /// UI tests: judges each frame of a turn of the device that begins while the reopen picture shows, and marks
-    /// `reader.reopenTurnFrames` with what it saw once the turn's animation completes or the picture lifts.
-    private func watchReopenTurn(with coordinator: any UIViewControllerTransitionCoordinator) {
-        guard let model = weakModel, let picture = model.reopenPicture else { return }
-        guard let window = view.window else { return notWatched("the reader has no window") }
-        reopenTurnFrames = ReopenTurnFrames(window: window, picture: picture,
-                                            pictureShows: { [weak model] in model?.reopenPicture != nil }) { [weak self] report in
-            self?.markForTest("reader.reopenTurnFrames", report.text)
-            readerLog.notice("reopen: the turn's frames (tests only): \(report.text, privacy: .public)")
-            self?.reopenTurnFrames = nil
-        }
-        if reopenTurnFrames == nil { return notWatched("no block of words in the picture itself") }
-        coordinator.animate(alongsideTransition: nil) { [weak self] _ in self?.reopenTurnFrames?.finish() }
-    }
-
-    /// The turn's frames weren't judged: said, so a test fails on why, never on a marker that never came.
-    private func notWatched(_ why: String) {
-        markForTest("reader.reopenTurnFrames", "not watched: \(why)")
-        readerLog.notice("reopen: the turn's frames (tests only) not watched: \(why, privacy: .public)")
     }
 
     /// The read of his scroll's words as the device turned (`readScrollUnderTurn`): the turn's restore waits for it.
