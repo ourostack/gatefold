@@ -38,6 +38,8 @@ struct InkBlockTests {
 
 #if canImport(CoreGraphics)
 import CoreGraphics
+import Foundation
+import ImageIO
 
 /// A picture of the screen measured as the screen shows it: one grey pixel a point, the home indicator left out
 /// (gatefold#970, fix-verify run 47333848734: a 400-pixel copy of the turned iPad's correct picture found no ink, and a
@@ -69,6 +71,39 @@ struct InkBlockScreenTests {
             ctx.fill(CGRect(x: 621, y: 1032 - 13, width: 134, height: 5))
         })
         #expect(abs(ratio - 536.0 / 817.0) < 0.01)
+    }
+
+    /// A screenshot from probe run 47291203680 (and fix-verify run 47333848734), as the screen showed it, grey, one
+    /// pixel a point, measured as the test measures a screenshot.
+    func shot(_ name: String) throws -> Double? {
+        let url = try #require(Bundle.module.url(forResource: name, withExtension: "jpg", subdirectory: "Fixtures/InkBlock"))
+        let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        return InkBlock.ratio(points: CGSize(width: image.width, height: image.height), leavingOutBottom: InkBlock.homeIndicator) { ctx, rect in
+            ctx.saveGState()
+            ctx.translateBy(x: 0, y: rect.height)
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.draw(image, in: rect)
+            ctx.restoreGState()
+        }
+    }
+
+    /// The measure still catches the stretch it was made for: the reopen picture upright, then drawn into the turned
+    /// iPad (probe run 47291203680, its second reopen at 0 ms and its first at 4445 ms), 1.78 times as wide to tall.
+    @Test func thePictureStretchedIntoTheTurnedIPadIsOutOfShape() throws {
+        let upright = try #require(try shot("reopen-upright"))
+        let stretched = try #require(try shot("reopen-stretched-turned"))
+        #expect(abs(upright - 0.776) < 0.01)
+        #expect(abs(stretched / upright - 1.78) < 0.02)
+        #expect(!InkBlock.keepsShape(stretched, of: upright))
+    }
+
+    /// The picture set into the turned iPad (fix-verify run 47333848734's second reopen, a black home indicator
+    /// beneath) keeps its shape: read blank at 400 pixels wide, and stretched by the indicator.
+    @Test func thePictureSetIntoTheTurnedIPadKeepsItsShape() throws {
+        let upright = try #require(try shot("reopen-upright"))
+        let refit = try #require(try shot("reopen-refit-turned"))
+        #expect(InkBlock.keepsShape(refit, of: upright))
     }
 
     /// The context's origin is its top left, as UIKit draws: ink drawn at the top is at the top.
