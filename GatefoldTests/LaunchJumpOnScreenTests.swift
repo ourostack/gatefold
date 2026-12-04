@@ -25,7 +25,7 @@ import Testing
     /// go then opens the file's first page and drops the place inside it.
     /// `refusals`: gos Readium refuses first, as it does while the web view loads.
     private func open(screenStaysPut: Bool, cap: Duration = .seconds(15), holdsFirstJump: Bool = false,
-                      refusals: Int = 0) async throws -> Opened {
+                      refusals: Int = 0, limit: Duration = .seconds(65)) async throws -> Opened {
         let publication = try await ReaderSyncTests.publication()
         var goTo = 0.0
         var target: Locator?
@@ -59,6 +59,7 @@ import Testing
         let model = ReaderModel(book: book, publication: publication, app: app, page: page, goTo: goTo,
                                 jumpBeat: { try? await Task.sleep(for: .milliseconds(200)) })
         model.landingCap = cap
+        model.launchJumpLimit = limit
         page.model = model
         let load = Task { await model.load() }
         return Opened(model: model, page: page, app: app, opening: opening, target: place, load: load)
@@ -147,6 +148,18 @@ import Testing
         let screen = try #require(o.page.screen)
         #expect(ScriptedPage.shows(o.target, on: screen),
                 "the screen shows \(screen.path) at \(screen.scrollLeft) of \(screen.scrollWidth) pt, not the launch jump's page")
+        o.model.close()
+        await o.load.value
+    }
+
+    /// The cap counts only from a go Readium takes, so a go it refuses for good mustn't hold the open: the launch jump
+    /// has a limit on the clock from its first send, and says which limit ended it. Without it, the jump went on to the
+    /// end of `JumpLanding`'s 150 reads, 30 s of 200 ms beats and longer where the beats stretch under load.
+    @Test func aLaunchJumpReadiumNeverTakesEndsAtItsLimitFromItsFirstSend() async throws {
+        let o = try await open(screenStaysPut: false, cap: .seconds(1), refusals: .max, limit: .seconds(2))
+        #expect(try await readyWithin(6, o.model), "the page is still not ready 6 s after a launch jump Readium never took, with a 2 s limit")
+        #expect(o.page.jumps.isEmpty && o.page.refusedJumps > 0, "\(o.page.jumps.count) gos taken, \(o.page.refusedJumps) refused")
+        #expect(o.model.launchJumpEnd == .limited, "the launch jump ended \(String(describing: o.model.launchJumpEnd)), not at its limit")
         o.model.close()
         await o.load.value
     }

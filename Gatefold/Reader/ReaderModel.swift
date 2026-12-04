@@ -861,6 +861,8 @@ final class ReaderModel {
             }
             // Landed by the screen while Readium's report still names another page.
             let byScreen = landed && readiumBehindScreen(locator)
+            launchJumpEnd = landed ? byScreen ? .landedOnScreen : .landed : capped ? .capped
+                : locator.locations.progression == nil ? .sentOnce : .outOfReads
             readerLog.notice("open: the launch jump to \(target, privacy: .public) \(landed ? byScreen ? "landed on the screen (Readium's report not caught up)" : "landed" : capped ? "wasn't judged done by its \(self.landingCap) cap" : locator.locations.progression == nil ? "was sent once (no place in its file to check)" : "ran out of reads", privacy: .public) at \(self.page?.currentLocation?.locations.totalProgression ?? -1, privacy: .public)")
             launchJumpInFlight = false
             // The jump is one move, kept where it ended: Readium's reports on the way (its file's first page)
@@ -1099,6 +1101,13 @@ final class ReaderModel {
     /// counted). Past it the page shown stays shown, and the cover lifts. The launch jump's alone: a contents jump and Back
     /// have no clock, and read and resend within `JumpLanding`'s budget.
     @ObservationIgnored var landingCap: Duration = .seconds(15)
+    /// How long a test's launch jump may run from its first send, whether or not Readium ever takes a go. Its cap counts
+    /// only from a go Readium takes, so a go refused for good would otherwise hold the open on `JumpLanding`'s reads,
+    /// whose beats stretch under load.
+    @ObservationIgnored var launchJumpLimit: Duration = .seconds(65)
+    /// How a test's launch jump ended; its log line says so too.
+    enum LaunchJumpEnd: Equatable { case landed, landedOnScreen, capped, limited, outOfReads, sentOnce }
+    @ObservationIgnored private(set) var launchJumpEnd: LaunchJumpEnd?
 
     /// The cover gives way to the page. A reopen's picture of the page stays over it a moment longer,
     /// while the running head and footer come up beneath, then goes at once: the two are the same
