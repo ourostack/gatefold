@@ -4310,21 +4310,27 @@ final class ReaderModel {
         if his { hisMoves += 1 }
         hasMoved = true
         moves += 1
+        let move = moves
         let back = rememberBack ? rememberPlace() : nil
         defer { publishBack(back) }
         defer { if his, LaunchOptions.isUITest { noteHisJumpForProbe(nil) } }
         if let locator = await publication.locate(progression: progression) {
             if his, LaunchOptions.isUITest { noteHisJumpForProbe(locator) }
+            // A newer move began while this one found its place in the book: it is that move's page now, and this
+            // one is never sent after it (`HisJumpWinsTests`).
+            guard moves == move else { return true }
             // His own jumps only: a Cloud landing (`his: false`) records its place once it has settled.
-            let move = moves
             if his { jumpOnItsWay = (locator, move, lastReported ?? page?.currentLocation) }
             isJumpingToPlace = his
             var outcome = RefusedJumps.Outcome.taken
             let jump = await veiled(toward: locator.href) {
+                // A newer move began while the veil pictured the page he left: its go went first, and this one stays.
+                guard self.moves == move else { return }
                 if his { outcome = await self.page?.go(his: locator, path: path, limit: self.refusedJumpLimit) ?? .taken } else { _ = await self.page?.go(to: locator) }
             }
             isJumpingToPlace = false
             if endedQuietly(jump, back: back) { return true }
+            guard moves == move else { return true }
             guard outcome.went else {
                 jumpDidNotGo(outcome, path: path, back: back, again: again ?? { [weak self] in
                     _ = await self?.go(toProgression: progression, rememberBack: rememberBack, path: path)
@@ -4364,13 +4370,16 @@ final class ReaderModel {
             let move = moves, step = takeStep()
             var outcome = RefusedJumps.Outcome.taken
             let jump = await veiled(step: step, toward: toward, from: .contents) {
+                guard self.moves == move else { return }
                 outcome = await self.land(on: entry.link, inside: fragment, placed: entry.placedInFile ? entry.progression : nil, move: move, jump: step)
             }
             if endedQuietly(jump, back: back) { return }
             guard outcome.went else { return jumpDidNotGo(outcome, path: .contents, back: back) { [weak self] in await self?.go(to: entry) } }
         } else {
             var outcome = RefusedJumps.Outcome.taken
+            let move = moves
             let jump = await veiled(toward: toward, from: .contents) {
+                guard self.moves == move else { return }
                 outcome = await self.page?.go(his: entry.link, path: .contents, limit: self.refusedJumpLimit) ?? .taken
             }
             if endedQuietly(jump, back: back) { return }
@@ -4608,7 +4617,9 @@ final class ReaderModel {
         let back = rememberPlace()
         defer { publishBack(back) }
         var outcome = RefusedJumps.Outcome.taken
+        let move = moves
         let jump = await veiled(toward: AnyURL(url: link.url().removingFragment().url), from: .link) {
+            guard self.moves == move else { return }
             outcome = await self.page?.go(his: link, path: .link, limit: self.refusedJumpLimit) ?? .taken
         }
         if endedQuietly(jump, back: back) { return }
@@ -4653,6 +4664,7 @@ final class ReaderModel {
         let path: RefusedJumpCounts.Path = markingTheMatch ? .search : .highlight
         var outcome = RefusedJumps.Outcome.taken
         let jump = await veiled(toward: locator.href, recheck: recheck, unveiled: unveiled) {
+            guard self.moves == move else { return }
             outcome = await self.page?.go(his: locator, path: path, limit: self.refusedJumpLimit) ?? .taken
             // A jump that never went has no match on its page to settle on.
             guard outcome.went else { return }
