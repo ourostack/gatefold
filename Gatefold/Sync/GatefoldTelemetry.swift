@@ -372,6 +372,9 @@ final class GatefoldTelemetry: @unchecked Sendable {
         keep(Deferred(event: "gatefold_turn_frames", properties: Self.turnFramesProperties(counts, sent: sent)))
     }
 
+    /// A day's turn hitches as MetricKit measured them (`TurnHitches`).
+    static func turnHitchesProperties(_ hitches: TurnHitches) -> [String: Value] { [:] }
+
     /// Long presses on the page, counted (`LongPresses`): presses on words and how many ended with no selection, the
     /// first since launch apart, the presses off the words, and why it was sent. Counts only, nothing about the book or
     /// the words.
