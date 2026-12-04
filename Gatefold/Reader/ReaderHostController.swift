@@ -617,6 +617,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// a still picture of the page takes its place, so the reader stays drawn as it leaves.
     func close() {
         closed = true
+        unpaintWindow()
         // A turn under way as the book closes isn't counted, and its watch stops here.
         turnInput = nil
         frames.stop(counting: false)
@@ -1373,6 +1374,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        paintPaper()
         keepKeys()
         startCurlPrime()
         // Tests only: a standby page comes up under this one this long after the open, on this very page.
@@ -1452,10 +1454,36 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // `size` is the window's; the page's own new size is known only at its next layout.
         guard !closed else { return }
         if LaunchOptions.isUITest { watchTurnFrames(); watchReopenTurn(with: coordinator) }
+        paintPaper()
         holdTurnPicture()
         readScrollUnderTurn()
         // A turn that reflowed nothing (the same layout either way) leaves no picture behind.
         coordinator.animate(alongsideTransition: nil) { [weak self] _ in self?.turnPicture = nil }
+    }
+
+    /// The window the reader painted and its colour before, put back when the reader closes.
+    private weak var paintedWindow: UIWindow?
+    private var windowColorBefore: UIColor?
+
+    /// The theme's paper behind everything the reader draws, on its own view and on the window: a turn of the device
+    /// grows the window a moment before its new room is drawn, and that room showed black (the app's copies of a turn,
+    /// verify run 47363988586: 344 columns). Painted again as the theme changes (`apply`).
+    private func paintPaper() {
+        let paper = weakModel?.theme.uiBackground ?? .systemBackground
+        view.backgroundColor = paper
+        guard let window = view.window else { return }
+        if paintedWindow !== window {
+            unpaintWindow()
+            paintedWindow = window
+            windowColorBefore = window.backgroundColor
+        }
+        window.backgroundColor = paper
+    }
+
+    private func unpaintWindow() {
+        paintedWindow?.backgroundColor = windowColorBefore
+        paintedWindow = nil
+        windowColorBefore = nil
     }
 
     /// UI tests (gatefold#970): the frames of this turn while the reopen picture shows (`ReopenTurnFrames`).
@@ -1662,6 +1690,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     func apply(_ preferences: EPUBPreferences, columns: Int, reflow: Bool) {
         // A closed reader's page is retired: new preferences would only load pages nobody sees (#109).
         guard !closed else { return }
+        paintPaper()
         // One page becoming two is the unfold: the right page swings open once it has laid out.
         // A turned iPad fades to its spread (gatefold#537): the leaf is the unfold's, on a device that opens.
         // Only the book opening from its cover lifts it, on a page of pages (`PostureLeaf`): half open to flat, or
