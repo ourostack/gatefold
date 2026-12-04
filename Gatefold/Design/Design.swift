@@ -233,6 +233,10 @@ enum LaunchOptions {
         guard isUITest, defaults.object(forKey: "GatefoldStallOpenScripts") != nil else { return nil }
         return defaults.integer(forKey: "GatefoldStallOpenScripts")
     }
+    /// Tests only: the open's own reveal never comes, so only the cover's cap lifts it (OpenLiftUITests). A page that
+    /// answers none of the app's scripts still answered the reveal's ready ask, and its load at 9.4 s beat the cap
+    /// (main run 47324622017, ipad-place-rest).
+    static var holdOpenReveal: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldOpenReveal") }
     /// Tests only: the reading order's chapter at this index never answers its counter's first look, as a counter
     /// on CI's starved iPad stopped hearing back mid-count and Emma was never counted at the larger size
     /// (run 43462511882, gatefold#378). It answers again once that counter is taken out of the reader.
