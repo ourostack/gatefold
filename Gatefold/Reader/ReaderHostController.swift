@@ -282,15 +282,20 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// When WebKit's own selection press last began (`webKitSelectionPress`), in touches' time.
     private var webKitPressAt: TimeInterval = 0
     /// A dropped long press's word and menu, offered by the reader itself (`PressRecovery`).
-    private lazy var recoveredPress = RecoveredPress(host: self,
-                                                     highlight: { [weak self] in self?.gatefoldHighlight(nil) },
-                                                     note: { [weak self] in self?.gatefoldNote(nil) })
+    private lazy var recoveredPress: RecoveredPress = {
+        let press = RecoveredPress(host: self, highlight: { [weak self] in self?.gatefoldHighlight(nil) },
+                                   note: { [weak self] in self?.gatefoldNote(nil) })
+        press.presented = { [weak self] in self?.menuOffers.came(at: ProcessInfo.processInfo.systemUptime, webKit: false) }
+        return press
+    }()
     /// Whether this launch has seen a long press yet: its first is counted apart, as the cold one.
     private static var longPressSeen = false
     /// UI tests: the long presses counted so far in this reader (`reader.longPresses`).
     private var longPressesProbe = (total: 0, dropped: 0, recovered: 0, offWords: 0)
     /// UI tests: the word the newest recovered press selected (`reader.recoveredWord`).
     private var recoveredWordProbe = ""
+    /// UI tests: presses given the reader's menu at the last look (`postcheck`).
+    private var postcheckMenusProbe = 0
     /// How long each chapter's request took to reach the server, counted for telemetry (gatefold#832).
     private var serverWaits = ServerWaits()
     /// Page loads whose request stood still unanswered at the server, counted in `serverWaits` once each.
@@ -405,6 +410,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             self?.pageTaps.glassDown(at: point, time: time)
             self?.pressDown = (point, time, false)
             self?.pressSerial += 1
+            self?.lastLook?.cancel()
         },
         onFirstLift: { [weak self] time in
             self?.pageTaps.glassLifted(time: time)
@@ -4167,10 +4173,88 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             case .dropped: self.longPressesProbe.total += 1; self.longPressesProbe.dropped += 1
             case .offWords: self.longPressesProbe.offWords += 1
             }
-            readerLog.notice("long press: held \(heldMs, privacy: .public) ms, its lift heard \(Int(liftLate * 1000), privacy: .public) ms late, \(ending.rawValue, privacy: .public)\(first ? " (the first since launch)" : "", privacy: .public)")
-            self.recover(ending, at: at, in: web, press: press, webKitBegan: heard ? self.webKitPressAt >= down.time : nil,
-                         waited: false, liftLate: liftLate)
+            let webKitBegan: Bool? = heard ? self.webKitPressAt >= down.time : nil
+            readerLog.notice("long press: held \(heldMs, privacy: .public) ms, its lift heard \(Int(liftLate * 1000), privacy: .public) ms late, \(ending.rawValue, privacy: .public)\(first ? " (the first since launch)" : "", privacy: .public); WebKit's press \(webKitBegan.map { $0 ? "began" : "not heard to begin" } ?? "unheard (no recognizer)", privacy: .public)")
+            self.recover(ending, at: at, in: web, press: press, pressedAt: down.time, webKitBegan: webKitBegan, waited: false,
+                         liftLate: liftLate)
+            if ending != .offWords { self.postcheck(at: at, in: web, press: press, pressedAt: down.time) }
         }
+    }
+
+    /// The last look at a press on words (`PressRecovery.postcheck`), due `PressRecovery.postcheckWait` after its
+    /// answer, whatever `recover` did: if the page holds a selection, no menu came since the press began (WebKit's or
+    /// the reader's, as each said it was about to show, or one being offered now: `menuOffers`), and the scene is still,
+    /// the reader offers its menu. One scheduled look per press; the next touch cancels it (`pressDown`'s `onFirstDown`).
+    private func postcheck(at point: CGPoint, in web: WKWebView, press: Int, pressedAt: TimeInterval) {
+        lastLook?.cancel()
+        lastLook = Task { @MainActor [weak self, weak web] in
+            guard (try? await Task.sleep(for: .seconds(PressRecovery.postcheckWait))) != nil else { return } // a touch came
+            guard let self, let web, self.pressSerial == press, self.pressDown == nil else { return }
+            let answer = try? await web.evaluateJavaScript(ReaderJS.pressEnding(x: point.x, y: point.y)) as? String
+            guard self.pressSerial == press, self.pressDown == nil else { return }
+            let holds = answer == LongPresses.Ending.selected.rawValue
+            // A menu another path is offering this press now has come (`MenuOffers`).
+            let came = self.menuOffers.menuCame(press: press, pressedAt: pressedAt)
+            let scene = self.pressScene()
+            guard PressRecovery.postcheck(pageHoldsSelection: holds, menuCame: came, scene: scene) else {
+                if holds, !came {
+                    readerLog.notice("long press: last look: a selection with no menu, left as \(Self.describe(scene), privacy: .public)")
+                }
+                // Measured, never acted on (`PressRecovery.announcedMenuMissing`): the one look on screen is taken only
+                // when only WebKit's menu was announced and the selection is still there.
+                if holds, scene.isStill, self.menuOffers.onlyWebKitAnnounced(press: press, pressedAt: pressedAt),
+                   PressRecovery.announcedMenuMissing(pageHoldsSelection: holds, webKitAnnounced: true,
+                                                      menuOnScreen: Self.editMenuShowing(in: self.view.window), scene: scene) {
+                    self.longPresses.announcedMenuMissingAtLastLook()
+                    readerLog.notice("long press: last look: WebKit's menu was announced and none is up, the selection still there; counted, left as it is")
+                }
+                return
+            }
+            // WebKit's event is the answer; this one look on screen is a net under it, should an iOS stop sending
+            // the event, so two menus never show.
+            if Self.editMenuShowing(in: self.view.window) {
+                readerLog.notice("long press: last look: an edit menu is up that no event told of; none offered")
+                return
+            }
+            // Nothing awaited since `came`, so the claim holds; the other paths now stand down for this press.
+            guard self.menuOffers.claim(press: press, pressedAt: pressedAt) else { return }
+            let found = await self.recoveredPress.recover(at: point, in: web, clearsOnDismiss: false, clickToCome: false)
+            self.menuOffers.finish(press: press, offeredAt: found == nil ? nil : ProcessInfo.processInfo.systemUptime)
+            guard let word = found else {
+                readerLog.notice("long press: last look: a selection with no menu, and no word under the press to offer it for")
+                return
+            }
+            guard self.pressSerial == press, self.pressDown == nil else { self.recoveredPress.giveWay(); return }
+            self.longPresses.menuOfferedByPostcheck()
+            if LaunchOptions.isUITest { self.recoveredWordProbe = word; self.postcheckMenusProbe += 1 }
+            readerLog.notice("long press: last look: a selection with no menu \(Int(PressRecovery.postcheckWait * 1000), privacy: .public) ms on; the reader's menu offered")
+        }
+    }
+
+    /// The last look due for the newest press (`postcheck`), cancelled by the next touch.
+    private var lastLook: Task<Void, Never>?
+
+    /// The menus that came, WebKit's (`navigator(_:willPresentEditMenu:)`) and the reader's own
+    /// (`RecoveredPress.presented`), and the press a path is offering the reader's menu for now, so one press's menu is
+    /// offered by one path only (`PressRecovery.MenuOffers`).
+    private var menuOffers = PressRecovery.MenuOffers()
+
+    /// WebKit's edit menu is about to show on a page: Readium hears it as the web view's UI delegate
+    /// (ourostack/swift-toolkit#33), for the last look at a long press (`postcheck`).
+    func navigator(_ navigator: EPUBNavigatorViewController, willPresentEditMenu animator: any UIEditMenuInteractionAnimating) {
+        guard navigator === self.navigator else { return }
+        readerLog.notice("edit menu: WebKit's is about to show")
+        menuOffers.came(at: ProcessInfo.processInfo.systemUptime, webKit: true)
+    }
+
+    /// What stands on screen, for the log.
+    private static func describe(_ scene: PressRecovery.Scene) -> String {
+        var on: [String] = []
+        if scene.voiceOver { on.append("VoiceOver on") }
+        if scene.controlsUp { on.append("the controls up") }
+        if scene.panelOver { on.append("a panel over the page") }
+        if scene.turning { on.append("a turn under way") }
+        return on.isEmpty ? "a still page" : on.joined(separator: ", ")
     }
 
     /// A dropped press on words is recovered: the reader selects the word under it and offers its menu
@@ -4178,30 +4262,51 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// first, and the page asked again. A press WebKit selected whose lift reached the app `liftLate` seconds late has
     /// WebKit's own menu offered for its selection.
     private func recover(_ ending: LongPresses.Ending, at point: CGPoint, in web: WKWebView, press: Int,
-                         webKitBegan: Bool?, waited: Bool, liftLate: TimeInterval) {
-        guard pressSerial == press, pressDown == nil else { return } // another press has begun
-        switch PressRecovery.decide(ending, webKitBegan: webKitBegan, waited: waited, liftLate: liftLate,
-                                    scene: pressScene()) {
+                         pressedAt: TimeInterval, webKitBegan: Bool?, waited: Bool, liftLate: TimeInterval) {
+        guard pressSerial == press, pressDown == nil else {
+            readerLog.notice("long press: \(ending.rawValue, privacy: .public), and another touch came before the reader decided")
+            return
+        }
+        let scene = pressScene()
+        switch PressRecovery.decide(ending, webKitBegan: webKitBegan, waited: waited, liftLate: liftLate, scene: scene) {
         case .leave:
+            if ending != .offWords {
+                readerLog.notice("long press: \(ending.rawValue, privacy: .public)\(waited ? " after the wait" : "", privacy: .public), left to WebKit: its press \(webKitBegan.map { $0 ? "began" : "not heard to begin" } ?? "unheard", privacy: .public), lift \(Int(liftLate * 1000), privacy: .public) ms late, \(Self.describe(scene), privacy: .public)")
+            }
             return
         case .waitForWebKit:
             readerLog.notice("long press: WebKit's press began; its selection gets \(Int(PressRecovery.webKitWait * 1000), privacy: .public) ms")
             DispatchQueue.main.asyncAfter(deadline: .now() + PressRecovery.webKitWait) { [weak self, weak web] in
-                guard let self, let web, self.pressSerial == press, self.pressDown == nil else { return }
+                guard let self, let web else { return }
+                guard self.pressSerial == press, self.pressDown == nil else {
+                    readerLog.notice("long press: another touch came while WebKit's selection was waited for")
+                    return
+                }
                 Task { @MainActor [weak self] in
                     let answer = try? await web.evaluateJavaScript(ReaderJS.pressEnding(x: point.x, y: point.y)) as? String
                     let again = answer.flatMap(LongPresses.Ending.init(rawValue:)) ?? .offWords
-                    self?.recover(again, at: point, in: web, press: press, webKitBegan: webKitBegan, waited: true,
-                                  liftLate: liftLate)
+                    self?.recover(again, at: point, in: web, press: press, pressedAt: pressedAt, webKitBegan: webKitBegan,
+                                  waited: true, liftLate: liftLate)
                 }
             }
         case .recover:
             Task { @MainActor [weak self] in
-                guard let self, let word = await self.recoveredPress.recover(at: point, in: web, clearsOnDismiss: true, clickToCome: true) else {
+                guard let self else { return }
+                guard self.menuOffers.claim(press: press, pressedAt: pressedAt) else {
+                    readerLog.notice("long press: dropped, and a menu came for it or is being offered; none recovered")
+                    return
+                }
+                let found = await self.recoveredPress.recover(at: point, in: web, clearsOnDismiss: true, clickToCome: true)
+                self.menuOffers.finish(press: press, offeredAt: found == nil ? nil : ProcessInfo.processInfo.systemUptime)
+                guard let word = found else {
                     readerLog.notice("long press: dropped, and no word to recover under it")
                     return
                 }
-                guard self.pressSerial == press, self.pressDown == nil else { self.recoveredPress.giveWay(); return }
+                guard self.pressSerial == press, self.pressDown == nil else {
+                    readerLog.notice("long press: another touch came as its word was recovered; its menu gave way")
+                    self.recoveredPress.giveWay()
+                    return
+                }
                 self.longPresses.recovered()
                 self.longPressesProbe.recovered += 1
                 if LaunchOptions.isUITest { self.recoveredWordProbe = word }
@@ -4211,16 +4316,39 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             // WebKit's own menu is given `webKitMenuWait` to come first; presenting WebKit's own interaction once it
             // has lost its menu brings none (probe run 47131634798), so the reader offers its own.
             DispatchQueue.main.asyncAfter(deadline: .now() + PressRecovery.webKitMenuWait) { [weak self, weak web] in
-                guard let self, let web, self.pressSerial == press, self.pressDown == nil,
-                      self.pressScene().isStill else { return }
+                guard let self, let web else { return }
+                guard self.pressSerial == press, self.pressDown == nil else {
+                    readerLog.notice("long press: another touch came while WebKit's menu was waited for")
+                    return
+                }
+                let scene = self.pressScene()
+                guard scene.isStill else {
+                    readerLog.notice("long press: no menu offered for its late lift, as \(Self.describe(scene), privacy: .public)")
+                    return
+                }
+                // A menu that came since the press began, WebKit's or the last look's, or one being offered now.
+                guard self.menuOffers.claim(press: press, pressedAt: pressedAt) else {
+                    readerLog.notice("long press: its lift came \(Int(liftLate * 1000), privacy: .public) ms late, and a menu came for it")
+                    return
+                }
                 if Self.editMenuShowing(in: self.view.window) {
-                    readerLog.notice("long press: its lift came \(Int(liftLate * 1000), privacy: .public) ms late, and WebKit's menu came")
+                    self.menuOffers.finish(press: press, offeredAt: ProcessInfo.processInfo.systemUptime)
+                    readerLog.notice("long press: its lift came \(Int(liftLate * 1000), privacy: .public) ms late, and an edit menu is up that no event told of")
                     return
                 }
                 Task { @MainActor [weak self] in
-                    guard let self,
-                          let word = await self.recoveredPress.recover(at: point, in: web, clearsOnDismiss: false, clickToCome: false) else { return }
-                    guard self.pressSerial == press, self.pressDown == nil else { self.recoveredPress.giveWay(); return }
+                    guard let self else { return }
+                    let found = await self.recoveredPress.recover(at: point, in: web, clearsOnDismiss: false, clickToCome: false)
+                    self.menuOffers.finish(press: press, offeredAt: found == nil ? nil : ProcessInfo.processInfo.systemUptime)
+                    guard let word = found else {
+                        readerLog.notice("long press: its lift came late and no menu came, and no word under it to offer one for")
+                        return
+                    }
+                    guard self.pressSerial == press, self.pressDown == nil else {
+                        readerLog.notice("long press: another touch came as the reader's menu was offered; it gave way")
+                        self.recoveredPress.giveWay()
+                        return
+                    }
                     self.longPresses.lateMenuOffered()
                     if LaunchOptions.isUITest { self.recoveredWordProbe = word }
                     readerLog.notice("long press: its lift came \(Int(liftLate * 1000), privacy: .public) ms late, and no menu came; the reader's menu offered")
@@ -4352,11 +4480,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// WebKit's own selection press changed state.
     @objc private func webKitSelectionPress(_ recognizer: UIGestureRecognizer) {
         guard recognizer.state == .began else { return }
-        webKitPressAt = ProcessInfo.processInfo.systemUptime
+        let drop = LaunchOptions.dropLongPress
+        // UI tests only (`-GatefoldDropLongPress lateUnstamped`): the press's start isn't noted, so the reader's decision
+        // leaves its selection to WebKit, and only the last look (`postcheck`) offers a menu.
+        if drop != .lateUnstamped { webKitPressAt = ProcessInfo.processInfo.systemUptime }
         recoveredPress.giveWay()
         // UI tests only (`-GatefoldDropLongPress late`): main is held past the lift, as WebKit's take of first responder
         // held it on a loaded runner.
-        if LaunchOptions.dropLongPress == .late {
+        if drop == .late || drop == .lateUnstamped {
             readerLog.notice("UI test: main is held \(LaunchOptions.droppedPressHoldMs, privacy: .public) ms as WebKit's press begins")
             Thread.sleep(forTimeInterval: Double(LaunchOptions.droppedPressHoldMs) / 1000)
         }
@@ -5260,6 +5391,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 } ?? ""
             }),
             ("reader.recoveredWord", { [weak self] in self?.recoveredWordProbe ?? "" }),
+            ("reader.postcheckMenus", { [weak self] in String(self?.postcheckMenusProbe ?? 0) }),
             ("reader.copies", { String(Self.copiesForTest) }),
             ("reader.lastCopy", { Self.lastCopyForTest }),
         ]
