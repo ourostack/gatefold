@@ -280,17 +280,26 @@ struct PageReadyScriptTests {
 
     /// A page of only a picture (a book's cover) never shows words: the restore takes it as laid out at once, not after
     /// its 3 s wait for words to appear, which kept the reader's view hidden under the opening cover (gatefold#964).
-    @Test func aPictureOnlyPageSaysItHasNoWordsAndAPageOfWordsDoesNot() async throws {
+    /// Judged by the document, never by what has rendered: a chapter whose words lay out late (`BookStyle.layingOutLate`,
+    /// `layingOutParagraphsLate`) has words, however bare it looks now, and must never be taken as laid out early.
+    @Test func onlyAPageOfPicturesWithNoWordsInItsDocumentIsWordless() async throws {
         let server = Server()
+        let words = "<!doctype html><html><head></head><body><p>It is a truth universally acknowledged.</p><p>That a single man.</p></body></html>"
         server.pages["/cover.html"] = """
-        <!doctype html><html><head><style>p { display: none; }</style><script>var t = "words";</script></head><body>
-        <div><svg width="100" height="150"><rect width="100" height="150" fill="teal"/></svg></div><p>Hidden.</p>
-        </body></html>
+        <!doctype html><html><head><script>var t = "words";</script></head><body>
+        <div><svg width="100" height="150"><rect width="100" height="150" fill="teal"/></svg></div>
+        <script>var u = "more words";</script></body></html>
         """
-        server.pages["/words.html"] = """
-        <!doctype html><html><body><p>It is a truth universally acknowledged.</p></body></html>
+        server.pages["/words.html"] = words
+        server.pages["/late.html"] = BookStyle.layingOutLate(words, seconds: 30)
+        server.pages["/lateParagraphs.html"] = BookStyle.layingOutParagraphsLate(words, seconds: 30)
+        server.pages["/hiddenWords.html"] = """
+        <!doctype html><html><body><svg width="100" height="150"><rect width="100" height="150"/></svg>
+        <p style="display: none">Words not shown yet.</p></body></html>
         """
-        for (path, wordless) in [("/cover.html", 1), ("/words.html", 0)] {
+        server.pages["/empty.html"] = "<!doctype html><html><body> </body></html>"
+        for (path, wordless) in [("/cover.html", 1), ("/words.html", 0), ("/late.html", 0), ("/lateParagraphs.html", 0),
+                                 ("/hiddenWords.html", 0), ("/empty.html", 0)] {
             let (web, window, loaded) = try await show(path, server: server)
             defer { window?.isHidden = true; withExtendedLifetime(loaded) {} }
             let answer = try await web.evaluateJavaScript(ReaderJS.wordless) as? Int
