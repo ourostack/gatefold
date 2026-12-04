@@ -26,6 +26,7 @@ final class MarginTapUITests: XCTestCase {
         let probe = app.descendants(matching: .any)["reader.anchorCheck"]
         let ready = readsUntil(reads: Self.reads, "the reader is ready") { probe.exists && probe.label.hasPrefix("ready") }
         XCTAssertTrue(ready.ok, "the reader is ready within \(Self.reads) reads: \(probe.label)")
+        XCTAssertNotNil(CoverLift.lifted(app, "the fresh spread"), "the opening cover lifts before the test taps the page")
         let posture = app.descendants(matching: .any)["reader.posture"]
         XCTAssertEqual(posture.label, "spread", "the iPad on its side lays out a spread")
 

@@ -28,6 +28,7 @@ final class SpreadTurnSettleUITests: XCTestCase {
         // A tap before the reader is ready would be lost, and fail later as a turn never watched.
         let ready = readsUntil(reads: Self.settleReads, "the reader is ready") { probe.exists && probe.label.hasPrefix("ready") }
         XCTAssertTrue(ready.ok, "the reader is ready within \(Self.settleReads) reads: \(probe.label)")
+        XCTAssertNotNil(CoverLift.lifted(app, "the spread"), "the opening cover lifts before the test taps the page")
         sleep(3)
         let settle = app.descendants(matching: .any)["reader.turnSettle"]
         let turns: [(String, CGFloat)] = [("forward", 0.95), ("forward", 0.95), ("forward", 0.95), ("back", 0.05), ("back", 0.05)]
@@ -90,6 +91,7 @@ final class SpreadTurnSettleUITests: XCTestCase {
         // A tap before the reader is ready would be lost, and fail later as a turn never watched.
         let ready = readsUntil(reads: Self.settleReads, "the reader is ready") { probe.exists && probe.label.hasPrefix("ready") }
         XCTAssertTrue(ready.ok, "the reader is ready within \(Self.settleReads) reads: \(probe.label)")
+        XCTAssertNotNil(CoverLift.lifted(app, "the spread"), "the opening cover lifts before the test taps the page")
         sleep(3)
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         shot.name = "default-spread"
