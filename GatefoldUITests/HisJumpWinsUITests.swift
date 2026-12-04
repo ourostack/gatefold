@@ -16,7 +16,7 @@ final class HisJumpWinsUITests: XCTestCase {
     override func tearDown() { app?.terminate() }
 
     private func el(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
-    private func value(_ id: String) -> String { (el(id).value as? String) ?? "" }
+    private func value(_ id: String) -> String { el(id).valueText() }
 
     /// Reads of the app until `done`, each at least 0.2 s apart; the hang guard only catches a hang.
     private func readsUntil(reads: Int, _ done: () -> Bool) -> Bool {
