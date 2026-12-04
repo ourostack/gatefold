@@ -3,12 +3,14 @@ import XCTest
 /// His jump made while Readium is still busy (another jump's chapter loading, or a turn under way) is refused by Readium.
 /// Before, the refused jump did nothing: the veil came down and lifted on the page he was on. Now it is held and sent
 /// again once Readium is idle, and lands. Chapters are served late once the page shows (`-GatefoldSlowChapterSeconds`),
-/// so a jump into another chapter keeps Readium busy, as on a slow device. Two jumps go into one chapter (0.25 and 0.28
-/// of the book are both in its chapter XVIII): a second jump into another chapter, made while the first's loads, goes by
-/// a fresh page Readium can't refuse (`goesByReload`), so it would prove nothing here. The second comes 0.6 s after the
-/// first, once the first's veil has pictured the page and its go is out. The chapter is late by less than the jump's
-/// 5 s limit and the 3 s after which a stalled load gets a fresh page. One arm drags the scrubber itself, twice; the
-/// others have the app make the moves itself (`-GatefoldProbeJumps`), at set times a finger can't keep to.
+/// so a jump into a chapter that is still loading keeps Readium busy, as on a slow device. Readium is busy for a jump
+/// only while its go is out: a go into another chapter returns once the page has faded to it (0.3 s), before the chapter
+/// loads, but a go to a place in the chapter on screen waits for that chapter's load (`PaginationView.scrollToView`).
+/// So three jumps go into one chapter (0.25, 0.28 and 0.27 of the book are all in its chapter XVIII): the first
+/// brings the chapter, the second waits in Readium for its load, and the third, made meanwhile, is refused. A jump into
+/// another chapter made while one loads goes by a fresh page Readium can't refuse (`goesByReload`), so it would prove
+/// nothing here. The chapter is late by less than the jump's 5 s limit. One arm drags the scrubber itself, three times;
+/// the others have the app make the moves itself (`-GatefoldProbeJumps`), at set times a finger can't keep to.
 @MainActor
 final class RefusedJumpUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -35,8 +37,8 @@ final class RefusedJumpUITests: XCTestCase {
         return false
     }
 
-    /// His finger on the scrubber, twice, quickly, into one slow chapter: the second is made while the first's chapter
-    /// loads. Through the real chrome and hit-testing, not the probe.
+    /// His finger on the scrubber, three times, quickly, into one slow chapter: the third is made while the second
+    /// waits for the first's chapter to load. Through the real chrome and hit-testing, not the probe.
     func testTwoQuickScrubsIntoSlowChaptersLandOnTheSecond() {
         let what = "two quick scrubs"
         launch(["-GatefoldSlowChapterSeconds", "4"])
@@ -46,18 +48,19 @@ final class RefusedJumpUITests: XCTestCase {
         let at = { (x: Double) in scrubber.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.5)) }
         at(0.085).press(forDuration: 0.05, thenDragTo: at(0.25))
         at(0.25).press(forDuration: 0.05, thenDragTo: at(0.28))
-        let jumps = hisJumps(what, ends: 2)
+        at(0.28).press(forDuration: 0.05, thenDragTo: at(0.27))
+        let jumps = hisJumps(what, ends: 3)
         print("REFUSEDJUMP \(what): targets \(jumps.targets.joined(separator: " ")), ends \(jumps.ends.joined(separator: " "))")
         XCTAssertEqual(Set(jumps.targets.map { Self.place($0).file }).count, 1,
-                       "\(what): the two drags went into two chapters, so the second went by a fresh page (\(jumps.targets))")
+                       "\(what): the drags went into more than one chapter, so a later one went by a fresh page (\(jumps.targets))")
         XCTAssertTrue(jumps.ends.contains { $0.hasSuffix(":resent") || $0.hasSuffix(":replaced") },
-                      "\(what): the second scrub was never refused while the first loaded, so this run proves nothing (\(jumps.ends))")
+                      "\(what): no scrub was refused while the chapter loaded, so this run proves nothing (\(jumps.ends))")
         landed(what, onLastOf: jumps.targets)
     }
 
-    /// Two quick scrubs into one slow chapter: the second is made while the first's chapter loads.
+    /// Three quick scrubs into one slow chapter: the third is made while the second waits for the chapter to load.
     func testTwoQuickJumpsIntoSlowChaptersLandOnTheSecond() {
-        probe("two quick jumps", ["-GatefoldProbeJumps", "0.25@0,0.28@0.6", "-GatefoldSlowChapterSeconds", "2.5"])
+        probe("quick jumps", ["-GatefoldProbeJumps", "0.25@0,0.28@1.0,0.27@1.6", "-GatefoldSlowChapterSeconds", "2"])
     }
 
     /// A scrub made while a turn of his slides the page on.
@@ -65,66 +68,66 @@ final class RefusedJumpUITests: XCTestCase {
         probe("a jump mid-turn", ["-GatefoldPageTurn", "slide", "-GatefoldProbeJumps", "turn@0,0.7@0.1", "-GatefoldSlowChapterSeconds", "3"])
     }
 
-    /// A turn of his made while his second scrub is held behind the first's slow chapter: the turn is newest, so it
-    /// replaces the held scrub, and turns once the first has landed. Before, Readium refused the turn and nothing moved.
+    /// A turn of his made while his third scrub is held behind the chapter's load: the turn is newest, so it replaces
+    /// the held scrub, and turns once the second has landed. Before, Readium refused the turn and nothing moved.
     func testATurnMadeWhileAJumpIsHeldReplacesIt() {
         let what = "a turn while a jump is held"
-        launch(["-GatefoldProbeJumps", "0.25@0,0.28@0.6,turn@1.2", "-GatefoldSlowChapterSeconds", "2.5"])
+        launch(["-GatefoldProbeJumps", "0.25@0,0.28@1.0,0.27@1.6,turn@2.2", "-GatefoldSlowChapterSeconds", "2"])
         let probe = probeDone(what)
-        let jumps = hisJumps(what, ends: 3)
+        let jumps = hisJumps(what, ends: 4)
         let shown = landed(what, on: nil)
         print("REFUSEDJUMP \(what): \(probe); targets \(jumps.targets.joined(separator: " ")), shown \(shown)")
         XCTAssertTrue(jumps.ends.contains("turn:resent"), "\(what): the turn didn't wait for Readium and go (\(jumps.ends))")
         XCTAssertTrue(jumps.ends.contains("scrubber:replaced"), "\(what): the held scrub wasn't replaced by the turn (\(jumps.ends))")
-        nearFirst(what, shown, of: jumps.targets, "the page isn't a page on from the first scrub's")
+        near(what, shown, jumps.targets, 1, "the page isn't a page on from the second scrub's")
     }
 
-    /// His swipe made while his second scrub is held behind the first's slow chapter: its turn waits for Readium, as a
+    /// His swipe made while his third scrub is held behind the chapter's load: its turn waits for Readium, as a
     /// tap's does, and replaces the held scrub. The app records every display frame from his finger down until the turn
     /// has finished (`reader.deferredSwipe`): no leaf lifts while it waits (so none freezes mid-page), and once it goes
     /// the leaf runs to the far side, never back (so none snaps back as though the swipe failed).
     func testADeferredSwipeShowsNoFrozenLeafAndTurnsWhole() {
         let what = "a deferred swipe"
-        launch(["-GatefoldPageTurn", "curl", "-GatefoldProbeJumps", "0.25@0,0.28@0.6", "-GatefoldSlowChapterSeconds", "2.5"])
-        XCTAssertTrue(readsUntil(reads: 100) { value("reader.hisJumps").hasPrefix("targets ") && value("reader.hisJumps").split(separator: ";")[0].split(separator: " ").count == 3 },
-                      "\(what): the probe's two scrubs weren't made; reader.hisJumps reads \(value("reader.hisJumps"))")
-        shoot("\(what): before the swipe, the second scrub held")
+        launch(["-GatefoldPageTurn", "curl", "-GatefoldProbeJumps", "0.25@0,0.28@1.0,0.27@1.6", "-GatefoldSlowChapterSeconds", "2"])
+        XCTAssertTrue(readsUntil(reads: 100) { value("reader.hisJumps").hasPrefix("targets ") && value("reader.hisJumps").split(separator: ";")[0].split(separator: " ").count == 4 },
+                      "\(what): the probe's three scrubs weren't made; reader.hisJumps reads \(value("reader.hisJumps"))")
+        shoot("\(what): before the swipe, the third scrub held")
         el("reader.page").swipeLeft()
         shoot("\(what): just after the swipe, its turn waiting")
         XCTAssertTrue(readsUntil(reads: 300) { !value("reader.deferredSwipe").isEmpty },
                       "\(what): the swipe was never deferred, or its frames never ended")
         let frames = value("reader.deferredSwipe")
         print("REFUSEDJUMP \(what): \(frames)")
-        let jumps = hisJumps(what, ends: 3)
+        let jumps = hisJumps(what, ends: 4)
         print("REFUSEDJUMP \(what): targets \(jumps.targets.joined(separator: " ")), ends \(jumps.ends.joined(separator: " "))")
         XCTAssertTrue(frames.hasPrefix("whole"), "\(what): \(frames)")
         XCTAssertTrue(jumps.ends.contains("turn:resent"), "\(what): the swipe's turn didn't wait for Readium and go (\(jumps.ends))")
         XCTAssertTrue(jumps.ends.contains("scrubber:replaced"), "\(what): the held scrub wasn't replaced by the swipe (\(jumps.ends))")
         let shown = landed(what, on: nil)
-        nearFirst(what, shown, of: jumps.targets, "the page isn't a page on from the first scrub's")
+        near(what, shown, jumps.targets, 1, "the page isn't a page on from the second scrub's")
     }
 
-    /// A jump still refused when its limit runs out (1 s here, the first's chapter 2.5 s late): the pill says so, as
-    /// Back's does, never a silent flash, and one tap on it sends the jump again, and it lands.
+    /// A jump still refused when its limit runs out (1 s here, the chapter 2 s late): the pill says so, as
+    /// Back's does, never a silent flash, and one tap on it sends the jump again, and it lands. The tap comes while the
+    /// chapter may still be loading: then it waits in turn, and lands after the second.
     func testAJumpStillRefusedAtItsLimitSaysSoAndTheTapLands() {
         let what = "a jump that gave up"
-        launch(["-GatefoldProbeJumps", "0.25@0,0.28@0.6", "-GatefoldSlowChapterSeconds", "2.5", "-GatefoldVeilLimitSeconds", "1"])
+        launch(["-GatefoldProbeJumps", "0.25@0,0.28@1.0,0.27@1.6", "-GatefoldSlowChapterSeconds", "2", "-GatefoldVeilLimitSeconds", "1"])
         let pill = el("reader.back")
         XCTAssertTrue(readsUntil(reads: 300) { pill.exists && pill.label == Self.tryAgain },
                       "\(what): the pill never said the jump didn't go; it reads \(pill.exists ? pill.label : "nothing")")
         shoot("\(what): the pill")
-        _ = probeDone(what)
         pill.tap()
-        let jumps = hisJumps(what, ends: 3, firstGaveUp: true)
-        XCTAssertEqual(jumps.targets.count, 3, "\(what): the pill's tap didn't send the jump again (\(jumps.targets))")
-        XCTAssertEqual(jumps.ends.first, "scrubber:gave_up", "\(what): \(jumps.ends)")
+        _ = probeDone(what)
+        let jumps = hisJumps(what, ends: 4, oneGaveUp: true)
+        XCTAssertEqual(jumps.targets.count, 4, "\(what): the pill's tap didn't send the jump again (\(jumps.targets))")
         landed(what, onLastOf: jumps.targets)
     }
 
     /// One jump into a slow chapter, with nothing else under way: Readium takes it at once. Its time is printed, to
     /// compare with the same jump before the change.
     func testAJumpReadiumTakesAtOnceLands() {
-        probe("one jump", ["-GatefoldProbeJumps", "0.28@0", "-GatefoldSlowChapterSeconds", "2.5"])
+        probe("one jump", ["-GatefoldProbeJumps", "0.28@0", "-GatefoldSlowChapterSeconds", "2"])
     }
 
     private static let tryAgain = "Couldn't get there. Try again"
@@ -149,9 +152,9 @@ final class RefusedJumpUITests: XCTestCase {
         return probe
     }
 
-    /// His jumps' files as he made them, and how each of his moves ended at the host, once `count` have ended. None
-    /// gave up or was refused, but the first when `firstGaveUp`.
-    private func hisJumps(_ what: String, ends count: Int, firstGaveUp: Bool = false) -> (targets: [String], ends: [String]) {
+    /// His jumps' places as he made them, and how each of his moves ended at the host, once `count` have ended. None
+    /// was refused, and none gave up but one when `oneGaveUp`.
+    private func hisJumps(_ what: String, ends count: Int, oneGaveUp: Bool = false) -> (targets: [String], ends: [String]) {
         let read = { () -> (targets: [String], ends: [String]) in
             let fields = self.value("reader.hisJumps").components(separatedBy: "; ")
             let list = { (name: String) in
@@ -162,8 +165,8 @@ final class RefusedJumpUITests: XCTestCase {
         XCTAssertTrue(readsUntil(reads: 600) { read().ends.count >= count },
                       "\(what): \(count) moves of his didn't all end; reader.hisJumps reads \(value("reader.hisJumps"))")
         let jumps = read()
-        XCTAssertFalse(jumps.ends.dropFirst(firstGaveUp ? 1 : 0).contains { $0.hasSuffix(":gave_up") || $0.hasSuffix(":refused") },
-                       "\(what): a move of his never went (\(jumps.ends.joined(separator: " ")))")
+        let never = jumps.ends.filter { $0.hasSuffix(":gave_up") || $0.hasSuffix(":refused") }
+        XCTAssertEqual(never, oneGaveUp ? ["scrubber:gave_up"] : [], "\(what): how his moves ended (\(jumps.ends.joined(separator: " ")))")
         return jumps
     }
 
@@ -186,14 +189,18 @@ final class RefusedJumpUITests: XCTestCase {
         XCTAssertLessThan(off, 0.1, "\(what): the page shows \(shown), not near the last jump's \(last)")
     }
 
-    /// A page or two on from the first target, in its chapter, and not on the last target's page.
-    private func nearFirst(_ what: String, _ shown: String, of targets: [String], _ message: String) {
+    /// A page or two on from target `index`, in its chapter, nearer it than any other target (so the held scrub, the
+    /// last, never landed after his turn).
+    private func near(_ what: String, _ shown: String, _ targets: [String], _ index: Int, _ message: String) {
         let at = Self.place(shown)
-        guard let first = targets.first.map(Self.place), let last = targets.last.map(Self.place) else { return XCTFail("\(what): no targets") }
-        XCTAssertEqual(at.file, first.file, "\(what): \(message): \(shown), the first was \(first)")
-        XCTAssertLessThan(abs(at.progression - first.progression), abs(at.progression - last.progression),
-                          "\(what): the held scrub landed after his turn: \(shown), the targets \(targets)")
-        XCTAssertLessThan(abs(at.progression - first.progression), 0.1, "\(what): \(message): \(shown), the first was \(first)")
+        guard targets.indices.contains(index) else { return XCTFail("\(what): no target \(index) in \(targets)") }
+        let want = Self.place(targets[index])
+        XCTAssertEqual(at.file, want.file, "\(what): \(message): \(shown), it was \(want)")
+        for (i, other) in targets.map(Self.place).enumerated() where i != index && other.file == want.file {
+            XCTAssertLessThan(abs(at.progression - want.progression), abs(at.progression - other.progression),
+                              "\(what): \(message): \(shown) is nearer \(other) than \(want) (targets \(targets))")
+        }
+        XCTAssertLessThan(abs(at.progression - want.progression), 0.1, "\(what): \(message): \(shown), it was \(want)")
     }
 
     /// The page once its words hold still, pictured; on `file` when given. Its shown place, "<file>@<progression>".
@@ -203,7 +210,8 @@ final class RefusedJumpUITests: XCTestCase {
         shoot("\(what): the page it landed on")
         let shown = value("reader.shownPlace")
         if let file { XCTAssertTrue(shown.hasPrefix(file + "@"), "\(what): the page shows \(shown), not the last jump's \(file)") }
-        XCTAssertNotEqual(el("reader.back").label, Self.tryAgain, "\(what): the pill says a jump didn't go")
+        let pill = el("reader.back")
+        XCTAssertFalse(pill.exists && pill.label == Self.tryAgain, "\(what): the pill says a jump didn't go")
         return shown
     }
 
