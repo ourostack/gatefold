@@ -66,6 +66,21 @@ struct LongPressesTests {
         #expect(presses.take().lateMenuOffered == 0)
     }
 
+    /// A press whose page held a selection and had no menu after the reader's wait, given the reader's menu by the
+    /// last look (`PressRecovery.postcheck`), is counted apart, so device counts show how often that net catches one.
+    @Test func aMenuOfferedByTheLastLookIsCountedApart() {
+        var presses = LongPresses()
+        presses.add(.selected, firstSinceLaunch: true)
+        presses.menuOfferedByPostcheck()
+        let counts = presses.take()
+        #expect(counts.menuOfferedByPostcheck == 1)
+        #expect(counts.lateMenuOffered == 0)
+        #expect(presses.take().menuOfferedByPostcheck == 0)
+        var only = LongPresses()
+        only.menuOfferedByPostcheck()
+        #expect(!only.take().isEmpty)
+    }
+
     @Test func aRecoveredPressIsCountedWithTheDropped() {
         var presses = LongPresses()
         presses.add(.dropped, firstSinceLaunch: true)
@@ -129,6 +144,27 @@ struct PressRecoveryTests {
         // Past the latest WebKit's own menu came after a first press's lift there (1081 ms after the reader heard the
         // lift, in 47131634798), so the reader's is never offered over WebKit's still on its way.
         #expect(PressRecovery.webKitMenuWait == 1.5)
+    }
+
+    /// The last look (gatefold run 47317088908): WebKit selected, the lift was heard 121 ms late, and no menu came and
+    /// none was offered, the decision having ended with no line in the log. Whatever the decision was, once
+    /// `postcheckWait` has passed, a page holding a selection with no edit menu up, and nothing else on screen, gets the
+    /// reader's menu. After WebKit's own wait and the late lift's, so the two menus never both come.
+    @Test func theLastLookOffersAMenuForASelectionLeftWithoutOne() {
+        #expect(PressRecovery.postcheck(pageHoldsSelection: true, menuUp: false, scene: still))
+        #expect(!PressRecovery.postcheck(pageHoldsSelection: true, menuUp: true, scene: still), "a menu is up")
+        #expect(!PressRecovery.postcheck(pageHoldsSelection: false, menuUp: false, scene: still), "nothing selected")
+        for scene in [
+            PressRecovery.Scene(voiceOver: true, controlsUp: false, panelOver: false, turning: false),
+            PressRecovery.Scene(voiceOver: false, controlsUp: true, panelOver: false, turning: false),
+            PressRecovery.Scene(voiceOver: false, controlsUp: false, panelOver: true, turning: false),
+            PressRecovery.Scene(voiceOver: false, controlsUp: false, panelOver: false, turning: true),
+        ] {
+            #expect(!PressRecovery.postcheck(pageHoldsSelection: true, menuUp: false, scene: scene))
+        }
+        #expect(PressRecovery.postcheckWait > PressRecovery.webKitMenuWait)
+        #expect(PressRecovery.postcheckWait > PressRecovery.webKitWait + PressRecovery.webKitMenuWait - 1)
+        #expect(PressRecovery.postcheckWait <= 2.5)
     }
 
     @Test func aPressWebKitBeganOnWaitsForItsSelectionOnce() {
