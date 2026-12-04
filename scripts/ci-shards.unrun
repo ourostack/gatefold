@@ -19,4 +19,3 @@ SafeAreaUITests	No shard ran it when this file was written (2026-11-27); no reas
 SignInErrorUITests	No shard ran it when this file was written (2026-11-27); no reason recorded. Add it to a shard, or record why.
 SpreadTurnSettleUITests/testDefaultSpreadPicture	No shard ran it when this file was written (2026-11-27); no reason recorded. Add it to a shard, or record why.
 SyncSafetyUITests	No shard ran it when this file was written (2026-11-27); no reason recorded. Add it to a shard, or record why.
-TurnPicturesABUITests	gatefold#991's A/B of kept and redrawn turn pictures on one runner: a probe, placed in a shard on a probe branch and dispatched by hand, not a check.
