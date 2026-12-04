@@ -825,6 +825,10 @@ final class ReaderModel {
             // resend (run 47221739074, duo-reviewer-rest: the document reached the server 10.6 s late, the go came back
             // with the page on its file's first page, the first look came past the cap, and the jump to 0.993 was
             // finished on 0.938). The load itself isn't bounded here: `stillWanted` is asked only once a go is back.
+            // A go Readium refuses doesn't start it: its navigator answers false at once while its spreads load, so a
+            // jump sent into a loading web view would spend the cap on that load (main run 47209166097, ipad-rotate-restore:
+            // the taken go came back on its file's first page, the cap ran out 0.44 s later and kept that page; Screenshots
+            // run 47274657781 put such a page in an App Store shot). A landing Readium never takes runs out of reads instead.
             var capped = false
             var capAt: ContinuousClock.Instant?
             let cap = landingCap
@@ -834,7 +838,7 @@ final class ReaderModel {
                     target: aim,
                     go: { [weak self] in
                         let went = await self?.page?.go(to: locator) == true
-                        if capAt == nil { capAt = ContinuousClock.now + cap }
+                        if went, capAt == nil { capAt = ContinuousClock.now + cap }
                         return went
                     },
                     visible: { [weak self] in await self?.page?.pageRange() },
