@@ -289,8 +289,9 @@ jobs:
           sh scripts/ci-warm-metal.sh "$UDID" "$(ls -d "$RUNNER_TEMP"/dd/Build/Products/*-iphonesimulator/Gatefold.app | head -1)" \
             "$RUNNER_TEMP/warm.log" "$((left < 180 ? left : 180))"
       - name: Wait for the runner's setup load to settle (probe)
-        # Probe (quiet runner): the first test waits until two load.log samples in a row have a 1-minute load under
-        # twice the CPUs (scripts/ci-settle.sh), at most 10 min and never past setup's 30 min.
+        # Probe (quiet runner): the first test waits until two load.log samples in a row have fewer runnable threads
+        # than twice the CPUs, the 1-minute load logged beside (scripts/ci-settle.sh), at most 10 min and never past
+        # setup's 30 min.
         run: |
           left=$((JOB_START + 30 * 60 - 120 - $(date +%s)))
           sh scripts/ci-settle.sh "$RUNNER_TEMP/load.log" "$((left < 600 ? (left > 0 ? left : 0) : 600))" | tee "$RUNNER_TEMP/settle.log"
