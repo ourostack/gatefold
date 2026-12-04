@@ -51,8 +51,7 @@ final class ControlsSettleUITests: XCTestCase {
 
     func testTheControlsSettleEveryTimeTheyComeUp() {
         app.launchArguments = common + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
-                                        "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31",
-                                        "-GatefoldHoldOpeningCover", "10"]
+                                        "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31"]
         app.launch()
         XCTAssertTrue(page.waitForExistence(timeout: 60), "the book opened")
         var reads = 0
@@ -101,8 +100,7 @@ final class ControlsSettleUITests: XCTestCase {
     /// the idle guard passes: what the app wrote of it is no hold.
     func testACountUIKitStrandedOnAFreedLayerHoldsNoTap() {
         app.launchArguments = common + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES", "-GatefoldStrandAnIdleCount", "YES",
-                                        "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31",
-                                        "-GatefoldHoldOpeningCover", "10"]
+                                        "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31"]
         app.launch()
         XCTAssertTrue(page.waitForExistence(timeout: 60), "the book opened")
         var reads = 0

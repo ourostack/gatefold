@@ -99,8 +99,7 @@ final class SingleColumnUITests: XCTestCase {
 
     func testAOnePageScreenStaysOneColumnThroughTheReviewSteps() throws {
         app.launchArguments = common + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
-                                        "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31",
-                                        "-GatefoldHoldOpeningCover", "10"]
+                                        "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31"]
         app.launch()
         XCTAssertTrue(page.waitForExistence(timeout: 60), "the book opened")
         let size = app.windows.firstMatch.frame.size
