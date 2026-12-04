@@ -10,6 +10,8 @@ Fails when the manifest is missing or lists nothing, or, given <expected screens
 that (a failure's own attachments and screen recordings aside): a walk that stopped early, or whose shots never reached
 the result bundle, never uploads as if it were the panel (the Duo's set in run 45062075206 held its first shot only).
 """
+import contextlib
+import io
 import json
 import os
 import re
@@ -82,8 +84,12 @@ def selftest():
         got = name_all(src, out, "duo")
         assert got == ["duo-light-01-library.png", "duo-light-01-library-2.png", "duo-failure-odd-name-here.png"], got
         assert shots(got + ["duo-Screen-Recording.mp4"]) == got[:2], shots(got)
-        assert main(["x", src, out, "duo", "2"]) == 0
-        assert main(["x", src, out, "duo", "3"]) == 1
+        # What main prints is captured: its `::error::` would be a real annotation on every run (ci-quiet-selftests.py).
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert main(["x", src, out, "duo", "2"]) == 0
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            assert main(["x", src, out, "duo", "3"]) == 1
+        assert f"::error::{src} holds 2 screenshots, not the walk's 3" in said.getvalue(), said.getvalue()
         with open(os.path.join(out, "duo-light-01-library-2.png")) as f:
             assert f.read() == "b.png"
         with open(os.path.join(src, "manifest.json"), "w") as f:

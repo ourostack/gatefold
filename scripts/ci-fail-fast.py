@@ -17,6 +17,8 @@ On any other event it does nothing: a push to main, a pull request or a dispatch
 already ending (HTTP 409) is fine; HTTP 403 or 429 stops it with a warning. It never fails a job: the job has failed
 already, and this only saves the queue's time.
 """
+import contextlib
+import io
 import json
 import os
 import sys
@@ -118,7 +120,10 @@ def selftest():
     global NAP, WAIT
     NAP, WAIT = 0, 10
     fake = Fake([(run(2), [going]), (run(2), [done, going])])
-    own(fake, 2)
+    # Its notice is captured: printed, it would be a real annotation on every run (ci-quiet-selftests.py).
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        own(fake, 2)
+    assert "::notice title=Merge queue fails fast::" in said.getvalue(), said.getvalue()
     assert fake.posts == ["actions/runs/2/cancel"], f"own cancels once its failed job has finished: {fake.posts}"
     fake, WAIT = Fake([(run(2), [going])]), 0
     own(fake, 2)
