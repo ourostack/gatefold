@@ -653,7 +653,7 @@ enum ReaderJS {
     """
 
     /// Answers once the page is ready to be shown (`PageReady`, gatefold#850): its fonts are ready, the images in view
-    /// are decoded, and two frames have passed with no resize of the scrolling element or the body, counted once the
+    /// (an SVG's pictures too) are decoded, and two frames have passed with no resize of the scrolling element or the body, counted once the
     /// observer's first report is in. Resizes are heard from a ResizeObserver, nothing reads sizes each frame; at 20
     /// frames, or after 2.5 s, it answers anyway, unsettled. A function body for `callAsyncJavaScript`: the host's
     /// await is the signal, and a document replaced while it waits fails the call. Answers `{href, frames, settled}`
@@ -663,11 +663,20 @@ enum ReaderJS {
     const work = (async () => {
       if (document.fonts) await document.fonts.ready;
       const vw = window.innerWidth, vh = window.innerHeight;
-      const inView = Array.from(document.images).filter((i) => {
+      const shown = (i) => {
         const r = i.getBoundingClientRect();
         return r.right > 0 && r.left < vw && r.bottom > 0 && r.top < vh;
-      });
-      await Promise.all(inView.map((i) => i.decode().catch(() => {})));
+      };
+      const inView = Array.from(document.images).filter(shown);
+      // An SVG picture (a Gutenberg cover's) isn't in document.images: its source is decoded through an Image of it.
+      const svgs = Array.from(document.querySelectorAll('svg image')).filter(shown).map((i) => {
+        const href = i.getAttribute('href') || i.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
+        if (!href) return null;
+        const im = new Image();
+        im.src = new URL(href, i.baseURI || document.baseURI).href;
+        return im;
+      }).filter((i) => i);
+      await Promise.all(inView.concat(svgs).map((i) => i.decode().catch(() => {})));
       if (over) return false;
       const root = document.scrollingElement || document.documentElement;
       let resized = false, first = 0;
