@@ -21,6 +21,8 @@ final class OpenLiftUITests: XCTestCase {
 
     /// The cover's last resort, at its real 11.5 s cap (no `-GatefoldCoverCap`): a page that answers none of the app's
     /// scripts (`-GatefoldStallOpenScripts`, 2400 looks, at least 120 s) still shows, forced, well before it answers.
+    /// The open's own reveal is held (`-GatefoldHoldOpenReveal`): the page still answered its ready ask, and on main's
+    /// run 47324622017 its load at 9.4 s lifted the cover unforced before the cap.
     /// The two tests above move the cap to 40 s to judge the lift the page's ready answer makes, so this one keeps the
     /// cap path itself covered: the cap must fire within 15 s of the open, measured by the app.
     func testTheOpeningCoverLiftsAtItsCapWhenThePageNeverAnswers() throws {
@@ -30,7 +32,7 @@ final class OpenLiftUITests: XCTestCase {
             "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldReset", "YES", "-GatefoldSkipWelcome", "YES",
             "-GatefoldSignedIn", "YES", "-GatefoldDownloadAll", "YES",
             "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldTheme", "vellum",
-            "-GatefoldStallOpenScripts", "2400",
+            "-GatefoldStallOpenScripts", "2400", "-GatefoldHoldOpenReveal", "YES",
         ]
         let launched = Date()
         app.launch()
@@ -39,7 +41,10 @@ final class OpenLiftUITests: XCTestCase {
         XCTAssertTrue(lift.waitForExistence(timeout: 90), "the open's cover lifts though the page never answers")
         let value = lift.value as? String ?? ""
         // Both measured by the app from the open (`ReaderModel.openedAt`): when the cap fired, and when the cover lifted.
-        func ms(_ id: String) -> Int? { Int(app.descendants(matching: .any)[id].value as? String ?? "") }
+        func ms(_ id: String) -> Int? {
+            let marker = app.descendants(matching: .any)[id]
+            return marker.exists ? Int(marker.value as? String ?? "") : nil
+        }
         let fired = ms("reader.coverCapFired"), lifted = ms("reader.openLiftAfter")
         print("OPENLIFT at the cap: \(value); the cap fired \(fired.map(String.init) ?? "never") ms after the open, the cover "
               + "lifted \(lifted.map(String.init) ?? "unread") ms after it, \(Int(Date().timeIntervalSince(launched))) s after launch")

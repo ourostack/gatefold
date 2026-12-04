@@ -917,8 +917,16 @@ final class ReaderModel {
     }
 
     /// The first page has painted: the cover placeholder cross-fades to it.
+    /// Tests: the open's reveal was held (`LaunchOptions.holdOpenReveal`), logged once.
+    private var revealHeldForTest = false
+
     private func markReady() {
         guard !pageReady, !awaitingLanding, !revealing, !openSettling, page?.currentLocation != nil else { return }
+        guard !LaunchOptions.holdOpenReveal else {
+            if !revealHeldForTest { readerLog.notice("open: the reveal held, for the test (GatefoldHoldOpenReveal)") }
+            revealHeldForTest = true
+            return
+        }
         revealing = true
         Task {
             // A reflow under way when the page is ready (an iPad opened in landscape lays out upright
