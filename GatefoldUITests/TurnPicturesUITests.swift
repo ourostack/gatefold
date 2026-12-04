@@ -64,4 +64,37 @@ final class TurnPicturesUITests: XCTestCase {
         XCTAssertEqual(landings[2], 0, "no turn came to rest on a black page: \(line)")
         XCTAssertEqual(landings[3], 0, "every turn's page showed the words the leaf uncovered: \(line)")
     }
+
+    /// A turn's picture kept as its web view gave it, not drawn again (gatefold#991), has the scale and color space of
+    /// the picture drawn again on the paper, and the same colors, in a sepia and a dark theme: the leaf shows the page as
+    /// it was. The app draws the copy once per theme only for this check (`-GatefoldCheckWholePage`).
+    func testAKeptPictureMatchesItsCopyDrawnOnThePaperInSepiaAndDark() {
+        for theme in ["vellum", "midnight"] {
+            app.launchArguments = [
+                "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES", "-GatefoldSignedIn", "YES",
+                "-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES", "-GatefoldTheme", theme, "-GatefoldCheckWholePage", "YES",
+                "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31",
+            ]
+            app.launch()
+            XCTAssertNotNil(ReaderReads.opened(app, "the book in \(theme)") { print("TURNPICTURES \($0)") }, "the book opened in \(theme)")
+            _ = ReaderReads.settle(app, "the opened page in \(theme)") { print("TURNPICTURES \($0)") }
+            let page = el("reader.page")
+            // A turn the page's ready answer pictured is checked; a fallback's isn't, so up to three turns.
+            for turn in 1...3 where (counts("reader.wholePageCheck").first ?? 0) == 0 {
+                page.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+                var reads = 0
+                while (counts("reader.turnLandings").first ?? 0) < turn, reads < 600 {
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+                    reads += 1
+                }
+            }
+            // checked, scale differs, space differs, unlike
+            let check = counts("reader.wholePageCheck")
+            let line = "TURNPICTURES \(theme) whole page check \(el("reader.wholePageCheck").value as? String ?? "none"); pictures \(el("reader.turnPictures").value as? String ?? "none")"
+            print(line)
+            XCTContext.runActivity(named: line) { _ in }
+            XCTAssertEqual(check, [1, 0, 0, 0], "in \(theme), a turn's kept picture had its copy's scale, color space and colors: \(line)")
+        }
+    }
 }
+

@@ -6892,11 +6892,34 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             }
             if let image { parts.append((image, frame)) }
         }
+        // One web view that fills the page: its own snapshot is the picture (gatefold#991). Drawing it again into a new
+        // one held main 31 to 96 ms a turn on CI's Duo, waiting for the snapshot's surface and copying every pixel
+        // (run 47294751155); kept as it came, the render server shows it and main copies nothing.
+        let reason = Self.redrawReason(parts, bounds: bounds)
+        if reason == nil, let whole = parts.first?.0 {
+            lastKeptWhole = whole
+            guard tallied else { return whole }
+            let mainMs = pictureCost.add(serverMs: serverMs, drawingMs: 0, redrawn: false)
+            recentPictures.add(whole, mainMs: mainMs)
+            return whole
+        }
+        noteRedrawn(reason ?? "?", parts: parts, bounds: bounds)
+        let drawing = CACurrentMediaTime()
+        let picture = drawnOnPaper(parts, bounds: bounds)
+        guard tallied else { return picture }
+        let mainMs = pictureCost.add(serverMs: serverMs, drawingMs: (CACurrentMediaTime() - drawing) * 1000)
+        recentPictures.add(picture, mainMs: mainMs)
+        return picture
+    }
+
+    /// The parts drawn into one picture on the theme's paper, where they sit; with none, the reader's view as the screen
+    /// last drew it.
+    private func drawnOnPaper(_ parts: [(UIImage, CGRect)], bounds: CGRect) -> UIImage {
+        let host = navigator.view!
         let paper = weakModel?.theme.uiBackground ?? .systemBackground
         let format = UIGraphicsImageRendererFormat.preferred()
         format.opaque = true
-        let drawing = CACurrentMediaTime()
-        let picture = UIGraphicsImageRenderer(bounds: bounds, format: format).image { ctx in
+        return UIGraphicsImageRenderer(bounds: bounds, format: format).image { ctx in
             paper.setFill()
             ctx.fill(bounds)
             if parts.isEmpty {
@@ -6905,10 +6928,39 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 for (image, frame) in parts { image.draw(in: frame) }
             }
         }
-        guard tallied else { return picture }
-        let mainMs = pictureCost.add(serverMs: serverMs, drawingMs: (CACurrentMediaTime() - drawing) * 1000)
-        recentPictures.add(picture, mainMs: mainMs)
-        return picture
+    }
+
+    /// Why web view snapshots must be drawn into a new picture on the paper, or nil when they are the whole page as it
+    /// stands: one web view that fills the reader's view, its picture that size, upright, with a bitmap behind it.
+    static func redrawReason(_ parts: [(UIImage, CGRect)], bounds: CGRect) -> String? {
+        func near(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 0.5 }
+        guard let first = parts.first else { return "no web view snapshot" }
+        let (image, frame) = first
+        if parts.count > 1 { return "\(parts.count) web views" }
+        if !(near(frame.minX, bounds.minX) && near(frame.minY, bounds.minY) && near(frame.width, bounds.width)
+             && near(frame.height, bounds.height)) { return "a web view not filling the page" }
+        if !(near(image.size.width, bounds.width) && near(image.size.height, bounds.height)) { return "a picture of another size" }
+        if image.imageOrientation != .up { return "a picture turned" }
+        if image.cgImage == nil { return "a picture with no bitmap" }
+        return nil
+    }
+
+    /// The last picture kept as its web view gave it, so a turn knows whether its picture was one (`checkWholePage`).
+    private weak var lastKeptWhole: UIImage?
+    /// Every picture drawn again since this reader opened, by why: logged with each turn's pictures. The first logs
+    /// the parts' frames and sizes, so a device whose pictures always copy says why.
+    private var redrawnBecause: [String: Int] = [:]
+    private var redrawnLine: String {
+        redrawnBecause.isEmpty ? "none" : redrawnBecause.sorted { $0.key < $1.key }.map { "\($0.value) for \($0.key)" }.joined(separator: ", ")
+    }
+    private func noteRedrawn(_ reason: String, parts: [(UIImage, CGRect)], bounds: CGRect) {
+        redrawnBecause[reason, default: 0] += 1
+        guard redrawnBecause.values.reduce(0, +) == 1 else { return }
+        func rect(_ r: CGRect) -> String { "\(Int(r.minX)),\(Int(r.minY)) \(Int(r.width))x\(Int(r.height))" }
+        let described = parts.map { image, frame in
+            "\(rect(frame)) picture \(Int(image.size.width))x\(Int(image.size.height)) orientation \(image.imageOrientation.rawValue) bitmap \(image.cgImage != nil)"
+        }
+        readerLog.notice("pictures: the first drawn again into one picture of \(rect(bounds), privacy: .public), for \(reason, privacy: .public) [\(described.joined(separator: "; "), privacy: .public)]")
     }
 
     /// `picture`, one of the last few `snapshot()` took, had its pixels kept: it counts as used, not only judging.
@@ -7196,8 +7248,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             pictureKept(picture)
             lastSnapshotLooks = 1
             let cost = pictureCost.since(before)
-            readerLog.notice("pictures: \(why, privacy: .public), for the leaf's underside as it falls and the landing's words check, took \(cost.line, privacy: .public) in 1 look")
+            readerLog.notice("pictures: \(why, privacy: .public), for the leaf's underside as it falls and the landing's words check, took \(cost.line, privacy: .public) in 1 look; drawn again since the reader opened: \(self.redrawnLine, privacy: .public)")
             noteTurnPictures(cost, fellBack: false)
+            if LaunchOptions.checksWholePage, picture === lastKeptWhole { checkWholePage(picture) }
             return picture
         }
         let picture = await renderedSnapshot(afterChange: true, why: "\(why) (\(pageLoadPending || loadMessage?.superview != nil ? "loading" : "ready fallback"))")
@@ -7208,6 +7261,27 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// The page in view is still loading (Readium's spinner, or a test's held load), read without spending a held
     /// look, as `isLoadingPage` does.
     private var pageLoadPending: Bool { heldSends > 0 || heldUntilCatchUp || heldLoadLooks > 0 || readiumSpinner != nil }
+
+    /// UI tests: a turn's picture kept as its web view gave it, against the same picture drawn on the paper as before
+    /// (gatefold#991), once per theme: the same scale and color space, and the same colors at 48x64
+    /// (`reader.wholePageCheck`). A kept picture in another color space would show the page's colors shifted.
+    private var wholePageThemes: Set<String> = []
+    private var wholePageTally = (checked: 0, scaleDiffers: 0, spaceDiffers: 0, unlike: 0)
+
+    private func checkWholePage(_ kept: UIImage) {
+        guard let theme = weakModel?.theme, wholePageThemes.insert(theme.rawValue).inserted else { return }
+        let drawn = drawnOnPaper([(kept, navigator.view.bounds)], bounds: navigator.view.bounds)
+        let space = { (image: UIImage) in (image.cgImage?.colorSpace?.name as String?) ?? "none" }
+        let a = WholePageColors(kept), b = WholePageColors(drawn)
+        let diff = a.flatMap { a in b.map { a.difference($0) } }
+        wholePageTally.checked += 1
+        if kept.scale != drawn.scale { wholePageTally.scaleDiffers += 1 }
+        if space(kept) != space(drawn) { wholePageTally.spaceDiffers += 1 }
+        if diff.map({ $0.max > 8 || $0.mean > 1 }) ?? true { wholePageTally.unlike += 1 }
+        readerLog.notice("pictures: \(theme.rawValue, privacy: .public)'s kept picture at scale \(kept.scale, privacy: .public) in \(space(kept), privacy: .public), drawn again at scale \(drawn.scale, privacy: .public) in \(space(drawn), privacy: .public); colors at 48x64 differ by \(diff.map { "at most \($0.max), \(String(format: "%.2f", $0.mean)) on average" } ?? "unread", privacy: .public)")
+        let t = wholePageTally
+        markForTest("reader.wholePageCheck", "checked \(t.checked) scale differs \(t.scaleDiffers) space differs \(t.spaceDiffers) unlike \(t.unlike)")
+    }
 
     /// UI tests: every turn's pictures of the page beneath, summed (`reader.turnPictures`). A turn the page's ready
     /// answer pictured once should judge nothing, and keep that picture as the web view gave it, drawing it again
@@ -8180,5 +8254,27 @@ private final class ScriptAnswer {
     func wait() async -> String? {
         if let given { return given }
         return await withCheckedContinuation { waiting = $0 }
+    }
+}
+
+/// A picture's colors at 48x64, in sRGB, to tell two copies of one page apart by color (gatefold#991).
+struct WholePageColors {
+    var rgba: [UInt8]
+
+    init?(_ image: UIImage) {
+        guard let cg = image.cgImage, let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let w = 48, h = 64
+        var buffer = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &buffer, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .medium
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        rgba = buffer
+    }
+
+    /// The largest difference in any channel of any pixel, and the mean difference.
+    func difference(_ other: WholePageColors) -> (max: Int, mean: Double) {
+        let d = zip(rgba, other.rgba).map { abs(Int($0) - Int($1)) }
+        return (d.max() ?? 0, Double(d.reduce(0, +)) / Double(max(1, d.count)))
     }
 }

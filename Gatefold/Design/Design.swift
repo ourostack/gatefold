@@ -505,6 +505,9 @@ enum LaunchOptions {
     /// Tests: every book shows its page numbers, position and pages left (all off by default).
     static var pageFurniture: Bool { defaults.bool(forKey: "GatefoldPageFurniture") }
     static var theme: ReaderTheme? { defaults.string(forKey: "GatefoldTheme").flatMap(ReaderTheme.init(rawValue:)) }
+    /// UI tests: a turn's picture kept as its web view gave it is checked against the same picture drawn again, once per
+    /// theme (`reader.wholePageCheck`, gatefold#991).
+    static var checksWholePage: Bool { isUITest && defaults.bool(forKey: "GatefoldCheckWholePage") }
     /// Tests: every book turns its pages this way.
     static var pageTurn: PageTurnStyle? { defaults.string(forKey: "GatefoldPageTurn").flatMap(PageTurnStyle.init(rawValue:)) }
     static var showChrome: Bool { defaults.bool(forKey: "GatefoldShowChrome") }
