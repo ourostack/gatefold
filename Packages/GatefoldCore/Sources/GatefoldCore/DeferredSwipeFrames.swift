@@ -10,6 +10,9 @@ public struct DeferredSwipeFrames: Sendable, Equatable {
         case leaf(Double)
         /// The finger lifted, or the waiting turn went.
         case lift, turn
+        /// The curl's landing finished with the turn complete: its animation ended with the leaf at the far side,
+        /// whether or not the display drew that last frame.
+        case landed
     }
 
     /// Frames the leaf may rest mid-page before it counts as frozen: a tap's turn lifts the corner up and in, then
@@ -53,10 +56,11 @@ public struct DeferredSwipeFrames: Sendable, Equatable {
         return zip(leaf, leaf.dropFirst()).filter { forward ? $1 > $0 + 0.001 : $1 < $0 - 0.001 }.count
     }
 
-    /// The leaf's last frame reached the far side: the turn finished rather than snapping back.
+    /// The turn finished rather than snapping back: the leaf's last frame reached the far side, or the curl landed
+    /// after the turn went. On a starved display the last frame drawn can be mid-page with the landing done after it.
     public var finished: Bool {
-        guard let last = turnLeaf.last else { return false }
-        return forward ? last <= 0.05 : last >= 0.95
+        guard let at = turnAt, let last = turnLeaf.last else { return false }
+        return frames[at...].contains(.landed) || (forward ? last <= 0.05 : last >= 0.95)
     }
 
     /// No leaf while the turn waited, and once it went a leaf that never stood mid-page past `standLimit`, never went back and finished.
@@ -70,6 +74,7 @@ public struct DeferredSwipeFrames: Sendable, Equatable {
             switch frames[i] {
             case .lift: parts.append("lift"); i += 1
             case .turn: parts.append("turn"); i += 1
+            case .landed: parts.append("landed"); i += 1
             case .flat:
                 var j = i
                 while j < frames.endIndex, frames[j] == .flat { j += 1 }

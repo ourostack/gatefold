@@ -55,6 +55,23 @@ import Testing
         #expect(r.whole)
     }
 
+    /// On a starved runner the display skips frames: the leaf was last drawn at 0.80, and the next frame the page had
+    /// landed (App run 47379799442: 6 of 17 frames late, the worst 226 ms). The curl's own landing says it finished.
+    @Test func aLeafLastDrawnMidPageWhoseCurlLandedFinished() {
+        let r = record([.lift, .turn, .leaf(1.0), .leaf(0.9), .leaf(0.8), .leaf(0.8), .leaf(0.8), .landed] + flats(3))
+        #expect(r.framesBack == 0)
+        #expect(r.finished)
+        #expect(r.whole)
+        #expect(r.sequence == "lift, turn, leaf 1.00→0.80 5, landed, flat 3")
+    }
+
+    /// A leaf last drawn mid-page whose curl never landed did not finish: the page came up under a leaf that went away.
+    @Test func aLeafLastDrawnMidPageWithNoLandingDidNotFinish() {
+        let r = record([.lift, .turn, .leaf(1.0), .leaf(0.9), .leaf(0.8)] + flats(3))
+        #expect(!r.finished)
+        #expect(!r.whole)
+    }
+
     @Test func aTurnThatNeverWentIsNotWhole() {
         let r = record(flats(10) + [.lift] + flats(10))
         #expect(!r.finished)
