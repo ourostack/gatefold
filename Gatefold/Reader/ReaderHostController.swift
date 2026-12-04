@@ -3663,7 +3663,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // Wait until the destination has painted and stopped changing (a spread lays out two
         // columns; caught halfway it ghosts).
         let pictureBeneath = turnSignposts.beginInterval("turn: picture the page beneath", id: turnPost)
-        curl.beneath = await renderedSnapshot(afterChange: true)
+        curl.beneath = await turnBeneathPicture()
         turnPicturedBeneath()
         turnSignposts.endInterval("turn: picture the page beneath", pictureBeneath)
         beneathFrames = lastSnapshotFrames
@@ -3927,7 +3927,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         // Readium is on the turn's page, beneath the leaf: leaving now leaves it.
         weakModel?.turnCommitted()
-        lifted.beneath = await renderedSnapshot(afterChange: true)
+        lifted.beneath = await turnBeneathPicture()
         turnPicturedBeneath()
         let t = lifted.turnedFinger
         let target = lifted.mirrored ? CGPoint(x: lifted.size.width - t.x, y: t.y) : t
@@ -7170,6 +7170,59 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
     }
 
+    /// The page beneath a turn, pictured once it has painted and stopped changing. Its one kept picture is the leaf's
+    /// underside as the leaf falls, and the landing's words check (`reportLanding`).
+    private func turnBeneathPicture() async -> UIImage {
+        let before = pictureCost
+        let picture = await renderedSnapshot(afterChange: true)
+        noteTurnPictures(pictureCost.since(before), fellBack: false)
+        return picture
+    }
+
+    /// UI tests: every turn's pictures of the page beneath, summed (`reader.turnPictures`). A turn the page's ready
+    /// answer pictured once should judge nothing; a fallback's judging pictures are counted apart.
+    private var turnPictureTally = (turns: 0, used: 0, judging: 0, fallbacks: 0, fallbackJudging: 0)
+
+    private func noteTurnPictures(_ cost: PictureCost, fellBack: Bool) {
+        guard LaunchOptions.isUITest else { return }
+        turnPictureTally.turns += 1
+        turnPictureTally.used += cost.used
+        if fellBack {
+            turnPictureTally.fallbacks += 1
+            turnPictureTally.fallbackJudging += cost.judging
+        } else {
+            turnPictureTally.judging += cost.judging
+        }
+        let t = turnPictureTally
+        markForTest("reader.turnPictures", "turns \(t.turns) used \(t.used) judging \(t.judging) fallbacks \(t.fallbacks) fallback judging \(t.fallbackJudging)")
+    }
+
+    /// UI tests: every landed turn's page as the screen shows it once it has come to rest (`screenCopy`), summed
+    /// (`reader.turnLandings`): bare or black, words that differ from the picture the leaf uncovered (two web view
+    /// snapshots, `reportLanding`), and a screen copy unlike that picture. The last compares two ways of copying the
+    /// page, so it is counted, not judged, until known-good turns show it never mismatches.
+    private var landingTally = (landed: 0, bare: 0, black: 0, wordsDiffer: 0, unlike: 0)
+
+    private func checkLandedPage(uncovered: UIImage?, sameWords: Bool) async {
+        guard LaunchOptions.isUITest else { return }
+        let started = CACurrentMediaTime()
+        let paper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
+        let screen = await PageSignature.of(screenCopy())
+        let picture: PageSignature? = if let uncovered { await PageSignature.of(uncovered) } else { nil }
+        let bare = screen?.isBare(paper: paper) ?? true
+        let black = screen?.isBlack(paper: paper) ?? false
+        let like = screen.flatMap { s in picture.map { s.matches($0) } }
+        landingTally.landed += 1
+        if bare { landingTally.bare += 1 }
+        if black { landingTally.black += 1 }
+        if !sameWords { landingTally.wordsDiffer += 1 }
+        if like == false { landingTally.unlike += 1 }
+        let t = landingTally
+        markForTest("reader.turnLandings", "landed \(t.landed) bare \(t.bare) black \(t.black) words differ \(t.wordsDiffer) unlike the screen \(t.unlike)")
+        let ms = Int(((CACurrentMediaTime() - started) * 1000).rounded())
+        readerLog.notice("turn: checked (tests only), landing \(t.landed, privacy: .public): bare=\(bare, privacy: .public) black=\(black, privacy: .public) words same=\(sameWords, privacy: .public) screen like the picture=\(like.map { "\($0)" } ?? "unknown", privacy: .public), in \(ms, privacy: .public) ms")
+    }
+
     /// The landing probe only runs in debug builds and UI tests: it costs a snapshot per turn.
     private static let probesLanding: Bool = {
         #if DEBUG
@@ -7282,6 +7335,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         let inPlace = overlayOK && close(drawn, atLift) && close(atLift, rest) && sameWords
         landedTurns += 1
+        await checkLandedPage(uncovered: image, sameWords: sameWords)
         if LaunchOptions.isUITest, isLoadingChapter {
             landedLoading = (landedTurns, .now)
             readerLog.notice("turn: \(self.landedTurns, privacy: .public) landed while its chapter still loads (gatefold#94)")
