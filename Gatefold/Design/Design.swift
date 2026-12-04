@@ -155,6 +155,9 @@ enum LaunchOptions {
     static var strandAnIdleCount: Bool { isUITest && defaults.bool(forKey: "GatefoldStrandAnIdleCount") }
     /// UI tests only: the Cloud's covers never arrive, so every cloud book on the shelf shows its pending cover.
     static var holdCovers: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldCovers") }
+    /// UI tests only: main's stack is profiled from launch until the launch's 5 s after the first frame are over, and
+    /// `launch.mainDecode` says how long of it main spent decoding a JPEG (`OwnLaunchWork`, `WarmLaunchCoversUITests`).
+    static var launchProfile: Bool { isUITest && defaults.bool(forKey: "GatefoldLaunchProfile") }
     /// UI tests only: the shelf's sync line says it is checking the Cloud for as long as the app runs.
     static var holdSyncCheck: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldSyncCheck") }
     /// UI tests only: `reader.columns` reports the web view's own count of the text columns on screen.
