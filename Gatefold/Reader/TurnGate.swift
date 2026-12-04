@@ -5,4 +5,9 @@ enum TurnGate {
         // wherever the jump has got to, and the place he chose is lost.
         !turning && !veiled && !jumpStarting
     }
+
+    /// Whether a turn he asks for waits for Readium instead of going now.
+    static func waitsForReadium(holdingHisJump: Bool, readiumBusy: Bool, turning: Bool, veiled: Bool, jumpStarting: Bool) -> Bool {
+        false
+    }
 }

@@ -80,6 +80,25 @@ import Testing
         #expect(first.sends == 1, "the replaced jump was sent again")
     }
 
+    @Test func aTurnOfHisReplacesAHeldJumpAndTurnsOnceReadiumIsIdle() async {
+        // The latest move wins: a turn he asks for while his jump is held replaces it, and waits for Readium as the jump
+        // did, never refused and dropped.
+        let jumps = RefusedJumps(), nav = Navigator()
+        nav.busy = true
+        let jump = self.jump(jumps, nav)
+        await settle { jumps.isHolding }
+        var turns = 0
+        let turn = Task { await jumps.send(limit: .seconds(30), go: { if nav.busy { return false }; turns += 1; return true }, isNavigating: { nav.busy }) }
+        #expect(await jump.value == .replaced, "the held jump wasn't replaced by his turn")
+        await settle { jumps.isHolding }
+        #expect(turns == 0, "the turn went while Readium was busy")
+        nav.busy = false
+        jumps.navigatorBecameIdle()
+        #expect(await turn.value == .resent)
+        #expect(turns == 1, "the turn never went once Readium was idle")
+        #expect(nav.sends == 1, "the replaced jump was sent again after his turn")
+    }
+
     @Test(arguments: [RefusedJumps.Drop.hisMove, .closed, .pageGone])
     func aHeldJumpIsDroppedWhenHeMovesOrThePageGoes(_ why: RefusedJumps.Drop) async {
         let jumps = RefusedJumps(), nav = Navigator()
