@@ -44,9 +44,9 @@ final class RefusedJumpUITests: XCTestCase {
     func testTwoQuickScrubsIntoASlowChapterLandOnTheSecond() {
         let what = "two quick scrubs"
         launch(["-GatefoldSlowChapterSeconds", "4"])
-        let at = scrubberUp(what)
-        at(0.085).press(forDuration: 0.05, thenDragTo: at(0.235))
-        at(0.235).press(forDuration: 0.05, thenDragTo: at(0.265))
+        let scrub = scrubberUp(what)
+        scrub(0.085, 0.235)
+        scrub(0.205, 0.265)
         let jumps = hisJumps(what, ends: 2)
         print("REFUSEDJUMP \(what): targets \(jumps.targets.joined(separator: " ")), ends \(jumps.ends.joined(separator: " "))")
         XCTAssertEqual(jumps.targets.count, 2, "\(what): each drag is a jump of his (\(jumps.targets))")
@@ -62,11 +62,11 @@ final class RefusedJumpUITests: XCTestCase {
     func testAThirdQuickScrubIsAJump() {
         let what = "a third quick scrub"
         launch(["-GatefoldSlowChapterSeconds", "4"])
-        let at = scrubberUp(what)
-        at(0.085).press(forDuration: 0.05, thenDragTo: at(0.235))
-        at(0.235).press(forDuration: 0.05, thenDragTo: at(0.265))
+        let scrub = scrubberUp(what)
+        scrub(0.085, 0.235)
+        scrub(0.205, 0.265)
         let seen = value("reader.seen")
-        at(0.265).press(forDuration: 0.05, thenDragTo: at(0.295))
+        scrub(0.235, 0.295)
         let targets = { () -> [String] in
             let fields = self.value("reader.hisJumps").components(separatedBy: "; ")
             return fields.first { $0.hasPrefix("targets ") }.map { $0.dropFirst("targets ".count).split(separator: " ").map(String.init) } ?? []
@@ -79,12 +79,21 @@ final class RefusedJumpUITests: XCTestCase {
         }
     }
 
-    /// The scrubber, up by a tap on the page, as a place on it for each fraction of its width.
-    private func scrubberUp(_ what: String) -> (Double) -> XCUICoordinate {
+    /// The scrubber, up by a tap on the page, as a quick drag along it from one fraction of its width to another.
+    /// The scrubber takes only a drag of 12 pt or more (`ScrubberIntent.minimumDrag`), so a touch resting on the bar
+    /// never jumps. On the iPad the scrubber is about 392 pt wide, so 0.03 of it is 11.8 pt; after XCUITest
+    /// rounds the ends to pixels, such a drag fell either side of 12 pt, and the ones that fell short read as a lost
+    /// jump (gatefold#994). Each drag here is 16 pt or more, or the test fails before it is made.
+    private func scrubberUp(_ what: String) -> (Double, Double) -> Void {
         app.descendants(matching: .any)["reader.page"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let scrubber = el("reader.scrubber")
         XCTAssertTrue(scrubber.waitForExistence(timeout: 10), "\(what): the scrubber is up")
-        return { x in scrubber.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.5)) }
+        return { from, to in
+            let points = abs(to - from) * scrubber.frame.width
+            XCTAssertGreaterThanOrEqual(points, 16, "\(what): a drag of \(from) to \(to) is \(points) pt, short of what the scrubber takes")
+            let at = { (x: Double) in scrubber.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.5)) }
+            at(from).press(forDuration: 0.05, thenDragTo: at(to))
+        }
     }
 
     /// Three quick scrubs into one slow chapter: the third is made while the second waits for the chapter to load.
