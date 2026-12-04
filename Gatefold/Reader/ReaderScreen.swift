@@ -788,7 +788,9 @@ struct ReaderScreen: View {
         if textTop - camera.maxY < -camera.height / 2 || textTop < 40 { return "none (text top \(Int(textTop)), camera \(Int(camera.minY))-\(Int(camera.maxY)))" }
         if hidden { return "hidden (chrome or slip)" }
         if !model.pageReady { return "hidden (page not ready)" }
-        return "shown"
+        let f = layout.pageFrame
+        return "shown beside the camera band \(Int(camera.minX)),\(Int(camera.minY)) \(Int(camera.width))x\(Int(camera.height)) "
+            + "on a \(Int(proxy.size.width))x\(Int(proxy.size.height)) screen, page \(Int(f.minX))-\(Int(f.maxX))"
     }
 
     @ViewBuilder

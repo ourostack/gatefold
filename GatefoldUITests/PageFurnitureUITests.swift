@@ -144,4 +144,63 @@ final class PageFurnitureUITests: XCTestCase {
         sleep(4)
         XCTAssertEqual(opening(visibleText), opening(before), "the reopen is on the page he left")
     }
+
+    /// On the iPad the chapter heads the page in the band above its words, as a printed page carries it, in portrait
+    /// and on its side (where the left page carries the book's title). Main runs 47330320242 and 47335719782 found it
+    /// laid out 0 pt wide at the screen's top, with no ink, and no page number either.
+    func testOnTheIPadTheRunningHeadsShowInPortraitAndOnItsSide() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "the iPad's page furniture")
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = common + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES", "-GatefoldTheme", "daylight",
+                                        "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31"]
+        app.launch()
+        for (turn, heads) in [(UIDeviceOrientation.portrait, ["reader.runningHead"]),
+                              (.landscapeLeft, ["reader.runningHead.book", "reader.runningHead"])] {
+            XCUIDevice.shared.orientation = turn
+            let ready = app.descendants(matching: .any)["reader.pageReady"]
+            let up = Date().addingTimeInterval(60)
+            while Date() < up, !(ready.exists && (ready.value as? String) == "1") {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            }
+            XCTAssertEqual(ready.value as? String, "1", "the page is ready (\(turn.rawValue))")
+            sleep(3)
+            let window = app.windows.firstMatch.frame
+            let shot = app.screenshot()
+            let a = XCTAttachment(screenshot: shot)
+            a.name = "running heads, orientation \(turn.rawValue)"
+            a.lifetime = .keepAlways
+            add(a)
+            for id in heads {
+                let head = app.descendants(matching: .any)[id].firstMatch
+                XCTAssertTrue(head.exists, "\(id) is there (\(turn.rawValue))")
+                let f = head.frame
+                let ink = ink(in: f, of: shot, window: window)
+                print("FURNITUREHEAD \(id) orientation \(turn.rawValue) window \(Int(window.width))x\(Int(window.height)) "
+                      + "frame \(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height)) ink \(ink) label '\(head.label)'")
+                XCTAssertGreaterThanOrEqual(f.width, 120, "\(id) has room for its words (\(turn.rawValue)): \(f)")
+                XCTAssertTrue(window.contains(f), "\(id) is on the screen (\(turn.rawValue)): \(f)")
+                XCTAssertGreaterThan(ink, 15, "\(id) is drawn (\(turn.rawValue)): \(f)")
+            }
+        }
+    }
+
+    /// Pixels darker than the paper (its brightest common grey) inside `rect`, in window points: the head's grey ink.
+    private func ink(in rect: CGRect, of shot: XCUIScreenshot, window: CGRect) -> Int {
+        guard let image = shot.image.cgImage, let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else { return 0 }
+        let scale = CGFloat(image.width) / window.width
+        let perRow = image.bytesPerRow, perPixel = image.bitsPerPixel / 8
+        let x0 = max(0, Int(((rect.minX - window.minX) * scale).rounded())), x1 = min(image.width, Int(((rect.maxX - window.minX) * scale).rounded()))
+        let y0 = max(0, Int(((rect.minY - window.minY) * scale).rounded())), y1 = min(image.height, Int(((rect.maxY - window.minY) * scale).rounded()))
+        guard x1 > x0, y1 > y0 else { return 0 }
+        var dark = 0
+        for y in y0..<y1 {
+            for x in x0..<x1 {
+                let p = bytes + y * perRow + x * perPixel
+                // The daylight paper is near white; the head's grey is well under it.
+                if Int(p[0]) + Int(p[1]) + Int(p[2]) < 3 * 180 { dark += 1 }
+            }
+        }
+        return dark
+    }
 }
