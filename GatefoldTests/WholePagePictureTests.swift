@@ -3,10 +3,10 @@ import Testing
 import UIKit
 @testable import Gatefold
 
-/// gatefold#991: a picture of the page is the web view's own snapshot when that one web view fills the page, so main
-/// copies no pixels; drawing it again into a new picture held main 31 to 96 ms a turn on CI's Duo (run 47294751155).
-/// Anything else (a spread's two web views, one inset or scrolled aside, a picture of another size) is drawn on the
-/// paper as before, and says why.
+/// gatefold#991: a turn's picture of the page beneath is the web view's own snapshot, kept where the one web view sits,
+/// so main copies no pixels; drawing it again into a new picture held main 31 to 96 ms a turn on CI's Duo (run
+/// 47294751155). Anything else (a spread's two web views, one scrolled past the page, a picture of another size) is
+/// drawn on the paper as before, and says why.
 @MainActor @Suite struct WholePagePictureTests {
     private let bounds = CGRect(x: 0, y: 0, width: 400, height: 600)
 
@@ -25,9 +25,33 @@ import UIKit
         #expect(reason([(picture(bounds.size), bounds)]) == nil)
     }
 
-    @Test func aWebViewInsetOrAsideIsDrawnOnThePaper() {
-        #expect(reason([(picture(bounds.size), bounds.offsetBy(dx: 0, dy: 20))]) == "a web view not filling the page")
-        #expect(reason([(picture(bounds.size), bounds.offsetBy(dx: -400, dy: 0))]) == "a web view not filling the page")
+    /// As on CI's iPad and Duo, where the web view sits below the running head's band and above the page number's.
+    @Test func anInsetWebViewIsKeptWhereItSits() {
+        let inset = CGRect(x: 0, y: 44, width: 400, height: 500)
+        #expect(reason([(picture(inset.size), inset)]) == nil)
+    }
+
+    @Test func aWebViewPastThePageIsDrawnOnThePaper() {
+        #expect(reason([(picture(bounds.size), bounds.offsetBy(dx: 0, dy: 20))]) == "a web view past the page")
+        #expect(reason([(picture(bounds.size), bounds.offsetBy(dx: -400, dy: 0))]) == "a web view past the page")
+    }
+
+    /// The landing's checks compare a kept picture with the screen at its frame: the crop is that part, at its scale.
+    @Test func aCropIsThePartAtTheFrame() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        let whole = UIGraphicsImageRenderer(size: bounds.size, format: format).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(bounds)
+            UIColor.black.setFill()
+            ctx.fill(CGRect(x: 0, y: 44, width: 400, height: 500))
+        }
+        let part = ReaderHostController.cropped(whole, to: CGRect(x: 0, y: 44, width: 400, height: 500))
+        #expect(part.size == CGSize(width: 400, height: 500))
+        #expect(part.scale == 2)
+        let black = try #require(WholePageColors(picture(CGSize(width: 400, height: 500)))).difference(#require(WholePageColors(part)))
+        #expect(black.max > 200)
+        #expect(ReaderHostController.cropped(whole, to: nil) === whole)
     }
 
     @Test func aSpreadsTwoWebViewsAreDrawnOnThePaper() {
