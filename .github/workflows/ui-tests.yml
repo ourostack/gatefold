@@ -293,10 +293,13 @@ jobs:
           sh scripts/ci-crashes.sh mark
           # One `log stream` for the place, runningboardd and reader logs (scripts/ci-app-log.sh): each stream is another
           # client the simulator's diagnosticd matches every message against.
-          nohup sh scripts/ci-app-log.sh "$UDID" "$RUNNER_TEMP" > /dev/null 2>&1 &
+          # Probe (log-stream A/B): the stream is attached for odd tests only (scripts/probe-log-ab.sh); the whole
+          # window is collected with `log show` after the tests.
+          date '+%Y-%m-%d %H:%M:%S' > "$RUNNER_TEMP/.log-ab-start"
+          nohup sh scripts/probe-log-ab.sh "$UDID" "$RUNNER_TEMP" > "$RUNNER_TEMP/log-ab.err" 2>&1 &
           # Every thread of the app and its busiest neighbours while main is held past 30 s (gatefold#357): the app's
           # own watch names main's work only, and nothing when main waits on another thread or the process starves.
-          nohup sh scripts/ci-hang-sample.sh "$RUNNER_TEMP/reader.log" "$RUNNER_TEMP/hangs" >> "$RUNNER_TEMP/hangs.log" 2>&1 &
+          nohup sh scripts/ci-hang-sample.sh "$RUNNER_TEMP/stream.log" "$RUNNER_TEMP/hangs" >> "$RUNNER_TEMP/hangs.log" 2>&1 &
       - id: left
         uses: ./.github/actions/time-left
         with:
@@ -392,13 +395,24 @@ jobs:
         if: always()
         # Kept as the job ran (a `log show` over hours of a busy simulator took 23 min and ran the job
         # out of time, losing every log), so here it is only closed off.
-        timeout-minutes: 2
+        timeout-minutes: 14
         # The stream ends through ci-app-log.sh, which notes the end rather than restarting it, and a reader.log still
         # empty after tests ran is red, the runner's fault (scripts/ci-app-log.sh --check; ci-retry.py's `log_empty`
         # runs the shard once more): run 46871562341's ipad-place-rest passed 9 tests with every log empty.
         run: |
           sh scripts/ci-app-log.sh --close "$RUNNER_TEMP" || true
+          sh scripts/probe-log-ab.sh --close "$RUNNER_TEMP" || true
           pkill -f "log stream --style compact" || true
+          # Probe: the whole window from the simulator's store, no client attached while the tests ran; capped at
+          # 10 min so a slow `log show` can't lose the job's logs.
+          P='subsystem == "bot.ouro.gatefold" OR (process == "runningboardd" AND eventMessage CONTAINS "bot.ouro.gatefold")
+                  OR (process == "Gatefold" AND subsystem == "com.apple.WebKit" AND category == "Process" AND eventMessage CONTAINS[c] "launch")'
+          t0=$(date +%s)
+          perl -e 'alarm shift; exec @ARGV' 600 xcrun simctl spawn "$UDID" log show --style compact \
+            --start "$(cat "$RUNNER_TEMP/.log-ab-start")" --predicate "$P" > "$RUNNER_TEMP/collected.log" 2> "$RUNNER_TEMP/collected.err" || true
+          echo "$(date '+%F %T') log show took $(( $(date +%s) - t0 )) s for $(wc -l < "$RUNNER_TEMP/collected.log") lines" | tee -a "$RUNNER_TEMP/log-ab.txt"
+          : > "$RUNNER_TEMP/reader.log"; : > "$RUNNER_TEMP/place.log"; : > "$RUNNER_TEMP/rb.log"
+          sh scripts/ci-app-log.sh --split "$RUNNER_TEMP" < "$RUNNER_TEMP/collected.log"
           pkill -f "ci-load-sample.sh" || true
           pkill -f "ci-hang-sample.sh" || true
           pkill -f "ouro-devicehub serve" || true
@@ -429,6 +443,11 @@ jobs:
             ${{ runner.temp }}/devicehub.log
             ${{ runner.temp }}/duo/shots
             ${{ runner.temp }}/proof
+            ${{ runner.temp }}/stream.log
+            ${{ runner.temp }}/stream.err
+            ${{ runner.temp }}/log-ab.txt
+            ${{ runner.temp }}/log-ab.err
+            ${{ runner.temp }}/collected.err
       - uses: actions/upload-artifact@v4
         # The result bundles only when the job did not pass: they are large (gatefold#127).
         if: failure() || cancelled()
