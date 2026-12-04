@@ -61,6 +61,8 @@ protocol ReaderPage: AnyObject {
     func dropStandby()
     /// Shows the page `prepareStandby` loaded for `locator`; false when there is none.
     func promoteStandby(for locator: Locator) async -> Bool
+    /// As `promoteStandby(for:)`, dropping the page unswapped once loaded if `stillWanted` says a newer move took over.
+    func promoteStandby(for locator: Locator, stillWanted: @escaping () -> Bool) async -> Bool
     /// The chapter on screen and where the screen is in its columns, for page numbers.
     func screenGeometry() async -> (href: String, geometry: ScreenPageGeometry)?
     /// Lays `hrefs` out out of sight, one by one, at the page's layout, and hands back each one's columns;
@@ -119,6 +121,10 @@ extension ReaderPage {
     func prepareStandby(at locator: Locator) {}
     func dropStandby() {}
     func promoteStandby(for locator: Locator) async -> Bool { false }
+    func promoteStandby(for locator: Locator, stillWanted: @escaping () -> Bool) async -> Bool {
+        guard stillWanted() else { return false }
+        return await promoteStandby(for: locator)
+    }
     func screenGeometry() async -> (href: String, geometry: ScreenPageGeometry)? { nil }
     func screenNow() -> ScreenNow? { nil }
     func bringScreen(to place: Locator) async -> Bool { true }
