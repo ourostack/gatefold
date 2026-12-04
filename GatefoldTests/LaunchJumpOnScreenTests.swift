@@ -95,14 +95,15 @@ import Testing
     /// and the test ran out of turns. The cap judges the landing, not the load: it counts from the go's return, so the
     /// landing reads the page, sends the jump again, and lands.
     @Test func aLaunchJumpWhoseLoadOutlastsItsCapStillLandsOnItsPlace() async throws {
-        let o = try await open(screenStaysPut: false, cap: .seconds(1), holdsFirstJump: true)
+        // A 3 s cap, past the landing's first resend (`JumpLanding.resendEvery` reads of 200 ms beats: 2 s).
+        let o = try await open(screenStaysPut: false, cap: .seconds(3), holdsFirstJump: true)
         for _ in 0..<200 where o.page.heldJumps == 0 { try await Task.sleep(for: .milliseconds(25)) }
         try #require(o.page.heldJumps == 1, "the launch jump was never sent")
         // The chapter loads past the cap; then the go comes back, its place dropped.
-        try await Task.sleep(for: .milliseconds(1500))
+        try await Task.sleep(for: .milliseconds(3500))
         o.page.holdsJumps = false
         o.page.releaseJumps()
-        #expect(try await readyWithin(8, o.model), "the page is still not ready 8 s after the launch jump came back")
+        #expect(try await readyWithin(10, o.model), "the page is still not ready 10 s after the launch jump came back")
         #expect(o.page.dropsPlaceInFile == 0, "the dropped go never happened")
         #expect(o.page.jumps.count >= 2, "the launch jump was never sent again after its go dropped the place (\(o.page.jumps.count) sent)")
         for _ in 0..<60 where saved(o).map({ ($0.locations.progression ?? 0) > 0 }) != true { try await Task.sleep(for: .milliseconds(50)) }
