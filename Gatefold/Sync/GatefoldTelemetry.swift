@@ -388,7 +388,7 @@ final class GatefoldTelemetry: @unchecked Sendable {
 
     /// Long presses on the page, counted (`LongPresses`): presses on words and how many ended with no selection, the
     /// first since launch apart, the presses off the words, the menus offered for a late lift and at the last look
-    /// (`PressRecovery.postcheck`), and why it was sent. Counts only, nothing about the book or the words.
+    /// (`PressRecovery.postcheck`), the menus WebKit announced that the last look found missing, and why it was sent. Counts only, nothing about the book or the words.
     static func longPressesProperties(_ counts: LongPresses.Counts, sent: TurnFrames.Sent) -> [String: Value] {
         ["long_press_total": .int(counts.total), "long_press_dropped": .int(counts.dropped),
          "long_press_recovered": .int(counts.recovered),
@@ -396,6 +396,7 @@ final class GatefoldTelemetry: @unchecked Sendable {
          "off_words": .int(counts.offWords), "recognizers_not_found": .int(counts.recognizersNotFound),
          "late_menu_offered": .int(counts.lateMenuOffered),
          "menu_offered_by_postcheck": .int(counts.menuOfferedByPostcheck),
+         "announced_menu_missing_at_last_look": .int(counts.announcedMenuMissingAtLastLook),
          "sent": .string(sent.rawValue)]
     }
 

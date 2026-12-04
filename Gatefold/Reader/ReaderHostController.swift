@@ -285,7 +285,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private lazy var recoveredPress: RecoveredPress = {
         let press = RecoveredPress(host: self, highlight: { [weak self] in self?.gatefoldHighlight(nil) },
                                    note: { [weak self] in self?.gatefoldNote(nil) })
-        press.presented = { [weak self] in self?.menuOffers.came(at: ProcessInfo.processInfo.systemUptime) }
+        press.presented = { [weak self] in self?.menuOffers.came(at: ProcessInfo.processInfo.systemUptime, webKit: false) }
         return press
     }()
     /// Whether this launch has seen a long press yet: its first is counted apart, as the cold one.
@@ -4216,6 +4216,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 if holds, !came {
                     readerLog.notice("long press: last look: a selection with no menu, left as \(Self.describe(scene), privacy: .public)")
                 }
+                // Measured, never acted on (`PressRecovery.announcedMenuMissing`): the one look on screen is taken only
+                // when only WebKit's menu was announced and the selection is still there.
+                if holds, scene.isStill, self.menuOffers.onlyWebKitAnnounced(press: press, pressedAt: pressedAt),
+                   PressRecovery.announcedMenuMissing(pageHoldsSelection: holds, webKitAnnounced: true,
+                                                      menuOnScreen: Self.editMenuShowing(in: self.view.window), scene: scene) {
+                    self.longPresses.announcedMenuMissingAtLastLook()
+                    readerLog.notice("long press: last look: WebKit's menu was announced and none is up, the selection still there; counted, left as it is")
+                }
                 return
             }
             // WebKit's event is the answer; this one look on screen is a net under it, should an iOS stop sending
@@ -4252,7 +4260,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     func navigator(_ navigator: EPUBNavigatorViewController, willPresentEditMenu animator: any UIEditMenuInteractionAnimating) {
         guard navigator === self.navigator else { return }
         readerLog.notice("edit menu: WebKit's is about to show")
-        menuOffers.came(at: ProcessInfo.processInfo.systemUptime)
+        menuOffers.came(at: ProcessInfo.processInfo.systemUptime, webKit: true)
     }
 
     /// What stands on screen, for the log.

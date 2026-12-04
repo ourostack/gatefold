@@ -206,7 +206,7 @@ struct PressRecoveryTests {
 
     @Test func noPathOffersAMenuOnceWebKitsCame() {
         var offers = PressRecovery.MenuOffers()
-        offers.came(at: 11)
+        offers.came(at: 11, webKit: true)
         #expect(offers.menuCame(press: 1, pressedAt: 10))
         let claimed5 = offers.claim(press: 1, pressedAt: 10)
         #expect(!claimed5, "WebKit's menu came since the press began")

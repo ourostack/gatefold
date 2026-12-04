@@ -32,17 +32,21 @@ public struct LongPresses: Sendable, Equatable {
         /// Presses whose page held a selection with no menu up at the last look (`PressRecovery.postcheck`), so the
         /// reader offered its own, whatever the decision had been: the net under every other path.
         public private(set) var menuOfferedByPostcheck = 0
-        /// Red stub.
+        /// Presses whose menu only WebKit announced, found at the last look with the selection still there and no edit
+        /// menu on screen (`PressRecovery.announcedMenuMissing`). Counted, not acted on: at most how often an announced
+        /// menu was dropped, since a selection left after Copy from WebKit's menu counts too.
         public private(set) var announcedMenuMissingAtLastLook = 0
         public init() {}
         public var isEmpty: Bool {
             total == 0 && offWords == 0 && recognizersNotFound == 0 && lateMenuOffered == 0 && menuOfferedByPostcheck == 0
+                && announcedMenuMissingAtLastLook == 0
         }
 
         mutating func addRecovered() { recovered += 1 }
         mutating func addRecognizersNotFound() { recognizersNotFound += 1 }
         mutating func addLateMenuOffered() { lateMenuOffered += 1 }
         mutating func addMenuOfferedByPostcheck() { menuOfferedByPostcheck += 1 }
+        mutating func addAnnouncedMenuMissingAtLastLook() { announcedMenuMissingAtLastLook += 1 }
 
         mutating func add(_ ending: Ending, firstSinceLaunch: Bool) {
             guard ending != .offWords else { offWords += 1; return }
@@ -88,8 +92,10 @@ public struct LongPresses: Sendable, Equatable {
         counts.addMenuOfferedByPostcheck()
     }
 
-    /// Red stub.
-    public mutating func announcedMenuMissingAtLastLook() {}
+    /// A press whose announced menu the last look found missing (`PressRecovery.announcedMenuMissing`).
+    public mutating func announcedMenuMissingAtLastLook() {
+        counts.addAnnouncedMenuMissingAtLastLook()
+    }
 
     /// What is counted and not yet sent, and a fresh start. Empty when there is nothing to send.
     public mutating func take() -> Counts {

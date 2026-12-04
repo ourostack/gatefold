@@ -69,20 +69,25 @@ public enum PressRecovery {
     /// last look offered the menu again: a re-shown menu, and one press counted as both `late_menu_offered` and
     /// `menu_offered_by_postcheck`.
     public struct MenuOffers: Sendable {
-        /// When an edit menu last said it was about to show, in touches' time: WebKit's or the reader's.
-        private var cameAt: TimeInterval = 0
+        /// When an edit menu last said it was about to show, in touches' time: WebKit's, and the reader's.
+        private var webKitCameAt: TimeInterval = 0
+        private var readerCameAt: TimeInterval = 0
+        private var cameAt: TimeInterval { max(webKitCameAt, readerCameAt) }
         /// The press a path is offering the reader's menu for now.
         private var offering: Int?
 
         public init() {}
 
-        /// An edit menu, WebKit's or the reader's, is about to show.
-        public mutating func came(at time: TimeInterval) { cameAt = max(cameAt, time) }
+        /// An edit menu is about to show: WebKit's, or the reader's own.
+        public mutating func came(at time: TimeInterval, webKit: Bool) {
+            if webKit { webKitCameAt = max(webKitCameAt, time) } else { readerCameAt = max(readerCameAt, time) }
+        }
 
-        /// Red stub.
-        public mutating func came(at time: TimeInterval, webKit: Bool) { came(at: time) }
-        /// Red stub.
-        public func onlyWebKitAnnounced(press: Int, pressedAt: TimeInterval) -> Bool { false }
+        /// Whether only WebKit's menu was announced for the press that began at `pressedAt`: not the reader's, and no
+        /// path is offering the reader's now (`announcedMenuMissing`).
+        public func onlyWebKitAnnounced(press: Int, pressedAt: TimeInterval) -> Bool {
+            webKitCameAt >= pressedAt && readerCameAt < pressedAt && offering != press
+        }
 
         /// Whether a menu came for the press that began at `pressedAt`, or a path is offering it one now.
         public func menuCame(press: Int, pressedAt: TimeInterval) -> Bool {
@@ -99,7 +104,7 @@ public enum PressRecovery {
         /// The offer of `press`'s menu ended: `offeredAt` if the reader's menu was offered, nil if no word was found.
         /// A menu offered counts as come from then, so no gap opens before its own `came` arrives.
         public mutating func finish(press: Int, offeredAt: TimeInterval?) {
-            if let offeredAt { came(at: offeredAt) }
+            if let offeredAt { came(at: offeredAt, webKit: false) }
             if offering == press { offering = nil }
         }
     }
@@ -113,9 +118,14 @@ public enum PressRecovery {
         pageHoldsSelection && !menuCame && scene.isStill
     }
 
-    /// Red stub: whether the last look found WebKit's announced menu missing.
+    /// Whether the last look found a menu WebKit announced missing: only WebKit's said it was about to show for the
+    /// press, the page still holds the selection, no edit menu is on screen, and nothing else is. Counted, never acted
+    /// on: he may have chosen Copy from WebKit's menu, whose touch the reader doesn't see, and a menu brought back then
+    /// would be wrong. So the count is at most how often an announced menu was dropped (gatefold#1005).
     public static func announcedMenuMissing(pageHoldsSelection: Bool, webKitAnnounced: Bool, menuOnScreen: Bool,
-                                            scene: Scene) -> Bool { false }
+                                            scene: Scene) -> Bool {
+        pageHoldsSelection && webKitAnnounced && !menuOnScreen && scene.isStill
+    }
 
     /// What to do with a press that ended so: `webKitBegan` if WebKit's own selection press began during it, nil if
     /// the reader found none of WebKit's selection recognizers to hear it by; `waited` once it has had `webKitWait`;
