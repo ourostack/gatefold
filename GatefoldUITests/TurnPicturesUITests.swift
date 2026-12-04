@@ -44,19 +44,22 @@ final class TurnPicturesUITests: XCTestCase {
             }
             XCTAssertEqual(counts("reader.turnLandings").first ?? 0, turn, "turn \(turn) landed")
         }
-        // turns, used, judging, fallbacks, fallback judging
+        // turns, used, judging, fallbacks, fallback judging, redrawn (turns that took the ready answer only)
         let pictures = counts("reader.turnPictures")
         // landed, bare, black, words differ, unlike the screen
         let landings = counts("reader.turnLandings")
         let line = "TURNPICTURES pictures \(el("reader.turnPictures").value as? String ?? "none"); landings \(el("reader.turnLandings").value as? String ?? "none")"
         print(line)
         XCTContext.runActivity(named: line) { _ in }
-        XCTAssertEqual(pictures.count, 5, "every turn's pictures were counted: \(line)")
+        XCTAssertEqual(pictures.count, 6, "every turn's pictures were counted: \(line)")
         XCTAssertEqual(landings.count, 5, "every landing was checked: \(line)")
-        guard pictures.count == 5, landings.count == 5 else { return }
+        guard pictures.count == 6, landings.count == 5 else { return }
         XCTAssertEqual(pictures[0], turns, "each turn pictured its page beneath: \(line)")
         XCTAssertEqual(pictures[2], 0, "a turn the page said was ready took no pictures only to judge it: \(line)")
         XCTAssertLessThan(pictures[3], turns, "at least one turn took the page's ready answer, so the check means something: \(line)")
+        // Drawing the web view's snapshot again into a new picture held main 31 to 96 ms a turn on CI's Duo, waiting
+        // for the snapshot's surface and copying every pixel (run 47294751155, gatefold#991).
+        XCTAssertEqual(pictures[5], 0, "a turn kept its picture as the web view gave it, drawing it again nowhere: \(line)")
         XCTAssertEqual(landings[1], 0, "no turn came to rest on a bare page: \(line)")
         XCTAssertEqual(landings[2], 0, "no turn came to rest on a black page: \(line)")
         XCTAssertEqual(landings[3], 0, "every turn's page showed the words the leaf uncovered: \(line)")

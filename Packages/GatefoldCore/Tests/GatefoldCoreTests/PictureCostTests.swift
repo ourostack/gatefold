@@ -50,4 +50,16 @@ struct PictureCostTests {
         #expect(landing.slow == 0)
         #expect(PictureCost().line == "no pictures")
     }
+
+    /// A picture kept as the web view's own snapshot is not drawn again on main (gatefold#991): the tally says how many
+    /// were, so a turn can show its one picture of the page beneath copied no pixels.
+    @Test func aTallyCountsThePicturesDrawnAgain() {
+        var cost = PictureCost()
+        cost.add(serverMs: [40], drawingMs: 60)
+        let began = cost
+        cost.add(serverMs: [30], drawingMs: 0, redrawn: false)
+        #expect(cost.redrawn == 1)
+        #expect(cost.since(began).redrawn == 0)
+        #expect(cost.since(began).pictures == 1)
+    }
 }

@@ -7210,8 +7210,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var pageLoadPending: Bool { heldSends > 0 || heldUntilCatchUp || heldLoadLooks > 0 || readiumSpinner != nil }
 
     /// UI tests: every turn's pictures of the page beneath, summed (`reader.turnPictures`). A turn the page's ready
-    /// answer pictured once should judge nothing; a fallback's judging pictures are counted apart.
-    private var turnPictureTally = (turns: 0, used: 0, judging: 0, fallbacks: 0, fallbackJudging: 0)
+    /// answer pictured once should judge nothing, and keep that picture as the web view gave it, drawing it again
+    /// nowhere (gatefold#991); a fallback's judging pictures are counted apart.
+    private var turnPictureTally = (turns: 0, used: 0, judging: 0, fallbacks: 0, fallbackJudging: 0, redrawn: 0)
 
     private func noteTurnPictures(_ cost: PictureCost, fellBack: Bool) {
         guard LaunchOptions.isUITest else { return }
@@ -7222,9 +7223,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             turnPictureTally.fallbackJudging += cost.judging
         } else {
             turnPictureTally.judging += cost.judging
+            turnPictureTally.redrawn += cost.redrawn
         }
         let t = turnPictureTally
-        markForTest("reader.turnPictures", "turns \(t.turns) used \(t.used) judging \(t.judging) fallbacks \(t.fallbacks) fallback judging \(t.fallbackJudging)")
+        markForTest("reader.turnPictures", "turns \(t.turns) used \(t.used) judging \(t.judging) fallbacks \(t.fallbacks) fallback judging \(t.fallbackJudging) redrawn \(t.redrawn)")
     }
 
     /// UI tests: every landed turn's page as the screen shows it once it has come to rest (`screenCopy`), summed
