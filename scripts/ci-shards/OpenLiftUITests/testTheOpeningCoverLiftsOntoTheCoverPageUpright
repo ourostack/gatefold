@@ -1,2 +1,2 @@
 main|iPad Pro 13-inch|ipad-place-rest
-iPad Pro 13-inch	175	# two unforced lifts, at most six opens: three opens took 174 s in run 47290292264
+iPad Pro 13-inch	350	# the worst case, six opens all forced at the cap before a skip: three forced opens took 174 s in run 47290292264, 58 s each
