@@ -652,20 +652,30 @@ def app_gate(text, results, changes, event, job="app", outputs=None):
     return run.returncode, run.stdout + run.stderr, vals
 
 
-GH_TRIES, GH_WAIT = 3, 10  # seconds between tries
+GH_WAIT = 10  # seconds between the plain tries of `gh_lines`' first two
+# Between tries past those, longer and longer: 250 s of waiting in all, about 5 minutes with the tries themselves. Main
+# run 47221616601's jobs list gave HTTP 502 from 00:51 to at least 00:58Z; three tries 20 s apart rode out none of it.
+GH_WAITS = (GH_WAIT, GH_WAIT, 30, 60, 60, 80)
+GH_UNAVAILABLE = "GitHub API unavailable: infrastructure, not the app"
 
 
 def gh_lines(path, jq):
-    """One JSON value per line of `gh api --paginate`. A read that fails (a 502, a dropped connection) is tried again,
-    up to GH_TRIES in all, printing gh's own error each time; the last failure ends the job as before."""
-    for attempt in range(1, GH_TRIES + 1):
+    """One JSON value per line of `gh api --paginate`. A read that fails (a 502, a dropped connection) is tried again
+    after each of GH_WAITS, printing gh's own error each time. One that still fails ends the job with an `infra`
+    annotation (red-main's auto-revert reads that title as infrastructure: no pull request is blamed) and exit 1, so the
+    gate can't pass on a verdict it never read."""
+    tries = len(GH_WAITS) + 1
+    for attempt in range(1, tries + 1):
         r = subprocess.run(["gh", "api", "--paginate", path, "--jq", jq], capture_output=True, text=True)
         if r.returncode == 0:
             return [json.loads(line) for line in r.stdout.splitlines() if line.strip()]
-        print(f"gh api {path} failed (try {attempt} of {GH_TRIES}, exit {r.returncode}): {r.stderr.strip()}", file=sys.stderr)
-        if attempt < GH_TRIES:
-            time.sleep(GH_WAIT)
-    raise subprocess.CalledProcessError(r.returncode, r.args, output=r.stdout, stderr=r.stderr)
+        print(f"gh api {path} failed (try {attempt} of {tries}, exit {r.returncode}): {r.stderr.strip()}", file=sys.stderr)
+        if attempt < tries:
+            time.sleep(GH_WAITS[attempt - 1])
+    last = " ".join(r.stderr.split())[:200]
+    print(f"::error title=infra::{GH_UNAVAILABLE}: gh api {path} failed {tries} times over {sum(GH_WAITS)} s of waits "
+          f"(last: {last})")
+    sys.exit(1)
 
 
 def gh_jobs(run_id):
@@ -1572,7 +1582,7 @@ def selftest():
         os.environ["PATH"], os.environ["FAILS"] = d + os.pathsep + saved[0], "2"
         try:
             got = gh_lines("x", ".")
-        except subprocess.CalledProcessError:
+        except SystemExit:
             got = None
         check(got == [{"id": 1}], f"an API read that failed twice is answered on its third try: {got}")
         # An outage of a few minutes is ridden out, and a longer one is named GitHub's, not the app's: main run
@@ -1583,7 +1593,7 @@ def selftest():
         os.environ["FAILS"] = "3"
         try:
             got = gh_lines("x", ".")
-        except (subprocess.CalledProcessError, SystemExit):
+        except SystemExit:
             got = None
         check(got == [{"id": 1}], f"an API read that 502s three times in a row, as run 47221616601's did, is answered after: {got}")
         os.remove(fake + ".n")

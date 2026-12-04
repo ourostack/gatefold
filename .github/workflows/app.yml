@@ -1543,7 +1543,7 @@ jobs:
       contents: read
       actions: read
       checks: read
-    timeout-minutes: 5
+    timeout-minutes: 8  # API waits ride out a few minutes (ci-retry.py GH_WAITS)
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       count: ${{ steps.plan.outputs.count }}
@@ -1598,7 +1598,7 @@ jobs:
       contents: read
       actions: read
       checks: read
-    timeout-minutes: 5
+    timeout-minutes: 8  # API waits ride out a few minutes (ci-retry.py GH_WAITS)
     outputs:
       ipad-place: ${{ steps.verdict.outputs.ipad-place }}
     steps:
@@ -1623,7 +1623,7 @@ jobs:
       contents: read
       actions: read
       checks: read
-    timeout-minutes: 5
+    timeout-minutes: 8  # API waits ride out a few minutes (ci-retry.py GH_WAITS)
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       count: ${{ steps.plan.outputs.count }}
@@ -1678,7 +1678,7 @@ jobs:
       contents: read
       actions: read
       checks: read
-    timeout-minutes: 5
+    timeout-minutes: 8  # API waits ride out a few minutes (ci-retry.py GH_WAITS)
     outputs:
       ipad-undo: ${{ steps.verdict.outputs.ipad-undo }}
     steps:
@@ -1703,7 +1703,7 @@ jobs:
       contents: read
       actions: read
       checks: read
-    timeout-minutes: 5
+    timeout-minutes: 8  # API waits ride out a few minutes (ci-retry.py GH_WAITS)
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       count: ${{ steps.plan.outputs.count }}
@@ -1758,7 +1758,7 @@ jobs:
       contents: read
       actions: read
       checks: read
-    timeout-minutes: 5
+    timeout-minutes: 8  # API waits ride out a few minutes (ci-retry.py GH_WAITS)
     outputs:
       ipad-taps: ${{ steps.verdict.outputs.ipad-taps }}
     steps:
@@ -1783,7 +1783,7 @@ jobs:
       contents: read
       actions: read
       checks: read
-    timeout-minutes: 5
+    timeout-minutes: 8  # API waits ride out a few minutes (ci-retry.py GH_WAITS)
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       count: ${{ steps.plan.outputs.count }}
@@ -1838,7 +1838,7 @@ jobs:
       contents: read
       actions: read
       checks: read
-    timeout-minutes: 5
+    timeout-minutes: 8  # API waits ride out a few minutes (ci-retry.py GH_WAITS)
     outputs:
       ipad-reviewer: ${{ steps.verdict.outputs.ipad-reviewer }}
     steps:
@@ -1863,7 +1863,7 @@ jobs:
       contents: read
       actions: read
       checks: read
-    timeout-minutes: 5
+    timeout-minutes: 8  # API waits ride out a few minutes (ci-retry.py GH_WAITS)
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       count: ${{ steps.plan.outputs.count }}
@@ -1918,7 +1918,7 @@ jobs:
       contents: read
       actions: read
       checks: read
-    timeout-minutes: 5
+    timeout-minutes: 8  # API waits ride out a few minutes (ci-retry.py GH_WAITS)
     outputs:
       duo: ${{ steps.verdict.outputs.duo }}
     steps:
@@ -2018,7 +2018,7 @@ jobs:
       contents: read
       actions: read
       checks: read
-    timeout-minutes: 5
+    timeout-minutes: 8  # API waits ride out a few minutes (ci-retry.py GH_WAITS)
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       count: ${{ steps.plan.outputs.count }}
@@ -2064,7 +2064,7 @@ jobs:
       contents: read
       actions: read
       checks: read
-    timeout-minutes: 5
+    timeout-minutes: 8  # API waits ride out a few minutes (ci-retry.py GH_WAITS)
     outputs:
       unfold: ${{ steps.verdict.outputs.unfold }}
     steps:
