@@ -288,9 +288,17 @@ jobs:
           left=$((JOB_START + 30 * 60 - 60 - $(date +%s)))
           sh scripts/ci-warm-metal.sh "$UDID" "$(ls -d "$RUNNER_TEMP"/dd/Build/Products/*-iphonesimulator/Gatefold.app | head -1)" \
             "$RUNNER_TEMP/warm.log" "$((left < 180 ? left : 180))"
+      - name: Wait for the runner's setup load to settle (probe)
+        # Probe (quiet runner): the first test waits until two load.log samples in a row have a 1-minute load under
+        # twice the CPUs (scripts/ci-settle.sh), at most 10 min and never past setup's 30 min.
+        run: |
+          left=$((JOB_START + 30 * 60 - 120 - $(date +%s)))
+          sh scripts/ci-settle.sh "$RUNNER_TEMP/load.log" "$((left < 600 ? (left > 0 ? left : 0) : 600))" | tee "$RUNNER_TEMP/settle.log"
       - name: Keep the app's place log as it runs (file and progression only, never the book's words)
         run: |
           sh scripts/ci-crashes.sh mark
+          # Probe (quiet runner): each diagnosticd's clients, at the start and every 5 min (scripts/probe-diag-clients.py).
+          nohup python3 -I scripts/probe-diag-clients.py "$RUNNER_TEMP/diag-clients.log" 300 > "$RUNNER_TEMP/diag-clients.err" 2>&1 &
           # One `log stream` for the place, runningboardd and reader logs (scripts/ci-app-log.sh): each stream is another
           # client the simulator's diagnosticd matches every message against.
           nohup sh scripts/ci-app-log.sh "$UDID" "$RUNNER_TEMP" > /dev/null 2>&1 &
@@ -401,6 +409,7 @@ jobs:
           pkill -f "log stream --style compact" || true
           pkill -f "ci-load-sample.sh" || true
           pkill -f "ci-hang-sample.sh" || true
+          pkill -f "probe-diag-clients.py" || true
           pkill -f "ouro-devicehub serve" || true
           wc -l < "$RUNNER_TEMP/place.log" || true
           sh scripts/ci-app-log.sh --check "$RUNNER_TEMP"
@@ -422,6 +431,9 @@ jobs:
             ${{ runner.temp }}/warm.log
             ${{ runner.temp }}/load.log
             ${{ runner.temp }}/load.log.threads
+            ${{ runner.temp }}/settle.log
+            ${{ runner.temp }}/diag-clients.log
+            ${{ runner.temp }}/diag-clients.err
             ${{ runner.temp }}/crashes
             ${{ runner.temp }}/ui.log
             ${{ runner.temp }}/hangs
