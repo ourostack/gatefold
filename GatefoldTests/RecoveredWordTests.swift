@@ -38,11 +38,18 @@ struct RecoveredWordTests {
         return (window, web)
     }
 
+    /// How old the recovered word is, in ms, when WebKit's own click for its press comes: 10-42 ms in probe run
+    /// 47177731474. The test sets it (`age`), so the runner's speed never decides whether a click is in the window.
+    private static let ownClickAge = 30
+
     /// A mousedown at the press's point, as WebKit's tap sends it: whether the page let it go ahead (not
-    /// default-prevented), and what is selected after.
-    private func mousedown(_ web: WKWebView, _ x: Int, _ y: Int) async -> String {
-        (try? await web.evaluateJavaScript("""
+    /// default-prevented), and what is selected after. With `age`, the recovered word is made exactly `age` ms old in
+    /// the same script, just before the mousedown, however long the runner took to get there.
+    private func mousedown(_ web: WKWebView, _ x: Int, _ y: Int, age: Int? = nil) async -> String {
+        let pin = age.map { "if (window.gatefoldRecoveredClick) window.gatefoldRecoveredClick.at = performance.now() - \($0);" } ?? ""
+        return (try? await web.evaluateJavaScript("""
         (function () {
+          \(pin)
           const e = new MouseEvent("mousedown", { bubbles: true, cancelable: true, clientX: \(x), clientY: \(y) });
           const went = document.elementFromPoint(\(x), \(y)).dispatchEvent(e);
           return (went ? "went" : "kept") + " " + String(window.getSelection());
@@ -57,12 +64,10 @@ struct RecoveredWordTests {
         #expect(json.contains(#""w":"#), "a word under the press: \(json)")
         let word = try #require(try await web.evaluateJavaScript("String(window.getSelection())") as? String)
         #expect(!word.isEmpty)
-        // A slow runner: main run 47209166097's iPhone Duo took longer than the window between the selection and this
-        // test's mousedown (WebKit's own click comes 10-42 ms after it). The test, not the runner, says how long.
-        try await Task.sleep(for: .seconds(RecoveredPress.ownClickWindow + 0.1))
 
         // The press's own click, just after and at its point: kept off the word.
-        #expect(await mousedown(web, 40 + 12, 24 - 12) == "kept \(word)")
+        let own = await mousedown(web, 40 + 12, 24 - 12, age: Self.ownClickAge)
+        #expect(own == "kept \(word)")
         // Once only: the next mousedown is his.
         #expect(await mousedown(web, 40, 24).hasPrefix("went"))
     }
@@ -71,9 +76,9 @@ struct RecoveredWordTests {
         let (window, web) = try await loadedPage()
         defer { window.isHidden = true }
         _ = try await web.evaluateJavaScript(ReaderJS.selectWord(x: 40, y: 24, clickToCome: true))
-        // As if the recovery were older than the window the press's own click comes in.
-        _ = try await web.evaluateJavaScript("window.gatefoldRecoveredClick.at -= \(Int(RecoveredPress.ownClickWindow * 1000) + 1)")
-        #expect(await mousedown(web, 40, 24).hasPrefix("went"))
+        // The recovery 1 ms older than the window the press's own click comes in.
+        let late = await mousedown(web, 40, 24, age: Int(RecoveredPress.ownClickWindow * 1000) + 1)
+        #expect(late.hasPrefix("went"), "\(late)")
     }
 
     @Test func aMousedownAwayFromThePressIsHis() async throws {
@@ -81,7 +86,9 @@ struct RecoveredWordTests {
         defer { window.isHidden = true }
         _ = try await web.evaluateJavaScript(ReaderJS.selectWord(x: 40, y: 24, clickToCome: true))
         let away = 40 + Int(RecoveredPress.ownClickRadius) + 1
-        #expect(await mousedown(web, away, 24).hasPrefix("went"))
+        // Inside the window, so only the distance lets it go ahead.
+        let far = await mousedown(web, away, 24, age: Self.ownClickAge)
+        #expect(far.hasPrefix("went"), "\(far)")
     }
 
     /// A late press's menu comes 1.5 s after its lift: its own click came and went long before.
@@ -89,6 +96,7 @@ struct RecoveredWordTests {
         let (window, web) = try await loadedPage()
         defer { window.isHidden = true }
         _ = try await web.evaluateJavaScript(ReaderJS.selectWord(x: 40, y: 24, clickToCome: false))
-        #expect(await mousedown(web, 40, 24).hasPrefix("went"))
+        let click = await mousedown(web, 40, 24, age: Self.ownClickAge)
+        #expect(click.hasPrefix("went"), "\(click)")
     }
 }
