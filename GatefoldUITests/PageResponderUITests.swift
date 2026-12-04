@@ -441,10 +441,10 @@ final class PageResponderUITests: XCTestCase {
         }
     }
 
-    /// Waits past the reader's last look at a press (`PressRecovery.postcheckWait`, 2 s after the lift), so a second
-    /// menu it wrongly offered would be up.
+    /// Waits past the reader's last look at a press (`PressRecovery.postcheckWait`, 2.6 s after the page's answer to
+    /// the lift), so a second menu it wrongly offered would be up.
     private func pastTheLastLook() {
-        RunLoop.current.run(until: Date().addingTimeInterval(2.5))
+        RunLoop.current.run(until: Date().addingTimeInterval(3.2))
     }
 
     private func dismissMenu() {

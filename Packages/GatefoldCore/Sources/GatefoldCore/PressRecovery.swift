@@ -52,21 +52,51 @@ public enum PressRecovery {
     /// it came after a first press (1081 ms after the reader heard the lift, probe run 47131634798).
     public static let webKitMenuWait: TimeInterval = 1.5
 
-    /// How long after the lift the reader looks once more at a press on words (`postcheck`): past WebKit's wait and the
-    /// late lift's (`webKitWait`, `webKitMenuWait`), so a menu either of them brings is up by then.
-    public static let postcheckWait: TimeInterval = 2.0
-
-    /// Red stub (gatefold#1005's review): the margin the last look is to keep past the decision's chained waits.
+    /// How long the last look keeps past the decision's waits chained (`postcheckWait`): each wait ends by asking the
+    /// page (a JS round trip), and on a loaded runner a round trip has taken hundreds of milliseconds.
     public static let postcheckMargin: TimeInterval = 0.5
 
-    /// Red stub: who offers a press's menu. As the late lift's path does today, every path offers without asking.
+    /// How long after the lift the reader looks once more at a press on words (`postcheck`). The decision's waits chain:
+    /// a dropped press is given `webKitWait` for WebKit's selection, and if the selection came with a late lift,
+    /// `webKitMenuWait` more for WebKit's menu. The last look comes after both, by `postcheckMargin`, so a menu either
+    /// brings is up by then (gatefold#1005's review: at 2.0 s it came before the chain's 2.1 s). `MenuOffers` keeps the
+    /// paths apart even so.
+    public static let postcheckWait: TimeInterval = webKitWait + webKitMenuWait + postcheckMargin
+
+    /// Who offers the reader's menu for a press: one path at a time, and none once a menu came for it. The dropped
+    /// press's (`recover`), the late lift's (`offerMenu`) and the last look (`postcheck`) each `claim` the offer
+    /// before they select the word, and `finish` it after. Without this, the late lift's wait ending just after the
+    /// last look offered the menu again: a re-shown menu, and one press counted as both `late_menu_offered` and
+    /// `menu_offered_by_postcheck`.
     public struct MenuOffers: Sendable {
+        /// When an edit menu last said it was about to show, in touches' time: WebKit's or the reader's.
         private var cameAt: TimeInterval = 0
+        /// The press a path is offering the reader's menu for now.
+        private var offering: Int?
+
         public init() {}
-        public mutating func came(at time: TimeInterval) { cameAt = time }
-        public func menuCame(press: Int, pressedAt: TimeInterval) -> Bool { cameAt >= pressedAt }
-        public mutating func claim(press: Int, pressedAt: TimeInterval) -> Bool { true }
-        public mutating func finish(press: Int, offeredAt: TimeInterval?) {}
+
+        /// An edit menu, WebKit's or the reader's, is about to show.
+        public mutating func came(at time: TimeInterval) { cameAt = max(cameAt, time) }
+
+        /// Whether a menu came for the press that began at `pressedAt`, or a path is offering it one now.
+        public func menuCame(press: Int, pressedAt: TimeInterval) -> Bool {
+            cameAt >= pressedAt || offering == press
+        }
+
+        /// Takes the offer of `press`'s menu: false if a menu came for it or another path is offering one.
+        public mutating func claim(press: Int, pressedAt: TimeInterval) -> Bool {
+            guard !menuCame(press: press, pressedAt: pressedAt) else { return false }
+            offering = press
+            return true
+        }
+
+        /// The offer of `press`'s menu ended: `offeredAt` if the reader's menu was offered, nil if no word was found.
+        /// A menu offered counts as come from then, so no gap opens before its own `came` arrives.
+        public mutating func finish(press: Int, offeredAt: TimeInterval?) {
+            if let offeredAt { came(at: offeredAt) }
+            if offering == press { offering = nil }
+        }
     }
 
     /// The last look at a press on words, `postcheckWait` after its lift, whatever `decide` said: a page that holds a
