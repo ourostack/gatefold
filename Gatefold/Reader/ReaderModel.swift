@@ -5074,10 +5074,23 @@ final class ReaderModel {
                               again: @escaping () async -> Void) {
         if let back, pendingBack?.jump == back { pendingBack = nil }
         guard outcome == .gaveUp || outcome == .refused, !isClosed else { return }
-        readerLog.notice("jump: his \(path.rawValue, privacy: .public) jump never went (\(outcome == .gaveUp ? "still refused at its limit" : "refused with Readium idle", privacy: .public)); the pill says so, and a tap tries again")
-        jumpAgain = again
-        backEdge = .foot
-        withAnimation(Motion.chrome) { jumpGaveUp = true }
+        let why = outcome == .gaveUp ? "still refused at its limit" : "refused with Readium idle"
+        readerLog.notice("jump: his \(path.rawValue, privacy: .public) jump never went (\(why, privacy: .public)); the pill says so over a page of words, and a tap tries again")
+        // Over a page of words only: given up on while an earlier jump's chapter still loads, the pill said it gave up
+        // over a bare page whose spinner said it was still trying (after7, run 47337595533). A move of his first, or the
+        // close, means it is no longer the jump he wants, and no pill comes.
+        let steps = hisSteps
+        let say: @MainActor () -> Void = { [weak self] in
+            guard let self, !self.isClosed, self.hisSteps == steps else {
+                readerLog.notice("jump: his jump that never went is no longer the one he wants by the time the page settled; no pill")
+                return
+            }
+            self.jumpAgain = again
+            self.backEdge = .foot
+            withAnimation(Motion.chrome) { self.jumpGaveUp = true }
+        }
+        guard let page else { return say() }
+        page.whenSettled(say)
     }
 
     /// The pill's tap while it says his jump didn't go: the jump, sent again.

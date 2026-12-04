@@ -625,6 +625,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         placementWatch?.cancel()
         signWatch?.cancel()
         signWatch = nil
+        settleWaiters = []
         loadingSign.stopAnimating()
         loadingSign.removeFromSuperview()
         dropStandby()
@@ -4473,7 +4474,36 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     }
 
     /// A move of his, or the book closing: a held jump of his is dropped, never sent after it.
-    func dropHeldJump(_ why: RefusedJumps.Drop) { refusedJumps.drop(why) }
+    func dropHeldJump(_ why: RefusedJumps.Drop) {
+        refusedJumps.drop(why)
+        // A move of his: a jump that gave up is no longer the one he wants, so nothing waits to say so.
+        settleWaiters = []
+    }
+
+    func whenSettled(_ then: @escaping @MainActor () -> Void) {
+        guard !closed else { return }
+        if pageSettled { return then() }
+        settleWaiters.append(then)
+        readerLog.notice("jump: waiting for a page of words before the pill says a jump didn't go")
+        watchSign()
+    }
+
+    /// Waiting for a page of words (`whenSettled`): the sign's watch, which already looks while a veil is up, a jump is
+    /// on its way or the page is bare, calls them once it is settled, and keeps looking while any wait.
+    private var settleWaiters: [@MainActor () -> Void] = []
+
+    /// The page shows words, with no veil over it, no loading sign and no jump on its way.
+    private var pageSettled: Bool {
+        veil == nil && !placementWatching && loadingSign.superview == nil && pageShowsNow == .words
+    }
+
+    private func callSettleWaiters() {
+        guard !settleWaiters.isEmpty, pageSettled else { return }
+        let waiting = settleWaiters
+        settleWaiters = []
+        readerLog.notice("jump: the page shows words, settled; \(waiting.count, privacy: .public) waiting for it")
+        waiting.forEach { $0() }
+    }
 
     private func sendHis(_ path: RefusedJumpCounts.Path, limit: Duration, _ go: () async -> Bool) async -> RefusedJumps.Outcome {
         let began = ContinuousClock.now
@@ -5001,14 +5031,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Since when the page has been bare under a jump on its way, with no veil over it.
     private var bareSince: ContinuousClock.Instant?
 
-    /// Looks every 100 ms while a veil is up or a jump is on its way, and shows or hides the loading sign.
+    /// Looks every 100 ms while a veil is up, a jump is on its way or something waits for a settled page
+    /// (`whenSettled`), and shows or hides the loading sign.
     private func watchSign() {
         guard signWatch == nil else { return }
         signWatch = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 guard let self, !self.closed else { return }
                 let on = self.updateSign()
-                if !on, self.veil == nil, !self.placementWatching, self.bareSince == nil {
+                self.callSettleWaiters()
+                if !on, self.veil == nil, !self.placementWatching, self.bareSince == nil, self.settleWaiters.isEmpty {
                     self.signWatch = nil
                     return
                 }
