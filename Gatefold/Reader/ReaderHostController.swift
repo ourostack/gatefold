@@ -7716,7 +7716,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Draws the curl once ahead of the first turn, while the shader cache is cold (`CurlPrime`): once the open has
     /// settled and the page has sat a second with no finger on it, no turn or reflow under way.
     private func startCurlPrime() {
-        guard CurlPrime.arm != .none else { return }
+        // Probe: the none arm waits for the same moment, then only tells the test (`primeCurl`).
         guard primeTask == nil, !CurlPrime.settled else { return }
         primeTask = Task { @MainActor [weak self] in
             var stillSince: ContinuousClock.Instant?
@@ -7739,6 +7739,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     private func primeCurl() async {
         guard let model = weakModel else { return }
+        guard CurlPrime.arm != .none else {
+            CurlPrime.settled = true
+            readerLog.notice("curl prime: none (probe arm), the shader cache has \(CurlPrime.cacheFiles(), privacy: .public) files")
+            CurlPrime.tellTheTest("none")
+            return
+        }
         guard model.pageTurn == .curl else {
             CurlPrime.settled = true
             readerLog.notice("curl prime: skipped, the turns are not the curl (\(String(describing: model.pageTurn), privacy: .public))")

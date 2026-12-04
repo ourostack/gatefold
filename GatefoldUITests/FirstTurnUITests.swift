@@ -19,7 +19,7 @@ final class FirstTurnUITests: XCTestCase {
     private static let laterTurns = 3
     /// Probe: the canvas prime and the idle arm (the same moments, nothing drawn) take turns, so main's holds in the
     /// prime's window can be set beside the same window without it. The hold watch logs from 250 ms.
-    private static let arms = ["canvas", "idle", "canvas", "idle"]
+    private static let arms = ["none", "canvas", "none", "canvas", "none", "canvas"]
 
     override func setUp() {
         continueAfterFailure = false
@@ -49,6 +49,7 @@ final class FirstTurnUITests: XCTestCase {
     /// the later ones.
     private func coldLaunch(_ n: Int, arm: String) -> FirstTurnBar.Launch? {
         app?.terminate()
+        coldMetal(n)
         app = XCUIApplication()
         app.launchArguments = ["-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES",
                                "-GatefoldSignedIn", "YES", "-GatefoldNoLatency", "YES", "-GatefoldReset", "YES",
@@ -84,6 +85,27 @@ final class FirstTurnUITests: XCTestCase {
             later.append(h)
         }
         return FirstTurnBar.Launch(first: first, later: later)
+    }
+
+    /// Probe: asks the runner (scripts/ci-cold-metal.sh) to move every Metal cache aside and stop the simulator's
+    /// compiler service before launch `n`, and waits for it.
+    private func coldMetal(_ n: Int) {
+        guard let dir = ProcessInfo.processInfo.environment["GATEFOLD_PROOF_SHOTS"] else {
+            print("FIRSTTURN launch \(n): no proof folder, so no cold cache from the runner")
+            return
+        }
+        let request = URL(fileURLWithPath: dir).appendingPathComponent("cold-request-\(n)")
+        let done = URL(fileURLWithPath: dir).appendingPathComponent("cold-done-\(n)")
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        try? "launch \(n)".write(to: request, atomically: true, encoding: .utf8)
+        let asked = Date()
+        while !FileManager.default.fileExists(atPath: done.path), Date().timeIntervalSince(asked) < 60 {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        let cold = FileManager.default.fileExists(atPath: done.path)
+        print(String(format: "FIRSTTURN launch %d: the runner made the cache cold: %@ after %.1f s", n, cold ? "yes" : "no",
+                     Date().timeIntervalSince(asked)))
+        XCTAssertTrue(cold, "launch \(n): the runner made the Metal cache cold")
     }
 
     /// A tap at the right edge, its frames logged through the turn and 2.5 s past it, then the page settled.
