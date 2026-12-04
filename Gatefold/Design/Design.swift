@@ -527,6 +527,11 @@ enum LaunchOptions {
     static var forcedPosture: Posture? { defaults.string(forKey: "GatefoldForcePosture").flatMap(Posture.init(rawValue:)) }
     /// Tests: every book shows its page numbers, position and pages left (all off by default).
     static var pageFurniture: Bool { defaults.bool(forKey: "GatefoldPageFurniture") }
+    /// UI tests: after his one tap, the reader turns forward by itself this many more times, each 1.5 s after the last
+    /// landed, so a test can time turns with no test input or query under way (`-GatefoldQuietTurns N`). On CI's Duo
+    /// the harness's own queries made about half of a turn's worst frame (the quiet method: desk evidence jank-rank,
+    /// README; probe run 47407105810).
+    static var quietTurns: Int { isUITest ? max(0, defaults.integer(forKey: "GatefoldQuietTurns")) : 0 }
     static var theme: ReaderTheme? { defaults.string(forKey: "GatefoldTheme").flatMap(ReaderTheme.init(rawValue:)) }
     /// Tests: every book turns its pages this way.
     static var pageTurn: PageTurnStyle? { defaults.string(forKey: "GatefoldPageTurn").flatMap(PageTurnStyle.init(rawValue:)) }
