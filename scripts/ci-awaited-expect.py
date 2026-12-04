@@ -14,7 +14,7 @@ lost. The fix is to bind the awaited value first, then `#expect` on it:
     #expect(own == "kept \\(word)")
 
 Only calls a change adds or edits count: a call fails the check when any of its lines is an added line in the diff.
-The awaited calls already on main (376 when this check came in) don't block anyone; each goes when someone next
+The awaited calls already on main (377 in 40 files when this check came in) don't block anyone; each goes when someone next
 edits it. Strings and comments are skipped, so a message that says "await" is fine, and so is
 `#expect(throws:)` with its closure, whose values Swift Testing doesn't print anyway.
 
@@ -30,7 +30,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-FIX = "bind the awaited value first, then #expect on it, so a failure prints the value"
+FIX = "bind the awaited value first, then #{} on it, so a failure prints the value"
 CALL = re.compile(r"#(expect|require)\s*\(")
 AWAIT = re.compile(r"\bawait\b")
 
@@ -54,15 +54,101 @@ def added_lines(diff: str) -> dict[str, set[int]]:
     return added
 
 
+def skip_string(src: str, i: int) -> int:
+    """`src[i]` opens a string literal (`"`, `\"\"\"`, or a raw `#"` with any number of `#`): the index just past it.
+    An interpolation's parentheses are matched, strings inside it too."""
+    hashes = 0
+    while src.startswith("#", i + hashes):
+        hashes += 1
+    quotes = '"""' if src.startswith('"""', i + hashes) else '"'
+    close = quotes + "#" * hashes
+    escape = "\\" + "#" * hashes
+    j = i + hashes + len(quotes)
+    while j < len(src):
+        if src.startswith(close, j):
+            return j + len(close)
+        if src.startswith(escape, j):
+            j += len(escape)
+            if src.startswith("(", j):
+                j = skip_code(src, j + 1, [])
+            else:
+                j += 1
+            continue
+        if quotes == '"' and src[j] == "\n":
+            return j  # an unclosed one-line string ends at its line
+        j += 1
+    return j
+
+
+def skip_code(src: str, i: int, code: list[str]) -> int:
+    """From just inside an opening parenthesis: the index just past its closing one. Its code, without strings or
+    comments, is appended to `code`."""
+    depth = 1
+    j = i
+    while j < len(src):
+        c = src[j]
+        if src.startswith("//", j):
+            j = src.find("\n", j)
+            j = len(src) if j < 0 else j
+            continue
+        if src.startswith("/*", j):
+            end = src.find("*/", j + 2)
+            j = len(src) if end < 0 else end + 2
+            continue
+        if c == '"' or (c == "#" and re.match(r'#+"', src[j:])):
+            j = skip_string(src, j)
+            code.append(" ")
+            continue
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+        code.append(c)
+        j += 1
+    return j
+
+
 def calls(source: str) -> list[tuple[int, int, str, str]]:
     """Each `#expect(...)` / `#require(...)` in Swift source: (first line, last line, macro, its code with strings and
     comments left out)."""
-    return []
+    found = []
+    i = 0
+    while i < len(source):
+        if source.startswith("//", i):
+            end = source.find("\n", i)
+            i = len(source) if end < 0 else end
+            continue
+        if source.startswith("/*", i):
+            end = source.find("*/", i + 2)
+            i = len(source) if end < 0 else end + 2
+            continue
+        if source[i] == '"' or (source[i] == "#" and re.match(r'#+"', source[i:])):
+            i = skip_string(source, i)
+            continue
+        m = CALL.match(source, i)
+        if m:
+            code: list[str] = []
+            end = skip_code(source, m.end(), code)
+            first = source.count("\n", 0, i) + 1
+            found.append((first, source.count("\n", 0, end) + 1, m.group(1), "".join(code)))
+            i = end
+            continue
+        i += 1
+    return found
 
 
 def problems(files: dict[str, str], added: dict[str, set[int]]) -> list[str]:
     """`path:line: ...` for each awaited call one of whose lines was added."""
-    return []
+    found = []
+    for path, source in sorted(files.items()):
+        lines = added.get(path, set())
+        for first, last, macro, code in calls(source):
+            if AWAIT.search(code) and lines.intersection(range(first, last + 1)):
+                found.append(f"{path}:{first}: #{macro} awaits, so if it fails Swift Testing prints "
+                             f"`<not evaluated>` and the value is lost: {FIX.format(macro)}")
+    return found
 
 
 def check(base: str, head: str) -> int:
@@ -73,7 +159,8 @@ def check(base: str, head: str) -> int:
     for line in found:
         path, number, text = line.split(":", 2)
         print(f"::error file={path},line={number}::{text.strip()}")
-    print(f"{len(found)} awaited #expect/#require in {len(added)} changed Swift file(s), {base[:12]}..{head[:12]}")
+    short = lambda rev: rev[:12] if re.fullmatch(r"[0-9a-f]{40}", rev) else rev
+    print(f"{len(found)} awaited #expect/#require in {len(added)} changed Swift file(s), {short(base)}..{short(head)}")
     return 1 if found else 0
 
 
@@ -142,7 +229,7 @@ struct T {
                got, ["5", "10", "14", "15", "16", "23"])
         expect("an unchanged file", problems({"T.swift": new}, {"T.swift": set()}), [])
         message = problems({"T.swift": new}, added)
-        if not message or FIX not in message[0] or "#expect" not in message[0]:
+        if not message or FIX.format("expect") not in message[0] or FIX.format("require") not in message[2]:
             failures.append(f"the message says how to fix it: {message[:1]}")
         spans = [(a, b, m) for a, b, m, _ in calls(new)]
         if (5, 7, "expect") not in spans or (16, 19, "expect") not in spans:
