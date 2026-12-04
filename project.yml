@@ -44,10 +44,11 @@ packages:
     # leaving the page's script at the end, its last put checking that the page followed (ourostack/swift-toolkit#31,
     # main run 47171417565), and the navigator saying when it becomes idle, so a jump it refused while busy can be sent
     # again (ourostack/swift-toolkit#32), and when WebKit's edit menu is about to show on a page
-    # (ourostack/swift-toolkit#33). Keep
+    # (ourostack/swift-toolkit#33), and a slide off screen (a page counter's) taking no snapshot, which held main 393 to
+    # 1252 ms on CI (ourostack/swift-toolkit#34). Keep
     # Packages/GatefoldCloud/Package.swift on the same revision: both are the package `swift-toolkit`.
     url: https://github.com/ourostack/swift-toolkit
-    revision: daa63c4bb2943dbbf50f65c811f38e46baf37465
+    revision: d4a9bf610e99641608b9c4c9cb070b2142e2ed1c
   # Ouro UI for Apple: the shelf's empty states, the sync banner, Fine-Tune's rows and their buttons are its OuroHX;
   # the UI tests' Ouro Feel checks are its OuroFeel (Feel's reader checks shipped in 0.11.0,
   # ourostack/ouro-ui-apple#200).
