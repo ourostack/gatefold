@@ -419,6 +419,26 @@ final class PageResponderUITests: XCTestCase {
         }
     }
 
+    /// A late long press after arrow-key turns whose selection came with no menu, and that the reader's own decision
+    /// left to WebKit (`-GatefoldDropLongPress lateUnstamped`), as main run 47317088908's last press: the last look
+    /// (`PressRecovery.postcheck`) still offers one menu, with one Highlight, and the controls stay down.
+    func testALongPressLeftWithoutAMenuIsOfferedOneAtTheLastLook() {
+        openBook(["-GatefoldDropLongPress", "lateUnstamped"])
+        toProse()
+        let counted = el("reader.longPresses")
+        let lastLook = el("reader.postcheckMenus")
+        for round in 1...3 {
+            XCTAssertTrue(select("a press left without a menu (round \(round))"), "a selection left without a menu is offered Highlight")
+            XCTAssertFalse(el("reader.close").exists, "it brings no controls")
+            XCTAssertEqual(highlights(), 1, "one Highlight offered (round \(round))")
+            _ = readsUntil(reads: 15) { highlights() > 1 }
+            XCTAssertEqual(highlights(), 1, "still one Highlight offered (round \(round))")
+            print("RESPONDER last look round \(round): \(counted.value as? String ?? ""), \(lastLook.exists ? lastLook.value as? String ?? "" : "-") at the last look")
+            if round == 1 { proofShot("last-look-menu") }
+            dismissMenu()
+        }
+    }
+
     private func dismissMenu() {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.04)).tap()
         XCTAssertTrue(readsUntil(reads: 50) { !highlightOffered() }, "the menu went")

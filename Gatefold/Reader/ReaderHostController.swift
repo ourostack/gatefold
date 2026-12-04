@@ -4249,11 +4249,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// WebKit's own selection press changed state.
     @objc private func webKitSelectionPress(_ recognizer: UIGestureRecognizer) {
         guard recognizer.state == .began else { return }
-        webKitPressAt = ProcessInfo.processInfo.systemUptime
+        let drop = LaunchOptions.dropLongPress
+        // UI tests only (`-GatefoldDropLongPress lateUnstamped`): the press's start isn't noted, so the reader's decision
+        // leaves its selection to WebKit, and only the last look (`postcheck`) offers a menu.
+        if drop != .lateUnstamped { webKitPressAt = ProcessInfo.processInfo.systemUptime }
         recoveredPress.giveWay()
         // UI tests only (`-GatefoldDropLongPress late`): main is held past the lift, as WebKit's take of first responder
         // held it on a loaded runner.
-        if LaunchOptions.dropLongPress == .late {
+        if drop == .late || drop == .lateUnstamped {
             readerLog.notice("UI test: main is held \(LaunchOptions.droppedPressHoldMs, privacy: .public) ms as WebKit's press begins")
             Thread.sleep(forTimeInterval: Double(LaunchOptions.droppedPressHoldMs) / 1000)
         }
