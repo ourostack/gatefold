@@ -609,7 +609,7 @@ struct GatefoldPlaceTelemetryTests {
         frames.add(.tap, longestMs: 80)
         let p = GatefoldTelemetry.turnFramesProperties(frames.take(), sent: .left)
         var keys: Set<String> = ["turns", "sent"]
-        for kind in ["first", "tap", "swipe"] {
+        for kind in ["first", "tap", "swipe", "cold"] {
             for bucket in ["lt50", "50_100", "100_200", "200_400", "ge400"] { keys.insert("\(kind)_\(bucket)") }
         }
         #expect(Set(p.keys) == keys)

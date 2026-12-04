@@ -108,9 +108,10 @@ TELEMETRY_EVENTS = {
     # A Cloud catch-up's landing whose web view hadn't yet scrolled to the place written: whether the screen came there
     # (#793). The app's own behaviour, not his: other diagnostic data.
     "gatefold_landing_screen_lag": {"NSPrivacyCollectedDataTypeOtherDiagnosticData"},
-    # Page turns' longest frames, counted: for the first turn after the open, a tap's and a swipe's, how many turns had
-    # their longest frame in each bucket, sent every 50 turns, on closing the book and on leaving the app. How the app
-    # performs: performance data.
+    # Page turns' longest frames, counted: for the first turn after the open, a tap's and a swipe's, and the first curl
+    # since the app or iOS was installed or updated (its shader cache cold), how many turns had their longest frame in
+    # each bucket, sent every 50 turns, on closing the book and on leaving the app. How the app performs: performance
+    # data.
     "gatefold_turn_frames": {"NSPrivacyCollectedDataTypePerformanceData"},
     # Long presses on the page, counted: presses on words and how many ended with no selection (the first since launch
     # apart), and presses off the words; sent on closing the book and on leaving the app. How he uses the page and how

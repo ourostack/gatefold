@@ -8,8 +8,10 @@ public struct TurnFrames: Sendable, Equatable {
     /// Turns in one summary, so a long read sends one event every `batch` turns, not one a turn.
     public static let batch = 50
 
-    /// The first turn after the open, whatever began it, then a tap's (or key's) turn or a swipe's.
-    public enum Kind: String, CaseIterable, Sendable { case first, tap, swipe }
+    /// The first turn after the open, whatever began it, then a tap's (or key's) turn or a swipe's. And `cold`: the
+    /// first curl since this build and OS were installed, which builds the curl's Metal pipelines (the shader cache
+    /// cold): what that costs on a device, CI's simulators can't say (probe run 47292526514).
+    public enum Kind: String, CaseIterable, Sendable { case first, tap, swipe, cold }
 
     /// The longest frame's range: <50, 50-100, 100-200, 200-400 or >=400 ms.
     public enum Bucket: String, CaseIterable, Sendable {
@@ -46,11 +48,12 @@ public struct TurnFrames: Sendable, Equatable {
 
     public init() {}
 
-    /// A turn ended, begun by `input` (`tap` or `swipe`), its longest frame `longestMs`. The first since the open
-    /// counts as `first`. Returns the summary to send once it holds `batch` turns.
+    /// A turn ended, begun by `input` (`tap` or `swipe`), its longest frame `longestMs`. The first curl on a `cold`
+    /// shader cache counts as `cold`; otherwise the first since the open counts as `first`. Returns the summary to
+    /// send once it holds `batch` turns.
     @discardableResult
-    public mutating func add(_ input: Kind, longestMs: Int) -> Counts? {
-        let kind: Kind = hadFirst ? input : .first
+    public mutating func add(_ input: Kind, longestMs: Int, cold: Bool = false) -> Counts? {
+        let kind: Kind = cold ? .cold : hadFirst ? input : .first
         hadFirst = true
         counts.add(kind, Self.bucket(ms: longestMs))
         guard counts.turns >= Self.batch else { return nil }

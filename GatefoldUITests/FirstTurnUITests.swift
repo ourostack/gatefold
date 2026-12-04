@@ -4,8 +4,9 @@ import XCTest
 /// The first turn after an install is no slower than the turns after it. SwiftUI builds the curl's Metal pipelines the
 /// first time it draws it, on main; with the shader cache cold (a new install or update) the first turn paid for them:
 /// its longest frame ran 264 to 929 ms on CI's folded Duo and up to 873 ms on its iPad against 107 to 257 ms for the
-/// turns after it (probe runs 46609675351, 46638093981). The curl is now drawn once ahead of the turn while the cache
-/// is cold (`CurlPrime`). Each test clears the app's shader cache before its launch (`-GatefoldClearMetalCache`), as an
+/// turns after it (probe runs 46609675351, 46638093981). Drawing the curl once ahead of the turn (the curl prime, #898)
+/// no longer helped, the cache truly cold: first turns 244 to 280 ms with it, 193 to 274 ms without (probe run
+/// 47292526514), so it is gone, and this test holds the first turn to the later ones without it. Each test clears the app's shader cache before its launch (`-GatefoldClearMetalCache`), as an
 /// install leaves it, then lets the opened page sit as he reads it before turning. Judged by `FirstTurnBar`, against
 /// the same launch's later turns, since a simulator's frame times don't carry over to a device. Frames come from the
 /// app's own log (`FrameLog`, as the hitch census reads them, `HitchUITests`), and a `FIRSTTURN` line gives the figures.

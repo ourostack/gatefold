@@ -64,7 +64,7 @@ enum SharedSettingsGuard {
     private static let systemPrefixes = ["Apple", "NS", "com.apple.", "AK", "UI", "WebKit", "WK", "XC", "_", "PK", "MSV", "IN",
                                          "METAL_"]
     /// The app's keys that describe the process itself, which every test shares in fact: the curl's shader pipelines
-    /// are in this process's Metal cache once any test has drawn a curl (`CurlPrime.noteBuilt`).
+    /// are in this process's Metal cache once any test has drawn a curl (`CurlPipelines.noteBuilt`).
     private static let processWide: Set<String> = ["GatefoldCurlPipelinesBuiltFor"]
 
     /// The app's keys in the shared store, with their values.
