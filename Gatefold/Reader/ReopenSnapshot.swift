@@ -84,6 +84,19 @@ enum ReopenSnapshot {
         return Picture(image: image, meta: meta, adapted: true)
     }
 
+    /// `picture`, as kept at launch, set into a window of `size`: the iPad turned while it still shows. As `load` sets a
+    /// picture kept in another window into this one, so it shows his page at its own shape, with no leaf to lift.
+    /// `picture` itself when the window is its size again.
+    static func refit(_ picture: Picture, to size: CGSize) -> Picture? {
+        let sameSize = abs(picture.meta.width - size.width) < 1 && abs(picture.meta.height - size.height) < 1
+        guard !sameSize else { return picture }
+        guard let theme = ReaderTheme(rawValue: picture.meta.theme),
+              let image = adapt(picture, to: size, sameSize: false, from: theme, to: theme) else { return nil }
+        var meta = picture.meta
+        meta.width = size.width; meta.height = size.height; meta.page = nil; meta.navigator = nil; meta.columns = nil
+        return Picture(image: image, meta: meta, adapted: true)
+    }
+
     /// The same place: the same file, the same words opening the page, the same progression. A picture
     /// kept without a place (by build 15) can't be shown to be of his page, so it is shown only when
     /// the library holds no place either.
@@ -278,10 +291,14 @@ struct ReopenPictureView: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
+            // At its own shape whatever the frame: a frame of another shape (the iPad turned under it) shows it smaller
+            // on its paper, never stretched (gatefold#970).
             Image(uiImage: image)
                 .resizable()
                 .interpolation(.none)
+                .aspectRatio(contentMode: .fit)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(theme.background)
             if let curl, let leaf, curl.isActive {
                 CurlOverlay(model: curl)
                     .frame(width: leaf.width, height: leaf.height)
