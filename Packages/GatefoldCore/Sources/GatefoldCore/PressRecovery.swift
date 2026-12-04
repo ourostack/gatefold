@@ -57,11 +57,12 @@ public enum PressRecovery {
     public static let postcheckWait: TimeInterval = 2.0
 
     /// The last look at a press on words, `postcheckWait` after its lift, whatever `decide` said: a page that holds a
-    /// selection with no edit menu up, and nothing else on screen, is given the reader's menu. On main run 47317088908
+    /// selection for which no menu came (`menuCame`: WebKit's or the reader's said it was about to show since the press
+    /// began), with nothing else on screen, is given the reader's menu. On main run 47317088908
     /// WebKit selected, the lift was heard 121 ms late, and no menu came and none was offered: the press left `decide`'s
     /// paths by one that logged nothing. This catches that and any like it.
-    public static func postcheck(pageHoldsSelection: Bool, menuUp: Bool, scene: Scene) -> Bool {
-        pageHoldsSelection && !menuUp && scene.isStill
+    public static func postcheck(pageHoldsSelection: Bool, menuCame: Bool, scene: Scene) -> Bool {
+        pageHoldsSelection && !menuCame && scene.isStill
     }
 
     /// What to do with a press that ended so: `webKitBegan` if WebKit's own selection press began during it, nil if

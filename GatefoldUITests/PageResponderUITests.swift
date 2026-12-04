@@ -307,6 +307,8 @@ final class PageResponderUITests: XCTestCase {
         app.typeKey(.rightArrow, modifierFlags: [])
         turnLands(after: before, "the turn before the long press")
         XCTAssertTrue(select("right after a turn"), "a long press right after a turn offers Highlight")
+        pastTheLastLook()
+        XCTAssertEqual(highlights(), 1, "one Highlight offered, past the reader's last look at the press")
     }
 
     /// A tap's turn hands the page to WebKit's tap; the keys turn after it all the same.
@@ -410,8 +412,8 @@ final class PageResponderUITests: XCTestCase {
             XCTAssertTrue(select("a late press (round \(round))"), "a long press with main held still offers Highlight")
             XCTAssertFalse(el("reader.close").exists, "it brings no controls")
             XCTAssertEqual(highlights(), 1, "one Highlight offered (round \(round))")
-            // Past the reader's wait for WebKit's selection: still one menu.
-            _ = readsUntil(reads: 15) { highlights() > 1 }
+            // Past the reader's wait for WebKit's selection, and its last look: still one menu.
+            pastTheLastLook()
             XCTAssertEqual(highlights(), 1, "still one Highlight offered (round \(round))")
             print("RESPONDER late round \(round): \(counted.value as? String ?? "")")
             if round == 1 { proofShot("late-press") }
@@ -431,12 +433,18 @@ final class PageResponderUITests: XCTestCase {
             XCTAssertTrue(select("a press left without a menu (round \(round))"), "a selection left without a menu is offered Highlight")
             XCTAssertFalse(el("reader.close").exists, "it brings no controls")
             XCTAssertEqual(highlights(), 1, "one Highlight offered (round \(round))")
-            _ = readsUntil(reads: 15) { highlights() > 1 }
+            pastTheLastLook()
             XCTAssertEqual(highlights(), 1, "still one Highlight offered (round \(round))")
             print("RESPONDER last look round \(round): \(counted.value as? String ?? ""), \(lastLook.exists ? lastLook.value as? String ?? "" : "-") at the last look")
             if round == 1 { proofShot("last-look-menu") }
             dismissMenu()
         }
+    }
+
+    /// Waits past the reader's last look at a press (`PressRecovery.postcheckWait`, 2 s after the lift), so a second
+    /// menu it wrongly offered would be up.
+    private func pastTheLastLook() {
+        RunLoop.current.run(until: Date().addingTimeInterval(2.5))
     }
 
     private func dismissMenu() {

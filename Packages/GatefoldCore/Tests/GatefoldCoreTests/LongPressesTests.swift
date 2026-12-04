@@ -151,16 +151,16 @@ struct PressRecoveryTests {
     /// `postcheckWait` has passed, a page holding a selection with no edit menu up, and nothing else on screen, gets the
     /// reader's menu. After WebKit's own wait and the late lift's, so the two menus never both come.
     @Test func theLastLookOffersAMenuForASelectionLeftWithoutOne() {
-        #expect(PressRecovery.postcheck(pageHoldsSelection: true, menuUp: false, scene: still))
-        #expect(!PressRecovery.postcheck(pageHoldsSelection: true, menuUp: true, scene: still), "a menu is up")
-        #expect(!PressRecovery.postcheck(pageHoldsSelection: false, menuUp: false, scene: still), "nothing selected")
+        #expect(PressRecovery.postcheck(pageHoldsSelection: true, menuCame: false, scene: still))
+        #expect(!PressRecovery.postcheck(pageHoldsSelection: true, menuCame: true, scene: still), "a menu is up")
+        #expect(!PressRecovery.postcheck(pageHoldsSelection: false, menuCame: false, scene: still), "nothing selected")
         for scene in [
             PressRecovery.Scene(voiceOver: true, controlsUp: false, panelOver: false, turning: false),
             PressRecovery.Scene(voiceOver: false, controlsUp: true, panelOver: false, turning: false),
             PressRecovery.Scene(voiceOver: false, controlsUp: false, panelOver: true, turning: false),
             PressRecovery.Scene(voiceOver: false, controlsUp: false, panelOver: false, turning: true),
         ] {
-            #expect(!PressRecovery.postcheck(pageHoldsSelection: true, menuUp: false, scene: scene))
+            #expect(!PressRecovery.postcheck(pageHoldsSelection: true, menuCame: false, scene: scene))
         }
         #expect(PressRecovery.postcheckWait > PressRecovery.webKitMenuWait)
         #expect(PressRecovery.postcheckWait > PressRecovery.webKitWait + PressRecovery.webKitMenuWait - 1)
