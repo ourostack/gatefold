@@ -57,6 +57,9 @@ struct RecoveredWordTests {
         #expect(json.contains(#""w":"#), "a word under the press: \(json)")
         let word = try #require(try await web.evaluateJavaScript("String(window.getSelection())") as? String)
         #expect(!word.isEmpty)
+        // A slow runner: main run 47209166097's iPhone Duo took longer than the window between the selection and this
+        // test's mousedown (WebKit's own click comes 10-42 ms after it). The test, not the runner, says how long.
+        try await Task.sleep(for: .seconds(RecoveredPress.ownClickWindow + 0.1))
 
         // The press's own click, just after and at its point: kept off the word.
         #expect(await mousedown(web, 40 + 12, 24 - 12) == "kept \(word)")
