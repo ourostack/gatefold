@@ -933,7 +933,12 @@ final class ReaderModel {
             // the cover up until it has laid the page out and shown it: lifted sooner, the cover gave way to paper and
             // the loading sign, then the page (gatefold#964). Its own uncovering ends the wait; the cap below still
             // lifts the cover if it never comes.
+            let heldForRestore = Date()
             await host?.untilPageUncovered()
+            let heldMs = Int(Date().timeIntervalSince(heldForRestore) * 1000)
+            if heldMs > 0 {
+                readerLog.notice("open: the cover held \(heldMs, privacy: .public) ms for the restore to show the page\(self.pageReady ? "; it lifted at its cap meanwhile" : "", privacy: .public)")
+            }
             revealing = false
             guard !pageReady, !isClosed else { return }
             readerLog.notice("first page ready after \(Date().timeIntervalSince(self.isWarming ? self.openedAt : self.askedAt), privacy: .public) s\(self.isWarming ? " (behind the shelf)" : "", privacy: .public)")
