@@ -20,6 +20,8 @@ struct PageReadyScriptTests {
         private var waiting: [WKURLSchemeTask] = []
         private var released = false
         var fontAsked: Bool { asked.contains { $0.hasSuffix(".woff") } }
+        /// A picture's path (`.png`) is answered with a one-pixel PNG.
+        static let pixel = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")!
 
         func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
             guard let url = task.request.url else { return }
@@ -43,8 +45,10 @@ struct PageReadyScriptTests {
         private func answer(_ task: WKURLSchemeTask) {
             guard let url = task.request.url else { return }
             if url.path.hasSuffix(".woff") { task.didFailWithError(URLError(.fileDoesNotExist)); return }
-            let body = Data((pages[url.path] ?? "").utf8)
-            task.didReceive(URLResponse(url: url, mimeType: "text/html", expectedContentLength: body.count, textEncodingName: "utf-8"))
+            let png = url.path.hasSuffix(".png")
+            let body = png ? Self.pixel : Data((pages[url.path] ?? "").utf8)
+            task.didReceive(URLResponse(url: url, mimeType: png ? "image/png" : "text/html", expectedContentLength: body.count,
+                                        textEncodingName: png ? nil : "utf-8"))
             task.didReceive(body)
             task.didFinish()
         }
@@ -305,5 +309,28 @@ struct PageReadyScriptTests {
             let answer = try await web.evaluateJavaScript(ReaderJS.wordless) as? Int
             #expect(answer == wordless, "\(path)")
         }
+    }
+
+    /// A book's cover is often an SVG `<image>` (Project Gutenberg's are), which `document.images` doesn't list: the page
+    /// said it was ready before its cover had come in, and a lift then showed bare paper (gatefold#964).
+    @Test func aPageWaitsForAnSVGPictureInView() async throws {
+        let server = Server()
+        server.pages["/cover.html"] = """
+        <!doctype html><html><body style="margin: 0"><svg width="200" height="200" viewBox="0 0 200 200">
+        <image width="200" height="200" xlink:href="held.png" xmlns:xlink="http://www.w3.org/1999/xlink"/></svg>
+        </body></html>
+        """
+        server.held = ["/held.png"]
+        let (web, window, loaded) = try await show("/cover.html", server: server, untilLoaded: false)
+        defer { window?.isHidden = true; withExtendedLifetime(loaded) {} }
+        await until(2) { server.asked.contains("/held.png") }
+        try #require(server.asked.contains("/held.png"), "the page asked for its picture")
+        let asked = ask(web)
+        try? await Task.sleep(for: .milliseconds(600))
+        #expect(!asked.came, "no answer while the cover's picture is still coming")
+        server.release()
+        await until(3) { asked.came }
+        let answer = try #require(asked.answer, "an answer once the picture came")
+        #expect(answer.settled)
     }
 }
