@@ -39,8 +39,7 @@ final class RefusedJumpUITests: XCTestCase {
 
     /// His finger on the scrubber, twice, quickly, into one slow chapter: the second is made while the first's chapter
     /// loads, and the page lands on the second. Through the real chrome and hit-testing, not the probe; the probe arms
-    /// prove the refusal itself. A third real drag can't come before the loading sign (each drag takes XCUITest about
-    /// 1.3 s), and a drag begun once the sign shows makes no jump (gatefold#994, `testAScrubOnceTheLoadingSignShowsIsAJump`).
+    /// prove the refusal itself. A third quick drag makes no jump yet (gatefold#994, `testAThirdQuickScrubIsAJump`).
     /// The chapter (h-4) is 0.229 to 0.300 of the book, so the two land at about 0.08 and 0.51 of it.
     func testTwoQuickScrubsIntoASlowChapterLandOnTheSecond() {
         let what = "two quick scrubs"
@@ -56,28 +55,27 @@ final class RefusedJumpUITests: XCTestCase {
         landed(what, onLastOf: jumps.targets)
     }
 
-    /// His scrub begun once a jump's loading sign shows (its veil held 1 s) is a jump of its own. It isn't yet
-    /// (gatefold#994): in three verifies every drag begun after the sign made no jump, and every one begun before it
-    /// did, whichever way it went. Here only one jump of his is out when he drags again. The expected failure stays until
-    /// #994 is fixed; then this passes, the wrapper fails it, and the wrapper comes off.
-    func testAScrubOnceTheLoadingSignShowsIsAJump() {
-        let what = "a scrub once the loading sign shows"
+    /// A third quick scrub into the slow chapter, made while the first two jumps are out, is a jump of its own. It isn't
+    /// yet (gatefold#994): in three verifies the third of three quick drags made no jump. The loading sign isn't the
+    /// cause: a second drag begun 1.4 s after the sign showed made its jump. The expected failure stays until #994 is
+    /// fixed; then this passes, the wrapper fails it, and the wrapper comes off.
+    func testAThirdQuickScrubIsAJump() {
+        let what = "a third quick scrub"
         launch(["-GatefoldSlowChapterSeconds", "4"])
         let at = scrubberUp(what)
         at(0.085).press(forDuration: 0.05, thenDragTo: at(0.235))
-        let sign = readsUntil(reads: 15) { value("reader.seen") == "sign" }
-        print("REFUSEDJUMP \(what): the sign \(sign ? "showed" : "never showed; reader.seen reads \(value("reader.seen"))")")
-        XCTAssertTrue(sign, "\(what): the loading sign never showed over the first scrub's veil")
         at(0.235).press(forDuration: 0.05, thenDragTo: at(0.265))
+        let seen = value("reader.seen")
+        at(0.265).press(forDuration: 0.05, thenDragTo: at(0.295))
         let targets = { () -> [String] in
             let fields = self.value("reader.hisJumps").components(separatedBy: "; ")
             return fields.first { $0.hasPrefix("targets ") }.map { $0.dropFirst("targets ".count).split(separator: " ").map(String.init) } ?? []
         }
         // Each drag's jump is noted as it finds its place, well within 15 s even under a veil.
-        let both = readsUntil(reads: 75) { targets().count >= 2 }
-        print("REFUSEDJUMP \(what): targets \(targets().joined(separator: " "))")
-        XCTExpectFailure("gatefold#994: a scrub begun once the loading sign shows makes no jump") {
-            XCTAssertTrue(both, "\(what): the drag made no jump; reader.hisJumps reads \(value("reader.hisJumps"))")
+        let all = readsUntil(reads: 75) { targets().count >= 3 }
+        print("REFUSEDJUMP \(what): reader.seen read \(seen) before the third drag; targets \(targets().joined(separator: " "))")
+        XCTExpectFailure("gatefold#994: the third of three quick scrubs makes no jump") {
+            XCTAssertTrue(all, "\(what): the third drag made no jump; reader.hisJumps reads \(value("reader.hisJumps"))")
         }
     }
 
