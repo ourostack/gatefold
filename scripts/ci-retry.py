@@ -71,7 +71,9 @@ someone cancelled (the jobs say `!cancelled()`), and a retry that is cancelled t
 The retry's inputs come from the workflow's own matrix (scripts/ci-shards.py reads App's), so a shard or place has one
 definition.
 """
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -650,20 +652,30 @@ def app_gate(text, results, changes, event, job="app", outputs=None):
     return run.returncode, run.stdout + run.stderr, vals
 
 
-GH_TRIES, GH_WAIT = 3, 10  # seconds between tries
+GH_WAIT = 10  # seconds between the plain tries of `gh_lines`' first two
+# Between tries past those, longer and longer: 250 s of waiting in all, about 5 minutes with the tries themselves. Main
+# run 47221616601's jobs list gave HTTP 502 from 00:51 to at least 00:58Z; three tries 20 s apart rode out none of it.
+GH_WAITS = (GH_WAIT, GH_WAIT, 30, 60, 60, 80)
+GH_UNAVAILABLE = "GitHub API unavailable: infrastructure, not the app"
 
 
 def gh_lines(path, jq):
-    """One JSON value per line of `gh api --paginate`. A read that fails (a 502, a dropped connection) is tried again,
-    up to GH_TRIES in all, printing gh's own error each time; the last failure ends the job as before."""
-    for attempt in range(1, GH_TRIES + 1):
+    """One JSON value per line of `gh api --paginate`. A read that fails (a 502, a dropped connection) is tried again
+    after each of GH_WAITS, printing gh's own error each time. One that still fails ends the job with an `infra`
+    annotation (red-main's auto-revert reads that title as infrastructure: no pull request is blamed) and exit 1, so the
+    gate can't pass on a verdict it never read."""
+    tries = len(GH_WAITS) + 1
+    for attempt in range(1, tries + 1):
         r = subprocess.run(["gh", "api", "--paginate", path, "--jq", jq], capture_output=True, text=True)
         if r.returncode == 0:
             return [json.loads(line) for line in r.stdout.splitlines() if line.strip()]
-        print(f"gh api {path} failed (try {attempt} of {GH_TRIES}, exit {r.returncode}): {r.stderr.strip()}", file=sys.stderr)
-        if attempt < GH_TRIES:
-            time.sleep(GH_WAIT)
-    raise subprocess.CalledProcessError(r.returncode, r.args, output=r.stdout, stderr=r.stderr)
+        print(f"gh api {path} failed (try {attempt} of {tries}, exit {r.returncode}): {r.stderr.strip()}", file=sys.stderr)
+        if attempt < tries:
+            time.sleep(GH_WAITS[attempt - 1])
+    last = " ".join(r.stderr.split())[:200]
+    print(f"::error title=infra::{GH_UNAVAILABLE}: gh api {path} failed {tries} times over {sum(GH_WAITS)} s of waits "
+          f"(last: {last})")
+    sys.exit(1)
 
 
 def gh_jobs(run_id):
@@ -1563,26 +1575,56 @@ def selftest():
             f.write('#!/bin/sh\nn=$(cat "$0.n" 2>/dev/null || echo 0); echo $((n + 1)) > "$0.n"\n'
                     '[ "$n" -ge "$FAILS" ] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }\necho \'{"id": 1}\'\n')
         os.chmod(fake, 0o755)
-        global GH_WAIT
+        global GH_WAIT, GH_WAITS
+        waits = globals().get("GH_WAITS", ())
         saved, wait, GH_WAIT = (os.environ.get("PATH", ""), os.environ.get("FAILS")), GH_WAIT, 0
+        GH_WAITS = (0,) * len(waits)
         os.environ["PATH"], os.environ["FAILS"] = d + os.pathsep + saved[0], "2"
         try:
             got = gh_lines("x", ".")
-        except subprocess.CalledProcessError:
+        except SystemExit:
             got = None
         check(got == [{"id": 1}], f"an API read that failed twice is answered on its third try: {got}")
+        # An outage of a few minutes is ridden out, and a longer one is named GitHub's, not the app's: main run
+        # 47221616601's three plan and two judge jobs each got HTTP 502 three times, 20 s apart, on
+        # `gh api .../runs/47221616601/jobs?filter=latest` from 00:51 to 00:58Z, and failed as a bare exit 1, so the run
+        # read red on plumbing alone (job 144725476512) while every test in it had passed or was still running.
         os.remove(fake + ".n")
         os.environ["FAILS"] = "3"
         try:
-            gh_lines("x", ".")
-            check(False, "an API read that failed three times still fails")
+            got = gh_lines("x", ".")
+        except SystemExit:
+            got = None
+        check(got == [{"id": 1}], f"an API read that 502s three times in a row, as run 47221616601's did, is answered after: {got}")
+        os.remove(fake + ".n")
+        os.environ["FAILS"], os.environ["RUN_ID"] = "1000", "47221616601"
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                globals()["main"]("verdict")  # `main` is a local of this test above
+            code = 0
+        except SystemExit as e:
+            code = e.code
         except subprocess.CalledProcessError:
-            pass
-        os.environ["PATH"], GH_WAIT = saved[0], wait
+            code = "a bare CalledProcessError"
+        said = out.getvalue()
+        check(code == 1 and "::error title=infra::GitHub API unavailable: infrastructure, not the app" in said,
+              f"a judge that still can't read its run's jobs fails as GitHub's, not as a product red: exit {code}, said {said!r}")
+        del os.environ["RUN_ID"]
+        os.environ["PATH"], GH_WAIT, GH_WAITS = saved[0], wait, waits
         if saved[1] is None:
             del os.environ["FAILS"]
         else:
             os.environ["FAILS"] = saved[1]
+    # A few minutes of waiting in all, inside every plan and judge job's own timeout (they had 5 minutes): a wait that
+    # outlasted its job would be cancelled as a timeout and say nothing.
+    total = sum(globals().get("GH_WAITS", ()))
+    check(120 <= total <= 300, f"an API read waits out a few minutes in all, 2 to 5: {total} s")
+    for job, body in re.findall(r"(?ms)^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)", text):
+        if re.search(r"ci-retry\.py (plan|verdict)", body):
+            m = re.search(r"timeout-minutes: (\d+)", body)
+            check(m and int(m[1]) * 60 >= total + 3 * 60,
+                  f"{job}'s timeout leaves its API waits ({total} s) and its own work 3 minutes: {m and m[1]} minutes")
     print("checks passed" if not bad else f"{bad} failed")
     return 1 if bad else 0
 
