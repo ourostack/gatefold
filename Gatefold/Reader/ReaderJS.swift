@@ -750,9 +750,17 @@ enum ReaderJS {
     """
 
     static let visibleText = "window.gatefold ? window.gatefold.visibleText() : null"
-    /// 1 when the loaded page shows no words at all, only pictures (a book's cover): waiting for its words is waiting
-    /// for nothing. Its rendered text, so a hidden paragraph or a script doesn't count as words.
-    static let wordless = "(function(){var b=document.body;return document.readyState==='complete'&&!!b&&!/\\S/.test(b.innerText||'')?1:0})()"
+    /// 1 when the loaded page's document has no words at all, only pictures (a book's cover): waiting for its words is
+    /// waiting for nothing. Judged by the document, never by what has rendered: a chapter whose words lay out late, or
+    /// are hidden for now, has text nodes, so it is never wordless. A script's or a style's text isn't words; a page with
+    /// no picture either (nothing loaded yet) isn't wordless.
+    static let wordless = """
+        (function(){var b=document.body;if(document.readyState!=='complete'||!b){return 0;}
+        var w=document.createTreeWalker(b,NodeFilter.SHOW_TEXT);
+        for(var n=w.nextNode();n;n=w.nextNode()){var p=n.parentNode?n.parentNode.nodeName.toLowerCase():'';
+        if(p==='script'||p==='style'||p==='noscript'||p==='template'){continue;}if(/\\S/.test(n.nodeValue)){return 0;}}
+        return b.querySelector('img,svg,image,picture,canvas,video,object')?1:0;})()
+        """
     static let columns = "window.gatefold ? window.gatefold.columns() : null"
     static let visiblePicture = "window.gatefold ? window.gatefold.visiblePicture() : null"
 

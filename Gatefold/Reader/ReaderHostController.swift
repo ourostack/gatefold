@@ -3058,8 +3058,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
     }
 
-    /// The page on screen has loaded and shows no words at all, only pictures (`ReaderJS.wordless`); false when it
-    /// can't be asked.
+    /// The page on screen has loaded and its document has no words at all, only pictures (`ReaderJS.wordless`); false
+    /// when it can't be asked.
     func pageIsWordless() async -> Bool {
         let answer = await Self.onSpread {
             try await self.navigator.answer(ReaderJS.wordless) as? Int
