@@ -3663,7 +3663,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // Wait until the destination has painted and stopped changing (a spread lays out two
         // columns; caught halfway it ghosts).
         let pictureBeneath = turnSignposts.beginInterval("turn: picture the page beneath", id: turnPost)
-        curl.beneath = await renderedSnapshot(afterChange: true)
+        curl.beneath = await turnBeneathPicture()
         turnPicturedBeneath()
         turnSignposts.endInterval("turn: picture the page beneath", pictureBeneath)
         beneathFrames = lastSnapshotFrames
@@ -3927,7 +3927,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         // Readium is on the turn's page, beneath the leaf: leaving now leaves it.
         weakModel?.turnCommitted()
-        lifted.beneath = await renderedSnapshot(afterChange: true)
+        lifted.beneath = await turnBeneathPicture()
         turnPicturedBeneath()
         let t = lifted.turnedFinger
         let target = lifted.mirrored ? CGPoint(x: lifted.size.width - t.x, y: t.y) : t
@@ -6937,6 +6937,18 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// while asked, or one still resizing, it falls back to `waitForSettledPage`, logged as `ready: fallback`. In UI
     /// tests only, a page said ready is checked against the old wait (`checkReadyPage`).
     func waitForReadyPage(why: String, deadline: Duration = .seconds(2)) async {
+        if await askPageReady(why: why, deadline: deadline) {
+            readerLog.notice("pictures: a wait for a settled page (its picture not kept), \(why, privacy: .public) took no pictures in 0 looks")
+            if LaunchOptions.isUITest { await checkReadyPage(why: why) }
+        } else {
+            await waitForSettledPage(why: "\(why) (ready fallback)")
+        }
+    }
+
+    /// Asks every page in view whether it is ready to be shown, as `waitForReadyPage` does, and logs the answer
+    /// (`ready:`, or `ready: fallback (why)`); whether it was. Takes no pictures: a false answer leaves the caller to
+    /// picture the page as it did before.
+    func askPageReady(why: String, deadline: Duration = .seconds(2)) async -> Bool {
         let started = CACurrentMediaTime()
         let webs = visibleWebViews()
         let ask = await Self.askReadyOnceLoaded(webs, loadLimit: Self.readyLoadLimit, deadline: deadline)
@@ -6948,11 +6960,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         case .ready:
             let frames = ask.answers.compactMap { $0?.frames }.map(String.init).joined(separator: ", ")
             readerLog.notice("ready: \(why, privacy: .public) in \(ms, privacy: .public) ms, \(webs.count, privacy: .public) page\(webs.count == 1 ? "" : "s", privacy: .public) after frames [\(frames, privacy: .public)]; \(load, privacy: .public)")
-            readerLog.notice("pictures: a wait for a settled page (its picture not kept), \(why, privacy: .public) took no pictures in 0 looks")
-            if LaunchOptions.isUITest { await checkReadyPage(why: why) }
+            return true
         case .fallback(let reason):
             readerLog.notice("ready: fallback (\(reason, privacy: .public)), \(why, privacy: .public), after \(ms, privacy: .public) ms; \(load, privacy: .public)")
-            await waitForSettledPage(why: "\(why) (ready fallback)")
+            return false
         }
     }
 
@@ -7170,6 +7181,78 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
     }
 
+    /// The page beneath a turn, pictured once, when the page says it is ready (`askPageReady`): its fonts are ready,
+    /// the images in view decoded, and two frames have passed with no resize. That one picture is the leaf's underside
+    /// as the leaf falls, and the landing's words check (`reportLanding`). It replaced pictures taken every 50 ms until
+    /// two matched, which on CI's iPad held main a median 164 ms a turn, 127 ms of it in pictures only judging the page;
+    /// every turn in which one held main 250 ms or more had a frame of 250 ms or more (main runs 47069939603,
+    /// 47122028682 and 47203244691). A page still loading, one that says it didn't load, or no ready answer keeps the
+    /// pictures (`renderedSnapshot`): they hold the old page for a chapter's whole load, past the answer's limits.
+    private func turnBeneathPicture() async -> UIImage {
+        let before = pictureCost
+        let why = "the turn's page beneath"
+        if loadMessage?.superview == nil, !pageLoadPending, await askPageReady(why: why) {
+            let picture = await snapshot()
+            pictureKept(picture)
+            lastSnapshotLooks = 1
+            let cost = pictureCost.since(before)
+            readerLog.notice("pictures: \(why, privacy: .public), for the leaf's underside as it falls and the landing's words check, took \(cost.line, privacy: .public) in 1 look")
+            noteTurnPictures(cost, fellBack: false)
+            return picture
+        }
+        let picture = await renderedSnapshot(afterChange: true, why: "\(why) (\(pageLoadPending || loadMessage?.superview != nil ? "loading" : "ready fallback"))")
+        noteTurnPictures(pictureCost.since(before), fellBack: true)
+        return picture
+    }
+
+    /// The page in view is still loading (Readium's spinner, or a test's held load), read without spending a held
+    /// look, as `isLoadingPage` does.
+    private var pageLoadPending: Bool { heldSends > 0 || heldUntilCatchUp || heldLoadLooks > 0 || readiumSpinner != nil }
+
+    /// UI tests: every turn's pictures of the page beneath, summed (`reader.turnPictures`). A turn the page's ready
+    /// answer pictured once should judge nothing; a fallback's judging pictures are counted apart.
+    private var turnPictureTally = (turns: 0, used: 0, judging: 0, fallbacks: 0, fallbackJudging: 0)
+
+    private func noteTurnPictures(_ cost: PictureCost, fellBack: Bool) {
+        guard LaunchOptions.isUITest else { return }
+        turnPictureTally.turns += 1
+        turnPictureTally.used += cost.used
+        if fellBack {
+            turnPictureTally.fallbacks += 1
+            turnPictureTally.fallbackJudging += cost.judging
+        } else {
+            turnPictureTally.judging += cost.judging
+        }
+        let t = turnPictureTally
+        markForTest("reader.turnPictures", "turns \(t.turns) used \(t.used) judging \(t.judging) fallbacks \(t.fallbacks) fallback judging \(t.fallbackJudging)")
+    }
+
+    /// UI tests: every landed turn's page as the screen shows it once it has come to rest (`screenCopy`), summed
+    /// (`reader.turnLandings`): bare or black, words that differ from the picture the leaf uncovered (two web view
+    /// snapshots, `reportLanding`), and a screen copy unlike that picture. The last compares two ways of copying the
+    /// page, so it is counted, not judged, until known-good turns show it never mismatches.
+    private var landingTally = (landed: 0, bare: 0, black: 0, wordsDiffer: 0, unlike: 0)
+
+    private func checkLandedPage(uncovered: UIImage?, sameWords: Bool) async {
+        guard LaunchOptions.isUITest else { return }
+        let started = CACurrentMediaTime()
+        let paper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
+        let screen = await PageSignature.of(screenCopy())
+        let picture: PageSignature? = if let uncovered { await PageSignature.of(uncovered) } else { nil }
+        let bare = screen?.isBare(paper: paper) ?? true
+        let black = screen?.isBlack(paper: paper) ?? false
+        let like = screen.flatMap { s in picture.map { s.matches($0) } }
+        landingTally.landed += 1
+        if bare { landingTally.bare += 1 }
+        if black { landingTally.black += 1 }
+        if !sameWords { landingTally.wordsDiffer += 1 }
+        if like == false { landingTally.unlike += 1 }
+        let t = landingTally
+        markForTest("reader.turnLandings", "landed \(t.landed) bare \(t.bare) black \(t.black) words differ \(t.wordsDiffer) unlike the screen \(t.unlike)")
+        let ms = Int(((CACurrentMediaTime() - started) * 1000).rounded())
+        readerLog.notice("turn: checked (tests only), landing \(t.landed, privacy: .public): bare=\(bare, privacy: .public) black=\(black, privacy: .public) words same=\(sameWords, privacy: .public) screen like the picture=\(like.map { "\($0)" } ?? "unknown", privacy: .public), in \(ms, privacy: .public) ms")
+    }
+
     /// The landing probe only runs in debug builds and UI tests: it costs a snapshot per turn.
     private static let probesLanding: Bool = {
         #if DEBUG
@@ -7282,6 +7365,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         let inPlace = overlayOK && close(drawn, atLift) && close(atLift, rest) && sameWords
         landedTurns += 1
+        await checkLandedPage(uncovered: image, sameWords: sameWords)
         if LaunchOptions.isUITest, isLoadingChapter {
             landedLoading = (landedTurns, .now)
             readerLog.notice("turn: \(self.landedTurns, privacy: .public) landed while its chapter still loads (gatefold#94)")
