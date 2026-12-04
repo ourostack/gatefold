@@ -56,6 +56,19 @@ public enum PressRecovery {
     /// late lift's (`webKitWait`, `webKitMenuWait`), so a menu either of them brings is up by then.
     public static let postcheckWait: TimeInterval = 2.0
 
+    /// Red stub (gatefold#1005's review): the margin the last look is to keep past the decision's chained waits.
+    public static let postcheckMargin: TimeInterval = 0.5
+
+    /// Red stub: who offers a press's menu. As the late lift's path does today, every path offers without asking.
+    public struct MenuOffers: Sendable {
+        private var cameAt: TimeInterval = 0
+        public init() {}
+        public mutating func came(at time: TimeInterval) { cameAt = time }
+        public func menuCame(press: Int, pressedAt: TimeInterval) -> Bool { cameAt >= pressedAt }
+        public mutating func claim(press: Int, pressedAt: TimeInterval) -> Bool { true }
+        public mutating func finish(press: Int, offeredAt: TimeInterval?) {}
+    }
+
     /// The last look at a press on words, `postcheckWait` after its lift, whatever `decide` said: a page that holds a
     /// selection for which no menu came (`menuCame`: WebKit's or the reader's said it was about to show since the press
     /// began), with nothing else on screen, is given the reader's menu. On main run 47317088908

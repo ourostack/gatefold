@@ -162,9 +162,55 @@ struct PressRecoveryTests {
         ] {
             #expect(!PressRecovery.postcheck(pageHoldsSelection: true, menuCame: false, scene: scene))
         }
-        #expect(PressRecovery.postcheckWait > PressRecovery.webKitMenuWait)
-        #expect(PressRecovery.postcheckWait > PressRecovery.webKitWait + PressRecovery.webKitMenuWait - 1)
-        #expect(PressRecovery.postcheckWait <= 2.5)
+    }
+
+    /// The decision's waits chain: a dropped press waits `webKitWait` for WebKit's selection, and if the selection came
+    /// with a late lift, `webKitMenuWait` more for WebKit's menu, each wait then asking the page (a JS round trip). The
+    /// last look comes after the whole chain, by a margin for those round trips, so it never offers a menu as the
+    /// chain's end is about to (gatefold#1005's review).
+    @Test func theLastLookComesAfterTheDecisionsWaitsChained() {
+        let chain = PressRecovery.webKitWait + PressRecovery.webKitMenuWait
+        #expect(PressRecovery.postcheckWait >= chain + PressRecovery.postcheckMargin)
+        #expect(PressRecovery.postcheckMargin >= 0.4, "two JS round trips on a loaded runner")
+        #expect(PressRecovery.postcheckWait <= 3, "the menu still answers the press")
+    }
+
+    /// One press's menu is offered by one path at a time, and by none once a menu came for it: the late lift's
+    /// (`offerMenu`), the dropped press's (`recover`) and the last look (`postcheck`) each claim the offer first.
+    /// Without this, the late lift's wait ending just after the last look offered the reader's menu again: a re-shown
+    /// menu, and the press counted as both `late_menu_offered` and `menu_offered_by_postcheck` (gatefold#1005's review).
+    @Test func aPressesMenuIsOfferedByOnePathOnly() {
+        var offers = PressRecovery.MenuOffers()
+        let claimed1 = offers.claim(press: 1, pressedAt: 10)
+        #expect(claimed1, "the last look claims it")
+        #expect(offers.menuCame(press: 1, pressedAt: 10), "a menu being offered for this press has come")
+        let claimed2 = offers.claim(press: 1, pressedAt: 10)
+        #expect(!claimed2, "the late lift's path stands down while the last look offers")
+        offers.finish(press: 1, offeredAt: 13)
+        let claimed3 = offers.claim(press: 1, pressedAt: 10)
+        #expect(!claimed3, "and after it: the reader's menu came")
+        let claimed4 = offers.claim(press: 2, pressedAt: 20)
+        #expect(claimed4, "the next press is its own")
+    }
+
+    @Test func noPathOffersAMenuOnceWebKitsCame() {
+        var offers = PressRecovery.MenuOffers()
+        offers.came(at: 11)
+        #expect(offers.menuCame(press: 1, pressedAt: 10))
+        let claimed5 = offers.claim(press: 1, pressedAt: 10)
+        #expect(!claimed5, "WebKit's menu came since the press began")
+        let claimed6 = offers.claim(press: 2, pressedAt: 12)
+        #expect(claimed6, "a menu before the press began is another press's")
+    }
+
+    @Test func anOfferThatFoundNoWordLeavesThePressFreeForTheNextPath() {
+        var offers = PressRecovery.MenuOffers()
+        let claimed7 = offers.claim(press: 1, pressedAt: 10)
+        #expect(claimed7)
+        offers.finish(press: 1, offeredAt: nil)
+        #expect(!offers.menuCame(press: 1, pressedAt: 10))
+        let claimed8 = offers.claim(press: 1, pressedAt: 10)
+        #expect(claimed8)
     }
 
     @Test func aPressWebKitBeganOnWaitsForItsSelectionOnce() {
