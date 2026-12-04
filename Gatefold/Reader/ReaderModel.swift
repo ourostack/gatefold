@@ -1064,8 +1064,8 @@ final class ReaderModel {
     /// that each take longer than 50 ms), so on a starved host it never lands into a page still loading.
     static let catchUpReadyLooks = 6000
     /// Looks (one every 50 ms) any open keeps its cover before the page is forced: 230, about 11.5 s,
-    /// the placeholder's own timeout.
-    static let coverLooks = 230
+    /// the placeholder's own timeout. A UI test may set another cap (`LaunchOptions.coverCapSeconds`).
+    static var coverLooks: Int { LaunchOptions.coverCapSeconds.map { Int(($0 * 20).rounded()) } ?? 230 }
     /// Looks (one every 50 ms) a reopen's picture of his page waits for the open's settle: 900, about 45 s.
     /// The picture is his page, so waiting costs nothing he can see; the settle ends long before on a
     /// device (29 s on CI's starved Duo).
@@ -1237,6 +1237,8 @@ final class ReaderModel {
     /// The cover placeholder's own timeout: a page that never reports in still shows.
     func forceReady() {
         guard !pageReady else { return }
+        // UI tests: when the cap first fired, from the open, so a test can hold the cap to its 11.5 s (OpenLiftUITests).
+        if LaunchOptions.isUITest { host?.markCoverCapFired(afterMs: Int(Date().timeIntervalSince(openedAt) * 1000)) }
         Task {
             // The open's settle on his words is bounded in rounds; this bounds the wait for it in looks,
             // so a settle whose page never answers can't leave him looking at the cover.

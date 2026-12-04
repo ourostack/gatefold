@@ -1504,6 +1504,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// page", "onto a bare page", "onto a hidden page", each "of <file>", ", forced" at the cap); copied from the
     /// screen as the cover lifts, never before.
     func checkLiftedPage(forced: Bool, restoring: Bool, hidden: Bool) async {
+        if let openedAt = weakModel?.openedAt { markForTest("reader.openLiftAfter", "\(Int(Date().timeIntervalSince(openedAt) * 1000))") }
         let started = CACurrentMediaTime()
         let file = navigator.viewIfLoaded.flatMap { Self.webViewOnScreen(in: $0) }?.url?.lastPathComponent ?? "none"
         let paper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
@@ -5021,6 +5022,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     func tapForTest(at point: CGPoint) { _ = handleTap(at: point) }
 
     /// UI tests: a 1-point marker `id`, its value `value`, kept from then on.
+    /// UI tests: the open's cover cap first fired this many ms after the open (`ReaderModel.forceReady`); kept at the first.
+    func markCoverCapFired(afterMs: Int) {
+        guard testMarkers["reader.coverCapFired"] == nil else { return }
+        markForTest("reader.coverCapFired", "\(afterMs)")
+    }
+
     private func markForTest(_ id: String, _ value: String) {
         guard LaunchOptions.isUITest else { return }
         let marker = testMarkers[id] ?? {
@@ -5035,6 +5042,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         marker.accessibilityValue = value
     }
     private var testMarkers: [String: UIView] = [:]
+    /// UI tests: each page load's wait for its document request to reach the server, in ms (gatefold#94).
+    private var requestWaitsForTest: [Int] = []
 
     #if DEBUG
     /// UI tests: `reader.searchClose`, whether the search sheet's newest close found its field still editing
@@ -5450,6 +5459,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             switch event.what {
             case .requestReached:
                 readerLog.notice("\(what, privacy: .public): load \(id, privacy: .public)'s document request reached the server \(ms, privacy: .public) ms after it was first seen (gatefold#94)")
+                // UI tests: how long the page's requests waited, so a test whose every open was forced at the cover's
+                // cap can say the runner was too slow to judge, with the waits (OpenLiftUITests).
+                if marks, LaunchOptions.isUITest {
+                    requestWaitsForTest.append(ms)
+                    markForTest("reader.requestWaits", requestWaitsForTest.map(String.init).joined(separator: ","))
+                }
             case .responseFinished:
                 readerLog.notice("\(what, privacy: .public): load \(id, privacy: .public)'s document request was answered \(ms, privacy: .public) ms after it was first seen (gatefold#94)")
             case let .stoodStill(still, looks):
