@@ -173,6 +173,21 @@ struct InkBlockScreenTests {
         #expect(abs(stretched / upright - 1.79) < 0.03)
     }
 
+    /// The window's room not yet drawn: the columns of solid ink, apart from any words.
+    @Test func theUndrawnRoomIsItsSolidColumns() throws {
+        let solid = InkBlock.solidColumns(points: CGSize(width: 1376, height: 1032)) { ctx, rect in
+            lines(ctx, rect, from: 500, to: 1030)
+            ctx.setFillColor(gray: 0, alpha: 1)
+            ctx.fill(CGRect(x: 1032, y: 0, width: 344, height: 1032))
+        }
+        #expect(solid == 344)
+        #expect(InkBlock.solidColumns(points: CGSize(width: 1376, height: 1032)) { lines($0, $1) } == 0)
+        let turning = try #require(Bundle.module.url(forResource: "reopen-frame-turning-upright", withExtension: "jpg", subdirectory: "Fixtures/InkBlock"))
+        let image = try #require(CGImageSourceCreateWithURL(turning as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+        let band = try #require(InkBlock.solidColumns(points: CGSize(width: image.width, height: image.height)) { ctx, rect in ctx.draw(image, in: rect) })
+        #expect(band > 300 && band < 360)
+    }
+
     /// The context's origin is its top left, as UIKit draws: ink drawn at the top is at the top.
     @Test func inkDrawnAtTheTopIsNotLeftOut() {
         let ratio = InkBlock.ratio(points: CGSize(width: 100, height: 100), leavingOutBottom: 50) { ctx, rect in

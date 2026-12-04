@@ -28,11 +28,8 @@ public enum InkBlock {
     /// three lines (a blank picture).
     public static func lineShape(gray: [UInt8], width: Int, height: Int) -> Double? {
         guard width > 0, height > 0, gray.count >= width * height else { return nil }
-        var cols = [Int](repeating: 0, count: width)
-        for y in 0..<height {
-            for x in 0..<width where gray[y * width + x] < ink { cols[x] += 1 }
-        }
-        let words = cols.map { $0 >= 2 && Double($0) < 0.9 * Double(height) }
+        let cols = inkColumns(gray: gray, width: width, height: height)
+        let words = cols.map { $0 >= 2 && !isSolid($0, height: height) }
         guard let left = words.firstIndex(of: true), let right = words.lastIndex(of: true), right > left else { return nil }
         var starts: [Int] = [], run = 0
         for y in 0...height {
@@ -47,6 +44,23 @@ public enum InkBlock {
         guard starts.count >= 3 else { return nil }
         let pitches = zip(starts, starts.dropFirst()).map { $1 - $0 }.sorted()
         return Double(right - left + 1) / Double(pitches[pitches.count / 2])
+    }
+
+    /// The columns of solid ink in `gray`: a window's room not yet drawn, black, never words. Nil for no picture.
+    public static func solidColumns(gray: [UInt8], width: Int, height: Int) -> Int? {
+        guard width > 0, height > 0, gray.count >= width * height else { return nil }
+        return inkColumns(gray: gray, width: width, height: height).filter { isSolid($0, height: height) }.count
+    }
+
+    /// Ink nine rows in ten deep is no column of words.
+    private static func isSolid(_ ink: Int, height: Int) -> Bool { Double(ink) >= 0.9 * Double(height) }
+
+    private static func inkColumns(gray: [UInt8], width: Int, height: Int) -> [Int] {
+        var cols = [Int](repeating: 0, count: width)
+        for y in 0..<height {
+            for x in 0..<width where gray[y * width + x] < ink { cols[x] += 1 }
+        }
+        return cols
     }
 
     /// Rows of ink fewer than this are no line of words (a comma's tail, a rule).
@@ -88,6 +102,13 @@ extension InkBlock {
     public static func lineShape(points: CGSize, draw: (CGContext, CGRect) -> Void) -> Double? {
         guard let (gray, w, h) = gray(points: points, draw: draw) else { return nil }
         return lineShape(gray: gray, width: w, height: h)
+    }
+
+    /// The columns of solid ink (`solidColumns(gray:)`) in a picture of the screen `points` in size, drawn as
+    /// `ratio(points:)` draws it.
+    public static func solidColumns(points: CGSize, draw: (CGContext, CGRect) -> Void) -> Int? {
+        guard let (gray, w, h) = gray(points: points, draw: draw) else { return nil }
+        return solidColumns(gray: gray, width: w, height: h)
     }
 
     private static func gray(points: CGSize, leavingOutBottom bottom: Double = 0,

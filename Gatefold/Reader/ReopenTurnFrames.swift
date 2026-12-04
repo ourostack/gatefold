@@ -67,7 +67,12 @@ final class ReopenTurnFrames: NSObject {
             readerLog.notice("reopen: the turn's frame \(self.report.frames, privacy: .public) at \(at, privacy: .public) ms: blank")
             return
         }
-        readerLog.notice("reopen: the turn's frame \(self.report.frames, privacy: .public) at \(at, privacy: .public) ms: \(String(format: "%.3f", ratio), privacy: .public) wide to its lines' pitch")
+        let undrawn = InkBlock.solidColumns(points: copy.size) { ctx, rect in
+            UIGraphicsPushContext(ctx)
+            copy.draw(in: rect)
+            UIGraphicsPopContext()
+        } ?? 0
+        readerLog.notice("reopen: the turn's frame \(self.report.frames, privacy: .public) at \(at, privacy: .public) ms: \(String(format: "%.3f", ratio), privacy: .public) wide to its lines' pitch, \(undrawn, privacy: .public) columns undrawn")
         if !InkBlock.keepsShape(ratio, of: report.picture) { report.stretched += 1 }
         let off = ratio / report.picture
         if abs(off - 1) > abs(report.worst - 1) { report.worst = off }

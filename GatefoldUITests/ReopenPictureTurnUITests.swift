@@ -70,22 +70,34 @@ final class ReopenPictureTurnUITests: XCTestCase {
             print("REOPENTURN attempt \(attempt): the picture went before it was pictured upright")
             return false
         }
+        // Host clock, which the app's log shares, to set each screenshot beside the app's frames of the turn.
+        let clock = DateFormatter()
+        clock.dateFormat = "HH-mm-ss.SSS"
+        let asked = Date()
         XCUIDevice.shared.orientation = .landscapeLeft
+        print("REOPENTURN attempt \(attempt): turn asked at \(clock.string(from: asked)), returned at \(clock.string(from: Date()))")
         var shapes: [Double] = []
         let start = Date()
         while Date().timeIntervalSince(start) < 3 {
+            let taken = Date()
             let image = XCUIScreen.main.screenshot().image
             let shot = Self.block(image)
             guard picture.exists else { break }
-            // The first screenshot after the turn, kept for the pull request's proof (gatefold#970), and any judged
-            // blank or out of shape, kept to be looked at.
-            let ms = Int(Date().timeIntervalSince(start) * 1000)
+            // Each screenshot after the turn kept, the first for the pull request's proof (gatefold#970).
+            let ms = Int(taken.timeIntervalSince(start) * 1000)
             let judged = shot.map { InkBlock.keepsShape($0 / before, of: 1) ? "" : "-out-of-shape" } ?? "-blank"
-            if shapes.isEmpty || !judged.isEmpty, let dir = ProcessInfo.processInfo.environment["GATEFOLD_PROOF_SHOTS"] {
+            let band = Self.undrawn(image) ?? 0
+            print("REOPENTURN attempt \(attempt): screenshot \(shapes.count + 1) taken at \(clock.string(from: taken)) (\(ms) ms): "
+                  + "block \(shot.map { String(format: "%.3f", $0 / before) } ?? "blank") times upright, \(band) columns undrawn")
+            if let dir = ProcessInfo.processInfo.environment["GATEFOLD_PROOF_SHOTS"] {
                 try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-                let name = shapes.isEmpty ? "reopen-turn-attempt\(attempt).jpg" : "reopen-turn-attempt\(attempt)-\(ms)ms\(judged).jpg"
+                let name = shapes.isEmpty ? "reopen-turn-attempt\(attempt).jpg"
+                    : "reopen-turn-attempt\(attempt)-\(clock.string(from: taken))-\(ms)ms\(judged).jpg"
                 try? image.jpegData(compressionQuality: 0.8)?.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
             }
+            // The window's new room never shows black on the screen (the app's own copy of the turn's first frame
+            // showed it, verify run 47346237893).
+            XCTAssertLessThan(band, 20, "attempt \(attempt): a screenshot \(ms) ms after the turn showed \(band) columns of the window undrawn, black")
             guard let after = shot else {
                 XCTFail("attempt \(attempt): a screenshot \(ms) ms after the turn, with the picture up, was blank")
                 return true
@@ -149,6 +161,17 @@ final class ReopenPictureTurnUITests: XCTestCase {
 extension ReopenPictureTurnUITests {
     /// The block of words in a screenshot, as the screen shows it, upright or turned, the home indicator left out
     /// (`InkBlock.ratio(points:)`); nil for none.
+    /// The columns of the screenshot drawn solid black: the window's room not yet drawn (`InkBlock.solidColumns`).
+    static func undrawn(_ image: UIImage) -> Int? {
+        let scale = UIScreen.main.scale
+        let points = CGSize(width: image.size.width * image.scale / scale, height: image.size.height * image.scale / scale)
+        return InkBlock.solidColumns(points: points) { ctx, rect in
+            UIGraphicsPushContext(ctx)
+            image.draw(in: rect)
+            UIGraphicsPopContext()
+        }
+    }
+
     static func block(_ image: UIImage) -> Double? {
         let scale = UIScreen.main.scale
         let points = CGSize(width: image.size.width * image.scale / scale, height: image.size.height * image.scale / scale)
