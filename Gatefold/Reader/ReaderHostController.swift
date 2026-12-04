@@ -314,6 +314,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         super.viewDidLoad()
         ReaderKeys.watchTyping()
         if let model = weakModel { readerLog.notice("open: host loads after \(Date().timeIntervalSince(model.openedAt), privacy: .public) s") }
+        if let arm = LaunchOptions.turnPicturesArm { readerLog.notice("pictures: this reader is the A/B's \(arm, privacy: .public) arm (gatefold#991)") }
         if LaunchOptions.isUITest || LaunchOptions.openTour != nil { traceWebViews() }
         if LaunchOptions.isUITest, let looks = LaunchOptions.holdOpeningLoadLooks, looks > 0 {
             holdLoadForTest(looks: looks)
@@ -6895,7 +6896,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // One web view that fills the page: its own snapshot is the picture (gatefold#991). Drawing it again into a new
         // one held main 31 to 96 ms a turn on CI's Duo, waiting for the snapshot's surface and copying every pixel
         // (run 47294751155); kept as it came, the render server shows it and main copies nothing.
-        let reason = Self.redrawReason(parts, bounds: bounds)
+        let reason = LaunchOptions.redrawsPictures ? "the A/B's redrawn arm" : Self.redrawReason(parts, bounds: bounds)
         if reason == nil, let whole = parts.first?.0 {
             lastKeptWhole = whole
             guard tallied else { return whole }
