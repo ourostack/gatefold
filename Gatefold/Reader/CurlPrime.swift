@@ -19,6 +19,15 @@ enum CurlPrime {
         /// UI tests only: main's code before the prime. `startCurlPrime` and `endCurlPrime` return at their first
         /// line, so no task waits for the still page and nothing is stamped: the first turn builds the pipelines.
         case none
+        /// Probe only: waits for the still page as `canvas` does and logs its placement and end at the same moments,
+        /// but draws nothing, so main's holds in that window without the prime can be set beside those with it.
+        case idle
+    }
+
+    /// UI tests only: tells the test the prime is over (done, skipped or idle) through `GATEFOLD_CURL_PRIME_DONE`.
+    static func tellTheTest(_ what: String) {
+        guard let path = LaunchOptions.curlPrimeDoneFile else { return }
+        try? Data(what.utf8).write(to: URL(fileURLWithPath: path), options: .atomic)
     }
 
     /// Read once: launch arguments don't change in a process.

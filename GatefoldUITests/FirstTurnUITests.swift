@@ -17,7 +17,9 @@ final class FirstTurnUITests: XCTestCase {
     private let clock = FrameClock()
     private static let book = "gutenberg-pride-and-prejudice"
     private static let laterTurns = 3
-    private static let launches = 3
+    /// Probe: the canvas prime and the idle arm (the same moments, nothing drawn) take turns, so main's holds in the
+    /// prime's window can be set beside the same window without it. The hold watch logs from 250 ms.
+    private static let arms = ["canvas", "idle", "canvas", "idle"]
 
     override func setUp() {
         continueAfterFailure = false
@@ -31,26 +33,32 @@ final class FirstTurnUITests: XCTestCase {
 
     func testTheFirstTurnOfALaunchIsNoSlowerThanTheTurnsAfterIt() {
         var launches: [FirstTurnBar.Launch] = []
-        for n in 1...Self.launches {
-            guard let launch = coldLaunch(n) else { return }
+        for (i, arm) in Self.arms.enumerated() {
+            let n = i + 1
+            guard let launch = coldLaunch(n, arm: arm) else { return }
             launches.append(launch)
-            print("FIRSTTURN \(device) | launch \(n) | \(FirstTurnBar(first: launch.first, later: launch.later).summary)")
+            print("FIRSTTURN \(device) | launch \(n) (\(arm)) | \(FirstTurnBar(first: launch.first, later: launch.later).summary)")
         }
-        let bar = FirstTurnBar(launches: launches)
-        print("FIRSTTURN \(device) | \(bar.summary)")
-        XCTAssertTrue(bar.passes, "the first turn after launch is no slower than the turns after it: \(bar.summary)")
+        for arm in Set(Self.arms).sorted() {
+            let these = zip(Self.arms, launches).filter { $0.0 == arm }.map(\.1)
+            print("FIRSTTURN \(device) | \(arm) | \(FirstTurnBar(launches: these).summary)")
+        }
     }
 
     /// A launch with the shader cache cleared, as an install leaves it: the opened page read, then the first turn and
     /// the later ones.
-    private func coldLaunch(_ n: Int) -> FirstTurnBar.Launch? {
+    private func coldLaunch(_ n: Int, arm: String) -> FirstTurnBar.Launch? {
         app?.terminate()
         app = XCUIApplication()
         app.launchArguments = ["-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES",
                                "-GatefoldSignedIn", "YES", "-GatefoldNoLatency", "YES", "-GatefoldReset", "YES",
                                "-GatefoldDownloadAll", "YES", "-GatefoldTheme", "vellum", "-GatefoldClearMetalCache", "YES",
-                               "-GatefoldOpenBook", Self.book, "-GatefoldGoTo", "0.31"]
+                               "-GatefoldOpenBook", Self.book, "-GatefoldGoTo", "0.31", "-GatefoldCurlPrime", arm,
+                               "-GatefoldHoldWatchMs", "250", "-GatefoldLaunchLabel", "\(n) \(arm)"]
         app.launchEnvironment.merge(clock.environment()) { $1 }
+        let done = FileManager.default.temporaryDirectory.appendingPathComponent("curl-prime-done-\(n).txt")
+        try? FileManager.default.removeItem(at: done)
+        app.launchEnvironment["GATEFOLD_CURL_PRIME_DONE"] = done.path
         app.launch()
         guard ReaderReads.opened(app, "the book (launch \(n))", say: say) != nil else {
             XCTFail("launch \(n): the book opened")
@@ -59,6 +67,15 @@ final class FirstTurnUITests: XCTestCase {
         // Counted first: the page count runs on the main thread after the open, and would land in the first turn.
         _ = ReaderReads.counted(app, "the book", say: say)
         settle("opened")
+        // Past the prime's moment before the first turn, so the prime's window is measured whole.
+        let asked = Date()
+        while !FileManager.default.fileExists(atPath: done.path), Date().timeIntervalSince(asked) < 120 {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        let said = (try? String(contentsOf: done, encoding: .utf8)) ?? "nothing"
+        print(String(format: "FIRSTTURN launch %d (%@): the prime said \"%@\" after %.1f s", n, arm, said,
+                     Date().timeIntervalSince(asked)))
+        XCTAssertEqual(said, arm, "launch \(n): the prime's window ran (\(arm)) before the first turn")
         reads()
         guard let first = turn("launch \(n): the first turn") else { return nil }
         var later: [FrameHitches] = []

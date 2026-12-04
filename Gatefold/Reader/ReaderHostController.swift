@@ -7742,11 +7742,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard model.pageTurn == .curl else {
             CurlPrime.settled = true
             readerLog.notice("curl prime: skipped, the turns are not the curl (\(String(describing: model.pageTurn), privacy: .public))")
+            CurlPrime.tellTheTest("skipped")
             return
         }
         guard CurlPrime.isCold else {
             CurlPrime.settled = true
             readerLog.notice("curl prime: skipped, the shader cache has the curl's pipelines")
+            CurlPrime.tellTheTest("skipped")
             return
         }
         let size = navigator.view.bounds.size
@@ -7762,6 +7764,17 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return
         }
         CurlPrime.settled = true
+        if CurlPrime.arm == .idle {
+            // The same moments as the canvas below, with nothing drawn.
+            let placed = ProcessInfo.processInfo.systemUptime
+            await nextFrame()
+            let firstFrame = ProcessInfo.processInfo.systemUptime
+            readerLog.notice("curl prime: idle, placed at uptime \(placed, format: .fixed(precision: 3), privacy: .public), main back \(Int((firstFrame - placed) * 1000), privacy: .public) ms later")
+            try? await Task.sleep(for: .seconds(1))
+            readerLog.notice("curl prime: idle, done at uptime \(ProcessInfo.processInfo.systemUptime, format: .fixed(precision: 3), privacy: .public)")
+            CurlPrime.tellTheTest("idle")
+            return
+        }
         let host = UIHostingController(rootView: CurlPrimeCanvas(page: page, size: size, paper: model.theme.background,
                                                                  ink: model.theme.text, isDark: model.theme.palette.isDark))
         host.view.backgroundColor = .clear
@@ -7784,6 +7797,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         CurlPrime.noteBuilt()
         let after = await Task.detached(priority: .utility) { CurlPrime.cacheFiles() }.value
         readerLog.notice("curl prime: done at uptime \(ProcessInfo.processInfo.systemUptime, format: .fixed(precision: 3), privacy: .public); shader cache \(before, privacy: .public) -> \(after, privacy: .public) files")
+        CurlPrime.tellTheTest("canvas")
     }
 
     /// A curl turn began (it builds the pipelines itself), or the prime is done: the prime is taken away.
@@ -7791,7 +7805,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard CurlPrime.arm != .none else { return }
         if turned {
             CurlPrime.noteBuilt()
-            if !CurlPrime.settled { readerLog.notice("curl prime: a turn came first") }
+            if !CurlPrime.settled { readerLog.notice("curl prime: a turn came first"); CurlPrime.tellTheTest("a turn came first") }
             CurlPrime.settled = true
             primeTask?.cancel()
         }

@@ -182,8 +182,16 @@ enum LaunchOptions {
     /// UI tests only: the app's Metal shader cache is cleared before anything draws, as after an install, so the curl's
     /// pipelines are built again (`CurlPrime`, `FirstTurnUITests`).
     static var clearMetalCache: Bool { isUITest && defaults.bool(forKey: "GatefoldClearMetalCache") }
-    /// UI tests only: how the curl is drawn ahead of the first turn (`CurlPrime.Arm`): `canvas` or `none`.
+    /// UI tests only: how the curl is drawn ahead of the first turn (`CurlPrime.Arm`): `canvas`, `idle` or `none`.
     static var curlPrimeArm: String? { isUITest ? defaults.string(forKey: "GatefoldCurlPrime") : nil }
+    /// UI tests only: the main-thread watch logs and samples holds from this many ms instead of 1000 (`MainThreadWatch`).
+    static var holdWatchMs: Int? {
+        guard isUITest else { return nil }
+        let ms = defaults.integer(forKey: "GatefoldHoldWatchMs")
+        return ms > 0 ? ms : nil
+    }
+    /// UI tests only: a file the prime writes when it is done, skipped or put aside (`FirstTurnUITests`).
+    static var curlPrimeDoneFile: String? { isUITest ? ProcessInfo.processInfo.environment["GATEFOLD_CURL_PRIME_DONE"] : nil }
     /// UI tests only: a name for this launch in the log's launch lines.
     static var launchLabel: String? { isUITest ? defaults.string(forKey: "GatefoldLaunchLabel") : nil }
     /// ` (launch <label>)`, or nothing.
