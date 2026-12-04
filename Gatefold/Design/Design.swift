@@ -283,6 +283,17 @@ enum LaunchOptions {
         guard isUITest, defaults.object(forKey: "GatefoldLateParagraphs") != nil else { return nil }
         return defaults.double(forKey: "GatefoldLateParagraphs")
     }
+    /// UI tests only: the refused-jumps probe's steps, made by the app once the opened page shows. "0.3@0,0.7@0.15" is a
+    /// scrubber jump to 0.3 at once and one to 0.7 0.15 s later, each made without waiting for the one before, as two quick
+    /// scrubs are; "turn@0" is a tap's turn forward. A jump made while Readium is still busy with the one before, or with
+    /// the turn, is refused (`RefusedJumps`).
+    static var probeJumps: String? { isUITest ? defaults.string(forKey: "GatefoldProbeJumps") : nil }
+    /// UI tests only: once the opened page shows, every chapter the page asks for is served this many seconds late, as on
+    /// a starved runner, so a jump into another chapter keeps Readium busy that long.
+    static var slowChapterSeconds: Double? {
+        guard isUITest, defaults.object(forKey: "GatefoldSlowChapterSeconds") != nil else { return nil }
+        return defaults.double(forKey: "GatefoldSlowChapterSeconds")
+    }
     /// UI tests only: each book's second chapter in its reading order (the first past the cover) is served only this
     /// many seconds after the reader's first turn has landed, so the first turn into it outlasts the turn's own wait and
     /// lands while it loads, as on CI's starved iPad, where that chapter's page had no words for over 3 minutes (App run

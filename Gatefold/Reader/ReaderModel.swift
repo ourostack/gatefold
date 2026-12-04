@@ -1118,6 +1118,8 @@ final class ReaderModel {
         if landingGuardPlace != nil { Task { [weak self] in await self?.guardLanding() } }
         withAnimation(.easeOut(duration: 0.3)) { pageReady = true } completion: { [weak self] in self?.coverLifted = true }
         if LaunchOptions.isUITest { host?.notePageWebView() }
+        if LaunchOptions.slowChapterSeconds != nil { BookOpener.slowChaptersArmed.withLock { $0 = true } }
+        if LaunchOptions.probeJumps != nil, !jumpProbeRan { jumpProbeRan = true; runJumpProbe() }
         // The open put the page on its place itself, with no restore to check Readium's place as its cover lifted: a
         // load's move Readium never heard of leaves it naming the file's start under his page (App run 46762668411:
         // h-5 shown at 0.154, Readium at 0.0), and the running head, the page number and the Cloud's "here" with it.
@@ -4262,7 +4264,9 @@ final class ReaderModel {
         moves += 1
         let back = rememberBack ? rememberPlace() : nil
         defer { publishBack(back) }
+        defer { if his, LaunchOptions.isUITest { noteHisJumpForProbe(nil) } }
         if let locator = await publication.locate(progression: progression) {
+            if his, LaunchOptions.isUITest { noteHisJumpForProbe(locator.href.string) }
             // His own jumps only: a Cloud landing (`his: false`) records its place once it has settled.
             let move = moves
             if his { jumpOnItsWay = (locator, move, lastReported ?? page?.currentLocation) }
@@ -5082,6 +5086,55 @@ final class ReaderModel {
     /// The pill's tap: his jump that didn't go, sent again, or the way back.
     func pillTapped() async {
         if jumpGaveUp { await tryTheJumpAgain() } else { await goBack() }
+    }
+
+    /// UI tests: the refused-jumps probe (`LaunchOptions.probeJumps`), once it is done: "done; target <file>; ends
+    /// <path>:<end> ..." with the file its last jump goes to and how each jump of his ended at the host.
+    private(set) var jumpProbe = ""
+    @ObservationIgnored private var jumpProbeRan = false
+    /// UI tests: his scrubber jumps so far, made by the probe or by his finger: "targets <file> ...; ends <path>:<end>
+    /// ...", with each jump's file as it was made and how each jump of his (and each turn that waited) ended at the host.
+    private(set) var hisJumpsProbe = ""
+    @ObservationIgnored private var hisJumpTargets: [String] = []
+
+    /// A jump of his made (`target`), or back (`nil`): the probe says so.
+    private func noteHisJumpForProbe(_ target: String?) {
+        if let target { hisJumpTargets.append(target.split(separator: "/").last.map(String.init) ?? target) }
+        hisJumpsProbe = "targets \(hisJumpTargets.joined(separator: " ")); ends \(host?.probeEnds.joined(separator: " ") ?? "")"
+    }
+
+    /// UI tests: makes the probe's steps once the opened page shows, each at its time from now and without waiting for
+    /// the one before, with chapters served late from now on (`LaunchOptions.slowChapterSeconds`).
+    private func runJumpProbe() {
+        let steps = (LaunchOptions.probeJumps ?? "").split(separator: ",").compactMap { step -> (what: String, at: Double)? in
+            let parts = step.split(separator: "@")
+            guard parts.count == 2, let at = Double(parts[1]) else { return nil }
+            return (String(parts[0]), at)
+        }
+        Task { [weak self] in
+            let began = ContinuousClock.now
+            var made: [Task<Void, Never>] = []
+            var target: String?
+            for step in steps {
+                try? await Task.sleep(until: began + .milliseconds(Int(step.at * 1000)))
+                guard let self, !self.isClosed else { return }
+                if step.what == "turn" {
+                    readerLog.notice("probe: a turn forward at \(step.at, privacy: .public) s")
+                    self.host?.turn(forward: true)
+                } else if let to = Double(step.what) {
+                    target = await self.publication.locate(progression: to)?.href.string
+                    readerLog.notice("probe: a scrubber jump to \(to, privacy: .public) at \(step.at, privacy: .public) s, into \(target ?? "nothing", privacy: .public)")
+                    made.append(Task { [weak self] in
+                        let sent = ContinuousClock.now
+                        await self?.go(toProgression: to, rememberBack: true)
+                        readerLog.notice("probe: the jump to \(to, privacy: .public) is back after \(Self.ms(since: sent), privacy: .public) ms")
+                    })
+                }
+            }
+            for jump in made { await jump.value }
+            guard let self else { return }
+            self.jumpProbe = "done; target \(target ?? "none"); ends \(self.host?.probeEnds.joined(separator: " ") ?? "")"
+        }
     }
 
     // MARK: Bookmarks
