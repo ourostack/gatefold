@@ -277,4 +277,24 @@ struct PageReadyScriptTests {
         #expect(ask.timedOut)
         #expect(took < 4, "falls back by the show's cap, \(took) s")
     }
+
+    /// A page of only a picture (a book's cover) never shows words: the restore takes it as laid out at once, not after
+    /// its 3 s wait for words to appear, which kept the reader's view hidden under the opening cover (gatefold#964).
+    @Test func aPictureOnlyPageSaysItHasNoWordsAndAPageOfWordsDoesNot() async throws {
+        let server = Server()
+        server.pages["/cover.html"] = """
+        <!doctype html><html><head><style>p { display: none; }</style><script>var t = "words";</script></head><body>
+        <div><svg width="100" height="150"><rect width="100" height="150" fill="teal"/></svg></div><p>Hidden.</p>
+        </body></html>
+        """
+        server.pages["/words.html"] = """
+        <!doctype html><html><body><p>It is a truth universally acknowledged.</p></body></html>
+        """
+        for (path, wordless) in [("/cover.html", 1), ("/words.html", 0)] {
+            let (web, window, loaded) = try await show(path, server: server)
+            defer { window?.isHidden = true; withExtendedLifetime(loaded) {} }
+            let answer = try await web.evaluateJavaScript(ReaderJS.wordless) as? Int
+            #expect(answer == wordless, "\(path)")
+        }
+    }
 }
