@@ -224,6 +224,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var turnFrames = TurnFrames()
     /// Long presses on the page and how many selected nothing, counted for telemetry (`LongPresses`).
     private var longPresses = LongPresses()
+    /// His jump Readium refused while busy, held until it is idle (`go(his:)`).
+    private let refusedJumps = RefusedJumps()
+    /// His refused jumps and how each ended, counted for telemetry (`RefusedJumpCounts`).
+    private var refusedJumpCounts = RefusedJumpCounts()
     /// The glass's first finger now down: where (in the navigator's view), when, and whether it has dragged.
     private var pressDown: (point: CGPoint, time: TimeInterval, dragged: Bool)?
     /// Each first finger down's number, so a press recovered late knows whether another has begun since.
@@ -571,6 +575,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         GatefoldTelemetry.shared.capture(turnFrames.take(), sent: .closed)
         GatefoldTelemetry.shared.capture(longPresses.take(), sent: .closed)
         GatefoldTelemetry.shared.capture(serverWaits.take(), sent: .closed)
+        refusedJumps.drop(.closed)
+        GatefoldTelemetry.shared.capture(refusedJumpCounts.take(), sent: .closed)
         endArrival()
         endLoadsWatch()
         stopCounting()
@@ -717,6 +723,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         wire(navigator)
         standbyInsets = nil
         Self.retire(old)
+        // A jump of his held on the old navigator goes to this one, idle with its page loaded.
+        refusedJumps.navigatorBecameIdle()
         weakModel?.highlights.navigatorChanged()
         if let here = navigator.currentLocation { self.navigator(navigator, locationDidChange: here) }
     }
@@ -4262,18 +4270,52 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return await navigator.go(to: locator, options: .init(animated: false))
     }
 
-    func go(to link: ReadiumShared.Link) async {
+    func go(to link: ReadiumShared.Link) async { _ = await goLink(link) }
+
+    /// A link's jump; true when Readium took it (or a reload swapped its page in).
+    private func goLink(_ link: ReadiumShared.Link) async -> Bool {
         if LaunchOptions.isUITest, LaunchOptions.hangLinkJumps {
             readerLog.notice("test: a contents jump that never comes back")
             while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
-            return
+            return false
         }
         nonisolated(unsafe) let publication = publication
         if let target = await publication.locate(link), jumpStarts(toward: target, losesLoadForTest: true) {
-            _ = await reloadJump?.value
-            return
+            return await reloadJump?.value ?? false
         }
-        _ = await navigator.go(to: link, options: .init(animated: false))
+        return await navigator.go(to: link, options: .init(animated: false))
+    }
+
+    // MARK: His jumps Readium refuses
+
+    /// A jump of his: sent, and if Readium refuses it while its navigator is busy (another go or a turn under way), held
+    /// and sent again once Readium says it is idle (`navigatorDidBecomeIdle`), within `limit` (`RefusedJumps`). Before,
+    /// a refused jump did nothing at all: the veil came down and lifted on the page he was on.
+    func go(his locator: Locator, path: RefusedJumpCounts.Path, limit: Duration) async -> RefusedJumps.Outcome {
+        await sendHis(path, limit: limit) { await self.go(to: locator) }
+    }
+
+    func go(his link: ReadiumShared.Link, path: RefusedJumpCounts.Path, limit: Duration) async -> RefusedJumps.Outcome {
+        await sendHis(path, limit: limit) { await self.goLink(link) }
+    }
+
+    /// A move of his, or the book closing: a held jump of his is dropped, never sent after it.
+    func dropHeldJump(_ why: RefusedJumps.Drop) { refusedJumps.drop(why) }
+
+    private func sendHis(_ path: RefusedJumpCounts.Path, limit: Duration, _ go: () async -> Bool) async -> RefusedJumps.Outcome {
+        let began = ContinuousClock.now
+        let outcome = await refusedJumps.send(limit: limit, go: go, isNavigating: { [weak self] in self?.navigator.isNavigating ?? false })
+        if let end = outcome.counted {
+            readerLog.notice("jump: his \(path.rawValue, privacy: .public) jump was refused by Readium, \(end.rawValue, privacy: .public) after \(ReaderModel.ms(since: began), privacy: .public) ms")
+            if let batch = refusedJumpCounts.add(path, end) { GatefoldTelemetry.shared.capture(batch, sent: .batch) }
+        }
+        return outcome
+    }
+
+    func navigatorDidBecomeIdle(_ navigator: EPUBNavigatorViewController) {
+        // A standby's navigator (out of sight) becoming idle takes no jump of his.
+        guard navigator === self.navigator else { return }
+        refusedJumps.navigatorBecameIdle()
     }
 
     // MARK: A chapter that never places
@@ -5293,6 +5335,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     GatefoldTelemetry.shared.captureLater(self.turnFrames.take(), sent: .left)
                     GatefoldTelemetry.shared.captureLater(self.longPresses.take(), sent: .left)
                     GatefoldTelemetry.shared.captureLater(self.serverWaits.take(), sent: .left)
+                    GatefoldTelemetry.shared.captureLater(self.refusedJumpCounts.take(), sent: .left)
                 }
             },
             center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in

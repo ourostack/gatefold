@@ -396,6 +396,31 @@ final class GatefoldTelemetry: @unchecked Sendable {
         keep(Deferred(event: "gatefold_long_presses", properties: Self.longPressesProperties(counts, sent: sent)))
     }
 
+    /// His jumps Readium refused, counted (`RefusedJumpCounts`): for each path (the scrubber, Contents, a search hit...)
+    /// and end (sent again and taken, gave up and he was told, dropped by his move, replaced by a newer jump), how many;
+    /// the refusals in all; and why it was sent. Counts only, nothing about the book, the page or him.
+    static func refusedJumpsProperties(_ counts: RefusedJumpCounts.Counts, sent: TurnFrames.Sent) -> [String: Value] {
+        var p: [String: Value] = ["refusals": .int(counts.refusals), "sent": .string(sent.rawValue)]
+        for path in RefusedJumpCounts.Path.allCases {
+            for end in RefusedJumpCounts.End.allCases {
+                p["\(path.rawValue)_\(end.rawValue)"] = .int(counts.count(path, end))
+            }
+        }
+        return p
+    }
+
+    /// His refused jumps, sent now (`refusedJumpsProperties`). Nothing when none was refused.
+    func capture(_ counts: RefusedJumpCounts.Counts, sent: TurnFrames.Sent) {
+        guard !counts.isEmpty else { return }
+        capture("gatefold_refused_jumps", properties: Self.refusedJumpsProperties(counts, sent: sent))
+    }
+
+    /// His refused jumps, kept for the next launch or return: he left the app, and iOS may end it before a send.
+    func captureLater(_ counts: RefusedJumpCounts.Counts, sent: TurnFrames.Sent) {
+        guard !counts.isEmpty else { return }
+        keep(Deferred(event: "gatefold_refused_jumps", properties: Self.refusedJumpsProperties(counts, sent: sent)))
+    }
+
     /// A book's first page as he saw it: how long from his tap (or, behind the shelf, from the open) until it
     /// showed, and whether it had to be forced past a load that never finished.
     static func openProperties(msToFirstPage: Int, behindShelf: Bool, forced: Bool) -> [String: Value] {
