@@ -750,6 +750,9 @@ enum ReaderJS {
     """
 
     static let visibleText = "window.gatefold ? window.gatefold.visibleText() : null"
+    /// 1 when the loaded page shows no words at all, only pictures (a book's cover): waiting for its words is waiting
+    /// for nothing. Its rendered text, so a hidden paragraph or a script doesn't count as words.
+    static let wordless = "(function(){var b=document.body;return document.readyState==='complete'&&!!b&&!/\\S/.test(b.innerText||'')?1:0})()"
     static let columns = "window.gatefold ? window.gatefold.columns() : null"
     static let visiblePicture = "window.gatefold ? window.gatefold.visiblePicture() : null"
 
