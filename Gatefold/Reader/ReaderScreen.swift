@@ -1158,14 +1158,20 @@ enum StatusColumn {
         var taken: Bool
         var size: CGSize
     }
-    private static var seenSizes: Set<String>?
+    /// What it remembers: the app's own; a test's own, for the test's task, so no suite reads another's (gatefold#989).
+    final class Memory: @unchecked Sendable { // read and written on main only, through this main-actor enum
+        let store: UserDefaults
+        var seenSizes: Set<String>?
+        init(store: UserDefaults) { self.store = store }
+    }
+    @TaskLocal static var memory = Memory(store: .standard)
     private static let defaultsKey = "GatefoldStatusColumnSizes"
 
     private static func key(_ size: CGSize) -> String { "\(Int(size.width))x\(Int(size.height))" }
     private static var sizes: Set<String> {
-        if let seenSizes { return seenSizes }
-        let stored = Set(UserDefaults.standard.stringArray(forKey: defaultsKey) ?? [])
-        seenSizes = stored
+        if let seen = memory.seenSizes { return seen }
+        let stored = Set(memory.store.stringArray(forKey: defaultsKey) ?? [])
+        memory.seenSizes = stored
         return stored
     }
 
@@ -1176,14 +1182,14 @@ enum StatusColumn {
         guard active, size.width > 0, size.height > 0, !seen(at: size) else { return }
         var all = sizes
         all.insert(key(size))
-        seenSizes = all
-        UserDefaults.standard.set(all.sorted(), forKey: defaultsKey)
+        memory.seenSizes = all
+        memory.store.set(all.sorted(), forKey: defaultsKey)
     }
 
     /// A clean start (`-GatefoldReset`).
     static func forgetEverything() {
-        seenSizes = []
-        UserDefaults.standard.removeObject(forKey: defaultsKey)
+        memory.seenSizes = []
+        memory.store.removeObject(forKey: defaultsKey)
     }
 }
 
@@ -1192,38 +1198,44 @@ enum StatusColumn {
 /// per launch, so the page is placed right on its first frame and never moves under the reader.
 @MainActor
 enum PageTop {
-    private static var settledShift: [String: CGFloat] = [:]
+    /// What it remembers: the app's own; a test's own, for the test's task, so no suite reads another's (gatefold#989).
+    final class Memory: @unchecked Sendable { // read and written on main only, through this main-actor enum
+        let store: UserDefaults
+        var settledShift: [String: CGFloat] = [:]
+        init(store: UserDefaults) { self.store = store }
+    }
+    @TaskLocal static var memory = Memory(store: .standard)
     private static let defaultsKey = "GatefoldPageTopShift"
 
     /// The clearance a bare page last reported at this size, settled once per launch.
     static func settled(_ fresh: CGFloat, known: Bool, size: CGSize, posture: Posture,
                         active: Bool = UIApplication.shared.applicationState == .active) -> CGFloat {
         let key = "\(Int(size.width))x\(Int(size.height))-\(posture.rawValue)"
-        var stored = UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: Double] ?? [:]
+        var stored = memory.store.dictionary(forKey: defaultsKey) as? [String: Double] ?? [:]
         let remembered = stored[key]
         // Only a reading he could be looking at is remembered: once Gatefold leaves, iOS lays it out
         // again for the app switcher (status bar up, transient sizes), and remembering that cut the next
         // launch's pages a line shorter than the ones he read, so a reopen landed before his page.
         if known, active, remembered != Double(fresh) {
             stored[key] = Double(fresh)
-            UserDefaults.standard.set(stored, forKey: defaultsKey)
+            memory.store.set(stored, forKey: defaultsKey)
         }
-        if let done = settledShift[key] { return done }
+        if let done = memory.settledShift[key] { return done }
         if let remembered {
-            settledShift[key] = CGFloat(remembered)
+            memory.settledShift[key] = CGFloat(remembered)
             return CGFloat(remembered)
         }
-        if known { settledShift[key] = fresh }
+        if known { memory.settledShift[key] = fresh }
         return fresh
     }
 
     /// A new launch: what this one settled on is forgotten, what it remembered is kept.
-    static func forgetLaunch() { settledShift = [:] }
+    static func forgetLaunch() { memory.settledShift = [:] }
 
     /// A clean start (`-GatefoldReset`): nothing settled and nothing remembered.
     static func forgetEverything() {
-        settledShift = [:]
-        UserDefaults.standard.removeObject(forKey: defaultsKey)
+        memory.settledShift = [:]
+        memory.store.removeObject(forKey: defaultsKey)
     }
 }
 

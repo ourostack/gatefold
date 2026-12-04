@@ -96,11 +96,17 @@ struct ReaderChrome: View {
     /// either, so a slip hung from the top would slide under it.
     enum StatusRoom {
         private static let key = "GatefoldStatusRoom"
+        /// Where the room is kept: the app's own store; a test's own, for the test's task (gatefold#989).
+        final class Memory: @unchecked Sendable { // UserDefaults is thread-safe; Foundation doesn't mark it Sendable.
+            let store: UserDefaults
+            init(store: UserDefaults) { self.store = store }
+        }
+        @TaskLocal static var memory = Memory(store: .standard)
         static func note(_ insets: EdgeInsets, size: CGSize) {
             guard size.height > size.width, insets.top > 20, insets.top != remembered else { return }
-            UserDefaults.standard.set(Double(insets.top), forKey: key)
+            memory.store.set(Double(insets.top), forKey: key)
         }
-        static var remembered: CGFloat { CGFloat(UserDefaults.standard.double(forKey: key)) }
+        static var remembered: CGFloat { CGFloat(memory.store.double(forKey: key)) }
         /// Where a slip's top may start: below the remembered room in portrait, else the safe area.
         static func slipSafeTop(_ safeTop: CGFloat, size: CGSize) -> CGFloat {
             size.height > size.width ? max(safeTop, remembered) : safeTop

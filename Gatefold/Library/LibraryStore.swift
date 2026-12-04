@@ -33,7 +33,7 @@ final class LibraryStore {
     private(set) var syncProblem: SyncProblem?
     /// When the Cloud last answered, kept across launches for "In step with your e-reader · 5 min ago".
     private(set) var lastSynced: Date? {
-        didSet { UserDefaults.standard.set(lastSynced, forKey: Self.lastSyncedKey) }
+        didSet { settings.set(lastSynced, forKey: Self.lastSyncedKey) }
     }
     /// Books whose last place read here the Cloud turned away, so the e-reader never got it. While any
     /// remain, the shelf says so instead of "In step with your e-reader". Kept across launches.
@@ -67,6 +67,7 @@ final class LibraryStore {
     init(sync: any SyncService, root: URL = LibraryStore.defaultRoot) {
         self.sync = sync
         self.root = root
+        self.settings = Self.settings(for: root)
         try? FileManager.default.createDirectory(at: booksDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: coversDir, withIntermediateDirectories: true)
         load()
@@ -78,6 +79,17 @@ final class LibraryStore {
     static var defaultRoot: URL {
         URL.applicationSupportDirectory.appending(path: "Gatefold", directoryHint: .isDirectory)
     }
+
+    /// Where a library at `root` keeps its small settings (his reader settings, the last sync, the book to reopen).
+    /// The real library's are the app's own, `UserDefaults.standard`. A library anywhere else, as each test makes in
+    /// a folder of its own, keeps a store of its own beside it: suites run in parallel, so one shared store let a page
+    /// turn one test saved send another suite's contents jumps down scroll's path (gatefold#989).
+    static func settings(for root: URL) -> UserDefaults {
+        guard root.standardizedFileURL != defaultRoot.standardizedFileURL else { return .standard }
+        return UserDefaults(suiteName: "gatefold-library-\(root.lastPathComponent)") ?? .standard
+    }
+    /// This library's store (`settings(for:)`).
+    let settings: UserDefaults
 
     // MARK: Queries
 
@@ -853,7 +865,7 @@ final class LibraryStore {
     // MARK: Persistence
 
     private func load() {
-        lastSynced = UserDefaults.standard.object(forKey: Self.lastSyncedKey) as? Date
+        lastSynced = settings.object(forKey: Self.lastSyncedKey) as? Date
         guard let data = try? Data(contentsOf: indexURL),
               let saved = try? JSONDecoder().decode([LibraryBook].self, from: data) else { return }
         books = saved.map { book in
