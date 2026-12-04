@@ -38,9 +38,10 @@ final class RefusedJumpUITests: XCTestCase {
     }
 
     /// His finger on the scrubber, three times, quickly, into one slow chapter: the third is made while the second
-    /// waits for the first's chapter to load. Through the real chrome and hit-testing, not the probe. Each drag is 0.03
-    /// of the bar or more: one under the scrubber's 12 pt is no jump (verify 47315995236: 0.01 of it made none). The
-    /// chapter (h-4) is 0.229 to 0.300 of the book, so the three land at about 0.15, 0.79 and 0.36 of it.
+    /// waits for the first's chapter to load. Through the real chrome and hit-testing, not the probe. Each drag goes
+    /// right by 0.03 of the bar: a third drag back to the left made no jump, by 0.01 (verify 47315995236) or 0.03
+    /// (47322374123), while one right by 0.03 did. The chapter (h-4) is 0.229 to 0.300 of the book, so the three land
+    /// at about 0.08, 0.51 and 0.93 of it.
     func testTwoQuickScrubsIntoSlowChaptersLandOnTheSecond() {
         let what = "two quick scrubs"
         launch(["-GatefoldSlowChapterSeconds", "4"])
@@ -48,9 +49,9 @@ final class RefusedJumpUITests: XCTestCase {
         let scrubber = el("reader.scrubber")
         XCTAssertTrue(scrubber.waitForExistence(timeout: 10), "\(what): the scrubber is up")
         let at = { (x: Double) in scrubber.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.5)) }
-        at(0.085).press(forDuration: 0.05, thenDragTo: at(0.24))
-        at(0.24).press(forDuration: 0.05, thenDragTo: at(0.285))
-        at(0.285).press(forDuration: 0.05, thenDragTo: at(0.255))
+        at(0.085).press(forDuration: 0.05, thenDragTo: at(0.235))
+        at(0.235).press(forDuration: 0.05, thenDragTo: at(0.265))
+        at(0.265).press(forDuration: 0.05, thenDragTo: at(0.295))
         let jumps = hisJumps(what, ends: 3)
         print("REFUSEDJUMP \(what): targets \(jumps.targets.joined(separator: " ")), ends \(jumps.ends.joined(separator: " "))")
         XCTAssertEqual(Set(jumps.targets.map { Self.place($0).file }).count, 1,
