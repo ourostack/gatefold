@@ -30,44 +30,30 @@ final class FirstTurnUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
     }
 
+    /// PROBE ONLY (never merged): 3 counters against 1, alternating over 6 launches on one runner. Each launch turns
+    /// 4 times as soon as the opened page settles, while the count runs, then waits for the count and turns twice more.
     func testTheFirstTurnOfALaunchIsNoSlowerThanTheTurnsAfterIt() {
-        var launches: [FirstTurnBar.Launch] = []
-        for n in 1...Self.launches {
-            guard let launch = coldLaunch(n) else { return }
-            launches.append(launch)
-            print("FIRSTTURN \(device) | launch \(n) | \(FirstTurnBar(first: launch.first, later: launch.later).summary)")
+        let arms = [3, 1, 3, 1, 3, 1]
+        for (i, counters) in arms.enumerated() {
+            let n = i + 1
+            app?.terminate()
+            app = XCUIApplication()
+            app.launchArguments = ["-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES",
+                                   "-GatefoldSignedIn", "YES", "-GatefoldNoLatency", "YES", "-GatefoldReset", "YES",
+                                   "-GatefoldDownloadAll", "YES", "-GatefoldTheme", "vellum",
+                                   "-GatefoldOpenBook", Self.book, "-GatefoldGoTo", "0.31",
+                                   "-GatefoldCounters", "\(counters)", "-GatefoldHoldWatchMs", "250",
+                                   "-GatefoldLaunchLabel", "\(n) counters \(counters)"]
+            app.launchEnvironment.merge(clock.environment()) { $1 }
+            app.launch()
+            guard ReaderReads.opened(app, "COUNTAB launch \(n) (\(counters) counters)", say: say) != nil else {
+                XCTFail("launch \(n): the book opened"); return
+            }
+            settle("COUNTAB launch \(n) opened")
+            for t in 1...4 { guard turn("COUNTAB launch \(n) (\(counters) counters): turn \(t) while counting") != nil else { return } }
+            _ = ReaderReads.counted(app, "COUNTAB launch \(n) (\(counters) counters)", say: say)
+            for t in 1...2 { guard turn("COUNTAB launch \(n) (\(counters) counters): turn \(t) after the count") != nil else { return } }
         }
-        let bar = FirstTurnBar(launches: launches)
-        print("FIRSTTURN \(device) | \(bar.summary)")
-        XCTAssertTrue(bar.passes, "the first turn after launch is no slower than the turns after it: \(bar.summary)")
-    }
-
-    /// A launch with the shader cache cleared, as an install leaves it: the opened page read, then the first turn and
-    /// the later ones.
-    private func coldLaunch(_ n: Int) -> FirstTurnBar.Launch? {
-        app?.terminate()
-        app = XCUIApplication()
-        app.launchArguments = ["-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES",
-                               "-GatefoldSignedIn", "YES", "-GatefoldNoLatency", "YES", "-GatefoldReset", "YES",
-                               "-GatefoldDownloadAll", "YES", "-GatefoldTheme", "vellum", "-GatefoldClearMetalCache", "YES",
-                               "-GatefoldOpenBook", Self.book, "-GatefoldGoTo", "0.31"]
-        app.launchEnvironment.merge(clock.environment()) { $1 }
-        app.launch()
-        guard ReaderReads.opened(app, "the book (launch \(n))", say: say) != nil else {
-            XCTFail("launch \(n): the book opened")
-            return nil
-        }
-        // Counted first: the page count runs on the main thread after the open, and would land in the first turn.
-        _ = ReaderReads.counted(app, "the book", say: say)
-        settle("opened")
-        reads()
-        guard let first = turn("launch \(n): the first turn") else { return nil }
-        var later: [FrameHitches] = []
-        for t in 1...Self.laterTurns {
-            guard let h = turn("launch \(n): later turn \(t)") else { return nil }
-            later.append(h)
-        }
-        return FirstTurnBar.Launch(first: first, later: later)
     }
 
     /// A tap at the right edge, its frames logged through the turn and 2.5 s past it, then the page settled.

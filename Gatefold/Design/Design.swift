@@ -188,6 +188,12 @@ enum LaunchOptions {
     /// UI tests only: the app's Metal shader cache is cleared before anything draws, as after an install, so the curl's
     /// pipelines are built again (`ShaderCache`, `FirstTurnUITests`).
     static var clearMetalCache: Bool { isUITest && defaults.bool(forKey: "GatefoldClearMetalCache") }
+    /// UI tests only: the main-thread watch logs and samples holds from this many ms instead of 1000 (`MainThreadWatch`).
+    static var holdWatchMs: Int? {
+        guard isUITest else { return nil }
+        let ms = defaults.integer(forKey: "GatefoldHoldWatchMs")
+        return ms > 0 ? ms : nil
+    }
     /// UI tests only: a name for this launch in the log's launch lines.
     static var launchLabel: String? { isUITest ? defaults.string(forKey: "GatefoldLaunchLabel") : nil }
     /// ` (launch <label>)`, or nothing.
