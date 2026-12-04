@@ -171,6 +171,12 @@ final class PageFurnitureUITests: XCTestCase {
             a.name = "running heads, orientation \(turn.rawValue)"
             a.lifetime = .keepAlways
             add(a)
+            // Into the results artifact's proof/ folder, as a green run keeps no xcresult.
+            if let dir = ProcessInfo.processInfo.environment["GATEFOLD_PROOF_SHOTS"] {
+                try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+                let name = turn == .portrait ? "ipad-heads-portrait" : "ipad-heads-on-its-side"
+                try? shot.pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
+            }
             for id in heads {
                 let head = app.descendants(matching: .any)[id].firstMatch
                 XCTAssertTrue(head.exists, "\(id) is there (\(turn.rawValue))")
