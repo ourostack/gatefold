@@ -18,9 +18,13 @@ final class TurnPicturesUITests: XCTestCase {
 
     private func el(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id] }
 
-    /// The numbers in a tally mark, in order ("turns 4 used 4 judging 0 ..." reads [4, 4, 0, ...]).
+    /// The numbers in a tally mark, in order ("turns 4 used 4 judging 0 ..." reads [4, 4, 0, ...]); none before the app
+    /// first marks it (reading a missing element's value fails the test: run 47330320242 asked for the whole-page check
+    /// before any turn).
     private func counts(_ id: String) -> [Int] {
-        ((el(id).value as? String) ?? "").split(separator: " ").compactMap { Int($0) }
+        let mark = el(id)
+        guard mark.exists else { return [] }
+        return ((mark.value as? String) ?? "").split(separator: " ").compactMap { Int($0) }
     }
 
     func testATurnWithinAChapterPicturesItsPageOnceAndShowsItReady() {
@@ -106,7 +110,7 @@ final class TurnPicturesUITests: XCTestCase {
             }
             // checked, scale differs, space differs, unlike
             let check = counts("reader.wholePageCheck")
-            let line = "TURNPICTURES \(theme) whole page check \(el("reader.wholePageCheck").value as? String ?? "none"); pictures \(el("reader.turnPictures").value as? String ?? "none")"
+            let line = "TURNPICTURES \(theme) whole page check \(counts("reader.wholePageCheck")); pictures \(counts("reader.turnPictures"))"
             print(line)
             XCTContext.runActivity(named: line) { _ in }
             XCTAssertEqual(check, [1, 0, 0, 0], "in \(theme), a turn's kept picture had its copy's scale, color space and colors: \(line)")
@@ -125,7 +129,7 @@ final class TurnPicturesUITests: XCTestCase {
         }
         // turn, frames, kept, whole
         let strip = counts("reader.turnFilmstrip")
-        let said = filmed.value as? String ?? "none"
+        let said = filmed.exists ? filmed.value as? String ?? "none" : "none"
         XCTAssertEqual(strip.first, turn, "in \(theme), the checked turn was filmed: \(said)")
         guard strip.count == 4, strip[0] == turn else { return }
         XCTAssertGreaterThan(strip[2], 0, "in \(theme), the leaf turned over the kept picture in some frames: \(said)")
