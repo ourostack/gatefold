@@ -56,6 +56,9 @@ final class ReopenPictureTurnUITests: XCTestCase {
         app.quit()
         app.launchArguments = common
         if let dir = ProcessInfo.processInfo.environment["GATEFOLD_PROOF_SHOTS"] { app.launchEnvironment["GATEFOLD_REOPEN_TURN_SHOTS"] = dir }
+        // Probe: the host records the screen from this line for 60 s (scripts/ci-record-turn.sh), through the turn.
+        print("TURNVIDEO start attempt \(attempt)")
+        sleep(2)
         app.relaunch()
 
         let picture = app.descendants(matching: .any)["reader.reopenPicture"].firstMatch
