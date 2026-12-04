@@ -861,7 +861,8 @@ import Testing
         let entry = try await placedEntry(f)
         let fragment = try #require(entry.link.url().fragment)
         nonisolated(unsafe) let publication = f.publication
-        let opened = try #require(await publication.locate(entry.link))
+        let located = await publication.locate(entry.link)
+        let opened = try #require(located)
         let fileStart = opened.copy(locations: { $0.fragments = []; $0.progression = 0 }, text: { $0 = Locator.Text() })
         f.page.linkOpens = fileStart
         f.page.fragmentAt[fragment] = 0.6

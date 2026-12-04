@@ -103,7 +103,8 @@ import Testing
         try await Task.sleep(for: .milliseconds(3500))
         o.page.holdsJumps = false
         o.page.releaseJumps()
-        #expect(try await readyWithin(10, o.model), "the page is still not ready 10 s after the launch jump came back")
+        let ready = try await readyWithin(10, o.model)
+        #expect(ready, "the page is still not ready 10 s after the launch jump came back")
         #expect(o.page.dropsPlaceInFile == 0, "the dropped go never happened")
         #expect(o.page.jumps.count >= 2, "the launch jump was never sent again after its go dropped the place (\(o.page.jumps.count) sent)")
         for _ in 0..<60 where saved(o).map({ ($0.locations.progression ?? 0) > 0 }) != true { try await Task.sleep(for: .milliseconds(50)) }
