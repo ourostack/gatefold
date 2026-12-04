@@ -12,8 +12,8 @@ import XCTest
 final class ReopenPictureTurnUITests: XCTestCase {
     private var app: XCUIApplication!
     /// Reopens judged: each must show the picture before and after the turn.
-    private static let rounds = 2
-    private static let attempts = 4
+    private static let rounds = 4
+    private static let attempts = 6
 
     override func setUp() {
         continueAfterFailure = true
@@ -27,7 +27,7 @@ final class ReopenPictureTurnUITests: XCTestCase {
 
     private let common = [
         "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES",
-        "-GatefoldSignedIn", "YES", "-GatefoldAllowReopen", "YES",
+        "-GatefoldSignedIn", "YES", "-GatefoldAllowReopen", "YES", "-GatefoldHoldWatchMs", "100",
     ]
 
     func testTheReopenPictureKeepsItsShapeWhenTheIPadTurns() throws {

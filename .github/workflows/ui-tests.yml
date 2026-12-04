@@ -339,6 +339,9 @@ jobs:
           for t in $list; do only+=("-only-testing:GatefoldUITests/$t"); done
           for t in $skip; do only+=("-skip-testing:GatefoldUITests/$t"); done
           echo "$(date -u +%T) running: ${only[*]}"
+          mkdir -p "$RUNNER_TEMP/proof"
+          date -u +%H:%M:%S.%N > "$RUNNER_TEMP/proof/rec-start.txt"
+          nohup xcrun simctl io "$UDID" recordVideo --codec=h264 --force "$RUNNER_TEMP/proof/screen.mp4" > "$RUNNER_TEMP/proof/rec.log" 2>&1 &
           # Each test's result prints as it finishes: a job cut off at its limit still names the slow test
           # (run 42393941976's reviewer leg printed nothing, since this read the log only at the end).
           # --launch-watch: a "Launch bot.ouro.gatefold" that makes no app process in 90 s is stopped then, not at
@@ -399,6 +402,8 @@ jobs:
         run: |
           sh scripts/ci-app-log.sh --close "$RUNNER_TEMP" || true
           pkill -f "log stream --style compact" || true
+          pkill -INT -f "recordVideo" || true
+          sleep 5
           pkill -f "ci-load-sample.sh" || true
           pkill -f "ci-hang-sample.sh" || true
           pkill -f "ouro-devicehub serve" || true

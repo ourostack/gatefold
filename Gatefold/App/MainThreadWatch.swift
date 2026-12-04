@@ -43,7 +43,10 @@ final class MainThreadWatch: @unchecked Sendable {
     }()
 
     private static let shared = MainThreadWatch()
-    private static let logAtMs = 1_000
+    private static let logAtMs = LaunchOptions.holdWatchMs ?? 1_000
+    private static let tickMs = min(250, max(10, logAtMs / 5))
+    private static let lateTickMs = 1_000
+    private static let sampleEveryMs = logAtMs < 1_000 ? logAtMs : 2_000
     private static let maxFrames = 64
     private static let framesPerLine = 3
     private static let stateBytes = 272
@@ -78,11 +81,12 @@ final class MainThreadWatch: @unchecked Sendable {
         }
         #endif
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(250), leeway: .milliseconds(20))
+        timer.schedule(deadline: .now() + .milliseconds(Self.tickMs), repeating: .milliseconds(Self.tickMs),
+                       leeway: .milliseconds(min(20, Self.tickMs / 5)))
         timer.setEventHandler { [unowned self] in tick() }
         self.timer = timer
         timer.resume()
-        readerLog.notice("main: watch started")
+        readerLog.notice("main: watch started, holds from \(Self.logAtMs, privacy: .public) ms")
     }
 
     private func tick() {
@@ -90,7 +94,7 @@ final class MainThreadWatch: @unchecked Sendable {
         lastGapWasLate = false
         if let last = lastTick {
             let gap = Self.ms(from: last, to: now)
-            if gap >= Self.logAtMs {
+            if gap >= Self.lateTickMs {
                 lastGapWasLate = true
                 readerLog.notice("main: watch tick late \(gap, privacy: .public) ms (the process wasn't run)")
             }
@@ -108,7 +112,7 @@ final class MainThreadWatch: @unchecked Sendable {
                 samplesThisHold += 1
                 samples += 1
                 logSample(number: samples, after: waited)
-                nextSampleMark = waited + 2_000
+                nextSampleMark = waited + Self.sampleEveryMs
             }
             return
         }
