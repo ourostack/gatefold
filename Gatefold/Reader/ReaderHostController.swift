@@ -5028,6 +5028,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         marker.accessibilityValue = value
     }
     private var testMarkers: [String: UIView] = [:]
+    /// UI tests: each page load's wait for its document request to reach the server, in ms (gatefold#94).
+    private var requestWaitsForTest: [Int] = []
 
     #if DEBUG
     /// UI tests: `reader.searchClose`, whether the search sheet's newest close found its field still editing
@@ -5443,6 +5445,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             switch event.what {
             case .requestReached:
                 readerLog.notice("\(what, privacy: .public): load \(id, privacy: .public)'s document request reached the server \(ms, privacy: .public) ms after it was first seen (gatefold#94)")
+                // UI tests: how long the page's requests waited, so a test whose every open was forced at the cover's
+                // cap can say the runner was too slow to judge, with the waits (OpenLiftUITests).
+                if marks, LaunchOptions.isUITest {
+                    requestWaitsForTest.append(ms)
+                    markForTest("reader.requestWaits", requestWaitsForTest.map(String.init).joined(separator: ","))
+                }
             case .responseFinished:
                 readerLog.notice("\(what, privacy: .public): load \(id, privacy: .public)'s document request was answered \(ms, privacy: .public) ms after it was first seen (gatefold#94)")
             case let .stoodStill(still, looks):
