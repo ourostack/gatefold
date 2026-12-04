@@ -76,14 +76,17 @@ final class ReopenPictureTurnUITests: XCTestCase {
             let image = XCUIScreen.main.screenshot().image
             let shot = Self.block(image)
             guard picture.exists else { break }
-            // The first screenshot after the turn, kept for the pull request's proof (gatefold#970).
-            if shapes.isEmpty, let dir = ProcessInfo.processInfo.environment["GATEFOLD_PROOF_SHOTS"] {
+            // The first screenshot after the turn, kept for the pull request's proof (gatefold#970), and any judged
+            // blank or out of shape, kept to be looked at.
+            let ms = Int(Date().timeIntervalSince(start) * 1000)
+            let judged = shot.map { InkBlock.keepsShape($0 / before, of: 1) ? "" : "-out-of-shape" } ?? "-blank"
+            if shapes.isEmpty || !judged.isEmpty, let dir = ProcessInfo.processInfo.environment["GATEFOLD_PROOF_SHOTS"] {
                 try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-                try? image.jpegData(compressionQuality: 0.8)?
-                    .write(to: URL(fileURLWithPath: dir).appendingPathComponent("reopen-turn-attempt\(attempt).jpg"))
+                let name = shapes.isEmpty ? "reopen-turn-attempt\(attempt).jpg" : "reopen-turn-attempt\(attempt)-\(ms)ms\(judged).jpg"
+                try? image.jpegData(compressionQuality: 0.8)?.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
             }
             guard let after = shot else {
-                XCTFail("attempt \(attempt): a screenshot \(Int(Date().timeIntervalSince(start) * 1000)) ms after the turn, with the picture up, was blank")
+                XCTFail("attempt \(attempt): a screenshot \(ms) ms after the turn, with the picture up, was blank")
                 return true
             }
             shapes.append(after / before)
@@ -143,20 +146,15 @@ final class ReopenPictureTurnUITests: XCTestCase {
 }
 
 extension ReopenPictureTurnUITests {
-    /// The block of words in a screenshot, as the screen shows it, upright or turned (`InkBlock`); nil for none.
+    /// The block of words in a screenshot, as the screen shows it, upright or turned, the home indicator left out
+    /// (`InkBlock.ratio(points:)`); nil for none.
     static func block(_ image: UIImage) -> Double? {
-        let w = 400, h = max(1, Int((Double(w) * image.size.height / image.size.width).rounded()))
-        var gray = [UInt8](repeating: 255, count: w * h)
-        let drawn: Bool = gray.withUnsafeMutableBytes { raw in
-            guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
-                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
-            ctx.translateBy(x: 0, y: CGFloat(h))
-            ctx.scaleBy(x: 1, y: -1)
+        let scale = UIScreen.main.scale
+        let points = CGSize(width: image.size.width * image.scale / scale, height: image.size.height * image.scale / scale)
+        return InkBlock.ratio(points: points, leavingOutBottom: InkBlock.homeIndicator) { ctx, rect in
             UIGraphicsPushContext(ctx)
-            image.draw(in: CGRect(x: 0, y: 0, width: w, height: h))
+            image.draw(in: rect)
             UIGraphicsPopContext()
-            return true
         }
-        return drawn ? InkBlock.ratio(gray: gray, width: w, height: h) : nil
     }
 }

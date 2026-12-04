@@ -25,10 +25,7 @@ final class ReopenTurnFrames: NSObject {
     private let done: (Report) -> Void
     private var report: Report
     private var link: CADisplayLink?
-    /// The copy's width: enough to find the block, small enough to copy each frame. At 240 the page's words, drawn
-    /// that small, were too light for ink: no block, even in the picture itself (red run 47323803210 judged nothing).
-    private static let width = 400
-
+    private let began = CACurrentMediaTime()
     /// Starts watching, or returns nil with no picture to judge against.
     init?(window: UIWindow, picture: UIImage, pictureShows: @escaping () -> Bool, done: @escaping (Report) -> Void) {
         guard let own = Self.block(of: picture) else { return nil }
@@ -53,15 +50,21 @@ final class ReopenTurnFrames: NSObject {
         guard pictureShows() else { stop(); return }
         let size = window.bounds.size
         guard size.width > 0, size.height > 0 else { return }
-        let height = max(1, Int((Double(Self.width) * size.height / size.width).rounded()))
+        // One pixel a point, as the block is measured (`InkBlock.ratio(points:)`).
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
-        let copy = UIGraphicsImageRenderer(size: CGSize(width: Self.width, height: height), format: format).image { _ in
-            window.drawHierarchy(in: CGRect(x: 0, y: 0, width: Self.width, height: height), afterScreenUpdates: false)
+        let copy = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            window.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: false)
         }
         report.frames += 1
-        guard let ratio = Self.block(of: copy) else { report.blank += 1; return }
+        let at = Int((CACurrentMediaTime() - began) * 1000)
+        guard let ratio = Self.block(of: copy) else {
+            report.blank += 1
+            readerLog.notice("reopen: the turn's frame \(self.report.frames, privacy: .public) at \(at, privacy: .public) ms: blank")
+            return
+        }
+        readerLog.notice("reopen: the turn's frame \(self.report.frames, privacy: .public) at \(at, privacy: .public) ms: \(String(format: "%.3f", ratio), privacy: .public) wide to tall")
         if !InkBlock.keepsShape(ratio, of: report.picture) { report.stretched += 1 }
         let off = ratio / report.picture
         if abs(off - 1) > abs(report.worst - 1) { report.worst = off }
@@ -74,21 +77,13 @@ final class ReopenTurnFrames: NSObject {
         done(report)
     }
 
-    /// The block of words in `image`, drawn grey at the copy's width.
+    /// The block of words in `image`, as the screen shows it (`InkBlock.ratio(points:)`): the home indicator left out,
+    /// as from a screenshot, so the picture's own block and a frame's are measured alike.
     static func block(of image: UIImage) -> Double? {
-        guard image.size.width > 0 else { return nil }
-        let w = width, h = max(1, Int((Double(width) * image.size.height / image.size.width).rounded()))
-        var gray = [UInt8](repeating: 255, count: w * h)
-        let drawn: Bool = gray.withUnsafeMutableBytes { raw in
-            guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
-                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
-            ctx.translateBy(x: 0, y: CGFloat(h))
-            ctx.scaleBy(x: 1, y: -1)
+        InkBlock.ratio(points: image.size, leavingOutBottom: InkBlock.homeIndicator) { ctx, rect in
             UIGraphicsPushContext(ctx)
-            image.draw(in: CGRect(x: 0, y: 0, width: w, height: h))
+            image.draw(in: rect)
             UIGraphicsPopContext()
-            return true
         }
-        return drawn ? InkBlock.ratio(gray: gray, width: w, height: h) : nil
     }
 }

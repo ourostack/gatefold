@@ -35,3 +35,51 @@ struct InkBlockTests {
         #expect(!InkBlock.keepsShape(0.66, of: 0.600))
     }
 }
+
+#if canImport(CoreGraphics)
+import CoreGraphics
+
+/// A picture of the screen measured as the screen shows it: one grey pixel a point, the home indicator left out
+/// (gatefold#970, fix-verify run 47333848734: a 400-pixel copy of the turned iPad's correct picture found no ink, and a
+/// black home indicator stretched the block to the screen's bottom).
+struct InkBlockScreenTests {
+    /// The turned iPad, 1376 by 1032 points: a column 536 points wide of thin lines of words, 1 point tall and ink-grey,
+    /// one every 6 points from 80 down to 896, so 817 tall.
+    func column(_ ctx: CGContext, _ rect: CGRect) {
+        ctx.setFillColor(gray: 0.96, alpha: 1)
+        ctx.fill(rect)
+        ctx.setFillColor(gray: 0.25, alpha: 1)
+        var y = 80.0
+        while y <= 896 {
+            ctx.fill(CGRect(x: 420, y: y, width: 536, height: 1))
+            y += 6
+        }
+    }
+
+    @Test func thinWordsOnTheTurnedScreenAreInk() throws {
+        let ratio = try #require(InkBlock.ratio(points: CGSize(width: 1376, height: 1032), draw: column))
+        #expect(abs(ratio - 536.0 / 817.0) < 0.01)
+    }
+
+    /// The home indicator, black under a light page, isn't a word of it.
+    @Test func theHomeIndicatorIsLeftOut() throws {
+        let ratio = try #require(InkBlock.ratio(points: CGSize(width: 1376, height: 1032), leavingOutBottom: InkBlock.homeIndicator) { ctx, rect in
+            column(ctx, rect)
+            ctx.setFillColor(gray: 0, alpha: 1)
+            ctx.fill(CGRect(x: 621, y: 1032 - 13, width: 134, height: 5))
+        })
+        #expect(abs(ratio - 536.0 / 817.0) < 0.01)
+    }
+
+    /// The context's origin is its top left, as UIKit draws: ink drawn at the top is at the top.
+    @Test func inkDrawnAtTheTopIsNotLeftOut() {
+        let ratio = InkBlock.ratio(points: CGSize(width: 100, height: 100), leavingOutBottom: 50) { ctx, rect in
+            ctx.setFillColor(gray: 1, alpha: 1)
+            ctx.fill(rect)
+            ctx.setFillColor(gray: 0, alpha: 1)
+            ctx.fill(CGRect(x: 10, y: 10, width: 20, height: 20))
+        }
+        #expect(ratio == 1)
+    }
+}
+#endif
