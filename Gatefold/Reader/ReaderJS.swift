@@ -652,6 +652,73 @@ enum ReaderJS {
     });
     """
 
+    /// Answers once the page is ready to be shown (`PageReady`, gatefold#850): its fonts are ready, the images in view
+    /// (an SVG's pictures too) are decoded, and two frames have passed with no resize of the scrolling element or the body, counted once the
+    /// observer's first report is in. Resizes are heard from a ResizeObserver, nothing reads sizes each frame; at 20
+    /// frames, or after 2.5 s, it answers anyway, unsettled. A function body for `callAsyncJavaScript`: the host's
+    /// await is the signal, and a document replaced while it waits fails the call. Answers `{href, frames, settled}`
+    /// (`readyAnswer`).
+    static let pageReady = """
+    let frames = 0, quiet = 0, over = false, watch = null;
+    const work = (async () => {
+      if (document.fonts) await document.fonts.ready;
+      const vw = window.innerWidth, vh = window.innerHeight;
+      const shown = (i) => {
+        const r = i.getBoundingClientRect();
+        return r.right > 0 && r.left < vw && r.bottom > 0 && r.top < vh;
+      };
+      const inView = Array.from(document.images).filter(shown);
+      // An SVG picture (a Gutenberg cover's) isn't in document.images: its source is decoded through an Image of it.
+      const svgs = Array.from(document.querySelectorAll('svg image')).filter(shown).map((i) => {
+        const href = i.getAttribute('href') || i.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
+        if (!href) return null;
+        const im = new Image();
+        im.src = new URL(href, i.baseURI || document.baseURI).href;
+        return im;
+      }).filter((i) => i);
+      await Promise.all(inView.concat(svgs).map((i) => i.decode().catch(() => {})));
+      if (over) return false;
+      const root = document.scrollingElement || document.documentElement;
+      let resized = false, first = 0;
+      const seen = new WeakSet();
+      // A resize observer reports each target once as it starts: that first report is no resize.
+      watch = new ResizeObserver((entries) => {
+        for (const e of entries) {
+          if (seen.has(e.target)) resized = true; else { seen.add(e.target); first += 1; }
+        }
+      });
+      const targets = [root];
+      if (document.body && document.body !== root) targets.push(document.body);
+      targets.forEach((t) => watch.observe(t));
+      const frame = () => new Promise((done) => requestAnimationFrame(done));
+      // Each frame, whether the page resized since the last: the observer reports after a frame's layout, so a
+      // resize in one frame is heard in the next. Quiet frames count only once every first report is in: a resize
+      // in the frame of the first report is folded into it, unheard.
+      while (quiet < 2 && frames < 20 && !over) {
+        await frame();
+        frames += 1;
+        if (first < targets.length) { resized = false; continue; }
+        quiet = resized ? 0 : quiet + 1;
+        resized = false;
+      }
+      return !over;
+    })();
+    // A page that gets no frames (off screen, as a closed reader's is) answers by its own deadline, unsettled, so no
+    // call is left waiting on it. Past the host's own (2 s), so the host has already fallen back by then.
+    const late = new Promise((done) => setTimeout(() => done(false), 2500));
+    const finished = await Promise.race([work, late]);
+    over = true;
+    if (watch) watch.disconnect();
+    return { href: location.href, frames: frames, settled: finished && quiet >= 2 };
+    """
+
+    /// `pageReady`'s answer, as `callAsyncJavaScript` hands it back; nil for anything else.
+    static func readyAnswer(_ reply: Any?) -> PageReady.Answer? {
+        guard let dict = reply as? [String: Any], let href = dict["href"] as? String,
+              let frames = (dict["frames"] as? NSNumber)?.intValue, let settled = dict["settled"] as? Bool else { return nil }
+        return PageReady.Answer(href: href, frames: frames, settled: settled)
+    }
+
     /// What a tap on the page must reach (`TurnZoneTaps`): each box on screen of a link or anything Readium counts as
     /// interactive (its `findNearestInteractiveElement`), and of each highlight (Readium's decoration groups), as
     /// [left, top, right, bottom, inBook] in the web view's own coordinates, where inBook is 1 for a link to a place in
@@ -692,6 +759,17 @@ enum ReaderJS {
     """
 
     static let visibleText = "window.gatefold ? window.gatefold.visibleText() : null"
+    /// 1 when the loaded page's document has no words at all, only pictures (a book's cover): waiting for its words is
+    /// waiting for nothing. Judged by the document, never by what has rendered: a chapter whose words lay out late, or
+    /// are hidden for now, has text nodes, so it is never wordless. A script's or a style's text isn't words; a page with
+    /// no picture either (nothing loaded yet) isn't wordless.
+    static let wordless = """
+        (function(){var b=document.body;if(document.readyState!=='complete'||!b){return 0;}
+        var w=document.createTreeWalker(b,NodeFilter.SHOW_TEXT);
+        for(var n=w.nextNode();n;n=w.nextNode()){var p=n.parentNode?n.parentNode.nodeName.toLowerCase():'';
+        if(p==='script'||p==='style'||p==='noscript'||p==='template'){continue;}if(/\\S/.test(n.nodeValue)){return 0;}}
+        return b.querySelector('img,svg,image,picture,canvas,video,object')?1:0;})()
+        """
     static let columns = "window.gatefold ? window.gatefold.columns() : null"
     static let visiblePicture = "window.gatefold ? window.gatefold.visiblePicture() : null"
 

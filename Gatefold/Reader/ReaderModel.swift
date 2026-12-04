@@ -923,7 +923,7 @@ final class ReaderModel {
                 looks += 1
                 try? await Task.sleep(for: .milliseconds(50))
             }
-            await host?.waitForSettledPage(why: "the open's reveal")
+            await host?.waitForReadyPage(why: "the open's reveal")
             // The cover stays until Readium has finished loading the page it reports (its spinner).
             let held = Date()
             // Checked often, and a page Readium would hold back after it has scrolled into place is
@@ -935,6 +935,16 @@ final class ReaderModel {
             guard !pageReady, !isClosed else { revealing = false; return }
             Task { [weak self] in await self?.host?.logTypography() }
             await holdForOpenPlace()
+            // A restore still hiding the page (an iPad opened on its side lays out upright first, then turns) keeps
+            // the cover up until it has laid the page out and shown it: lifted sooner, the cover gave way to paper and
+            // the loading sign, then the page (gatefold#964). Its own uncovering ends the wait; the cap below still
+            // lifts the cover if it never comes.
+            let heldForRestore = Date()
+            await host?.untilPageUncovered()
+            let heldMs = Int(Date().timeIntervalSince(heldForRestore) * 1000)
+            if heldMs > 0 {
+                readerLog.notice("open: the cover held \(heldMs, privacy: .public) ms for the restore to show the page\(self.pageReady ? "; it lifted at its cap meanwhile" : "", privacy: .public)")
+            }
             revealing = false
             guard !pageReady, !isClosed else { return }
             readerLog.notice("first page ready after \(Date().timeIntervalSince(self.isWarming ? self.openedAt : self.askedAt), privacy: .public) s\(self.isWarming ? " (behind the shelf)" : "", privacy: .public)")
@@ -1115,12 +1125,17 @@ final class ReaderModel {
     /// The count gave up waiting for the reopen's picture: the picture's lift counts the book instead.
     @ObservationIgnored private var countsWhenPictureLifts = false
 
-    private func showPage() {
+    private func showPage(forced: Bool = false) {
         // Shown with no restore under way: nothing pending to put the open's bare place back.
         if keeper.reflowing == nil { openedOnBarePlace = nil }
         if landingGuardPlace != nil { Task { [weak self] in await self?.guardLanding() } }
         withAnimation(.easeOut(duration: 0.3)) { pageReady = true } completion: { [weak self] in self?.coverLifted = true }
+        host?.resumeIfUncovered(all: true)
         if LaunchOptions.isUITest { host?.notePageWebView() }
+        if LaunchOptions.isUITest, let host {
+            let restoring = keeper.reflowing != nil, hidden = host.pageHiddenByRestore
+            Task { await host.checkLiftedPage(forced: forced, restoring: restoring, hidden: hidden) }
+        }
         if LaunchOptions.slowChapterSeconds != nil { BookOpener.slowChaptersArmed.withLock { $0 = true } }
         if LaunchOptions.probeJumps != nil, !jumpProbeRan { jumpProbeRan = true; runJumpProbe() }
         // The open put the page on its place itself, with no restore to check Readium's place as its cover lifted: a
@@ -1252,7 +1267,7 @@ final class ReaderModel {
             readerLog.notice("first page forced ready after \(Date().timeIntervalSince(self.openedAt), privacy: .public) s")
             GatefoldTelemetry.shared.capture("gatefold_open", properties: GatefoldTelemetry.openProperties(
                 msToFirstPage: Int(Date().timeIntervalSince(self.openedAt) * 1000), behindShelf: self.isWarming, forced: true))
-            showPage()
+            showPage(forced: true)
         }
     }
 

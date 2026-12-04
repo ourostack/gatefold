@@ -152,7 +152,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Tests only (`-GatefoldSlowRestorePage`): when the slow reflow's page starts answering.
     private var slowRestoreDeadline: ContinuousClock.Instant?
     /// The old page, held over the web view while it repaginates, so a reflow never shows bare paper.
-    private var reflowCover: UIView?
+    private var reflowCover: UIView? {
+        didSet { if reflowCover == nil { resumeIfUncovered() } }
+    }
     /// Set while a reflow from one page to a spread is the unfold.
     private var unfolding = false
     /// The first words of the pages a tap's turn from here reaches, forward and back, read once the page has sat still
@@ -636,6 +638,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             closePicture = picture
         }
         Self.retire(navigator)
+        resumeIfUncovered(all: true)
     }
 
     /// The page as it is on screen. A page not yet drawn even once has no picture to take from what is on screen,
@@ -1499,6 +1502,64 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         readerLog.notice("UI test: the page is \(file, privacy: .public) in web view \(number, privacy: .public)")
     }
 
+    /// UI tests: what the reader's view shows now, copied as the screen last drew it (`drawHierarchy`, no new
+    /// render). A web view's own `takeSnapshot` pictures its painted page even while the reader's view is hidden
+    /// over it (a restore not yet laid out), so it said the cover page was there while the screen showed paper and
+    /// the loading sign; this copy agreed with screenshots of the screen both ways (gatefold#964).
+    func screenCopy() -> UIImage {
+        let host = navigator.view!
+        let format = UIGraphicsImageRendererFormat.preferred()
+        format.opaque = true
+        return UIGraphicsImageRenderer(bounds: host.bounds, format: format).image { _ in
+            host.drawHierarchy(in: host.bounds, afterScreenUpdates: false)
+        }
+    }
+
+    /// The reader's view is hidden by a restore still placing the page: its cover over it, or the view faded out.
+    /// The screen shows paper there (and, past a second, the loading sign), whatever the web view has painted.
+    var pageHiddenByRestore: Bool { reflowCover != nil || navigator.view.alpha < 0.01 }
+
+    /// The open's reveal, waiting for the restore to show the page it has laid out (`untilPageUncovered`).
+    private var uncoverWaiters: [CheckedContinuation<Void, Never>] = []
+
+    /// Returns once no restore hides the reader's view: at once if none does, otherwise when the restore uncovers the
+    /// page it has laid out (or the watchdog shows it as it is), the book closes, or the open's cover lifts anyway (its
+    /// cap). No timer: each place that uncovers the page says so (`resumeIfUncovered`). Lifted while a restore still
+    /// hid the page, the opening cover showed paper and the loading sign until it laid out, then the page (gatefold#964).
+    func untilPageUncovered() async {
+        guard pageHiddenByRestore, !closed, weakModel?.pageReady == false else { return }
+        await withCheckedContinuation { uncoverWaiters.append($0) }
+    }
+
+    /// Lets the open's reveal go once the page is no longer hidden (`untilPageUncovered`); `all` lets it go whatever
+    /// the page shows (the book closed, or the cover lifted at its cap).
+    func resumeIfUncovered(all: Bool = false) {
+        guard !uncoverWaiters.isEmpty, all || closed || !pageHiddenByRestore else { return }
+        let waiters = uncoverWaiters
+        uncoverWaiters = []
+        waiters.forEach { $0.resume() }
+    }
+
+    /// UI tests: the open's cover has just lifted (`ReaderModel.showPage`): is the page he now sees bare or black, and
+    /// was a restore still placing it? Logged as `lift: checked (tests only)` and marked `reader.openLift` ("onto the
+    /// page", "onto a bare page", "onto a hidden page", each "of <file>", ", forced" at the cap); copied from the
+    /// screen as the cover lifts, never before.
+    func checkLiftedPage(forced: Bool, restoring: Bool, hidden: Bool) async {
+        let started = CACurrentMediaTime()
+        let file = navigator.viewIfLoaded.flatMap { Self.webViewOnScreen(in: $0) }?.url?.lastPathComponent ?? "none"
+        let paper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
+        guard let signature = await PageSignature.of(screenCopy()) else {
+            readerLog.notice("lift: checked (tests only), \(file, privacy: .public): no signature")
+            markForTest("reader.openLift", "unchecked\(forced ? ", forced" : "")")
+            return
+        }
+        // Hidden first: a page a restore still hides is bare too.
+        let onto = hidden ? "onto a hidden page" : signature.isBare(paper: paper) ? "onto a bare page" : "onto the page"
+        markForTest("reader.openLift", "\(onto) of \(file)\(forced ? ", forced" : "")")
+        let ms = Int(((CACurrentMediaTime() - started) * 1000).rounded())
+        readerLog.notice("lift: checked (tests only), \(file, privacy: .public)\(forced ? " (forced)" : "", privacy: .public): bare=\(signature.isBare(paper: paper), privacy: .public) black=\(signature.isBlack(paper: paper), privacy: .public) restoring=\(restoring, privacy: .public) hidden=\(hidden, privacy: .public), in \(ms, privacy: .public) ms")
+    }
+
     nonisolated(unsafe) private static var webViewNumberKey: UInt8 = 0
     private static var webViewsSeen = 0
 
@@ -2096,6 +2157,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             self.navigator.view.alpha = 1
             cover?.alpha = 0
         } completion: { _ in cover?.removeFromSuperview() }
+        resumeIfUncovered()
     }
     private var settledGeneration = -1 {
         didSet { if LaunchOptions.isUITest { pageLaidFor = navigator.view.bounds.size } }
@@ -2161,12 +2223,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return
         }
         // A slow device may still be paginating: judge the page only once it shows text. Each
-        // phase has its own budget, because a picture-only page never shows text.
+        // phase has its own budget, because a picture-only page never shows text; one that says so (`wordless`, a
+        // book's cover) is laid out at once: its 3 s wait kept the page hidden under the opening cover (gatefold#964).
         func laidOutRange(within budget: Duration) async -> VisibleRange? {
             let deadline = ContinuousClock.now + budget
             var range = await visibleRange()
             while let r = range, r.text == nil, ContinuousClock.now < deadline,
-                  !Task.isCancelled, current() {
+                  !Task.isCancelled, current(), !(await pageIsWordless()) {
                 try? await Task.sleep(for: .milliseconds(250))
                 range = await visibleRange()
             }
@@ -2347,6 +2410,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // the new page ghosted through the old (the hunt at 617eeb37, gatefold#648 and #649).
         navigator.view.layer.removeAnimation(forKey: "opacity")
         UIView.performWithoutAnimation { navigator.view.alpha = 1 }
+        resumeIfUncovered()
         cover?.removeFromSuperview()
         weakModel?.reflowShown(shownNumber)
         if let shownAtLift { askAgainIfReadiumNamesAnotherPage(shownAtLift, generation: generation) }
@@ -2854,6 +2918,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let page = navigator.view!
         guard let container = page.superview else {
             page.alpha = 1
+            resumeIfUncovered()
             cover?.removeFromSuperview()
             dropLeaf()
             return
@@ -3010,6 +3075,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             }
         }
         page.alpha = 1
+        resumeIfUncovered()
         left.removeFromSuperview()
         right.removeFromSuperview()
         cover?.removeFromSuperview()
@@ -3043,6 +3109,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             let end = try await navigator.answer(ReaderJS.pageEnd) as? Double
             return VisibleRange(href: location.href.string, start: start, end: max(start, min(1, end ?? start + 0.0001)), text: held ?? text)
         }
+    }
+
+    /// The page on screen has loaded and its document has no words at all, only pictures (`ReaderJS.wordless`); false
+    /// when it can't be asked.
+    func pageIsWordless() async -> Bool {
+        let answer = await Self.onSpread {
+            try await self.navigator.answer(ReaderJS.wordless) as? Int
+        }
+        return answer == 1
     }
 
     /// UI tests: the page on screen draws a picture (`ReaderJS.visiblePicture`), nil when it can't be asked.
@@ -6932,7 +7007,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// The page as the web views draw it. `drawHierarchy` misplaces a paginated web view's content
     /// (it drew the page shifted by about a column, with the next one peeking in, and a spread
     /// black), so each visible web view is asked for its own snapshot and laid out where it sits.
-    func snapshot() async -> UIImage {
+    func snapshot(tallied: Bool = true) async -> UIImage {
         let host = navigator.view!
         let bounds = host.bounds
         var webs: [(WKWebView, CGRect)] = []
@@ -6972,6 +7047,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 for (image, frame) in parts { image.draw(in: frame) }
             }
         }
+        guard tallied else { return picture }
         let mainMs = pictureCost.add(serverMs: serverMs, drawingMs: (CACurrentMediaTime() - drawing) * 1000)
         recentPictures.add(picture, mainMs: mainMs)
         return picture
@@ -6994,6 +7070,210 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Returns once the page on screen has painted and stopped changing.
     func waitForSettledPage(why: String) async {
         _ = await renderedSnapshot(afterChange: true, keeps: false, why: why)
+    }
+
+    /// Returns once every page in view says it is ready to be shown (`PageReady`, `ReaderJS.pageReady`): no pictures
+    /// taken. All visible web views are asked at once, once none is loading and Readium shows them, and the wait is one. With no answer by
+    /// `deadline` (counted once the loads have ended, `readyLoadLimit` at most, and Readium shows the pages,
+    /// `readyShowLimit` at most), a page replaced
+    /// while asked, or one still resizing, it falls back to `waitForSettledPage`, logged as `ready: fallback`. In UI
+    /// tests only, a page said ready is checked against the old wait (`checkReadyPage`).
+    func waitForReadyPage(why: String, deadline: Duration = .seconds(2)) async {
+        let started = CACurrentMediaTime()
+        let webs = visibleWebViews()
+        let ask = await Self.askReadyOnceLoaded(webs, loadLimit: Self.readyLoadLimit, deadline: deadline)
+        let ms = Int(((CACurrentMediaTime() - started) * 1000).rounded())
+        let load = "\(ask.loadMs) ms of it for the page's load\(ask.loaded ? "" : ", still loading when asked"), \(ask.hiddenMs) ms for Readium to show it\(ask.shown ? "" : ", still hidden at the deadline")"
+        let judged: PageReady.Outcome = ask.shown ? PageReady.judge(asked: ask.asked, answers: ask.answers, timedOut: ask.timedOut)
+            : .fallback("still hidden by Readium")
+        switch judged {
+        case .ready:
+            let frames = ask.answers.compactMap { $0?.frames }.map(String.init).joined(separator: ", ")
+            readerLog.notice("ready: \(why, privacy: .public) in \(ms, privacy: .public) ms, \(webs.count, privacy: .public) page\(webs.count == 1 ? "" : "s", privacy: .public) after frames [\(frames, privacy: .public)]; \(load, privacy: .public)")
+            readerLog.notice("pictures: a wait for a settled page (its picture not kept), \(why, privacy: .public) took no pictures in 0 looks")
+            if LaunchOptions.isUITest { await checkReadyPage(why: why) }
+        case .fallback(let reason):
+            readerLog.notice("ready: fallback (\(reason, privacy: .public)), \(why, privacy: .public), after \(ms, privacy: .public) ms; \(load, privacy: .public)")
+            await waitForSettledPage(why: "\(why) (ready fallback)")
+        }
+    }
+
+    /// How long a page's load may take before it is asked anyway (and, unanswered, falls back): past the 7 to 8 s CI's
+    /// iPad took to answer an open's first chapter (verify run 47062793779), short of the open's forced reveal.
+    static let readyLoadLimit: Duration = .seconds(10)
+
+    /// How long, after its load, a page may stay hidden by Readium before the reveal falls back: past the longest show
+    /// CI's iPad took, 1.6 s (verify run 47154069849, ipad-place-rest).
+    static let readyShowLimit: Duration = .seconds(2)
+
+    /// What asking the pages in view came to (`askReadyOnceLoaded`).
+    struct ReadyAsk: Equatable {
+        /// Each page's document as it was asked, once its load had ended.
+        var asked: [String]
+        var answers: [PageReady.Answer?]
+        var timedOut: Bool
+        /// Whether every page's load had ended before it was asked; false when `loadLimit` came first.
+        var loaded: Bool
+        var loadMs: Int
+        /// Whether Readium showed every page before the deadline (`waitForShown`); false, none was asked.
+        var shown: Bool = true
+        /// How long, after the load, the pages stayed hidden by Readium before they were asked.
+        var hiddenMs: Int = 0
+    }
+
+    /// Asks the pages in `webs` whether they are ready once none is loading: asked during a load, the call ran in the
+    /// document being replaced and failed or never answered (8 of 14 reveals fell back on ipad-place-rest, verify run
+    /// 47062793779, each asked 1 to 2 s before its chapter loaded). The load is heard from `isLoading`, at most
+    /// `loadLimit`; then the pages have `deadline` to answer.
+    /// A page is asked only once Readium shows it too (`waitForShown`): Readium keeps a spread's scroll view at alpha 0
+    /// until its load is done and it has gone to its place (`EPUBSpreadView.showSpread`), and a page asked before then
+    /// said it was ready over bare paper (7 of 30 reveals, verify run 47097864366). That wait has its own share,
+    /// `showLimit`, and `deadline` starts once the pages are shown: shows of 1.4 and 1.6 s left the cover too little of
+    /// a shared 2 s to answer (verify run 47154069849). A page still hidden at `showLimit` isn't asked (`shown` false),
+    /// and the reveal falls back. After the load, the wait is at most `showLimit` + `deadline`.
+    static func askReadyOnceLoaded(_ webs: [WKWebView], loadLimit: Duration, showLimit: Duration = readyShowLimit,
+                                   deadline: Duration) async -> ReadyAsk {
+        let started = CACurrentMediaTime()
+        let loaded = await waitForLoads(webs, limit: loadLimit)
+        let loadMs = Int(((CACurrentMediaTime() - started) * 1000).rounded())
+        let loadEnded = CACurrentMediaTime()
+        let shown = await waitForShown(webs, limit: showLimit)
+        let hiddenMs = Int(((CACurrentMediaTime() - loadEnded) * 1000).rounded())
+        let asked = webs.map { $0.url?.absoluteString ?? "" }
+        guard shown else {
+            return ReadyAsk(asked: asked, answers: webs.map { _ in nil }, timedOut: true, loaded: loaded, loadMs: loadMs,
+                            shown: false, hiddenMs: hiddenMs)
+        }
+        let (answers, timedOut) = await askReady(webs, deadline: deadline)
+        return ReadyAsk(asked: asked, answers: answers, timedOut: timedOut, loaded: loaded, loadMs: loadMs,
+                        shown: true, hiddenMs: hiddenMs)
+    }
+
+    /// Whether Readium shows `web`'s page: its scroll view not transparent and the web view not hidden (`showSpread`).
+    static func shownByReadium(_ web: WKWebView) -> Bool { !web.isHidden && web.scrollView.alpha >= 0.01 }
+
+    /// Waits until Readium shows every page in `webs` (`shownByReadium`), at most `limit`; whether it did. Heard from the
+    /// layers' `opacity` and `hidden`, which `UIView.alpha` and `isHidden` set, whoever shows the page: Readium's
+    /// `showSpread`, or this reader's own early unveil (`unveilPlacedPages`, `showAtAnchor`).
+    static func waitForShown(_ webs: [WKWebView], limit: Duration) async -> Bool {
+        let allShown: @MainActor () -> Bool = { webs.allSatisfy(shownByReadium) }
+        guard !allShown() else { return true }
+        let once = AnswerOnce<Bool>()
+        let heard: @Sendable (Any, Any) -> Void = { _, _ in
+            MainActor.assumeIsolated { if allShown() { once.resume(true) } }
+        }
+        var watches: [NSKeyValueObservation] = []
+        for web in webs {
+            watches.append(web.scrollView.layer.observe(\.opacity, options: [.new]) { a, b in heard(a, b) })
+            watches.append(web.layer.observe(\.isHidden, options: [.new]) { a, b in heard(a, b) })
+        }
+        if allShown() { once.resume(true) }
+        let timer = Task { @MainActor in
+            try? await Task.sleep(for: limit)
+            once.resume(false)
+        }
+        let done = await withCheckedContinuation { once.wait($0) } ?? false
+        timer.cancel()
+        watches.forEach { $0.invalidate() }
+        return done
+    }
+
+    /// Waits until none of `webs` is loading, as heard from `isLoading`, at most `limit`; whether they all finished.
+    static func waitForLoads(_ webs: [WKWebView], limit: Duration) async -> Bool {
+        let anyLoading: @MainActor () -> Bool = { webs.contains { $0.isLoading } }
+        guard anyLoading() else { return true }
+        let once = AnswerOnce<Bool>()
+        let watches = webs.map { web in
+            web.observe(\.isLoading, options: [.new]) { _, _ in
+                MainActor.assumeIsolated { if !anyLoading() { once.resume(true) } }
+            }
+        }
+        if !anyLoading() { once.resume(true) }
+        let timer = Task { @MainActor in
+            try? await Task.sleep(for: limit)
+            once.resume(false)
+        }
+        let done = await withCheckedContinuation { once.wait($0) } ?? false
+        timer.cancel()
+        watches.forEach { $0.invalidate() }
+        return done
+    }
+
+    /// Asks every web view in `webs` at once whether its page is ready; the answers in order (nil for a call that
+    /// failed or has not answered), and whether `deadline` came first. Asked with a completion handler, as `ask` does,
+    /// so nothing here holds a web view while its page has yet to answer: a closed reader's page gets no frames, and
+    /// a task awaiting its answer kept the web view alive (NavigatorReleaseTests, run 47057503560). The page also
+    /// answers by its own deadline (`ReaderJS.pageReady`).
+    static func askReady(_ webs: [WKWebView], deadline: Duration) async -> ([PageReady.Answer?], Bool) {
+        final class Wait {
+            var answers: [PageReady.Answer?]
+            var left: Int
+            var done: CheckedContinuation<Bool, Never>?
+            var timedOut: Bool?
+            init(_ count: Int) { answers = Array(repeating: nil, count: count); left = count }
+            func end(timedOut: Bool) {
+                guard self.timedOut == nil else { return }
+                self.timedOut = timedOut
+                done?.resume(returning: timedOut)
+                done = nil
+            }
+        }
+        guard !webs.isEmpty else { return ([], false) }
+        let wait = Wait(webs.count)
+        for (i, web) in webs.enumerated() {
+            web.callAsyncJavaScript(ReaderJS.pageReady, arguments: [:], in: nil, in: .page) { result in
+                guard wait.timedOut == nil else { return }
+                wait.answers[i] = ReaderJS.readyAnswer(try? result.get())
+                wait.left -= 1
+                if wait.left == 0 { wait.end(timedOut: false) }
+            }
+        }
+        let timer = Task { @MainActor in
+            try? await Task.sleep(for: deadline)
+            if !Task.isCancelled { wait.end(timedOut: true) }
+        }
+        let timedOut = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+            if let ended = wait.timedOut { done.resume(returning: ended) } else { wait.done = done }
+        }
+        timer.cancel()
+        return (wait.answers, timedOut)
+    }
+
+    /// UI tests only: the page said ready, would the old wait (`waitForSettledPage`) have lifted by now? It is pictured
+    /// twice, 50 ms apart, as that wait's quickest lift does: neither black nor bare, the two the same, and Readium's
+    /// spinner down. Its bar is no reveal lifting before the old wait would have (`settled=false` or `loading=true`).
+    /// It judges as the old wait did, from the web views' own snapshots, so its bare and black share that wait's blind
+    /// spot (a painted page the reader's view still hides); what he sees at the lift is `checkLiftedPage`'s.
+    /// Its pictures aren't counted in `pictureCost`; its ms delay the lift in tests.
+    private func checkReadyPage(why: String) async {
+        let started = CACurrentMediaTime()
+        let loading = isLoadingPage
+        let first = await snapshot(tallied: false)
+        try? await Task.sleep(for: .milliseconds(50))
+        let second = await snapshot(tallied: false)
+        let ms = Int(((CACurrentMediaTime() - started) * 1000).rounded())
+        let paper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
+        guard let signature = await PageSignature.of(first), let again = await PageSignature.of(second) else {
+            readerLog.notice("ready: checked (tests only), \(why, privacy: .public): no signature, in \(ms, privacy: .public) ms")
+            return
+        }
+        readerLog.notice("ready: checked (tests only), \(why, privacy: .public): bare=\(signature.isBare(paper: paper), privacy: .public) black=\(signature.isBlack(paper: paper), privacy: .public) settled=\(signature.matches(again), privacy: .public) loading=\(loading, privacy: .public), in \(ms, privacy: .public) ms")
+    }
+
+    /// The web views in view, as `snapshot()` pictures them.
+    private func visibleWebViews() -> [WKWebView] {
+        let host = navigator.view!
+        var webs: [WKWebView] = []
+        func walk(_ v: UIView) {
+            if let w = v as? WKWebView {
+                let frame = w.convert(w.bounds, to: host)
+                if !w.isHidden, w.alpha > 0.01, frame.intersects(host.bounds) { webs.append(w) }
+                return
+            }
+            v.subviews.forEach(walk)
+        }
+        walk(host)
+        return webs
     }
 
     /// Where the web views sat in the host for the last snapshot: the turn's leaf and the page beneath
