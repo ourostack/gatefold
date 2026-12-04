@@ -107,22 +107,24 @@ import Testing
 
     @Test func aKeychainThatReadsEmptyForAMomentAtLaunchIsNotASignOut() async {
         AppModel.keychainRetryDelay = .milliseconds(10)
-        UserDefaults.standard.set("R", forKey: "accountInitial") // signed in last launch
+        let root = URL.temporaryDirectory.appending(path: "refresh-safety-\(UUID().uuidString)")
+        LibraryStore.settings(for: root).set("R", forKey: "accountInitial") // signed in last launch
         let sync = StubSync()
         await sync.setEmptyAccountReads(2)
         await sync.setLibrary(.success([eden, mistborn, wind]))
-        let app = AppModel(sync: sync, libraryRoot: URL.temporaryDirectory.appending(path: "refresh-safety-\(UUID().uuidString)"))
+        let app = AppModel(sync: sync, libraryRoot: root)
         await app.start()
         expectUntouched(app, "read again")
     }
 
     @Test func aWindowClosingWhileTheKeychainIsLookedAtAgainLeavesItToTheNextWindow() async {
         AppModel.keychainRetryDelay = .milliseconds(200)
-        UserDefaults.standard.set("R", forKey: "accountInitial")
+        let root = URL.temporaryDirectory.appending(path: "refresh-safety-\(UUID().uuidString)")
+        LibraryStore.settings(for: root).set("R", forKey: "accountInitial")
         let sync = StubSync()
         await sync.setEmptyAccountReads(4) // the first window's read and its three looks again
         await sync.setLibrary(.success([eden, mistborn, wind]))
-        let app = AppModel(sync: sync, libraryRoot: URL.temporaryDirectory.appending(path: "refresh-safety-\(UUID().uuidString)"))
+        let app = AppModel(sync: sync, libraryRoot: root)
         let first = Task { await app.start() }
         first.cancel()
         await first.value

@@ -609,20 +609,12 @@ import WebKit
     }
 }
 
-/// No page count behind the page while a test runs (`LaunchOptions.counters` 0): a test that reads no page number
-/// doesn't wait out a count it never looks at. The setting is put back as it was when the test ends, so the tests
-/// after it count as the app does (the Gatefold scheme runs its test targets one test at a time).
+/// No page count behind the page while a test runs (`ReaderHostController.countersInTests` 0): a test that reads no
+/// page number doesn't wait out a count it never looks at. Scoped to the test's own task, so the suites running
+/// alongside count as the app does (gatefold#989).
 struct NoPageCount: TestTrait, TestScoping {
-    static let key = "GatefoldCounters"
-
     func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void) async throws {
-        let defaults = UserDefaults.standard
-        let before = defaults.object(forKey: Self.key) as? Int
-        defaults.set(0, forKey: Self.key)
-        defer {
-            if let before { defaults.set(before, forKey: Self.key) } else { defaults.removeObject(forKey: Self.key) }
-        }
-        try await function()
+        try await ReaderHostController.$countersInTests.withValue(0) { try await function() }
     }
 }
 

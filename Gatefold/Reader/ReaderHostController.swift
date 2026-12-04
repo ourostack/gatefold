@@ -267,6 +267,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         self.weakModel = model
         self.publication = publication
         self.preferences = preferences
+        counterLimit = Self.countersInTests ?? LaunchOptions.counters ?? Self.counters
         navigator = try Self.makeNavigator(publication: publication, at: initialLocation, preferences: preferences)
         super.init(nibName: nil, bundle: nil)
         OpenScriptStall.arm()
@@ -956,7 +957,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         CounterStall.arm(publication)
         // A chapter's cost is its web view loading (about 3 s each, one after another, in build 17), not
         // its measuring: several counters behind the page take chapters from one queue at once.
-        let made = (0..<min(LaunchOptions.counters ?? Self.counters, links.count)).compactMap { _ in
+        let made = (0..<min(counterLimit, links.count)).compactMap { _ in
             try? Self.makeNavigator(publication: publication, at: nil, preferences: preferences)
         }
         guard !made.isEmpty else { Self.countingTurns.done(self); finished(); return }
@@ -1080,6 +1081,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// was ready in 2 of 8 opens (the worst 938 ms: the counters' page processes took most of its cores); with 3, in
     /// none, the count of 16 chapters taking 6.7 to 7.3 s against 4.5 to 5.7 (gatefold#832, `PageCountersTests`).
     static let counters = 3
+    /// Tests only: how many counters a host made in this task counts with (0 counts none), for the task's test alone.
+    /// A test's own, never the shared store, which every suite running alongside would read (gatefold#989).
+    @TaskLocal static var countersInTests: Int?
+    /// How many counters this host counts with: its test's (`countersInTests`, read as it was made), a UI test's launch
+    /// setting, or `counters`.
+    private let counterLimit: Int
 
     /// How a chapter's count ended.
     private enum Counted { case counted, unsettled, unanswered }

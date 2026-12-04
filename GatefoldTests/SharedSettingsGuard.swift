@@ -14,10 +14,11 @@ final class GatefoldTestsPrincipal: NSObject {
 /// `.serialized` orders tests only within their own suite, so every suite shares the one store while the others run:
 /// a fixture's `pageTurn = .scroll`, saved there for the book every fixture opens, sent the contents jumps of another
 /// suite down scroll's path, with no beats (10 `PlaceInvariantTests` failed when `ReaderSyncTests` ran with them).
-/// Each test keeps its settings in a store of its own instead (`AppModel.settings(for:)`).
+/// Each test keeps its settings in a store of its own instead (`LibraryStore.settings(for:)`).
 ///
 /// It watches the store's change notice, posted on the thread that wrote, inside the writing test, so the issue lands
-/// on that test. System keys (Apple's, UIKit's, WebKit's) are not the app's and are left alone.
+/// on that test. Writes outside any test are the host app's own (it launches as the tests' host, with its own library)
+/// and are left alone, as are system keys (Apple's, UIKit's, WebKit's).
 enum SharedSettingsGuard {
     /// Written only by the guard's own test, to show the guard sees a write; never reported as an issue.
     static let probeKey = "GatefoldSharedSettingsGuardProbe"
@@ -52,7 +53,7 @@ enum SharedSettingsGuard {
             if moved.contains(probeKey) { probes += 1 }
             return moved.filter { $0 != probeKey }
         }
-        guard !keys.isEmpty else { return }
+        guard !keys.isEmpty, Test.current != nil else { return }
         Issue.record("""
             This test wrote UserDefaults.standard (\(keys.joined(separator: ", "))), which every suite shares while \
             they run in parallel: keep its settings in a store of its own (gatefold#989).

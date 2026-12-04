@@ -6,17 +6,12 @@ import Testing
 /// app or dropped on the shelf opens, through the same open a Cloud book takes as it lands (`openRequest`). Several
 /// land on the shelf with a note that offers Read, and so does a folder, even one holding a single book.
 @MainActor @Suite(.serialized) struct OneBookOpensTests {
-    /// Receiving a book marks the welcome done and an open book is remembered for the next launch: both are put back.
-    private let remembered = ["onboarded", "reopenBook"].map { ($0, UserDefaults.standard.object(forKey: $0)) }
-
+    /// Each test's library is its own, and so are its settings (`LibraryStore.settings(for:)`): receiving a book
+    /// marks the welcome done and remembers the open book there, never in the app's own store.
     private func app() throws -> AppModel {
         let app = AppModel(sync: StubSync(), libraryRoot: URL.temporaryDirectory.appending(path: "one-opens-\(UUID().uuidString)"))
         try #require(app.openBookID == nil, "a book was left open by another test")
         return app
-    }
-
-    private func restoreDefaults() {
-        for (key, value) in remembered { UserDefaults.standard.set(value, forKey: key) }
     }
 
     private func copy(_ resources: [String]) throws -> [URL] {
@@ -32,7 +27,6 @@ import Testing
 
     @Test(arguments: [LibraryBook.Source.files, .shared, .dropped])
     func oneBookOpens(from source: LibraryBook.Source) async throws {
-        defer { restoreDefaults() }
         let app = try app()
         await app.receive(try copy(["emma"]), source: source)
         let book = try #require(app.library.books.first)
@@ -42,7 +36,6 @@ import Testing
     }
 
     @Test func aHandedOverBookThatCantOpenGetsItsNote() async throws {
-        defer { restoreDefaults() }
         let app = try app()
         await app.receive(try copy(["emma"]), source: .shared)
         app.handOffDone(opened: false)
@@ -51,7 +44,6 @@ import Testing
     }
 
     @Test func aHandedOverBookThatOpensNeedsNoNote() async throws {
-        defer { restoreDefaults() }
         let app = try app()
         await app.receive(try copy(["emma"]), source: .shared)
         app.handOffDone(opened: true)
@@ -60,7 +52,6 @@ import Testing
     }
 
     @Test func oneBookAlreadyOnTheShelfOpensToo() async throws {
-        defer { restoreDefaults() }
         let app = try app()
         await app.receive(try copy(["emma"]), source: .files)
         app.library.openRequest = nil
@@ -71,7 +62,6 @@ import Testing
     }
 
     @Test func severalBooksLandOnTheShelf() async throws {
-        defer { restoreDefaults() }
         let app = try app()
         await app.receive(try copy(["emma", "frankenstein"]), source: .files)
         #expect(app.library.books.count == 2)
@@ -80,7 +70,6 @@ import Testing
     }
 
     @Test func aFolderOfBooksLandsOnTheShelf() async throws {
-        defer { restoreDefaults() }
         let app = try app()
         let folder = try #require(try copy(["emma", "frankenstein"]).first?.deletingLastPathComponent())
         await app.receive([folder], source: .files)
@@ -90,7 +79,6 @@ import Testing
 
     /// A catalog's Get offers Read on the catalog's own page, over which the reader can't come up: the book stays on the shelf.
     @Test func aBookFromACatalogStaysOnTheShelf() async throws {
-        defer { restoreDefaults() }
         let app = try app()
         let result = await app.receive(try copy(["emma"]), source: .catalog)
         #expect(result.single != nil)
@@ -100,7 +88,6 @@ import Testing
 
     /// A folder is several books asked for, even when it holds only one: it lands on the shelf with its note.
     @Test func aFolderHoldingOneBookLandsOnTheShelf() async throws {
-        defer { restoreDefaults() }
         let app = try app()
         let folder = try #require(try copy(["emma"]).first?.deletingLastPathComponent())
         await app.receive([folder], source: .files)
@@ -111,11 +98,8 @@ import Testing
 
     /// A book handed over while another is open opens in its place: the shelf is told it's a hand-off and replaces the reader.
     @Test func oneBookThatArrivesWhileAnotherIsOpenStillOpens() async throws {
-        defer { restoreDefaults() }
         let app = try app()
         app.openBookID = "gutenberg-dracula"
-        restoreDefaults()
-        defer { app.openBookID = nil; restoreDefaults() }
         await app.receive(try copy(["emma"]), source: .shared)
         let book = try #require(app.library.books.first)
         #expect(app.library.openRequest == book.id, "Open in did nothing because a book was open")
@@ -125,7 +109,6 @@ import Testing
     /// Another app sharing several files hands them over one by one: a second before the shelf took the first makes
     /// them several, and they land together with one note.
     @Test func twoBooksHandedOverTogetherLandWithANote() async throws {
-        defer { restoreDefaults() }
         let app = try app()
         let files = try copy(["emma", "frankenstein"])
         await app.receive([files[0]], source: .shared)
@@ -137,7 +120,6 @@ import Testing
 
     /// The same book handed over twice before the shelf took it up (Open in tapped twice) is still one book: it opens.
     @Test func theSameBookHandedOverTwiceStillOpens() async throws {
-        defer { restoreDefaults() }
         let app = try app()
         await app.receive(try copy(["emma"]), source: .shared)
         let emma = try #require(app.handedOver?.bookID)
@@ -149,7 +131,6 @@ import Testing
 
     /// Several files shared from another app at once come as several `onOpenURL` calls in one turn: one arrival.
     @Test func severalFilesSharedAtOnceLandOnTheShelf() async throws {
-        defer { restoreDefaults() }
         let app = try app()
         let files = try copy(["emma", "frankenstein"])
         for file in files { app.handOver(file) }
@@ -164,7 +145,6 @@ import Testing
     }
 
     @Test func oneFileSharedOpens() async throws {
-        defer { restoreDefaults() }
         let app = try app()
         app.handOver(try copy(["emma"])[0])
         for _ in 0..<200 where app.handedOver == nil { try await Task.sleep(for: .milliseconds(10)) }
@@ -174,7 +154,6 @@ import Testing
 
     /// A Cloud book landing in the same moment doesn't swallow the hand-off: the book handed over is the one asked for.
     @Test func aHandOffWinsOverACloudBookLandingAtOnce() async throws {
-        defer { restoreDefaults() }
         let app = try app()
         await app.receive(try copy(["emma"]), source: .shared)
         let emma = try #require(app.handedOver?.bookID)
