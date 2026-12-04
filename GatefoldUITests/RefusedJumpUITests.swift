@@ -256,10 +256,17 @@ final class RefusedJumpUITests: XCTestCase {
     }
 
     private func shoot(_ name: String) {
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        let picture = app.screenshot()
+        let shot = XCTAttachment(screenshot: picture)
         shot.name = "refused-jump \(name)"
         shot.lifetime = .keepAlways
         add(shot)
+        // Kept with the shard's logs too, for the pull request's pictures: a passing shard uploads no result bundle.
+        if let dir = ProcessInfo.processInfo.environment["GATEFOLD_PROOF_SHOTS"] {
+            let file = "refused-jump-" + name.map { $0.isLetter || $0.isNumber ? String($0) : "-" }.joined() + ".png"
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            try? picture.pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(file))
+        }
     }
 
     private func probe(_ what: String, _ arm: [String]) {

@@ -625,7 +625,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         placementWatch?.cancel()
         signWatch?.cancel()
         signWatch = nil
-        settleWaiters = []
+        endSettleWaits(.closed)
         loadingSign.stopAnimating()
         loadingSign.removeFromSuperview()
         dropStandby()
@@ -4476,21 +4476,21 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// A move of his, or the book closing: a held jump of his is dropped, never sent after it.
     func dropHeldJump(_ why: RefusedJumps.Drop) {
         refusedJumps.drop(why)
-        // A move of his: a jump that gave up is no longer the one he wants, so nothing waits to say so.
-        settleWaiters = []
+        endSettleWaits(why == .closed ? .closed : .hisMove)
     }
 
     func whenSettled(_ then: @escaping @MainActor () -> Void) {
         guard !closed else { return }
         if pageSettled { return then() }
-        settleWaiters.append(then)
+        settleWaits.add(then)
         readerLog.notice("jump: waiting for a page of words before the pill says a jump didn't go")
         watchSign()
     }
 
     /// Waiting for a page of words (`whenSettled`): the sign's watch, which already looks while a veil is up, a jump is
-    /// on its way or the page is bare, calls them once it is settled, and keeps looking while any wait.
-    private var settleWaiters: [@MainActor () -> Void] = []
+    /// on its way or the page is bare, lets them go on once it is settled, and keeps looking while any wait. A move of
+    /// his, the close, or the page saying it didn't load drops them.
+    private var settleWaits = SettleWaits<@MainActor () -> Void>()
 
     /// The page shows words, with no veil over it, no loading sign and no jump on its way.
     private var pageSettled: Bool {
@@ -4498,11 +4498,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     }
 
     private func callSettleWaiters() {
-        guard !settleWaiters.isEmpty, pageSettled else { return }
-        let waiting = settleWaiters
-        settleWaiters = []
+        guard !settleWaits.isEmpty, pageSettled else { return }
+        let waiting = settleWaits.end(.settled)
         readerLog.notice("jump: the page shows words, settled; \(waiting.count, privacy: .public) waiting for it")
         waiting.forEach { $0() }
+    }
+
+    private func endSettleWaits(_ end: SettleWaits<@MainActor () -> Void>.End) {
+        guard !settleWaits.isEmpty else { return }
+        _ = settleWaits.end(end)
+        readerLog.notice("jump: nothing waits for a settled page any more (\(end.rawValue, privacy: .public)); a jump that gave up says nothing")
     }
 
     private func sendHis(_ path: RefusedJumpCounts.Path, limit: Duration, _ go: () async -> Bool) async -> RefusedJumps.Outcome {
@@ -5040,7 +5045,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 guard let self, !self.closed else { return }
                 let on = self.updateSign()
                 self.callSettleWaiters()
-                if !on, self.veil == nil, !self.placementWatching, self.bareSince == nil, self.settleWaiters.isEmpty {
+                if !on, self.veil == nil, !self.placementWatching, self.bareSince == nil, self.settleWaits.isEmpty {
                     self.signWatch = nil
                     return
                 }
@@ -6008,6 +6013,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             }
             UIAccessibility.post(notification: .layoutChanged, argument: message.subviews.first)
             readerLog.notice("chapter load: the page in view says it didn't load (load \(due.id, privacy: .public), gatefold#858)")
+            // Its own Try again takes over from a jump that gave up waiting for this page to settle.
+            endSettleWaits(.pageSaysItDidntLoad)
         }
         loadMessageFor = due.id
         if LaunchOptions.isUITest { logWhatCoversLoadMessage(message) }
