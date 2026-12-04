@@ -80,6 +80,9 @@ final class TurnPicturesUITests: XCTestCase {
     /// paper where it sits; the band above it is the paper's, under the running head, which is drawn live above the
     /// leaf. The app films the turn (`GATEFOLD_FILMSTRIP_DIR`, the screen as last drawn, every other frame), and every
     /// frame has the running head's ink where it was before the turn. The frames stay with the shard's logs (`proof`).
+    ///
+    /// It runs on the Duo (duo-turnback), whose running head sits in the band beside the camera. On the iPad at this
+    /// place the head was laid out 0 pt wide, with no ink in any frame (run 47335719782), so there it checked nothing.
     func testAKeptPictureMatchesItsCopyAndTheRunningHeadStaysThroughItsTurn() throws {
         let root = ProcessInfo.processInfo.environment["GATEFOLD_PROOF_SHOTS"] ?? NSTemporaryDirectory()
         for theme in ["vellum", "midnight"] {
