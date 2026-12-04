@@ -180,10 +180,8 @@ enum LaunchOptions {
     /// web warm-up still runs.
     static var noWarmReaders: Bool { isUITest && defaults.bool(forKey: "GatefoldNoWarmReaders") }
     /// UI tests only: the app's Metal shader cache is cleared before anything draws, as after an install, so the curl's
-    /// pipelines are built again (`CurlPrime`, `FirstTurnUITests`).
+    /// pipelines are built again (`ShaderCache`, `FirstTurnUITests`).
     static var clearMetalCache: Bool { isUITest && defaults.bool(forKey: "GatefoldClearMetalCache") }
-    /// UI tests only: how the curl is drawn ahead of the first turn (`CurlPrime.Arm`): `canvas` or `none`.
-    static var curlPrimeArm: String? { isUITest ? defaults.string(forKey: "GatefoldCurlPrime") : nil }
     /// UI tests only: a name for this launch in the log's launch lines.
     static var launchLabel: String? { isUITest ? defaults.string(forKey: "GatefoldLaunchLabel") : nil }
     /// ` (launch <label>)`, or nothing.
