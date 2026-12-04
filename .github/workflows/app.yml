@@ -2447,10 +2447,13 @@ jobs:
           STEP_UNTIL: ${{ steps.left_unit.outputs.until }}
         run: |
           set -o pipefail
-          python3 -I scripts/ci-within.py --until "$STEP_UNTIL" -- xcodebuild test-without-building -xctestrun "$XCTESTRUN" \
-            -destination "$DESTINATION" \
-            -only-testing:GatefoldTests \
-            -resultBundlePath "$RUNNER_TEMP/unit.xcresult" 2>&1 | tee "$RUNNER_TEMP/unit.log" | tail -200
+          # PROBE ONLY (never merged): one LastResort test, 20 times, each in its own xcodebuild run.
+          for i in $(seq 1 20); do
+            echo "REPEAT iteration $i"
+            xcodebuild test-without-building -xctestrun "$XCTESTRUN" -destination "$DESTINATION" \
+              "-only-testing:GatefoldTests/LastResortHostTests/aJumpElsewhereWhoseReloadNeverLoadsIsShownAtItsAnchor()" \
+              -resultBundlePath "$RUNNER_TEMP/unit-$i.xcresult" 2>&1 | grep -E "LASTRESORT|✘|✔ Test a|place: |veil: |standby" | sed "s/^/REPEAT $i: /" || true
+          done 2>&1 | tee "$RUNNER_TEMP/unit.log" | grep -E "anchor left|✘ Test a|✔ Test a"
       # The test runner never started, for a reason in the machine (scripts/ci-bootstrap.py; gatefold#135): main's App
       # run 46238422178 (job 141273691229) failed here on "Mach error -308 - (ipc/mig) server died" as GatefoldTests
       # launched, and nothing ran it again, so TestFlight waited. `unit-retry` runs the job once more on a fresh runner;
