@@ -30,7 +30,8 @@ import Testing
 
     @Test func aJumpReadiumTakesIsSentOnce() async {
         let jumps = RefusedJumps(), nav = Navigator()
-        #expect(await jump(jumps, nav).value == .taken)
+        let ended = await jump(jumps, nav).value
+        #expect(ended == .taken)
         #expect(nav.sends == 1)
         #expect(!jumps.isHolding)
     }
@@ -45,7 +46,8 @@ import Testing
         #expect(nav.sends == 1, "a held jump was sent again before Readium was idle: it polls")
         nav.busy = false
         jumps.navigatorBecameIdle()
-        #expect(await t.value == .resent)
+        let tEnded = await t.value
+        #expect(tEnded == .resent)
         #expect(nav.sends == 2)
         #expect(!jumps.isHolding)
     }
@@ -61,7 +63,8 @@ import Testing
         #expect(jumps.isHolding, "a jump refused again let go")
         nav.busy = false
         jumps.navigatorBecameIdle()
-        #expect(await t.value == .resent)
+        let tEnded = await t.value
+        #expect(tEnded == .resent)
         #expect(nav.sends == 3)
     }
 
@@ -71,12 +74,14 @@ import Testing
         let a = jump(jumps, first)
         await settle { jumps.isHolding }
         let b = jump(jumps, second)
-        #expect(await a.value == .replaced, "the older jump wasn't replaced by the newer one")
+        let aEnded = await a.value
+        #expect(aEnded == .replaced, "the older jump wasn't replaced by the newer one")
         await settle { second.sends == 1 }
         #expect(jumps.isHolding)
         second.busy = false
         jumps.navigatorBecameIdle()
-        #expect(await b.value == .resent)
+        let bEnded = await b.value
+        #expect(bEnded == .resent)
         #expect(first.sends == 1, "the replaced jump was sent again")
     }
 
@@ -89,12 +94,14 @@ import Testing
         await settle { jumps.isHolding }
         var turns = 0
         let turn = Task { await jumps.send(limit: .seconds(30), go: { if nav.busy { return false }; turns += 1; return true }, isNavigating: { nav.busy }) }
-        #expect(await jump.value == .replaced, "the held jump wasn't replaced by his turn")
+        let jumpEnded = await jump.value
+        #expect(jumpEnded == .replaced, "the held jump wasn't replaced by his turn")
         await settle { jumps.isHolding }
         #expect(turns == 0, "the turn went while Readium was busy")
         nav.busy = false
         jumps.navigatorBecameIdle()
-        #expect(await turn.value == .resent)
+        let turnEnded = await turn.value
+        #expect(turnEnded == .resent)
         #expect(turns == 1, "the turn never went once Readium was idle")
         #expect(nav.sends == 1, "the replaced jump was sent again after his turn")
     }
@@ -106,7 +113,8 @@ import Testing
         let t = jump(jumps, nav)
         await settle { jumps.isHolding }
         jumps.drop(why)
-        #expect(await t.value == .dropped(why))
+        let tEnded = await t.value
+        #expect(tEnded == .dropped(why))
         nav.busy = false
         jumps.navigatorBecameIdle()
         await settle()
@@ -118,7 +126,8 @@ import Testing
         let jumps = RefusedJumps(), nav = Navigator()
         nav.busy = true
         let began = ContinuousClock.now
-        #expect(await jump(jumps, nav, limit: .milliseconds(300)).value == .gaveUp)
+        let ended = await jump(jumps, nav, limit: .milliseconds(300)).value
+        #expect(ended == .gaveUp)
         #expect(ContinuousClock.now - began < .seconds(3))
         #expect(!jumps.isHolding, "a jump that gave up is still held")
     }
@@ -134,7 +143,8 @@ import Testing
         #expect(!jumps.isHolding, "a jump whose resend hangs is still held")
         // A newer jump, refused while the hung go keeps Readium busy, waits on its own and ends at its own limit.
         next.busy = true
-        #expect(await jump(jumps, next, limit: .milliseconds(300)).value == .gaveUp)
+        let ended = await jump(jumps, next, limit: .milliseconds(300)).value
+        #expect(ended == .gaveUp)
         hung.cancel()
     }
 
@@ -143,7 +153,8 @@ import Testing
         // send at once takes it, or it refuses for another reason (no such chapter), and waiting would never end.
         let jumps = RefusedJumps(), nav = Navigator()
         nav.answers = [false, false]
-        #expect(await jump(jumps, nav).value == .refused)
+        let ended = await jump(jumps, nav).value
+        #expect(ended == .refused)
         #expect(nav.sends == 2)
         #expect(!jumps.isHolding)
     }
@@ -151,7 +162,8 @@ import Testing
     @Test func readiumIdleByTheTimeTheRefusalIsBackSendsAtOnce() async {
         let jumps = RefusedJumps(), nav = Navigator()
         nav.answers = [false, true]
-        #expect(await jump(jumps, nav).value == .resent)
+        let ended = await jump(jumps, nav).value
+        #expect(ended == .resent)
         #expect(nav.sends == 2)
         #expect(!jumps.isHolding)
     }
