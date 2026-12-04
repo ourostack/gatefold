@@ -4284,7 +4284,7 @@ final class ReaderModel {
         defer { publishBack(back) }
         defer { if his, LaunchOptions.isUITest { noteHisJumpForProbe(nil) } }
         if let locator = await publication.locate(progression: progression) {
-            if his, LaunchOptions.isUITest { noteHisJumpForProbe(locator.href.string) }
+            if his, LaunchOptions.isUITest { noteHisJumpForProbe(locator) }
             // His own jumps only: a Cloud landing (`his: false`) records its place once it has settled.
             let move = moves
             if his { jumpOnItsWay = (locator, move, lastReported ?? page?.currentLocation) }
@@ -5116,8 +5116,12 @@ final class ReaderModel {
     @ObservationIgnored private var hisJumpTargets: [String] = []
 
     /// A jump of his made (`target`), or back (`nil`): the probe says so.
-    private func noteHisJumpForProbe(_ target: String?) {
-        if let target { hisJumpTargets.append(target.split(separator: "/").last.map(String.init) ?? target) }
+    /// Each target as "<file>@<progression in the file>", so a test tells two jumps into one chapter apart.
+    private func noteHisJumpForProbe(_ target: Locator?) {
+        if let target {
+            let file = target.href.string.split(separator: "/").last.map(String.init) ?? target.href.string
+            hisJumpTargets.append(String(format: "%@@%.5f", file, target.locations.progression ?? 0))
+        }
         hisJumpsProbe = "targets \(hisJumpTargets.joined(separator: " ")); ends \(host?.probeEnds.joined(separator: " ") ?? "")"
     }
 
