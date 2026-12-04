@@ -498,7 +498,14 @@ jobs:
         run: |
           if [ "$CHANGED" = from-git ]; then
             CHANGED="$(git diff --name-only origin/main...HEAD -- 'GatefoldUITests/*.swift' | tr '\n' ' ')"
-            python3 -I scripts/ci-shards.py check --list > "$LISTED" 2>/dev/null || : > "$LISTED"
+            # A failed check leaves no lists to read: say its own errors and stop, rather than call a changed class
+            # "in no shard's list" (run 47359886984: a new test with no slowest pass).
+            if ! python3 -I scripts/ci-shards.py check --list > "$LISTED" 2> "$LISTED.err"; then
+              grep "^::error" "$LISTED" || :
+              cat "$LISTED.err"
+              echo "::error title=verify_jobs::scripts/ci-shards.py check failed (its errors are above), so this verify run can't tell which shards run the UI tests this branch changes. Fix what it says, or dispatch again with verify_jobs empty to run the full suite. Nothing runs."
+              exit 1
+            fi
           fi
           export CHANGED
           python3 -I scripts/ci-verify-jobs.py
