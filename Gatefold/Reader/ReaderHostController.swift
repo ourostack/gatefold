@@ -6937,6 +6937,18 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// while asked, or one still resizing, it falls back to `waitForSettledPage`, logged as `ready: fallback`. In UI
     /// tests only, a page said ready is checked against the old wait (`checkReadyPage`).
     func waitForReadyPage(why: String, deadline: Duration = .seconds(2)) async {
+        if await askPageReady(why: why, deadline: deadline) {
+            readerLog.notice("pictures: a wait for a settled page (its picture not kept), \(why, privacy: .public) took no pictures in 0 looks")
+            if LaunchOptions.isUITest { await checkReadyPage(why: why) }
+        } else {
+            await waitForSettledPage(why: "\(why) (ready fallback)")
+        }
+    }
+
+    /// Asks every page in view whether it is ready to be shown, as `waitForReadyPage` does, and logs the answer
+    /// (`ready:`, or `ready: fallback (why)`); whether it was. Takes no pictures: a false answer leaves the caller to
+    /// picture the page as it did before.
+    func askPageReady(why: String, deadline: Duration = .seconds(2)) async -> Bool {
         let started = CACurrentMediaTime()
         let webs = visibleWebViews()
         let ask = await Self.askReadyOnceLoaded(webs, loadLimit: Self.readyLoadLimit, deadline: deadline)
@@ -6948,11 +6960,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         case .ready:
             let frames = ask.answers.compactMap { $0?.frames }.map(String.init).joined(separator: ", ")
             readerLog.notice("ready: \(why, privacy: .public) in \(ms, privacy: .public) ms, \(webs.count, privacy: .public) page\(webs.count == 1 ? "" : "s", privacy: .public) after frames [\(frames, privacy: .public)]; \(load, privacy: .public)")
-            readerLog.notice("pictures: a wait for a settled page (its picture not kept), \(why, privacy: .public) took no pictures in 0 looks")
-            if LaunchOptions.isUITest { await checkReadyPage(why: why) }
+            return true
         case .fallback(let reason):
             readerLog.notice("ready: fallback (\(reason, privacy: .public)), \(why, privacy: .public), after \(ms, privacy: .public) ms; \(load, privacy: .public)")
-            await waitForSettledPage(why: "\(why) (ready fallback)")
+            return false
         }
     }
 
@@ -7170,14 +7181,33 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
     }
 
-    /// The page beneath a turn, pictured once it has painted and stopped changing. Its one kept picture is the leaf's
-    /// underside as the leaf falls, and the landing's words check (`reportLanding`).
+    /// The page beneath a turn, pictured once, when the page says it is ready (`askPageReady`): its fonts are ready,
+    /// the images in view decoded, and two frames have passed with no resize. That one picture is the leaf's underside
+    /// as the leaf falls, and the landing's words check (`reportLanding`). It replaced pictures taken every 50 ms until
+    /// two matched, which on CI's iPad held main a median 164 ms a turn, 127 ms of it in pictures only judging the page;
+    /// every turn in which one held main 250 ms or more had a frame of 250 ms or more (main runs 47069939603,
+    /// 47122028682 and 47203244691). A page still loading, one that says it didn't load, or no ready answer keeps the
+    /// pictures (`renderedSnapshot`): they hold the old page for a chapter's whole load, past the answer's limits.
     private func turnBeneathPicture() async -> UIImage {
         let before = pictureCost
-        let picture = await renderedSnapshot(afterChange: true)
-        noteTurnPictures(pictureCost.since(before), fellBack: false)
+        let why = "the turn's page beneath"
+        if loadMessage?.superview == nil, !pageLoadPending, await askPageReady(why: why) {
+            let picture = await snapshot()
+            pictureKept(picture)
+            lastSnapshotLooks = 1
+            let cost = pictureCost.since(before)
+            readerLog.notice("pictures: \(why, privacy: .public), for the leaf's underside as it falls and the landing's words check, took \(cost.line, privacy: .public) in 1 look")
+            noteTurnPictures(cost, fellBack: false)
+            return picture
+        }
+        let picture = await renderedSnapshot(afterChange: true, why: "\(why) (\(pageLoadPending || loadMessage?.superview != nil ? "loading" : "ready fallback"))")
+        noteTurnPictures(pictureCost.since(before), fellBack: true)
         return picture
     }
+
+    /// The page in view is still loading (Readium's spinner, or a test's held load), read without spending a held
+    /// look, as `isLoadingPage` does.
+    private var pageLoadPending: Bool { heldSends > 0 || heldUntilCatchUp || heldLoadLooks > 0 || readiumSpinner != nil }
 
     /// UI tests: every turn's pictures of the page beneath, summed (`reader.turnPictures`). A turn the page's ready
     /// answer pictured once should judge nothing; a fallback's judging pictures are counted apart.
