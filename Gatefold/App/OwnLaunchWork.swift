@@ -18,6 +18,9 @@ final class OwnLaunchWork {
 
     /// The window's pieces once it has closed (`LaunchWork.text`), with the longest's length first: `ms|text`.
     private(set) var told: String?
+    /// UI tests only (`LaunchOptions.launchProfile`): main's time decoding a JPEG from launch until the window closed,
+    /// `ms|samples N|first <frames>`, the frames the first such sample's innermost, `<` between them.
+    private(set) var mainDecode: String?
     @ObservationIgnored private var work = LaunchWork()
     @ObservationIgnored private var closing = false
     @ObservationIgnored private var closed = false
@@ -70,6 +73,19 @@ final class OwnLaunchWork {
         told = "\(longest)|\(work.text)"
         let starved = work.starvedText
         readerLog.notice("launch: our own work in the 5 s after the first frame, longest \(longest, privacy: .public) ms (bar \(LaunchWork.barMs, privacy: .public) ms; of main's CPU where the machine was short of CPUs\(starved.isEmpty ? "" : "; starved of the CPU, not counted: " + starved, privacy: .public)): \(self.work.text, privacy: .public)\(LaunchOptions.launchLabelSuffix, privacy: .public)")
+        #if DEBUG
+        // A JPEG's decode on main runs in ImageIO's AppleJPEG plugin and AppleJPEG itself; a cover drawn from a
+        // UIImage(contentsOfFile:) is decoded there by RenderBox as the shelf first draws it.
+        if LaunchOptions.launchProfile {
+            MainThreadWatch.profileStop(matching: ["AppleJPEG"]) { ms, samples, first in
+                let frames = first.prefix(12).joined(separator: " < ")
+                Task { @MainActor in
+                    OwnLaunchWork.shared.mainDecode = "\(ms)|samples \(samples)|first \(frames)"
+                    readerLog.notice("launch: main decoded JPEGs for \(ms, privacy: .public) ms from launch to 5 s after the first frame (\(samples, privacy: .public) samples, every 2 ms)\(frames.isEmpty ? "" : "; the first: " + frames, privacy: .public)")
+                }
+            }
+        }
+        #endif
     }
 }
 

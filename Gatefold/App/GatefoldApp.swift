@@ -17,6 +17,7 @@ struct GatefoldApp: App {
         #if DEBUG
         if LaunchOptions.clearMetalCache { CurlPrime.clearCacheForUITest() }
         MainThreadWatch.startIfUITest()
+        if LaunchOptions.launchProfile { MainThreadWatch.profileStart() }
         ViewAnimationLedger.startIfUITest()
         TouchCount.startIfUITest()
         FrameLog.startIfAsked()
@@ -352,6 +353,18 @@ struct RootView: View {
                     .opacity(0.01)
                     .accessibilityIdentifier("launch.ownWork")
                     .accessibilityValue(told)
+                    .allowsHitTesting(false)
+            }
+        }
+        // UI tests only: main's time decoding a JPEG from launch to the 5 s after the first frame, and the covers then
+        // on the shelf (`LaunchOptions.launchProfile`).
+        .overlay(alignment: .topLeading) {
+            if LaunchOptions.isUITest, let decode = OwnLaunchWork.shared.mainDecode {
+                Text("main decode")
+                    .font(.system(size: 1))
+                    .opacity(0.01)
+                    .accessibilityIdentifier("launch.mainDecode")
+                    .accessibilityValue("\(decode)|covers \(app.library.covers.count)")
                     .allowsHitTesting(false)
             }
         }
