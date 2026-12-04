@@ -44,7 +44,7 @@ struct PageReadyScriptTests {
 
         private func answer(_ task: WKURLSchemeTask) {
             guard let url = task.request.url else { return }
-            if url.path.hasSuffix(".woff") { task.didFailWithError(URLError(.fileDoesNotExist)); return }
+            if url.path.hasSuffix(".woff") || url.path.contains("missing") { task.didFailWithError(URLError(.fileDoesNotExist)); return }
             let png = url.path.hasSuffix(".png")
             let body = png ? Self.pixel : Data((pages[url.path] ?? "").utf8)
             task.didReceive(URLResponse(url: url, mimeType: png ? "image/png" : "text/html", expectedContentLength: body.count,
@@ -314,15 +314,19 @@ struct PageReadyScriptTests {
     /// A book's cover is often an SVG `<image>` (Project Gutenberg's are), which `document.images` doesn't list: the page
     /// said it was ready before its cover had come in, and a lift then showed bare paper (gatefold#964).
     @Test func aPageWaitsForAnSVGPictureInView() async throws {
+        // The picture is asked for once the page has loaded and is drawing frames: held back while its document loads,
+        // the page drew no frames at all, so it couldn't answer early even without waiting for the picture (the
+        // first form of this test passed on the code it was written against, run 47259352668).
         let server = Server()
         server.pages["/cover.html"] = """
-        <!doctype html><html><body style="margin: 0"><svg width="200" height="200" viewBox="0 0 200 200">
-        <image width="200" height="200" xlink:href="held.png" xmlns:xlink="http://www.w3.org/1999/xlink"/></svg>
-        </body></html>
+        <!doctype html><html><body style="margin: 0"><svg width="200" height="200" viewBox="0 0 200 200"
+        xmlns:xlink="http://www.w3.org/1999/xlink"><image id="cover" width="200" height="200"/></svg></body></html>
         """
         server.held = ["/held.png"]
-        let (web, window, loaded) = try await show("/cover.html", server: server, untilLoaded: false)
+        let (web, window, loaded) = try await show("/cover.html", server: server)
         defer { window?.isHidden = true; withExtendedLifetime(loaded) {} }
+        _ = try await web.evaluateJavaScript(
+            "document.getElementById('cover').setAttributeNS('http://www.w3.org/1999/xlink', 'href', 'held.png'); 1")
         await until(2) { server.asked.contains("/held.png") }
         try #require(server.asked.contains("/held.png"), "the page asked for its picture")
         let asked = ask(web)
@@ -332,5 +336,25 @@ struct PageReadyScriptTests {
         await until(3) { asked.came }
         let answer = try #require(asked.answer, "an answer once the picture came")
         #expect(answer.settled)
+    }
+
+    /// An SVG picture whose source fails (a broken link) or has none never holds the answer: its decode failing counts as
+    /// done, and the page answers settled, well before its own deadline.
+    @Test func anSVGPictureThatFailsToLoadDoesNotHoldTheAnswer() async throws {
+        let server = Server()
+        server.pages["/broken.html"] = """
+        <!doctype html><html><body style="margin: 0"><svg width="200" height="200" viewBox="0 0 200 200">
+        <image width="200" height="100" xlink:href="missing.png" xmlns:xlink="http://www.w3.org/1999/xlink"/>
+        <image width="200" height="100" y="100"/></svg>
+        </body></html>
+        """
+        let (web, window, loaded) = try await show("/broken.html", server: server)
+        defer { window?.isHidden = true; withExtendedLifetime(loaded) {} }
+        let started = Date()
+        let asked = ask(web)
+        await until(3) { asked.came }
+        let answer = try #require(asked.answer, "an answer though the picture failed")
+        #expect(answer.settled)
+        #expect(Date().timeIntervalSince(started) < 1.5, "answered without waiting for its deadline")
     }
 }

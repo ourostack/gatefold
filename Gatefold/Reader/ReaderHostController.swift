@@ -1493,16 +1493,21 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     }
 
     /// UI tests: the open's cover has just lifted (`ReaderModel.showPage`): is the page he now sees bare or black, and
-    /// was a restore still placing it? Logged as `lift: checked (tests only)`; it runs after the lift, never before.
+    /// was a restore still placing it? Logged as `lift: checked (tests only)` and marked `reader.openLift` ("onto the
+    /// page", "onto a bare page", "onto a hidden page", each "of <file>", ", forced" at the cap); copied from the
+    /// screen as the cover lifts, never before.
     func checkLiftedPage(forced: Bool, restoring: Bool, hidden: Bool) async {
         let started = CACurrentMediaTime()
         let file = navigator.viewIfLoaded.flatMap { Self.webViewOnScreen(in: $0) }?.url?.lastPathComponent ?? "none"
-        markForTest("reader.openLift", "\(hidden ? "onto a hidden page" : "onto the page")\(forced ? ", forced" : "")")
         let paper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
         guard let signature = await PageSignature.of(screenCopy()) else {
             readerLog.notice("lift: checked (tests only), \(file, privacy: .public): no signature")
+            markForTest("reader.openLift", "unchecked\(forced ? ", forced" : "")")
             return
         }
+        // Hidden first: a page a restore still hides is bare too.
+        let onto = hidden ? "onto a hidden page" : signature.isBare(paper: paper) ? "onto a bare page" : "onto the page"
+        markForTest("reader.openLift", "\(onto) of \(file)\(forced ? ", forced" : "")")
         let ms = Int(((CACurrentMediaTime() - started) * 1000).rounded())
         readerLog.notice("lift: checked (tests only), \(file, privacy: .public)\(forced ? " (forced)" : "", privacy: .public): bare=\(signature.isBare(paper: paper), privacy: .public) black=\(signature.isBlack(paper: paper), privacy: .public) restoring=\(restoring, privacy: .public) hidden=\(hidden, privacy: .public), in \(ms, privacy: .public) ms")
     }
