@@ -9,7 +9,7 @@ import XCTest
 /// So three jumps go into one chapter (0.25, 0.28 and 0.27 of the book are all in its chapter XVIII): the first
 /// brings the chapter, the second waits in Readium for its load, and the third, made meanwhile, is refused. A jump into
 /// another chapter made while one loads goes by a fresh page Readium can't refuse (`goesByReload`), so it would prove
-/// nothing here. The chapter is late by less than the jump's 5 s limit. One arm drags the scrubber itself, three times;
+/// nothing here. The chapter is late by less than the jump's 5 s limit. One arm drags the scrubber itself, twice;
 /// the others have the app make the moves itself (`-GatefoldProbeJumps`), at set times a finger can't keep to.
 @MainActor
 final class RefusedJumpUITests: XCTestCase {
@@ -37,43 +37,38 @@ final class RefusedJumpUITests: XCTestCase {
         return false
     }
 
-    /// His finger on the scrubber, three times, quickly, into one slow chapter: the third is made while the second
-    /// waits for the first's chapter to load. Through the real chrome and hit-testing, not the probe. Each drag goes
-    /// right by 0.03 of the bar: a third drag back to the left made no jump, by 0.01 (verify 47315995236) or 0.03
-    /// (47322374123), while one right by 0.03 did. The chapter (h-4) is 0.229 to 0.300 of the book, so the three land
-    /// at about 0.08, 0.51 and 0.93 of it.
-    func testTwoQuickScrubsIntoSlowChaptersLandOnTheSecond() {
+    /// His finger on the scrubber, twice, quickly, into one slow chapter: the second is made while the first's chapter
+    /// loads, and the page lands on the second. Through the real chrome and hit-testing, not the probe; the probe arms
+    /// prove the refusal itself. A third real drag can't come before the loading sign (each drag takes XCUITest about
+    /// 1.3 s), and a drag begun once the sign shows makes no jump (gatefold#994, `testAScrubOnceTheLoadingSignShowsIsAJump`).
+    /// The chapter (h-4) is 0.229 to 0.300 of the book, so the two land at about 0.08 and 0.51 of it.
+    func testTwoQuickScrubsIntoASlowChapterLandOnTheSecond() {
         let what = "two quick scrubs"
         launch(["-GatefoldSlowChapterSeconds", "4"])
-        app.descendants(matching: .any)["reader.page"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        let scrubber = el("reader.scrubber")
-        XCTAssertTrue(scrubber.waitForExistence(timeout: 10), "\(what): the scrubber is up")
-        let at = { (x: Double) in scrubber.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.5)) }
+        let at = scrubberUp(what)
         at(0.085).press(forDuration: 0.05, thenDragTo: at(0.235))
         at(0.235).press(forDuration: 0.05, thenDragTo: at(0.265))
-        at(0.265).press(forDuration: 0.05, thenDragTo: at(0.295))
-        let jumps = hisJumps(what, ends: 3)
+        let jumps = hisJumps(what, ends: 2)
         print("REFUSEDJUMP \(what): targets \(jumps.targets.joined(separator: " ")), ends \(jumps.ends.joined(separator: " "))")
+        XCTAssertEqual(jumps.targets.count, 2, "\(what): each drag is a jump of his (\(jumps.targets))")
         XCTAssertEqual(Set(jumps.targets.map { Self.place($0).file }).count, 1,
-                       "\(what): the drags went into more than one chapter, so a later one went by a fresh page (\(jumps.targets))")
-        XCTAssertTrue(jumps.ends.contains { $0.hasSuffix(":resent") || $0.hasSuffix(":replaced") },
-                      "\(what): no scrub was refused while the chapter loaded, so this run proves nothing (\(jumps.ends))")
+                       "\(what): the drags went into more than one chapter, so the second went by a fresh page (\(jumps.targets))")
         landed(what, onLastOf: jumps.targets)
     }
 
-    /// His scrub back to the left, made while his scrub before it waits under its veil for a slow chapter, is a jump of
-    /// its own. It isn't yet (gatefold#994): in two verifies a drag left by 0.01 or 0.03 of the bar made no jump while one
-    /// right by 0.03 did. The expected failure stays until #994 is fixed; then this passes and the wrapper fails it, so
-    /// it comes off.
-    func testAScrubBackToTheLeftUnderAVeilIsAJump() {
-        let what = "a scrub back to the left"
+    /// His scrub begun once a jump's loading sign shows (its veil held 1 s) is a jump of its own. It isn't yet
+    /// (gatefold#994): in three verifies every drag begun after the sign made no jump, and every one begun before it
+    /// did, whichever way it went. Here only one jump of his is out when he drags again. The expected failure stays until
+    /// #994 is fixed; then this passes, the wrapper fails it, and the wrapper comes off.
+    func testAScrubOnceTheLoadingSignShowsIsAJump() {
+        let what = "a scrub once the loading sign shows"
         launch(["-GatefoldSlowChapterSeconds", "4"])
-        app.descendants(matching: .any)["reader.page"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        let scrubber = el("reader.scrubber")
-        XCTAssertTrue(scrubber.waitForExistence(timeout: 10), "\(what): the scrubber is up")
-        let at = { (x: Double) in scrubber.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.5)) }
-        at(0.085).press(forDuration: 0.05, thenDragTo: at(0.265))
-        at(0.265).press(forDuration: 0.05, thenDragTo: at(0.235))
+        let at = scrubberUp(what)
+        at(0.085).press(forDuration: 0.05, thenDragTo: at(0.235))
+        let sign = readsUntil(reads: 15) { value("reader.seen") == "sign" }
+        print("REFUSEDJUMP \(what): the sign \(sign ? "showed" : "never showed; reader.seen reads \(value("reader.seen"))")")
+        XCTAssertTrue(sign, "\(what): the loading sign never showed over the first scrub's veil")
+        at(0.235).press(forDuration: 0.05, thenDragTo: at(0.265))
         let targets = { () -> [String] in
             let fields = self.value("reader.hisJumps").components(separatedBy: "; ")
             return fields.first { $0.hasPrefix("targets ") }.map { $0.dropFirst("targets ".count).split(separator: " ").map(String.init) } ?? []
@@ -81,9 +76,17 @@ final class RefusedJumpUITests: XCTestCase {
         // Each drag's jump is noted as it finds its place, well within 15 s even under a veil.
         let both = readsUntil(reads: 75) { targets().count >= 2 }
         print("REFUSEDJUMP \(what): targets \(targets().joined(separator: " "))")
-        XCTExpectFailure("gatefold#994: a scrub back to the left under a veil makes no jump") {
-            XCTAssertTrue(both, "\(what): the drag back made no jump; reader.hisJumps reads \(value("reader.hisJumps"))")
+        XCTExpectFailure("gatefold#994: a scrub begun once the loading sign shows makes no jump") {
+            XCTAssertTrue(both, "\(what): the drag made no jump; reader.hisJumps reads \(value("reader.hisJumps"))")
         }
+    }
+
+    /// The scrubber, up by a tap on the page, as a place on it for each fraction of its width.
+    private func scrubberUp(_ what: String) -> (Double) -> XCUICoordinate {
+        app.descendants(matching: .any)["reader.page"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let scrubber = el("reader.scrubber")
+        XCTAssertTrue(scrubber.waitForExistence(timeout: 10), "\(what): the scrubber is up")
+        return { x in scrubber.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.5)) }
     }
 
     /// Three quick scrubs into one slow chapter: the third is made while the second waits for the chapter to load.
