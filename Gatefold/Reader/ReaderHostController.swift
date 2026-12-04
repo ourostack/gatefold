@@ -176,6 +176,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             if !isTurning { keepKeys() }
             // Mid-turn the page beneath is on its way: its links are read again once it has landed.
             if isTurning { hitMap = nil; hitMapRead?.cancel() } else { refreshHitMap() }
+            // A tap's or swipe's turn is an animation interval MetricKit measures the hitches of (`TurnSignposts`).
+            if isTurning, turnInput != nil { turnSignpost = TurnSignposts.begin() }
+            if !isTurning, let id = turnSignpost { TurnSignposts.end(id); turnSignpost = nil }
             // Each turn's longest frame, for the log and the counts-only telemetry (`TurnFrames`).
             if isTurning { frames.start() } else { noteTurnFrames(frames.stop(counting: counter != nil)) }
             if LaunchOptions.isUITest {
@@ -211,6 +214,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         willSet { if isTurning, !newValue { lastTurnEnded = .now } }
     }
     private var lastTurnEnded: ContinuousClock.Instant?
+    /// The turn under way's MetricKit interval (`TurnSignposts`), nil for a turn that is no page turn of his.
+    private var turnSignpost: OSSignpostID?
     /// Turns that pictured the page beneath (the turn-wait probe's count).
     private var turnsPictured = 0
     /// A count stopped for a turn, to take up again once turns go quiet.
