@@ -67,7 +67,8 @@ final class SentGoesPage: ReaderPage {
         let newer = Task { await o.model.go(toProgression: 0.8, rememberBack: true) }
         _ = await (older.value, newer.value)
         nonisolated(unsafe) let publication = o.publication
-        let newest = try #require(await publication.locate(progression: 0.8))
+        let located = await publication.locate(progression: 0.8)
+        let newest = try #require(located)
         #expect(o.page.sent.last?.hasPrefix(newest.href.string) == true, "the older scrub landed after the newer: \(o.page.sent)")
         #expect(o.page.sent.count == 1, "the older scrub was sent though a newer one had begun: \(o.page.sent)")
         o.model.close()
