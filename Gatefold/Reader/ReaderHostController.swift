@@ -226,6 +226,42 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var longPresses = LongPresses()
     /// A drag begun while Readium was busy or his jump was held: it lifts no leaf, and turns as a tap does when he lets go.
     private var panWaits = false
+    /// UI tests: the frames of a deferred swipe, from the finger down until its turn has finished.
+    private var deferredSwipe: DeferredSwipeFrames?
+    private var deferredSwipeWatch: TurnFrameWatch?
+
+    /// UI tests: records each display frame of a deferred swipe, the page flat or the leaf where it is drawn, until its
+    /// turn has gone and the leaf has come down (or 30 s), then says what they showed (`reader.deferredSwipe`).
+    private func watchDeferredSwipe(forward: Bool) {
+        deferredSwipeWatch?.stop()
+        deferredSwipe = DeferredSwipeFrames(forward: forward)
+        CurlDrawn.edge = nil
+        var leafSeen = false, flatAfter = 0
+        let watch = TurnFrameWatch { [weak self] in
+            guard let self, !self.closed, self.deferredSwipe != nil else { return nil }
+            if self.curl.isActive {
+                let edge = CurlDrawn.edge ?? Double(self.curl.finger.x / max(1, self.curl.size.width))
+                self.deferredSwipe?.add(.leaf(edge))
+                if self.deferredSwipe?.frames.contains(.turn) == true { leafSeen = true }
+            } else {
+                self.deferredSwipe?.add(.flat)
+                if leafSeen { flatAfter += 1 }
+            }
+            return leafSeen && flatAfter >= 3 ? nil : []
+        } ended: { [weak self] _, _, _ in self?.endDeferredSwipe() }
+        deferredSwipeWatch = watch
+        watch.start()
+    }
+
+    private func endDeferredSwipe() {
+        deferredSwipeWatch?.stop()
+        deferredSwipeWatch = nil
+        guard let frames = deferredSwipe else { return }
+        deferredSwipe = nil
+        let verdict = "\(frames.whole ? "whole" : "not whole"); leaf before its turn \(frames.leafBeforeTurn); stood \(frames.longestStand); back \(frames.framesBack); finished \(frames.finished); frames: \(frames.sequence)"
+        readerLog.notice("swipe: deferred, \(verdict, privacy: .public)")
+        weakModel?.deferredSwipeProbe = verdict
+    }
     /// His jump Readium refused while busy, held until it is idle (`go(his:)`).
     private let refusedJumps = RefusedJumps()
     /// His refused jumps and how each ended, counted for telemetry (`RefusedJumpCounts`).
@@ -3487,11 +3523,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                                        turning: isTurning, veiled: veil != nil, jumpStarting: jumpStarting) else { return false }
         readerLog.notice("turn: \(forward ? "forward" : "back", privacy: .public) waits for Readium (\(self.refusedJumps.isHolding ? "his jump held, which it replaces" : "busy", privacy: .public))")
         Task { [weak self] in
-            _ = await self?.sendHis(.turn, limit: JumpLanding.veilLimit) { [weak self] in
+            let outcome = await self?.sendHis(.turn, limit: JumpLanding.veilLimit) { [weak self] in
                 guard let self, !self.navigator.isNavigating else { return false }
+                self.deferredSwipe?.add(.turn)
                 // The jump it replaced lets its veil go: the turn doesn't wait on that.
                 return self.startTurn(forward: forward, overVeil: true)
             }
+            if outcome?.went != true { self?.endDeferredSwipe() }
         }
         return true
     }
@@ -3922,7 +3960,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             // Readium as a tap's does (`turnWaitsForReadium`).
             panWaits = TurnGate.waitsForReadium(holdingHisJump: refusedJumps.isHolding, readiumBusy: navigator.isNavigating,
                                                 turning: isTurning, veiled: veil != nil, jumpStarting: jumpStarting)
-            if panWaits { return }
+            if panWaits {
+                if LaunchOptions.isUITest { watchDeferredSwipe(forward: panForward) }
+                return
+            }
             Task {
                 guard await prepareTurn(forward: panForward, startingAt: point) else { return }
                 updateFinger(pan.location(in: view))
@@ -3940,7 +3981,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             readerLog.notice("swipe: \(self.panForward ? "forward" : "back", privacy: .public) travelled \(Int(travel), privacy: .public) pt at \(Int(v), privacy: .public) pt/s; turns \(complete, privacy: .public)")
             if panWaits {
                 panWaits = false
-                if complete { turn(forward: panForward) }
+                deferredSwipe?.add(.lift)
+                if complete { turn(forward: panForward) } else { endDeferredSwipe() }
                 return
             }
             guard curl.isActive, curl.top != nil, curl.beneath != nil else {
@@ -3980,7 +4022,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer is TouchNoticer { return true }
         guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
-        guard model.pageTurn == .curl || model.pageTurn == .fade, !isTurning, veil == nil, !jumpStarting else { return false }
+        // While his jump is held under its veil, his swipe is his newest move: it begins, and its turn waits as a tap's.
+        guard model.pageTurn == .curl || model.pageTurn == .fade, !isTurning,
+              refusedJumps.isHolding || veil == nil && !jumpStarting else { return false }
         let v = pan.velocity(in: view)
         return abs(v.x) > abs(v.y) * 1.2
     }

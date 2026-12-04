@@ -590,6 +590,9 @@ final class ReaderModel {
     /// whole: a picture cut off, short of the page or out of its own proportions, a leaf over it, or the page itself
     /// mid-layout ("3 broken (cover squeezed, leaf)", gatefold#537). Never set outside UI tests.
     var turnFramesProbe = ""
+    /// UI tests: the frames of his last swipe whose turn waited for Readium, and their verdict
+    /// (`DeferredSwipeFrames`): "whole; ..." or "not whole; ...". Never set outside UI tests.
+    var deferredSwipeProbe = ""
     /// UI tests: the fold's leaf (`UnfoldLeaf`) is on screen.
     @ObservationIgnored var foldLeafUp = false
     /// UI tests: reflows that found their page loaded anew (the chapter thrown away and reloaded; gatefold#302).

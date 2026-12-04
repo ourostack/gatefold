@@ -76,6 +76,32 @@ final class RefusedJumpUITests: XCTestCase {
         XCTAssertEqual(file, jumps.targets.first, "\(what): the page isn't in the first scrub's chapter, a page on")
     }
 
+    /// His swipe made while his second scrub is held behind the first's slow chapter: its turn waits for Readium, as a
+    /// tap's does, and replaces the held scrub. The app records every display frame from his finger down until the turn
+    /// has finished (`reader.deferredSwipe`): no leaf lifts while it waits (so none freezes mid-page), and once it goes
+    /// the leaf runs to the far side, never back (so none snaps back as though the swipe failed).
+    func testADeferredSwipeShowsNoFrozenLeafAndTurnsWhole() {
+        let what = "a deferred swipe"
+        launch(["-GatefoldPageTurn", "curl", "-GatefoldProbeJumps", "0.3@0,0.7@0.15", "-GatefoldSlowChapterSeconds", "10"])
+        XCTAssertTrue(readsUntil(reads: 100) { value("reader.hisJumps").hasPrefix("targets ") && value("reader.hisJumps").split(separator: ";")[0].split(separator: " ").count == 3 },
+                      "\(what): the probe's two scrubs weren't made; reader.hisJumps reads \(value("reader.hisJumps"))")
+        shoot("\(what): before the swipe, the second scrub held")
+        el("reader.page").swipeLeft()
+        shoot("\(what): just after the swipe, its turn waiting")
+        XCTAssertTrue(readsUntil(reads: 300) { !value("reader.deferredSwipe").isEmpty },
+                      "\(what): the swipe was never deferred, or its frames never ended")
+        let frames = value("reader.deferredSwipe")
+        print("REFUSEDJUMP \(what): \(frames)")
+        let jumps = hisJumps(what, ends: 3)
+        print("REFUSEDJUMP \(what): targets \(jumps.targets.joined(separator: " ")), ends \(jumps.ends.joined(separator: " "))")
+        XCTAssertTrue(frames.hasPrefix("whole"), "\(what): \(frames)")
+        XCTAssertTrue(jumps.ends.contains("turn:resent"), "\(what): the swipe's turn didn't wait for Readium and go (\(jumps.ends))")
+        XCTAssertTrue(jumps.ends.contains("scrubber:replaced"), "\(what): the held scrub wasn't replaced by the swipe (\(jumps.ends))")
+        let shown = landed(what, on: nil)
+        XCTAssertEqual(shown.split(separator: "@").first.map(String.init), jumps.targets.first,
+                       "\(what): the page isn't in the first scrub's chapter, a page on")
+    }
+
     /// A jump still refused when its limit runs out (2 s here, the first's chapter 8 s late): the pill says so, as
     /// Back's does, never a silent flash, and one tap on it sends the jump again, and it lands.
     func testAJumpStillRefusedAtItsLimitSaysSoAndTheTapLands() {
