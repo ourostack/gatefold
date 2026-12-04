@@ -828,6 +828,56 @@ import Testing
         f.model.close()
     }
 
+    /// The cap on a landing's reads (`landingCap`, run 47221739074) is the launch jump's alone, a test's: Back keeps
+    /// reading and sending past it. With a 50 ms cap and beats that take real time, Back's first go drops its place, and
+    /// Back is sent again well after the cap and reaches his page.
+    @Test func backIsSentAgainPastTheLaunchJumpsCap() async throws {
+        let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05)
+        f.model.landingCap = .milliseconds(50)
+        await f.model.load()
+        let his = try #require(f.page.currentLocation)
+        await f.model.locationDidChange(his)
+        await f.model.go(toProgression: 0.7, rememberBack: true)
+        f.model.backBeat = { try? await Task.sleep(for: .milliseconds(30)) }
+        f.page.dropsPlaceInFile = 1
+        var sent: [ContinuousClock.Instant] = []
+        f.page.onGo = { sent.append(.now) }
+        let began = ContinuousClock.now
+        await f.model.goBack()
+        #expect(sent.count >= 2, "Back was never sent again after its go dropped the place (\(sent.count) sent)")
+        #expect(sent.last.map { $0 - began > .milliseconds(50) } == true, "Back's last send came within the launch jump's cap")
+        let want = his.locations.totalProgression ?? -1
+        #expect(abs((f.page.currentLocation?.locations.totalProgression ?? -2) - want) < 0.005, "Back didn't reach his page")
+        f.model.close()
+    }
+
+    /// The same for a contents jump inside its file: its correction, dropped by the page, is sent again past the launch
+    /// jump's cap, and the jump lands on its chapter.
+    @Test func aContentsJumpInsideItsFileIsSentAgainPastTheLaunchJumpsCap() async throws {
+        let f = try await S.make(remote: { _, _ in nil }, startAt: 0.05, jumpBeat: { try? await Task.sleep(for: .milliseconds(30)) })
+        f.model.landingCap = .milliseconds(50)
+        await f.model.load()
+        await f.model.locationDidChange(try #require(f.page.currentLocation))
+        let entry = try await placedEntry(f)
+        let fragment = try #require(entry.link.url().fragment)
+        nonisolated(unsafe) let publication = f.publication
+        let opened = try #require(await publication.locate(entry.link))
+        let fileStart = opened.copy(locations: { $0.fragments = []; $0.progression = 0 }, text: { $0 = Locator.Text() })
+        f.page.linkOpens = fileStart
+        f.page.fragmentAt[fragment] = 0.6
+        f.page.dropsPlaceInFile = 1
+        var sent: [ContinuousClock.Instant] = []
+        f.page.onGo = { sent.append(.now) }
+        let began = ContinuousClock.now
+        await f.model.go(to: entry)
+        await waitWhile { (saved(f).flatMap { try? Locator(jsonString: $0) }?.locations.progression ?? 0) < 0.5 }
+        #expect(f.page.dropsPlaceInFile == 0, "the dropped correction never happened")
+        #expect(sent.count >= 2, "the correction was never sent again after the page dropped it (\(sent.count) sent)")
+        #expect(sent.last.map { $0 - began > .milliseconds(50) } == true, "the last correction came within the launch jump's cap")
+        #expect((f.page.currentLocation?.locations.progression ?? 0) > 0.5, "the page stayed on the file's start")
+        f.model.close()
+    }
+
     /// Back goes to the page he was reading, even when "where he is" still names the chapter's start
     /// (gatefold#143: on CI a slow opening landed on his page while `location` stayed at the chapter's
     /// first page, so Back remembered that start and took him there).
