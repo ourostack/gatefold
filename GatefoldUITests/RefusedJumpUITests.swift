@@ -137,15 +137,23 @@ final class RefusedJumpUITests: XCTestCase {
     }
 
     /// A jump still refused when its limit runs out (1 s here, the chapter 2 s late): the pill says so, as
-    /// Back's does, never a silent flash, and one tap on it sends the jump again, and it lands. The tap comes while the
-    /// chapter may still be loading: then it waits in turn, and lands after the second.
+    /// Back's does, never a silent flash, and one tap on it sends the jump again, and it lands. The pill comes up over a
+    /// page of words, with no veil and no loading sign: here the earlier jump's, once its late chapter has come. Up over
+    /// that jump's bare page and spinner, it said it gave up while the spinner said it was still trying (after7, run
+    /// 47337595533).
     func testAJumpStillRefusedAtItsLimitSaysSoAndTheTapLands() {
         let what = "a jump that gave up"
         launch(["-GatefoldProbeJumps", "0.25@0,0.28@1.0,0.27@1.6", "-GatefoldSlowChapterSeconds", "2", "-GatefoldVeilLimitSeconds", "1"])
         let pill = el("reader.back")
-        XCTAssertTrue(readsUntil(reads: 300) { pill.exists && pill.label == Self.tryAgain },
-                      "\(what): the pill never said the jump didn't go; it reads \(pill.exists ? pill.label : "nothing")")
+        var seenUnderIt = ""
+        XCTAssertTrue(readsUntil(reads: 300) {
+            guard pill.exists, pill.label == Self.tryAgain else { return false }
+            seenUnderIt = value("reader.seen")
+            return true
+        }, "\(what): the pill never said the jump didn't go; it reads \(pill.exists ? pill.label : "nothing")")
         shoot("\(what): the pill")
+        print("REFUSEDJUMP \(what): under the pill, reader.seen read \(seenUnderIt)")
+        XCTAssertEqual(seenUnderIt, "words", "\(what): the pill came up over no page of words (sign, veil, spinner or bare)")
         pill.tap()
         _ = probeDone(what)
         let jumps = hisJumps(what, ends: 4, oneGaveUp: true)
