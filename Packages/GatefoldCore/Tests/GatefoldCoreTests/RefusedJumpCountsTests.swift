@@ -31,7 +31,7 @@ struct RefusedJumpCountsTests {
     /// The names PostHog sees: a path and an end, nothing about the book or him.
     @Test func theNamesAreStable() {
         #expect(RefusedJumpCounts.Path.allCases.map(\.rawValue)
-                == ["scrubber", "contents", "search", "highlight", "bookmark", "link"])
+                == ["scrubber", "contents", "search", "highlight", "bookmark", "link", "turn"])
         #expect(RefusedJumpCounts.End.allCases.map(\.rawValue) == ["resent", "gave_up", "dropped", "replaced", "refused"])
     }
 }

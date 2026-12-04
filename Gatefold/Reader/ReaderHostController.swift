@@ -224,10 +224,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var turnFrames = TurnFrames()
     /// Long presses on the page and how many selected nothing, counted for telemetry (`LongPresses`).
     private var longPresses = LongPresses()
+    /// A drag begun while Readium was busy or his jump was held: it lifts no leaf, and turns as a tap does when he lets go.
+    private var panWaits = false
     /// His jump Readium refused while busy, held until it is idle (`go(his:)`).
     private let refusedJumps = RefusedJumps()
     /// His refused jumps and how each ended, counted for telemetry (`RefusedJumpCounts`).
     private var refusedJumpCounts = RefusedJumpCounts()
+    /// UI tests: how each jump of his ended here, "<path>:<end>", for the refused-jumps probe.
+    private(set) var probeEnds: [String] = []
     /// The glass's first finger now down: where (in the navigator's view), when, and whether it has dragged.
     private var pressDown: (point: CGPoint, time: TimeInterval, dragged: Bool)?
     /// Each first finger down's number, so a press recovered late knows whether another has begun since.
@@ -3470,7 +3474,30 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     @discardableResult
     func turn(forward: Bool) -> Bool {
-        guard TurnGate.starts(turning: isTurning, veiled: veil != nil, jumpStarting: jumpStarting) else { return true }
+        if turnWaitsForReadium(forward: forward) { return true }
+        return startTurn(forward: forward, overVeil: false)
+    }
+
+    /// A turn he asks for while Readium is busy, or while his jump is held (`TurnGate.waitsForReadium`): Readium would
+    /// refuse it, and he'd see nothing or the end leaf. It replaces the held jump and goes once Readium is idle, as a
+    /// refused jump does (`RefusedJumps`), within the veil's limit. True when it waits.
+    private func turnWaitsForReadium(forward: Bool) -> Bool {
+        guard model.pageTurn != .scroll,
+              TurnGate.waitsForReadium(holdingHisJump: refusedJumps.isHolding, readiumBusy: navigator.isNavigating,
+                                       turning: isTurning, veiled: veil != nil, jumpStarting: jumpStarting) else { return false }
+        readerLog.notice("turn: \(forward ? "forward" : "back", privacy: .public) waits for Readium (\(self.refusedJumps.isHolding ? "his jump held, which it replaces" : "busy", privacy: .public))")
+        Task { [weak self] in
+            _ = await self?.sendHis(.turn, limit: JumpLanding.veilLimit) { [weak self] in
+                guard let self, !self.navigator.isNavigating else { return false }
+                // The jump it replaced lets its veil go: the turn doesn't wait on that.
+                return self.startTurn(forward: forward, overVeil: true)
+            }
+        }
+        return true
+    }
+
+    private func startTurn(forward: Bool, overVeil: Bool) -> Bool {
+        guard TurnGate.starts(turning: isTurning, veiled: veil != nil && !overVeil, jumpStarting: jumpStarting) else { return true }
         switch model.pageTurn {
         case .scroll:
             return false
@@ -3891,6 +3918,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             panStart = point
             if model.chromeVisible { model.setChrome(false) }
             panEnded = nil
+            // Readium busy, or his jump held: the drag lifts no leaf. If it turns when he lets go, the turn waits for
+            // Readium as a tap's does (`turnWaitsForReadium`).
+            panWaits = TurnGate.waitsForReadium(holdingHisJump: refusedJumps.isHolding, readiumBusy: navigator.isNavigating,
+                                                turning: isTurning, veiled: veil != nil, jumpStarting: jumpStarting)
+            if panWaits { return }
             Task {
                 guard await prepareTurn(forward: panForward, startingAt: point) else { return }
                 updateFinger(pan.location(in: view))
@@ -3906,6 +3938,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             let complete = pan.state != .cancelled
                 && PageSwipe.turns(forward: panForward, travel: travel, velocity: v, width: view.bounds.width)
             readerLog.notice("swipe: \(self.panForward ? "forward" : "back", privacy: .public) travelled \(Int(travel), privacy: .public) pt at \(Int(v), privacy: .public) pt/s; turns \(complete, privacy: .public)")
+            if panWaits {
+                panWaits = false
+                if complete { turn(forward: panForward) }
+                return
+            }
             guard curl.isActive, curl.top != nil, curl.beneath != nil else {
                 panEnded = complete
                 return
@@ -4203,6 +4240,23 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             defer { pullEdge = nil }
             guard let edge = pullEdge,
                   let forward = ScrollPull.turn(from: edge, dragged: pan.translation(in: scroll)) else { return }
+            // Readium busy, or his jump held: the chapter's turn waits for Readium as a tap's does.
+            if TurnGate.waitsForReadium(holdingHisJump: refusedJumps.isHolding, readiumBusy: navigator.isNavigating,
+                                        turning: isTurning, veiled: veil != nil, jumpStarting: jumpStarting) {
+                readerLog.notice("scroll: pulled past the chapter's \(forward ? "end" : "start", privacy: .public) while Readium is busy; the chapter's turn waits for it")
+                Task { [weak self] in
+                    _ = await self?.sendHis(.turn, limit: JumpLanding.veilLimit) { [weak self] in
+                        guard let self, !self.navigator.isNavigating else { return false }
+                        let moved = await self.arrivalTurn {
+                            forward ? await self.navigator.goForward(options: .init(animated: false))
+                                    : await self.navigator.goBackward(options: .init(animated: false))
+                        }
+                        if moved { self.weakModel?.userTurnedPage() }
+                        return moved
+                    }
+                }
+                return
+            }
             guard TurnGate.starts(turning: isTurning, veiled: veil != nil, jumpStarting: jumpStarting) else { return }
             readerLog.notice("scroll: pulled past the chapter's \(forward ? "end" : "start", privacy: .public); turning the chapter")
             isTurning = true
@@ -4305,6 +4359,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private func sendHis(_ path: RefusedJumpCounts.Path, limit: Duration, _ go: () async -> Bool) async -> RefusedJumps.Outcome {
         let began = ContinuousClock.now
         let outcome = await refusedJumps.send(limit: limit, go: go, isNavigating: { [weak self] in self?.navigator.isNavigating ?? false })
+        if LaunchOptions.isUITest { probeEnds.append("\(path.rawValue):\(outcome.counted?.rawValue ?? "taken")") }
         if let end = outcome.counted {
             readerLog.notice("jump: his \(path.rawValue, privacy: .public) jump was refused by Readium, \(end.rawValue, privacy: .public) after \(ReaderModel.ms(since: began), privacy: .public) ms")
             if let batch = refusedJumpCounts.add(path, end) { GatefoldTelemetry.shared.capture(batch, sent: .batch) }

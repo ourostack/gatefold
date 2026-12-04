@@ -12,7 +12,7 @@ public struct RefusedJumpCounts: Sendable, Equatable {
 
     /// Where his jump came from.
     public enum Path: String, CaseIterable, Sendable {
-        case scrubber, contents, search, highlight, bookmark, link
+        case scrubber, contents, search, highlight, bookmark, link, turn
     }
 
     /// How a refused jump ended.

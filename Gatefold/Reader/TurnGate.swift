@@ -6,8 +6,12 @@ enum TurnGate {
         !turning && !veiled && !jumpStarting
     }
 
-    /// Whether a turn he asks for waits for Readium instead of going now.
+    /// Whether a turn he asks for waits for Readium to be idle (`RefusedJumps`) instead of going now. Readium refuses a
+    /// turn while it is busy (another go under way): his margin tap, key, VoiceOver swipe, deck button or drag would do
+    /// nothing, or show the end leaf. While his jump is held, the turn replaces it, under its veil or not: the newest move
+    /// wins. With nothing held, a turn waits only where the gate would let it start: under a veil, or during his own turn,
+    /// the gate holds it off as before.
     static func waitsForReadium(holdingHisJump: Bool, readiumBusy: Bool, turning: Bool, veiled: Bool, jumpStarting: Bool) -> Bool {
-        false
+        holdingHisJump || readiumBusy && starts(turning: turning, veiled: veiled, jumpStarting: jumpStarting)
     }
 }
