@@ -312,10 +312,12 @@ struct GatefoldPlaceTelemetryTests {
         presses.lateMenuOffered()
         presses.menuOfferedByPostcheck()
         presses.menuOfferedByPostcheck()
+        presses.announcedMenuMissingAtLastLook()
         let p = GatefoldTelemetry.longPressesProperties(presses.take(), sent: .closed)
         #expect(Set(p.keys) == ["long_press_total", "long_press_dropped", "long_press_recovered", "first_total",
                                 "first_dropped", "off_words", "recognizers_not_found", "late_menu_offered",
-                                "menu_offered_by_postcheck", "sent"])
+                                "menu_offered_by_postcheck", "announced_menu_missing_at_last_look", "sent"])
+        #expect(p["announced_menu_missing_at_last_look"] == .int(1))
         #expect(p["late_menu_offered"] == .int(1))
         #expect(p["menu_offered_by_postcheck"] == .int(2))
         #expect(p["long_press_recovered"] == .int(1))

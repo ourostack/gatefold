@@ -81,6 +81,17 @@ struct LongPressesTests {
         #expect(!only.take().isEmpty)
     }
 
+    /// A press whose menu WebKit announced but that the last look found gone, the selection still there, is counted
+    /// apart and not acted on: device counts say whether an announced menu is ever dropped (gatefold#1005).
+    @Test func anAnnouncedMenuMissingAtTheLastLookIsCountedApart() {
+        var presses = LongPresses()
+        presses.announcedMenuMissingAtLastLook()
+        let counts = presses.take()
+        #expect(counts.announcedMenuMissingAtLastLook == 1)
+        #expect(!counts.isEmpty, "a summary with only this count is still sent")
+        #expect(presses.take().announcedMenuMissingAtLastLook == 0)
+    }
+
     @Test func aRecoveredPressIsCountedWithTheDropped() {
         var presses = LongPresses()
         presses.add(.dropped, firstSinceLaunch: true)
@@ -201,6 +212,38 @@ struct PressRecoveryTests {
         #expect(!claimed5, "WebKit's menu came since the press began")
         let claimed6 = offers.claim(press: 2, pressedAt: 12)
         #expect(claimed6, "a menu before the press began is another press's")
+    }
+
+    /// The last look measures, and doesn't act on, a menu WebKit announced that isn't up: the selection is still there,
+    /// no edit menu is on screen, and nothing else is. Acting on it would bring back a menu after he chose Copy from
+    /// WebKit's, whose touch the reader doesn't see.
+    @Test func theLastLookCountsAnAnnouncedMenuThatIsMissing() {
+        #expect(PressRecovery.announcedMenuMissing(pageHoldsSelection: true, webKitAnnounced: true, menuOnScreen: false,
+                                                   scene: still))
+        #expect(!PressRecovery.announcedMenuMissing(pageHoldsSelection: true, webKitAnnounced: true, menuOnScreen: true,
+                                                    scene: still), "the menu is up")
+        #expect(!PressRecovery.announcedMenuMissing(pageHoldsSelection: false, webKitAnnounced: true, menuOnScreen: false,
+                                                    scene: still), "the selection went with the menu")
+        #expect(!PressRecovery.announcedMenuMissing(pageHoldsSelection: true, webKitAnnounced: false, menuOnScreen: false,
+                                                    scene: still), "no announcement: the last look offers its own")
+        let controls = PressRecovery.Scene(voiceOver: false, controlsUp: true, panelOver: false, turning: false)
+        #expect(!PressRecovery.announcedMenuMissing(pageHoldsSelection: true, webKitAnnounced: true, menuOnScreen: false,
+                                                    scene: controls))
+    }
+
+    /// Only WebKit's announcement is measured: a press the reader offered its own menu for, or is offering one now, is not.
+    @Test func webKitsAnnouncementIsKeptApartFromTheReadersMenu() {
+        var offers = PressRecovery.MenuOffers()
+        offers.came(at: 11, webKit: true)
+        #expect(offers.onlyWebKitAnnounced(press: 1, pressedAt: 10))
+        #expect(!offers.onlyWebKitAnnounced(press: 2, pressedAt: 12), "an announcement before the press began")
+        offers.came(at: 13, webKit: false)
+        #expect(!offers.onlyWebKitAnnounced(press: 1, pressedAt: 10), "the reader's menu came too")
+        var offering = PressRecovery.MenuOffers()
+        offering.came(at: 21, webKit: true)
+        let claimed = offering.claim(press: 3, pressedAt: 22)
+        #expect(claimed)
+        #expect(!offering.onlyWebKitAnnounced(press: 3, pressedAt: 20), "the reader is offering one now")
     }
 
     @Test func anOfferThatFoundNoWordLeavesThePressFreeForTheNextPath() {

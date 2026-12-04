@@ -32,6 +32,8 @@ public struct LongPresses: Sendable, Equatable {
         /// Presses whose page held a selection with no menu up at the last look (`PressRecovery.postcheck`), so the
         /// reader offered its own, whatever the decision had been: the net under every other path.
         public private(set) var menuOfferedByPostcheck = 0
+        /// Red stub.
+        public private(set) var announcedMenuMissingAtLastLook = 0
         public init() {}
         public var isEmpty: Bool {
             total == 0 && offWords == 0 && recognizersNotFound == 0 && lateMenuOffered == 0 && menuOfferedByPostcheck == 0
@@ -85,6 +87,9 @@ public struct LongPresses: Sendable, Equatable {
     public mutating func menuOfferedByPostcheck() {
         counts.addMenuOfferedByPostcheck()
     }
+
+    /// Red stub.
+    public mutating func announcedMenuMissingAtLastLook() {}
 
     /// What is counted and not yet sent, and a fresh start. Empty when there is nothing to send.
     public mutating func take() -> Counts {

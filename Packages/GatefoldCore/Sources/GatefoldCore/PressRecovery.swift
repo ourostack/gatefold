@@ -79,6 +79,11 @@ public enum PressRecovery {
         /// An edit menu, WebKit's or the reader's, is about to show.
         public mutating func came(at time: TimeInterval) { cameAt = max(cameAt, time) }
 
+        /// Red stub.
+        public mutating func came(at time: TimeInterval, webKit: Bool) { came(at: time) }
+        /// Red stub.
+        public func onlyWebKitAnnounced(press: Int, pressedAt: TimeInterval) -> Bool { false }
+
         /// Whether a menu came for the press that began at `pressedAt`, or a path is offering it one now.
         public func menuCame(press: Int, pressedAt: TimeInterval) -> Bool {
             cameAt >= pressedAt || offering == press
@@ -107,6 +112,10 @@ public enum PressRecovery {
     public static func postcheck(pageHoldsSelection: Bool, menuCame: Bool, scene: Scene) -> Bool {
         pageHoldsSelection && !menuCame && scene.isStill
     }
+
+    /// Red stub: whether the last look found WebKit's announced menu missing.
+    public static func announcedMenuMissing(pageHoldsSelection: Bool, webKitAnnounced: Bool, menuOnScreen: Bool,
+                                            scene: Scene) -> Bool { false }
 
     /// What to do with a press that ended so: `webKitBegan` if WebKit's own selection press began during it, nil if
     /// the reader found none of WebKit's selection recognizers to hear it by; `waited` once it has had `webKitWait`;
