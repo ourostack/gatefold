@@ -84,8 +84,17 @@ final class FirstTurnUITests: XCTestCase {
         return h
     }
 
-    /// He reads the page he opened before turning it.
-    private func reads() { Thread.sleep(forTimeInterval: Self.reading) }
+    /// He reads the page he opened before turning it: its frames logged, where the curl prime once drew a second after
+    /// the page sat still, and the longest given in a `FIRSTTURN` line (nothing asks the app anything meanwhile).
+    private func reads() {
+        guard let times = clock.frames(tail: Self.reading, during: {}) else {
+            print("FIRSTTURN \(device) | reading | no frame log")
+            return
+        }
+        let h = FrameHitches.analyze(times: times)
+        print(String(format: "FIRSTTURN %@ | reading | longest %.0f ms at %.2f s | frames %d", device, h.longestMs, h.longestAt,
+                     h.frames))
+    }
     private static let reading: TimeInterval = 5
 
     private var device: String { ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] ?? UIDevice.current.model }
