@@ -4989,6 +4989,17 @@ final class ReaderModel {
     /// The pill's two places with the controls down, in window points, as the chrome lays them out.
     @ObservationIgnored var backPlaces: JumpBack.Places?
 
+    // MARK: His jumps Readium refuses
+
+    /// His last jump never went: the pill says so until he taps it or moves.
+    private(set) var jumpGaveUp = false
+    /// The pill is up with the controls down.
+    var pillUp: Bool { showJumpBack && backLocator != nil }
+    /// The pill has something to say.
+    var hasPill: Bool { backLocator != nil }
+    /// The pill's tap.
+    func pillTapped() async { await goBack() }
+
     // MARK: Bookmarks
 
     func toggleBookmark() async {
