@@ -157,7 +157,8 @@ import Testing
     /// end of `JumpLanding`'s 150 reads, 30 s of 200 ms beats and longer where the beats stretch under load.
     @Test func aLaunchJumpReadiumNeverTakesEndsAtItsLimitFromItsFirstSend() async throws {
         let o = try await open(screenStaysPut: false, cap: .seconds(1), refusals: .max, limit: .seconds(2))
-        #expect(try await readyWithin(6, o.model), "the page is still not ready 6 s after a launch jump Readium never took, with a 2 s limit")
+        let ready = try await readyWithin(6, o.model)
+        #expect(ready, "the page is still not ready 6 s after a launch jump Readium never took, with a 2 s limit")
         #expect(o.page.jumps.isEmpty && o.page.refusedJumps > 0, "\(o.page.jumps.count) gos taken, \(o.page.refusedJumps) refused")
         #expect(o.model.launchJumpEnd == .limited, "the launch jump ended \(String(describing: o.model.launchJumpEnd)), not at its limit")
         o.model.close()
