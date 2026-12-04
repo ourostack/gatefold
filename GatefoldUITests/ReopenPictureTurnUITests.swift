@@ -4,8 +4,9 @@ import XCTest
 /// Turning the iPad while a reopen still shows his page's picture (gatefold#970). The picture was drawn into the turned
 /// screen as it was, his upright page stretched a third wider and a quarter shorter until the live page lifted it, 5 to
 /// 7 s on CI (probe run 47291203680). Judged on the screen (`InkBlock`): the words' block keeps the shape it had
-/// upright in every frame of the turn's animation, as the app copies them from the screen (`reader.reopenTurnFrames`),
-/// and in every screenshot taken while the picture shows after it; none is blank. Once the live page lifts the
+/// upright in every screenshot taken while the picture shows after the turn; none is blank. Judged from the screen's
+/// screenshots only: copying frames inside the app during the turn held main (`drawHierarchy` waiting on the render
+/// server, 1037 ms in verify run 47406945334), and a held main is what shows the stretched page. Once the live page lifts the
 /// picture, it shows his words, his running head and his kept place.
 @MainActor
 final class ReopenPictureTurnUITests: XCTestCase {
@@ -55,7 +56,6 @@ final class ReopenPictureTurnUITests: XCTestCase {
         sleep(4)
         app.quit()
         app.launchArguments = common
-        if let dir = ProcessInfo.processInfo.environment["GATEFOLD_PROOF_SHOTS"] { app.launchEnvironment["GATEFOLD_REOPEN_TURN_SHOTS"] = dir }
         app.relaunch()
 
         let picture = app.descendants(matching: .any)["reader.reopenPicture"].firstMatch
@@ -114,16 +114,6 @@ final class ReopenPictureTurnUITests: XCTestCase {
             XCTAssertTrue(InkBlock.keepsShape(shape, of: 1),
                           "attempt \(attempt), screenshot \(n + 1) after the turn: the picture keeps its shape (words' block \(String(format: "%.2f", shape)) times as wide to tall as upright)")
         }
-        // Each frame of the turn's animation, as the app copied it from the screen.
-        let turnFrames = el("reader.reopenTurnFrames")
-        XCTAssertTrue(turnFrames.waitForExistence(timeout: 15), "attempt \(attempt): the app judged the turn's frames")
-        let frames = turnFrames.value as? String ?? ""
-        print("REOPENTURN attempt \(attempt): the turn's frames: \(frames)")
-        XCTAssertFalse(frames.hasPrefix("not watched"), "attempt \(attempt): the app watched the turn's frames: \(frames)")
-        XCTAssertFalse(frames.hasPrefix("frames 0,"), "attempt \(attempt): the app judged at least one frame of the turn: \(frames)")
-        XCTAssertTrue(frames.contains("blank 0,"), "attempt \(attempt): no frame of the turn was blank: \(frames)")
-        XCTAssertTrue(frames.contains("stretched 0,"), "attempt \(attempt): no frame of the turn was stretched: \(frames)")
-
         // The live page lifts the picture onto his place.
         XCTAssertTrue(picture.waitForNonExistence(timeout: 40), "attempt \(attempt): the live page lifted the picture")
         let back = settledText(timeout: 40, quiet: 3)
