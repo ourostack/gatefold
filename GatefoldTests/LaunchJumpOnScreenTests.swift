@@ -23,7 +23,9 @@ import Testing
     /// A launch jump to a place well inside a later file, with Readium's report staying on the book's first page.
     /// `holdsFirstJump`: the jump is held until the test lets it go, as a chapter's load holds Readium's go; that first
     /// go then opens the file's first page and drops the place inside it.
-    private func open(screenStaysPut: Bool, cap: Duration = .seconds(15), holdsFirstJump: Bool = false) async throws -> Opened {
+    /// `refusals`: gos Readium refuses first, as it does while the web view loads.
+    private func open(screenStaysPut: Bool, cap: Duration = .seconds(15), holdsFirstJump: Bool = false,
+                      refusals: Int = 0, limit: Duration = .seconds(65)) async throws -> Opened {
         let publication = try await ReaderSyncTests.publication()
         var goTo = 0.0
         var target: Locator?
@@ -50,11 +52,14 @@ import Testing
         if holdsFirstJump {
             page.holdsJumps = true
             page.dropsPlaceInFile = 1
+            page.screenShowsDrops = refusals > 0
         }
+        page.refusesJumps = refusals
         // A beat as a device's: 200 ms. Its reads run out only after 30 s.
         let model = ReaderModel(book: book, publication: publication, app: app, page: page, goTo: goTo,
                                 jumpBeat: { try? await Task.sleep(for: .milliseconds(200)) })
         model.landingCap = cap
+        model.launchJumpLimit = limit
         page.model = model
         let load = Task { await model.load() }
         return Opened(model: model, page: page, app: app, opening: opening, target: place, load: load)
@@ -111,6 +116,51 @@ import Testing
         let kept = try #require(saved(o), "the launch jump kept no place")
         #expect(kept.href.string == o.target.href.string && abs((kept.locations.progression ?? -1) - (o.target.locations.progression ?? 0)) < 0.05,
                 "kept \(ReaderModel.placeTag(kept)), not the launch jump's \(ReaderModel.placeTag(o.target))")
+        o.model.close()
+        await o.load.value
+    }
+
+    /// Screenshots run 47274657781, Shots (iphone), `catch-up` (and 46920823729, Shots (ipad), `spread`): on a starved
+    /// runner, one pass's App Store shot showed the first page of the jump's file, not the jump's page. Moby-Dick's
+    /// `-GatefoldGoTo 0.47` showed Chapter 46, where its file starts, while the other pass showed chapters 54-55. Main run
+    /// 47209166097, ipad-rotate-restore, logged the same at 0.31: "finished from the screen at its cap: the scroll view
+    /// shows ...-h-5 @0.00000". The web view was still loading when the jump was first sent, and Readium refuses a go
+    /// then, answering false at once. The cap started at that refused go's return, not at the return of the go Readium
+    /// took. The taken go came back with the chapter's load, about 15 s later, on the file's first page. The cap ran out
+    /// 0.44 s later, before a read or a resend, and finished the jump from the screen on that first page. A refused go
+    /// is not the jump coming back: the cap counts from the first go Readium takes.
+    @Test func aLaunchJumpRefusedWhileTheWebViewLoadsStillLandsOnItsPlace() async throws {
+        // Three refused gos (a read apart, 200 ms beats), then the go Readium takes, held past the 3 s cap by the load.
+        let o = try await open(screenStaysPut: false, cap: .seconds(3), holdsFirstJump: true, refusals: 3)
+        for _ in 0..<200 where o.page.heldJumps == 0 { try await Task.sleep(for: .milliseconds(25)) }
+        try #require(o.page.heldJumps == 1, "the launch jump was never taken")
+        #expect(o.page.refusedJumps == 3, "\(o.page.refusedJumps) gos refused, not 3")
+        try await Task.sleep(for: .milliseconds(3500))
+        o.page.holdsJumps = false
+        o.page.releaseJumps()
+        let ready = try await readyWithin(10, o.model)
+        #expect(ready, "the page is still not ready 10 s after the launch jump came back")
+        #expect(o.page.jumps.count >= 2, "the launch jump was never sent again after its go dropped the place (\(o.page.jumps.count) taken)")
+        for _ in 0..<60 where saved(o).map({ ($0.locations.progression ?? 0) > 0 }) != true { try await Task.sleep(for: .milliseconds(50)) }
+        let kept = try #require(saved(o), "the launch jump kept no place")
+        #expect(kept.href.string == o.target.href.string && abs((kept.locations.progression ?? -1) - (o.target.locations.progression ?? 0)) < 0.05,
+                "kept \(ReaderModel.placeTag(kept)), not the launch jump's \(ReaderModel.placeTag(o.target))")
+        let screen = try #require(o.page.screen)
+        #expect(ScriptedPage.shows(o.target, on: screen),
+                "the screen shows \(screen.path) at \(screen.scrollLeft) of \(screen.scrollWidth) pt, not the launch jump's page")
+        o.model.close()
+        await o.load.value
+    }
+
+    /// The cap counts only from a go Readium takes, so a go it refuses for good mustn't hold the open: the launch jump
+    /// has a limit on the clock from its first send, and says which limit ended it. Without it, the jump went on to the
+    /// end of `JumpLanding`'s 150 reads, 30 s of 200 ms beats and longer where the beats stretch under load.
+    @Test func aLaunchJumpReadiumNeverTakesEndsAtItsLimitFromItsFirstSend() async throws {
+        let o = try await open(screenStaysPut: false, cap: .seconds(1), refusals: .max, limit: .seconds(2))
+        let ready = try await readyWithin(6, o.model)
+        #expect(ready, "the page is still not ready 6 s after a launch jump Readium never took, with a 2 s limit")
+        #expect(o.page.jumps.isEmpty && o.page.refusedJumps > 0, "\(o.page.jumps.count) gos taken, \(o.page.refusedJumps) refused")
+        #expect(o.model.launchJumpEnd == .limited, "the launch jump ended \(String(describing: o.model.launchJumpEnd)), not at its limit")
         o.model.close()
         await o.load.value
     }

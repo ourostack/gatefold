@@ -812,7 +812,7 @@ final class ReaderModel {
             hasMoved = true
             moves += 1
             let jumpMove = moves
-            // Sent until the page says it is there: Readium refuses a jump while it is loading, and a
+            // Sent until the page says it is there: Readium refuses a jump until it is idle, and a
             // web view still loading can take one, open the file's first page and drop the place inside
             // it (CI's Duo opened a jump to 0.993 at 0.938 and stayed; #30). Counted in reads.
             // Landed when the page on screen holds the target's place in its file (`JumpLanding`). A place
@@ -825,16 +825,25 @@ final class ReaderModel {
             // resend (run 47221739074, duo-reviewer-rest: the document reached the server 10.6 s late, the go came back
             // with the page on its file's first page, the first look came past the cap, and the jump to 0.993 was
             // finished on 0.938). The load itself isn't bounded here: `stillWanted` is asked only once a go is back.
+            // A go Readium refuses doesn't start it: its navigator answers false at once until it is idle (before it has made
+            // its spreads, which waits on the book's positions, or while another go or a turn is out), so a jump sent then
+            // would spend the cap on that wait (main run 47209166097, ipad-rotate-restore:
+            // the taken go came back on its file's first page, the cap ran out 0.44 s later and kept that page; Screenshots
+            // run 47274657781 put such a page in an App Store shot).
+            // Its limit counts from the first send, taken or not: a go Readium refuses for good never starts the cap, and
+            // the reads' beats stretch under load, so the limit is what bounds such a jump in time.
             var capped = false
+            var limited = false
             var capAt: ContinuousClock.Instant?
             let cap = landingCap
+            let limitAt = ContinuousClock.now + launchJumpLimit
             if let inFile = locator.locations.progression {
                 let aim = ReadingAnchor(href: locator.href.string, progression: inFile, text: nil)
                 landed = await JumpLanding.land(
                     target: aim,
                     go: { [weak self] in
                         let went = await self?.page?.go(to: locator) == true
-                        if capAt == nil { capAt = ContinuousClock.now + cap }
+                        if went, capAt == nil { capAt = ContinuousClock.now + cap }
                         return went
                     },
                     visible: { [weak self] in await self?.page?.pageRange() },
@@ -848,6 +857,7 @@ final class ReaderModel {
                     stillWanted: { [weak self] in
                         guard let self, self.moves == jumpMove, !self.isClosed else { return false }
                         if let capAt, ContinuousClock.now >= capAt { capped = true; return false }
+                        if ContinuousClock.now >= limitAt { limited = true; return false }
                         return true
                     },
                     beat: jumpBeat)
@@ -857,7 +867,9 @@ final class ReaderModel {
             }
             // Landed by the screen while Readium's report still names another page.
             let byScreen = landed && readiumBehindScreen(locator)
-            readerLog.notice("open: the launch jump to \(target, privacy: .public) \(landed ? byScreen ? "landed on the screen (Readium's report not caught up)" : "landed" : capped ? "wasn't judged done by its \(self.landingCap) cap" : locator.locations.progression == nil ? "was sent once (no place in its file to check)" : "ran out of reads", privacy: .public) at \(self.page?.currentLocation?.locations.totalProgression ?? -1, privacy: .public)")
+            launchJumpEnd = landed ? byScreen ? .landedOnScreen : .landed : capped ? .capped : limited ? .limited
+                : locator.locations.progression == nil ? .sentOnce : .outOfReads
+            readerLog.notice("open: the launch jump to \(target, privacy: .public) \(landed ? byScreen ? "landed on the screen (Readium's report not caught up)" : "landed" : capped ? "wasn't judged done by its \(self.landingCap) cap" : limited ? "wasn't taken by Readium within its \(self.launchJumpLimit) limit from its first send" : locator.locations.progression == nil ? "was sent once (no place in its file to check)" : "ran out of reads", privacy: .public) at \(self.page?.currentLocation?.locations.totalProgression ?? -1, privacy: .public)")
             launchJumpInFlight = false
             // The jump is one move, kept where it ended: Readium's reports on the way (its file's first page)
             // were not places, and a report can't be counted on after it (gatefold#83).
@@ -868,10 +880,10 @@ final class ReaderModel {
                 if let here = page?.currentLocation { await locationDidChange(here) }
             } else if landed, !byScreen {
                 if let here = page?.currentLocation { await locationDidChange(here) }
-            } else if capped, let shown = placeAsShown(naming: locator) {
+            } else if capped || limited, let shown = placeAsShown(naming: locator) {
                 // Not judged done by the cap, and the screen shows another page: that page is the place, as he sees it, and
                 // the cover lifts on it. Its write is named the cap's, not a move of his: he never moved there.
-                readerLog.notice("open: the launch jump finished from the screen at its cap: the scroll view shows \(Self.placeTag(shown), privacy: .public), not the jump's \(Self.placeTag(locator), privacy: .public)")
+                readerLog.notice("open: the launch jump finished from the screen at its \(capped ? "cap" : "limit", privacy: .public): the scroll view shows \(Self.placeTag(shown), privacy: .public), not the jump's \(Self.placeTag(locator), privacy: .public)")
                 await locationDidChange(shown, placeOnly: true, writtenAs: "the launch jump's cap, as the screen shows it")
             } else {
                 // Not landed (the page never showed it, or Readium's own report never caught up), or landed on the screen
@@ -1101,10 +1113,18 @@ final class ReaderModel {
     }
 
     /// How long a test's launch jump may take to be judged done before it is finished from the screen and says why: 15 s,
-    /// as the reflow's cover waits for his words (gatefold#868), counted from its first go's return (its load isn't
-    /// counted). Past it the page shown stays shown, and the cover lifts. The launch jump's alone: a contents jump and Back
-    /// have no clock, and read and resend within `JumpLanding`'s budget.
+    /// as the reflow's cover waits for his words (gatefold#868), counted from the return of the first go Readium takes
+    /// (its load isn't counted). Past it the page shown stays shown, and the cover lifts. The launch jump's alone, with `launchJumpLimit`: a
+    /// contents jump and Back have no clock, and read and resend within `JumpLanding`'s budget.
     @ObservationIgnored var landingCap: Duration = .seconds(15)
+    /// How long a test's launch jump may run from its first send, whether or not Readium ever takes a go. Its cap counts
+    /// only from a go Readium takes, so a go refused for good would otherwise hold the open on `JumpLanding`'s reads,
+    /// whose beats stretch under load. 65 s: about 1.5 times the longest a jump that lands may take, measured on main's
+    /// launch jumps (#987): refused for up to 11.3 s, its taken go held by a load for up to 16.4 s, then the 15 s cap.
+    @ObservationIgnored var launchJumpLimit: Duration = .seconds(65)
+    /// How a test's launch jump ended; its log line says so too.
+    enum LaunchJumpEnd: Equatable { case landed, landedOnScreen, capped, limited, outOfReads, sentOnce }
+    @ObservationIgnored private(set) var launchJumpEnd: LaunchJumpEnd?
 
     /// The cover gives way to the page. A reopen's picture of the page stays over it a moment longer,
     /// while the running head and footer come up beneath, then goes at once: the two are the same

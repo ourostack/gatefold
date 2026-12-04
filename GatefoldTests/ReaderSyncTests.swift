@@ -52,9 +52,19 @@ final class ScriptedPage: ReaderPage {
     /// Jumps a loading web view takes at its file's first page, dropping the place inside it (Readium on
     /// CI's iPad: Back to a page mid-chapter opened the chapter's start, 8c5f294).
     var dropsPlaceInFile = 0
+    /// The scroll view goes to the file's first page a dropped jump opened, as CI's screen did (Screenshots run 47274657781).
+    var screenShowsDrops = false
+    /// Gos Readium refuses, answering false at once: its navigator takes no jump while its spreads load.
+    var refusesJumps = 0
+    private(set) var refusedJumps = 0
 
     @discardableResult
     func go(to locator: Locator) async -> Bool {
+        if refusesJumps > 0 {
+            refusesJumps -= 1
+            refusedJumps += 1
+            return false
+        }
         jumps.append(locator)
         onGo?()
         if holdsJumps { await withCheckedContinuation { held.append($0) } }
@@ -68,6 +78,7 @@ final class ScriptedPage: ReaderPage {
                 text: { $0 = Locator.Text() }
             )
             visibleText = "the chapter's first page"
+            if screenShowsDrops, let here = currentLocation { screen = screenShowing(here) }
             if let model, reportsJumps, reportsOnGo, let here = currentLocation { Task { await model.locationDidChange(here) } }
             return true
         }
