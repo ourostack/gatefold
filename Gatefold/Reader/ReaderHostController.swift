@@ -2170,12 +2170,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return
         }
         // A slow device may still be paginating: judge the page only once it shows text. Each
-        // phase has its own budget, because a picture-only page never shows text.
+        // phase has its own budget, because a picture-only page never shows text; one that says so (`wordless`, a
+        // book's cover) is laid out at once: its 3 s wait kept the page hidden under the opening cover (gatefold#964).
         func laidOutRange(within budget: Duration) async -> VisibleRange? {
             let deadline = ContinuousClock.now + budget
             var range = await visibleRange()
             while let r = range, r.text == nil, ContinuousClock.now < deadline,
-                  !Task.isCancelled, current() {
+                  !Task.isCancelled, current(), !(await pageIsWordless()) {
                 try? await Task.sleep(for: .milliseconds(250))
                 range = await visibleRange()
             }
@@ -3055,6 +3056,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             let end = try await navigator.answer(ReaderJS.pageEnd) as? Double
             return VisibleRange(href: location.href.string, start: start, end: max(start, min(1, end ?? start + 0.0001)), text: held ?? text)
         }
+    }
+
+    /// The page on screen has loaded and shows no words at all, only pictures (`ReaderJS.wordless`); false when it
+    /// can't be asked.
+    func pageIsWordless() async -> Bool {
+        let answer = await Self.onSpread {
+            try await self.navigator.answer(ReaderJS.wordless) as? Int
+        }
+        return answer == 1
     }
 
     /// UI tests: the page on screen draws a picture (`ReaderJS.visiblePicture`), nil when it can't be asked.
