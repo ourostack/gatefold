@@ -12,12 +12,12 @@ import UIKit
 final class ReopenTurnFrames: NSObject {
     /// What the turn showed, frame by frame, for `reader.reopenTurnFrames`.
     struct Report {
-        var frames = 0, blank = 0, stretched = 0, undrawn = 0
+        var frames = 0, blank = 0, stretched = 0, undrawn = 0, uncopied = 0
         var worst = 1.0
         let picture: Double
 
         var text: String {
-            "frames \(frames), blank \(blank), stretched \(stretched), undrawn \(undrawn), worst \(String(format: "%.3f", worst)) times the picture's "
+            "frames \(frames), blank \(blank), stretched \(stretched), undrawn \(undrawn), uncopied \(uncopied), worst \(String(format: "%.3f", worst)) times the picture's "
                 + String(format: "%.3f", picture)
         }
     }
@@ -56,7 +56,11 @@ final class ReopenTurnFrames: NSObject {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
-        let copy = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+        // Filled first with a colour nothing draws, so room the copy never drew isn't read as black (an opaque
+        // renderer's own fill).
+        let copy = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            Self.uncopiedColor.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
             window.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: false)
         }
         report.frames += 1
@@ -67,12 +71,9 @@ final class ReopenTurnFrames: NSObject {
             readerLog.notice("reopen: the turn's frame \(self.report.frames, privacy: .public) at \(at, privacy: .public) ms: blank")
             return
         }
-        let undrawn = InkBlock.solidColumns(points: copy.size) { ctx, rect in
-            UIGraphicsPushContext(ctx)
-            copy.draw(in: rect)
-            UIGraphicsPopContext()
-        } ?? 0
-        readerLog.notice("reopen: the turn's frame \(self.report.frames, privacy: .public) at \(at, privacy: .public) ms: \(String(format: "%.3f", ratio), privacy: .public) wide to its lines' pitch, \(undrawn, privacy: .public) columns undrawn")
+        let (undrawn, uncopied) = Self.columns(copy)
+        readerLog.notice("reopen: the turn's frame \(self.report.frames, privacy: .public) at \(at, privacy: .public) ms: \(String(format: "%.3f", ratio), privacy: .public) wide to its lines' pitch, \(undrawn, privacy: .public) columns undrawn, \(uncopied, privacy: .public) never copied")
+        if uncopied >= Self.undrawnColumns { report.uncopied += 1 }
         if !InkBlock.keepsShape(ratio, of: report.picture) { report.stretched += 1 }
         // The window's room not yet drawn shows its own colour, never black (verify run 47363988586: 344 columns).
         if undrawn >= Self.undrawnColumns { report.undrawn += 1 }
@@ -93,6 +94,38 @@ final class ReopenTurnFrames: NSObject {
         link.invalidate()
         self.link = nil
         done(report)
+    }
+
+    /// Magenta: no page, paper or picture is drawn in it.
+    private static let uncopiedColor = UIColor(red: 1, green: 0, blue: 1, alpha: 1)
+
+    /// Columns of `image` at least 90% black (`undrawn`: black the app drew) and wholly the uncopied colour
+    /// (`uncopied`: room `drawHierarchy` left as it found it).
+    static func columns(_ image: UIImage) -> (undrawn: Int, uncopied: Int) {
+        guard let cg = image.cgImage else { return (0, 0) }
+        let w = cg.width, h = cg.height
+        guard w > 0, h > 0 else { return (0, 0) }
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        let drawn: Bool = px.withUnsafeMutableBytes { raw in
+            guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drawn else { return (0, 0) }
+        var undrawn = 0, uncopied = 0
+        for x in 0..<w {
+            var magenta = 0, black = 0
+            for y in 0..<h {
+                let i = (y * w + x) * 4
+                let r = px[i], g = px[i + 1], b = px[i + 2]
+                if r >= 240, g <= 15, b >= 240 { magenta += 1 } else if r < 40, g < 40, b < 40 { black += 1 }
+            }
+            if magenta == h { uncopied += 1 }
+            if Double(black) >= 0.9 * Double(h) { undrawn += 1 }
+        }
+        return (undrawn, uncopied)
     }
 
     /// Columns of solid black a frame may show before it counts as undrawn: none of a page's words is a column.
