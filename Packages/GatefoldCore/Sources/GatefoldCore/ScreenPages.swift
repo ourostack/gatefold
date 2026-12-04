@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// What decides how a book cuts into screen pages: the page's size, columns a screen and the type.
 /// The paper (theme) doesn't, so it isn't here. Sizes are kept to the point: a measured frame's
@@ -215,6 +216,9 @@ public struct ScreenPageStore: Sendable {
     public let directory: URL
     /// Where saves are written, one at a time and in order.
     let writes = DispatchQueue(label: "bot.ouro.gatefold.screen-pages", qos: .utility)
+    /// Saves not yet on disk, by file: a load reads these rather than wait for a write, and a burst of
+    /// saves to one file writes only its latest.
+    private let unwritten = OSAllocatedUnfairLock<[URL: ScreenPageMap]>(initialState: [:])
 
     public init(directory: URL) { self.directory = directory }
 
@@ -229,7 +233,9 @@ public struct ScreenPageStore: Sendable {
 
     /// The counts kept for this book at this layout, or none yet.
     public func load(book: String, layout: ScreenPageLayout, readingOrder: [String]) -> ScreenPageMap {
-        if let data = try? Data(contentsOf: url(book: book, layout: layout)),
+        let file = url(book: book, layout: layout)
+        if let map = unwritten.withLock({ $0[file] }), map.readingOrder == readingOrder { return map }
+        if let data = try? Data(contentsOf: file),
            let map = try? JSONDecoder().decode(ScreenPageMap.self, from: data),
            map.book == book, map.layout == layout, map.readingOrder == readingOrder {
             return map
@@ -237,9 +243,16 @@ public struct ScreenPageStore: Sendable {
         return ScreenPageMap(book: book, layout: layout, readingOrder: readingOrder)
     }
 
+    /// Returns at once and writes on `writes`: counters save from main as each chapter is counted, and
+    /// one write's fsync held main 1818 ms on CI.
     public func save(_ map: ScreenPageMap) {
         let file = url(book: map.book, layout: map.layout)
-        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(map) { try? data.write(to: file, options: .atomic) }
+        unwritten.withLock { $0[file] = map }
+        writes.async { [unwritten] in
+            guard let latest = unwritten.withLock({ $0[file] }) else { return }
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if let data = try? JSONEncoder().encode(latest) { try? data.write(to: file, options: .atomic) }
+            unwritten.withLock { if $0[file] == latest { $0[file] = nil } }
+        }
     }
 }
