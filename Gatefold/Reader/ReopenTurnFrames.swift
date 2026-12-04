@@ -12,12 +12,12 @@ import UIKit
 final class ReopenTurnFrames: NSObject {
     /// What the turn showed, frame by frame, for `reader.reopenTurnFrames`.
     struct Report {
-        var frames = 0, blank = 0, stretched = 0
+        var frames = 0, blank = 0, stretched = 0, undrawn = 0
         var worst = 1.0
         let picture: Double
 
         var text: String {
-            "frames \(frames), blank \(blank), stretched \(stretched), worst \(String(format: "%.3f", worst)) times the picture's "
+            "frames \(frames), blank \(blank), stretched \(stretched), undrawn \(undrawn), worst \(String(format: "%.3f", worst)) times the picture's "
                 + String(format: "%.3f", picture)
         }
     }
@@ -74,6 +74,8 @@ final class ReopenTurnFrames: NSObject {
         } ?? 0
         readerLog.notice("reopen: the turn's frame \(self.report.frames, privacy: .public) at \(at, privacy: .public) ms: \(String(format: "%.3f", ratio), privacy: .public) wide to its lines' pitch, \(undrawn, privacy: .public) columns undrawn")
         if !InkBlock.keepsShape(ratio, of: report.picture) { report.stretched += 1 }
+        // The window's room not yet drawn shows its own colour, never black (verify run 47363988586: 344 columns).
+        if undrawn >= Self.undrawnColumns { report.undrawn += 1 }
         let off = ratio / report.picture
         if abs(off - 1) > abs(report.worst - 1) { report.worst = off }
     }
@@ -92,6 +94,9 @@ final class ReopenTurnFrames: NSObject {
         self.link = nil
         done(report)
     }
+
+    /// Columns of solid black a frame may show before it counts as undrawn: none of a page's words is a column.
+    static let undrawnColumns = 20
 
     /// The words' shape in `image` from their lines, as the screen shows it (`InkBlock.lineShape(points:)`).
     static func shape(of image: UIImage) -> Double? {

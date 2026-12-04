@@ -123,6 +123,8 @@ final class ReopenPictureTurnUITests: XCTestCase {
         XCTAssertFalse(frames.hasPrefix("frames 0,"), "attempt \(attempt): the app judged at least one frame of the turn: \(frames)")
         XCTAssertTrue(frames.contains("blank 0,"), "attempt \(attempt): no frame of the turn was blank: \(frames)")
         XCTAssertTrue(frames.contains("stretched 0,"), "attempt \(attempt): no frame of the turn was stretched: \(frames)")
+        // The window's room not yet drawn showed black in the app's frames (verify run 47363988586, 344 columns).
+        XCTAssertTrue(frames.contains("undrawn 0,"), "attempt \(attempt): no frame of the turn showed the window's room black: \(frames)")
 
         // The live page lifts the picture onto his place.
         XCTAssertTrue(picture.waitForNonExistence(timeout: 40), "attempt \(attempt): the live page lifted the picture")
