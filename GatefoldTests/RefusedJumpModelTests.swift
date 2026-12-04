@@ -33,6 +33,19 @@ final class RefusingPage: ReaderPage {
         return outcome
     }
     func dropHeldJump(_ why: RefusedJumps.Drop) { drops.append(why) }
+    /// The page shows words with nothing over it and nothing on its way; while false, `whenSettled` waits for `settle()`.
+    var settled = true
+    private var settleWaiters: [@MainActor () -> Void] = []
+    func whenSettled(_ then: @escaping @MainActor () -> Void) {
+        if settled { then() } else { settleWaiters.append(then) }
+    }
+    /// The earlier jump's chapter has come: the page shows its words.
+    func settle() {
+        settled = true
+        let waiting = settleWaiters
+        settleWaiters = []
+        waiting.forEach { $0() }
+    }
     private func next(_ path: RefusedJumpCounts.Path) -> RefusedJumps.Outcome {
         paths.append(path)
         return outcomes.isEmpty ? .taken : outcomes.removeFirst()
@@ -133,6 +146,46 @@ final class RefusingPage: ReaderPage {
         #expect(o.page.paths == [path(jump), path(jump)], "the pill's tap didn't send his \(jump) jump again")
         #expect(!o.model.jumpGaveUp, "the pill still says the jump didn't go after it went")
         o.model.close()
+    }
+
+    /// Given up on while an earlier jump's chapter still loads (a bare page, a spinner): the pill waits for a page of
+    /// words, so it never says it gave up over a page still saying it is trying (after7, run 47337595533).
+    @Test func aJumpThatGaveUpSaysSoOnlyOverAPageOfWords() async throws {
+        let o = try await open()
+        o.page.outcomes = [.gaveUp]
+        o.page.settled = false
+        try await make(.scrubber, o)
+        #expect(!o.model.jumpGaveUp, "the pill said the jump didn't go over a page still loading")
+        #expect(!o.model.pillUp)
+        o.page.settle()
+        #expect(o.model.jumpGaveUp, "the pill never said so once the page showed its words")
+        #expect(o.model.backLabel == "Couldn't get there. Try again")
+        await o.model.pillTapped()
+        #expect(o.page.paths == [.scrubber, .scrubber], "the pill's tap didn't send the jump again")
+        o.model.close()
+    }
+
+    /// A move of his before the page settles: the jump that gave up is no longer the one he wants, so no pill comes.
+    @Test func aMoveOfHisBeforeThePageSettlesTakesTheGaveUpPillAway() async throws {
+        let o = try await open()
+        o.page.outcomes = [.gaveUp]
+        o.page.settled = false
+        try await make(.scrubber, o)
+        o.model.userTurnedPage()
+        o.page.settle()
+        #expect(!o.model.jumpGaveUp, "the pill offered his old jump after he turned on")
+        o.model.close()
+    }
+
+    /// The book closes before the page settles: nothing comes up after.
+    @Test func theCloseBeforeThePageSettlesPutsUpNoPill() async throws {
+        let o = try await open()
+        o.page.outcomes = [.gaveUp]
+        o.page.settled = false
+        try await make(.scrubber, o)
+        o.model.close()
+        o.page.settle()
+        #expect(!o.model.jumpGaveUp, "the pill came up on a closed book")
     }
 
     @Test func aJumpRefusedWithReadiumIdleSaysSoToo() async throws {
