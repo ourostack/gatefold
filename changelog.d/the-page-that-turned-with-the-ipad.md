@@ -1,5 +1,6 @@
 ---
-title: The Page That Turned With The iPad
-try: On an iPad, read a page upright, leave the app, open it again and turn the iPad on its side before your page comes back.
+title: The Page That Turned With the iPad
+kind: polish
+try: Open a book on an iPad, turn it on its side, then back upright, and watch the page between.
 ---
-He came back to his book, and the iPad, held upright, showed his page as he left it. Then he turned it on its side, and his page was pulled sideways into the wider screen, every letter wide and squat, for five long seconds until the real page arrived. Now the page he left turns with the iPad and keeps its proportions the whole way round, until the real page, laid out for the new shape, fades in over it.
+Turn the iPad on its side and, for a heartbeat, the page broke: cut off at the edge, a grey strip standing over it, and on the way back upright a squeezed spread sliding out of view. No more. The page you were reading stays whole, at its own shape, until the new layout is ready, then the new pages fade in over it.
