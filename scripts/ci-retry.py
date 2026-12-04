@@ -47,7 +47,11 @@ passed 9 tests with every log empty. So is a shard whose simulator lost its devi
 --check: simctl answered "Bad or unknown session" for it), whatever else failed beside it, since nothing the shard
 reported can be trusted then: main's run 47094027092 failed ipad-place-scroll-stalled that way, two tests red on a
 runner that crawled. So is a place whose DeviceHub lost a control the place had pressed before
-(`hub_lost`): main's run 47040260751 failed 0.31 that way after 5 of 6 unfolds. Any other failure, an assertion above
+(`hub_lost`): main's run 47040260751 failed 0.31 that way after 5 of 6 unfolds. So is a shard whose app Apple's
+accessibility code crashed (`ax_crashed`, gatefold#695: scripts/ci-crashes.sh found AXBinaryMonitor's crash on its own
+queue, with no app frame) when every other error is that crash's own trace, the lost app and XCTest's lost connection to
+it, or an exit code: main's run 47398537204 failed ipad-reviewer-reopen that way 417 s into a test whose reopens had
+all matched, and nothing retried it. An assertion beside it keeps it red. Any other failure, an assertion above
 all, is not retried and keeps its gate red. A failed shard is retried once too when a "Launch bot.ouro.gatefold" made
 no app process (`launch_hung`): ci-within.py stops it 90 s on with "The app never launched", where xcodebuild would
 have waited for it until the step's limit, 37 and 47 min in App jobs 142073107496 and 141332681399 (the 7 days to
@@ -274,6 +278,21 @@ def sim_lost(annotations):
     return any(SIM_LOST.search(m) for m in errors)
 
 
+# ci-crashes.sh's line for Apple's accessibility crash (ci-runner-faults.py's MARKS), and what XCTest says of the app it
+# took down: the app crashed, and a query lost its connection to it.
+AX_CRASHED = re.compile(r"Apple's accessibility code crashed, not the app")
+APP_LOST = re.compile(r"^bot\.ouro\.gatefold crashed$|Lost connection to the application \(pid \d+\)")
+
+
+def ax_crashed(annotations):
+    """`annotations` of one failed shard. True when one error says Apple's accessibility code crashed the app
+    (gatefold#695) and every other is the app's crash as XCTest saw it or a step's exit code: an assertion, a failed test
+    case or a crash of the app's own keeps it failed."""
+    errors = [a.get("message", "") for a in annotations if a.get("annotation_level") == "failure"]
+    return (any(AX_CRASHED.search(m) for m in errors)
+            and all(AX_CRASHED.search(m) or APP_LOST.search(m) or FAULTS.EXIT_CODE.search(m) for m in errors))
+
+
 def test_failures(annotations):
     """`annotations` of one failed shard: its tests' own failures, each "<test>: <message>" (an annotation with a title,
     the test's name), without the step's exit codes or ci-app-log.sh's line about the lost device."""
@@ -377,7 +396,7 @@ def real_places(text):
 
 
 def classify(jobs, prefixes, group=None):
-    """`jobs`: [{name, conclusion, starved?, no_app_code?, launch_hung?, log_empty?, sim_lost?, shut_down?, log_lost?, hub_lost?, host_crashed?,
+    """`jobs`: [{name, conclusion, starved?, no_app_code?, launch_hung?, log_empty?, sim_lost?, ax_crashed?, shut_down?, log_lost?, hub_lost?, host_crashed?,
     lost_runner?, failed_test?}] of one run (`starved`, `no_app_code`, `launch_hung`, `log_empty`, `sim_lost`, `shut_down`, `log_lost`,
     `lost_runner`: a failed job's annotations pass that test; `failed_test`: a cancelled job's or a lost one's log passes
     `failed_test`, and such a shard counts as failed). Returns ({job id: "ok" | "bad"}, [shards to retry]): a cancelled
@@ -401,7 +420,8 @@ def classify(jobs, prefixes, group=None):
             again = cancelled or lost or (j["conclusion"] == "failure" and (j.get("starved") is True or j.get("no_app_code") is True
                                                                           or j.get("launch_hung") is True
                                                                           or (m["inner"] == "Tests" and (j.get("log_empty") is True
-                                                                                                         or j.get("sim_lost") is True))
+                                                                                                         or j.get("sim_lost") is True
+                                                                                                         or j.get("ax_crashed") is True))
                                                                           or (m["inner"] == "Place" and (j.get("shut_down") is True
                                                                                                          or j.get("log_lost") is True
                                                                                                          or j.get("hub_lost") is True
@@ -680,7 +700,7 @@ def gh_lines(path, jq):
 
 def gh_jobs(run_id):
     """The run's latest jobs; every failed job gets `lost_runner`, and a shard's first try that failed also gets
-    `starved`, `no_app_code`, `launch_hung`, `log_empty` and `sim_lost`, from its annotations (needs checks: read). A lost shard or place gets `failed_test`
+    `starved`, `no_app_code`, `launch_hung`, `log_empty`, `sim_lost` and `ax_crashed`, from its annotations (needs checks: read). A lost shard or place gets `failed_test`
     from its log."""
     jobs = gh_lines(f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/jobs?filter=latest", ".jobs[]|{id, name, conclusion}|tojson")
     for j in jobs:
@@ -697,6 +717,7 @@ def gh_jobs(run_id):
                 j["launch_hung"] = launch_hung(annotations)
                 j["log_empty"] = log_empty(annotations)
                 j["sim_lost"] = sim_lost(annotations)
+                j["ax_crashed"] = ax_crashed(annotations)
                 j["test_failures"] = test_failures(annotations)
             if place:
                 j["shut_down"] = shut_down(annotations)
@@ -757,6 +778,7 @@ def main(mode):
                                    else "DeviceHub lost a control it had pressed" if j.get("hub_lost")
                                    else "its app log stream gave nothing while its tests ran" if j.get("log_empty")
                                    else "its simulator lost its device" if j.get("sim_lost")
+                                   else "Apple's accessibility code crashed the app" if j.get("ax_crashed")
                                    else "the simulator's launch host crashed under it" if j.get("host_crashed")
                                    else "a starved runner failed it")
         print(f"Shards to retry{f' in {group}' if group else ''}: "
@@ -1298,6 +1320,22 @@ def selftest():
     sl = lambda s, v: {**t("iPad place", s, "failure"), "sim_lost": v}
     r = classify([sl("ipad-place-scroll-stalled", True)], prefixes, "ipad-place")
     check(r[1] == ["ipad-place-scroll-stalled"], f"a shard whose simulator lost its device is planned for retry: {r}")
+    # Main's run 47398537204, ipad-reviewer-reopen (job 145292383707): its annotations as they were.
+    reopen = "ReviewerChecksUITests/testEveryReopenReturnsTheSameWords()"
+    ax = [{"annotation_level": "failure", "title": reopen, "message": "bot.ouro.gatefold crashed"},
+          {"annotation_level": "failure", "title": reopen, "message": "Failed to get matching snapshot: Lost connection to the "
+           "application (pid 20162). (Underlying Error: Couldn\u2019t communicate with a helper application.)"},
+          exit1,
+          {"annotation_level": "failure", "title": "The runner", "message": "Gatefold-2026-12-04-201053.ips: Apple's "
+           "accessibility code (AXBinaryMonitor) crashed on its own queue, with no app frame. Apple's accessibility code "
+           "crashed, not the app; rerun it (gatefold#695)."},
+          exit65]
+    check(ax_crashed(ax), "job 145292383707: Apple's accessibility crash, the lost app and exit codes: retried")
+    check(not ax_crashed(ax + [not_nil]), "an assertion beside the accessibility crash keeps it red")
+    check(not ax_crashed(ax[:2] + [exit65]), "the app crashed with no accessibility line: the app's own, red")
+    check(not ax_crashed([exit65]), "an exit code alone: not this")
+    r = classify([{**t("iPad reviewer", "ipad-reviewer-reopen", "failure"), "ax_crashed": True}], prefixes, "ipad-reviewer")
+    check(r[1] == ["ipad-reviewer-reopen"], f"a shard Apple's accessibility code crashed is planned for retry: {r}")
     r = classify([sl("ipad-place-scroll-stalled", True),
                   {**j("Retry (ipad-place-scroll-stalled) / Tests", "failure"), "sim_lost": True}], prefixes, "ipad-place")
     check(r[0]["ipad-place"] == "bad", f"a retry that lost its device too is bad: one retry only: {r}")

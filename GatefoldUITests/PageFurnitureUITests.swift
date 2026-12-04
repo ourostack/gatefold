@@ -37,7 +37,10 @@ final class PageFurnitureUITests: XCTestCase {
 
     private func showChrome() {
         app.descendants(matching: .any)["reader.page"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertTrue(app.buttons["reader.appearance"].waitForExistence(timeout: 5))
+        // 30 s, not 5: this test is about the page number and his page, not how soon the controls come. On a starved
+        // runner (main's run 47398537204, ipad-taps-furniture: load 140 on 3 CPUs, each query 4 s) the tap reached
+        // the app 8 s after it landed, the app raised the controls, and the button wasn't seen in the 5 s after.
+        XCTAssertTrue(app.buttons["reader.appearance"].waitForExistence(timeout: 30), "the controls, after a tap on the page")
     }
 
     func testOffByDefaultYetVoiceOverStillHearsWhereHeIs() {
