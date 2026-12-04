@@ -1,5 +1,5 @@
 import Foundation
-import os
+import Synchronization
 
 /// What decides how a book cuts into screen pages: the page's size, columns a screen and the type.
 /// The paper (theme) doesn't, so it isn't here. Sizes are kept to the point: a measured frame's
@@ -218,7 +218,11 @@ public struct ScreenPageStore: Sendable {
     let writes = DispatchQueue(label: "bot.ouro.gatefold.screen-pages", qos: .utility)
     /// Saves not yet on disk, by file: a load reads these rather than wait for a write, and a burst of
     /// saves to one file writes only its latest.
-    private let unwritten = OSAllocatedUnfairLock<[URL: ScreenPageMap]>(initialState: [:])
+    private let unwritten = Unwritten()
+    private final class Unwritten: Sendable {
+        let maps = Mutex<[URL: ScreenPageMap]>([:])
+        func withLock<T: Sendable>(_ body: (inout [URL: ScreenPageMap]) -> T) -> T { maps.withLock { body(&$0) } }
+    }
 
     public init(directory: URL) { self.directory = directory }
 
