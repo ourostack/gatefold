@@ -23,9 +23,9 @@ final class OpenLiftUITests: XCTestCase {
         XCUIDevice.shared.orientation = orientation
         let side = orientation == .portrait ? "upright" : "sideways"
         // CI's runner can hold an open's chapter request 6 to 9.5 s before it reaches the server (gatefold#94), which
-        // puts the first page right at the cover's cap: on main's run 47290292264 all three upright opens were forced
-        // (requests held 7.2, 9.5 and 8.7 s), so the check below checked nothing. Opens go on until two lifts come
-        // unforced, at most six; every lift is checked, so more opens only check more.
+        // put the first page right at the cover's 11.5 s cap: on main's run 47290292264 all three upright opens were
+        // forced (requests held 7.2, 9.5 and 8.7 s), so the check below checked nothing. The cap is 40 s here, and
+        // opens go on until two lifts come unforced, at most six; every lift is checked, so more opens only check more.
         var lifts: [String] = [], waits: [String] = []
         func unforced() -> Int { lifts.filter { !$0.hasSuffix("forced") }.count }
         while lifts.count < Self.opens, unforced() < Self.unforcedNeeded {
@@ -34,6 +34,9 @@ final class OpenLiftUITests: XCTestCase {
                 "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldReset", "YES", "-GatefoldSkipWelcome", "YES",
                 "-GatefoldSignedIn", "YES", "-GatefoldDownloadAll", "YES",
                 "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldTheme", "vellum",
+                // The lift under test is the one the page's ready answer makes; at the cover's 11.5 s cap CI's
+                // request waits forced 5 of 6 upright opens (verify run 47300974360), so the cap is moved past them.
+                "-GatefoldCoverCap", "40",
             ]
             app.launch()
             let lift = app.descendants(matching: .any)["reader.openLift"]

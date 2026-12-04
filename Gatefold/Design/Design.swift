@@ -343,6 +343,14 @@ enum LaunchOptions {
     /// on main run 47051996225 when the first chapter took 7.9 s. Without the hold, the stale report reached Readium
     /// before the restore laid out, there was no wait, and the order never came (verify run 47075089211).
     static var forceRevealDuringStaleWait: Bool { isUITest && defaults.bool(forKey: "GatefoldForceRevealDuringStaleWait") }
+    /// UI tests only: the open's cover cap, in seconds, in place of its 11.5 s. CI's runner holds a chapter request 6 to
+    /// 9.5 s before it reaches the server (gatefold#94), which puts the first page right at the cap: a test of the lift
+    /// the page's ready answer makes (OpenLiftUITests) saw 5 of 6 upright opens forced at it (verify run 47300974360).
+    static var coverCapSeconds: Double? {
+        guard isUITest else { return nil }
+        let seconds = defaults.double(forKey: "GatefoldCoverCap")
+        return seconds > 0 ? seconds : nil
+    }
     /// UI tests only, with `forceRevealDuringStaleWait`: the held stale report is let go this many seconds after the
     /// wait begins, so the open's forced cover has lifted well before Readium names any place. Main run 47094027092's
     /// test read `reader.namedAtLift` as that cover lifted, before the wait (402 ms on #967's verify) had set it.
