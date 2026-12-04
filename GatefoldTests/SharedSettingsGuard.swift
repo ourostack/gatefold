@@ -60,11 +60,18 @@ enum SharedSettingsGuard {
             """)
     }
 
-    private static let systemPrefixes = ["Apple", "NS", "com.apple.", "AK", "UI", "WebKit", "WK", "XC", "_", "PK", "MSV", "IN"]
+    /// System keys: Apple's frameworks write these (Metal wrote its `METAL_` debug modes as a test drew a curl).
+    private static let systemPrefixes = ["Apple", "NS", "com.apple.", "AK", "UI", "WebKit", "WK", "XC", "_", "PK", "MSV", "IN",
+                                         "METAL_"]
+    /// The app's keys that describe the process itself, which every test shares in fact: the curl's shader pipelines
+    /// are in this process's Metal cache once any test has drawn a curl (`CurlPrime.noteBuilt`).
+    private static let processWide: Set<String> = ["GatefoldCurlPipelinesBuiltFor"]
 
     /// The app's keys in the shared store, with their values.
     private static func owned() -> [String: Any] {
-        UserDefaults.standard.dictionaryRepresentation().filter { key, _ in !systemPrefixes.contains { key.hasPrefix($0) } }
+        UserDefaults.standard.dictionaryRepresentation().filter { key, _ in
+            !systemPrefixes.contains { key.hasPrefix($0) } && !processWide.contains(key)
+        }
     }
 
     private static func same(_ a: Any?, _ b: Any?) -> Bool {
