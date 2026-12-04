@@ -55,6 +55,7 @@ final class ReopenPictureTurnUITests: XCTestCase {
         sleep(4)
         app.quit()
         app.launchArguments = common
+        if let dir = ProcessInfo.processInfo.environment["GATEFOLD_PROOF_SHOTS"] { app.launchEnvironment["GATEFOLD_REOPEN_TURN_SHOTS"] = dir }
         app.relaunch()
 
         let picture = app.descendants(matching: .any)["reader.reopenPicture"].firstMatch

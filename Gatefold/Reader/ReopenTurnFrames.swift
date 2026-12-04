@@ -59,6 +59,7 @@ final class ReopenTurnFrames: NSObject {
         }
         report.frames += 1
         let at = Int((CACurrentMediaTime() - began) * 1000)
+        keep(copy, at: at)
         guard let ratio = Self.block(of: copy) else {
             report.blank += 1
             readerLog.notice("reopen: the turn's frame \(self.report.frames, privacy: .public) at \(at, privacy: .public) ms: blank")
@@ -68,6 +69,34 @@ final class ReopenTurnFrames: NSObject {
         if !InkBlock.keepsShape(ratio, of: report.picture) { report.stretched += 1 }
         let off = ratio / report.picture
         if abs(off - 1) > abs(report.worst - 1) { report.worst = off }
+    }
+
+    /// Tests only: each frame kept where the test asks (`GATEFOLD_REOPEN_TURN_SHOTS`), to be looked at, and the turns
+    /// on the screen's layers as the frame was copied.
+    private func keep(_ copy: UIImage, at ms: Int) {
+        readerLog.notice("reopen: the turn's frame \(self.report.frames, privacy: .public) layers: \(Self.turns(of: self.window.layer), privacy: .public)")
+        guard let dir = ProcessInfo.processInfo.environment["GATEFOLD_REOPEN_TURN_SHOTS"] else { return }
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let name = "reopen-turn-\(ProcessInfo.processInfo.processIdentifier)-frame\(report.frames)-\(ms)ms.jpg"
+        try? copy.jpegData(compressionQuality: 0.8)?.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+    }
+
+    /// Every layer down four deep whose presented transform isn't the identity: its kind, angle and presented size.
+    private static func turns(of layer: CALayer, depth: Int = 0) -> String {
+        let shown = layer.presentation() ?? layer
+        var out: [String] = []
+        let t = shown.transform
+        if !CATransform3DIsIdentity(t) {
+            let angle = atan2(t.m12, t.m11) * 180 / .pi
+            out.append("\(depth):\(layer.delegate.map { String(describing: type(of: $0)) } ?? String(describing: type(of: layer))) \(String(format: "%.1f", angle))deg "
+                + "\(Int(shown.bounds.width))x\(Int(shown.bounds.height)) scale \(String(format: "%.3f", hypot(t.m11, t.m12)))")
+        }
+        guard depth < 4 else { return out.joined(separator: "; ") }
+        for sub in layer.sublayers ?? [] {
+            let inner = turns(of: sub, depth: depth + 1)
+            if !inner.isEmpty { out.append(inner) }
+        }
+        return out.isEmpty ? (depth == 0 ? "none" : "") : out.joined(separator: "; ")
     }
 
     private func stop() {
