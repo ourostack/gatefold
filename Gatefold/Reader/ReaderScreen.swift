@@ -463,7 +463,7 @@ struct ReaderScreen: View {
     /// scroll up clear of the pill: from the screen's foot to a gap above the pill (`ReaderChrome.backButton`).
     private func pillRoom(proxy: GeometryProxy, layout: ReaderLayout) -> CGFloat {
         // Not under a pill moved to the top, clear of a search match low on the page (gatefold#652).
-        let backAlone = model.showJumpBack && !model.chromeVisible && model.backLocator != nil && model.backEdge == .foot
+        let backAlone = model.pillUp && !model.chromeVisible && model.backEdge == .foot
         guard backAlone, model.scrollsReflowable else { return 0 }
         return max(proxy.safeAreaInsets.bottom, 12) + 8 + 44 + 8
     }
@@ -625,6 +625,24 @@ struct ReaderScreen: View {
                 .opacity(0.01)
                 .accessibilityIdentifier("reader.pageWebView")
                 .accessibilityValue(model.pageWebViewProbe)
+                .allowsHitTesting(false)
+            Text("jump probe")
+                .font(.system(size: 1))
+                .opacity(0.01)
+                .accessibilityIdentifier("reader.jumpProbe")
+                .accessibilityValue(model.jumpProbe)
+                .allowsHitTesting(false)
+            Text("deferred swipe")
+                .font(.system(size: 1))
+                .opacity(0.01)
+                .accessibilityIdentifier("reader.deferredSwipe")
+                .accessibilityValue(model.deferredSwipeProbe)
+                .allowsHitTesting(false)
+            Text("his jumps")
+                .font(.system(size: 1))
+                .opacity(0.01)
+                .accessibilityIdentifier("reader.hisJumps")
+                .accessibilityValue(model.hisJumpsProbe)
                 .allowsHitTesting(false)
             Text("jump landing")
                 .font(.system(size: 1))
