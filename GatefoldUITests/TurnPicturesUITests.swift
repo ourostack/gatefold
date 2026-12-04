@@ -33,7 +33,9 @@ final class TurnPicturesUITests: XCTestCase {
         XCTAssertFalse(ReaderReads.settle(app, "the opened page") { print("TURNPICTURES \($0)") }.words.isEmpty,
                        "the opened page showed words")
         let page = el("reader.page")
-        let turns = 4
+        // Twenty turns, so one run's median and p90 settle a bar: four gave the same code a median of 36 ms in one run and
+        // 70 ms in another (runs 47294751155 and 47314276266, gatefold#991).
+        let turns = 20
         for turn in 1...turns {
             page.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
             // Judged in reads, never seconds: a starved runner's queries take seconds (gatefold#166).
