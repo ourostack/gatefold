@@ -178,6 +178,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             if isTurning { hitMap = nil; hitMapRead?.cancel() } else { refreshHitMap() }
             // Each turn's longest frame, for the log and the counts-only telemetry (`TurnFrames`).
             if isTurning { frames.start() } else { noteTurnFrames(frames.stop(counting: counter != nil)) }
+            // Probe only: the A/B's quiet arm turns on by itself, 1.5 s after each landing, so its turns run with no
+            // test input and no test read under way.
+            if !isTurning, LaunchOptions.turnPicturesArm == "quiet", quietTurnsLeft > 0 {
+                quietTurnsLeft -= 1
+                Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(1500))
+                    self?.turn(forward: true)
+                }
+            }
             if LaunchOptions.isUITest {
                 // A test waits on the turn itself, not a count of reads: one into another chapter waits for that
                 // chapter's page beneath, which on CI's busy iPad took up to 58 s (gatefold#492).
@@ -211,6 +220,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         willSet { if isTurning, !newValue { lastTurnEnded = .now } }
     }
     private var lastTurnEnded: ContinuousClock.Instant?
+    /// Probe only: the turns the A/B's quiet arm still takes by itself after the test's one tap.
+    private var quietTurnsLeft = 7
     /// Turns that pictured the page beneath (the turn-wait probe's count).
     private var turnsPictured = 0
     /// A count stopped for a turn, to take up again once turns go quiet.

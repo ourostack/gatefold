@@ -4,7 +4,9 @@ import XCTest
 /// on one runner, 90 to 160 ms on others), so separate runs can't compare the two: this test alternates launches that
 /// keep each picture as its web view gave it with launches that draw every picture again on the paper, as before
 /// (`-GatefoldTurnPicturesArm`), over the same turns, in the order kept, redrawn, redrawn, kept, kept, redrawn. The
-/// reader's log names each launch's arm; tools compare the arms' turn pictures and turn frames. Not on main
+/// reader's log names each launch's arm; tools compare the arms' turn pictures and turn frames. A third arm, `quiet`,
+/// keeps its pictures, and after one tap the app takes its other seven turns by itself with nothing asked of it, to size
+/// what the test's own taps and reads cost a turn's frames (XCUITest resolves the page again during each tap). Not on main
 /// (scripts/ci-shards.unrun): a probe places it in a shard and dispatches it.
 @MainActor
 final class TurnPicturesABUITests: XCTestCase {
@@ -22,7 +24,7 @@ final class TurnPicturesABUITests: XCTestCase {
     }
 
     func testAKeptPictureAgainstARedrawnOneOnTheSameRunner() {
-        let arms = ["kept", "redrawn", "redrawn", "kept", "kept", "redrawn"]
+        let arms = ["kept", "redrawn", "quiet", "quiet", "redrawn", "kept", "kept", "quiet", "redrawn"]
         let turns = 8
         for (launch, arm) in arms.enumerated() {
             app.launchArguments = [
@@ -38,7 +40,10 @@ final class TurnPicturesABUITests: XCTestCase {
             _ = ReaderReads.settle(app, "the opened page, launch \(launch + 1)") { print("TURNAB \($0)") }
             let page = el("reader.page")
             for turn in 1...turns {
-                page.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+                if arm != "quiet" || turn == 1 { page.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap() }
+                // The app takes the rest of its turns by itself (1.5 s after each landing): one tap, then nothing
+                // asked of the app until they are done, then the reads below.
+                if arm == "quiet", turn == 1 { RunLoop.current.run(until: Date().addingTimeInterval(35)) }
                 var reads = 0
                 while (counts("reader.turnLandings").first ?? 0) < turn, reads < 600 {
                     RunLoop.current.run(until: Date().addingTimeInterval(0.2))
@@ -56,8 +61,8 @@ final class TurnPicturesABUITests: XCTestCase {
             }
             XCTAssertEqual(landings[0], turns, "every turn landed: \(line)")
             XCTAssertEqual(Array(landings[1...3]), [0, 0, 0], "no turn came to rest bare, black or on other words: \(line)")
-            XCTAssertEqual(pictures[5], arm == "kept" ? 0 : pictures[0] - pictures[3],
-                           "the \(arm) arm drew again \(arm == "kept" ? "none" : "every") of its turns' pictures: \(line)")
+            XCTAssertEqual(pictures[5], arm == "redrawn" ? pictures[0] - pictures[3] : 0,
+                           "the \(arm) arm drew again \(arm == "redrawn" ? "every" : "none") of its turns' pictures: \(line)")
         }
     }
 }
