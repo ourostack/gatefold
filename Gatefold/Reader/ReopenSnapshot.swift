@@ -84,6 +84,19 @@ enum ReopenSnapshot {
         return Picture(image: image, meta: meta, adapted: true)
     }
 
+    /// `picture`, as kept at launch, in a window of `size`: the iPad turned while it still shows. Its image stays his
+    /// page as pictured, which the view shows at its own shape in any frame (`ReopenPictureView`), with no leaf to lift
+    /// and the live page faded in over it. Not redrawn for the new window: the new image showed at once while its frame
+    /// still moved from the upright window's, his page squeezed to 0.56 of its width for a frame of the turn (verify
+    /// run 47346237893). `picture` itself when the window is its size again.
+    static func refit(_ picture: Picture, to size: CGSize) -> Picture {
+        let sameSize = abs(picture.meta.width - size.width) < 1 && abs(picture.meta.height - size.height) < 1
+        guard !sameSize else { return picture }
+        var meta = picture.meta
+        meta.width = size.width; meta.height = size.height; meta.page = nil; meta.navigator = nil; meta.columns = nil
+        return Picture(image: picture.image, meta: meta, adapted: true)
+    }
+
     /// The same place: the same file, the same words opening the page, the same progression. A picture
     /// kept without a place (by build 15) can't be shown to be of his page, so it is shown only when
     /// the library holds no place either.
@@ -278,10 +291,14 @@ struct ReopenPictureView: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
+            // At its own shape whatever the frame: a frame of another shape (the iPad turned under it) shows it smaller
+            // on its paper, never stretched (gatefold#970).
             Image(uiImage: image)
                 .resizable()
                 .interpolation(.none)
+                .aspectRatio(contentMode: .fit)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(theme.background)
             if let curl, let leaf, curl.isActive {
                 CurlOverlay(model: curl)
                     .frame(width: leaf.width, height: leaf.height)
