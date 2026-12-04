@@ -112,6 +112,9 @@ TELEMETRY_EVENTS = {
     # their longest frame in each bucket, sent every 50 turns, on closing the book and on leaving the app. How the app
     # performs: performance data.
     "gatefold_turn_frames": {"NSPrivacyCollectedDataTypePerformanceData"},
+    # Page turns' hitches as MetricKit measured them, about once a day: the turns, their hitch and animation time and a
+    # bucket of hitch time per second of turning. How the app performs: performance data.
+    "gatefold_turn_hitches": {"NSPrivacyCollectedDataTypePerformanceData"},
     # Long presses on the page, counted: presses on words and how many ended with no selection (the first since launch
     # apart), and presses off the words; sent on closing the book and on leaving the app. How he uses the page and how
     # often it drops a press: product interaction and diagnostic data.

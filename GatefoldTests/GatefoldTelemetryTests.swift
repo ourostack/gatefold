@@ -618,6 +618,20 @@ struct GatefoldPlaceTelemetryTests {
         }
     }
 
+    /// A day's turn hitches from MetricKit: the turns, their hitch and animation time in whole ms (hitch ms per second is
+    /// one over the other), and its bucket. Counts only, nothing about the book or the time.
+    @Test func aDaysTurnHitchesSendOnlyCounts() throws {
+        let hitches = try #require(TurnHitches.sum([
+            .init(name: TurnHitches.name, category: TurnHitches.category, turns: 40, hitchMs: 187.6, animationMs: 30_000.4),
+        ]))
+        let p = GatefoldTelemetry.turnHitchesProperties(hitches)
+        #expect(Set(p.keys) == ["turns", "hitch_ms", "animation_ms", "bucket"])
+        #expect(p["turns"] == .int(40))
+        #expect(p["hitch_ms"] == .int(188))
+        #expect(p["animation_ms"] == .int(30_000))
+        #expect(p["bucket"] == .string("5_10"))
+    }
+
     @Test func aBucketIsTheBoundJustAbove() {
         #expect(GatefoldTelemetry.msBucket(249) == 250)
         #expect(GatefoldTelemetry.msBucket(250) == 500)

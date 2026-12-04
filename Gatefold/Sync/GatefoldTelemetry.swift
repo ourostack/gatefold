@@ -99,6 +99,7 @@ final class GatefoldTelemetry: @unchecked Sendable {
         guard configuration != nil else { return }
         DownloadReports.shared.sink = { [weak self] report in self?.capture(report) }
         PlaceReports.shared.sink = { [weak self] report in self?.capture(report) }
+        TurnHitchReports.shared.start { [weak self] hitches in self?.capture(hitches) }
         sendDeferred()
     }
 
@@ -370,6 +371,19 @@ final class GatefoldTelemetry: @unchecked Sendable {
     func captureLater(_ counts: TurnFrames.Counts, sent: TurnFrames.Sent) {
         guard counts.turns > 0 else { return }
         keep(Deferred(event: "gatefold_turn_frames", properties: Self.turnFramesProperties(counts, sent: sent)))
+    }
+
+    /// A day's turn hitches as MetricKit measured them (`TurnHitches`): the turns, their hitch and animation time in
+    /// whole ms (hitch ms per second is one over the other) and its bucket. Counts only, nothing about the book or the
+    /// time.
+    static func turnHitchesProperties(_ hitches: TurnHitches) -> [String: Value] {
+        ["turns": .int(hitches.turns), "hitch_ms": .int(hitches.hitchMs), "animation_ms": .int(hitches.animationMs),
+         "bucket": .string(hitches.bucket.rawValue)]
+    }
+
+    /// A day's turn hitches, sent as MetricKit hands them over.
+    func capture(_ hitches: TurnHitches) {
+        capture("gatefold_turn_hitches", properties: Self.turnHitchesProperties(hitches))
     }
 
     /// Long presses on the page, counted (`LongPresses`): presses on words and how many ended with no selection, the
