@@ -213,6 +213,8 @@ extension ScreenPageMap {
 /// Keeps each book's counts on disk, one file a layout.
 public struct ScreenPageStore: Sendable {
     public let directory: URL
+    /// Where saves are written, one at a time and in order.
+    let writes = DispatchQueue(label: "bot.ouro.gatefold.screen-pages", qos: .utility)
 
     public init(directory: URL) { self.directory = directory }
 

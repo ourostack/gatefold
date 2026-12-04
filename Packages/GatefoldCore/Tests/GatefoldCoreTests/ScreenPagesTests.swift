@@ -185,6 +185,21 @@ struct ScreenPagesTests {
         #expect(store.load(book: "alice", layout: single, readingOrder: ["ch1.xhtml"]).columns.isEmpty, "another edition")
     }
 
+    /// A save leaves the caller at once and writes on the store's own queue: a counter finishing a chapter
+    /// saves from main, and one write with its fsync held main 1818 ms on CI (gatefold#1009). A load that
+    /// follows still reads it.
+    @Test func aSaveWritesOffTheCallersThread() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "screen-pages-\(UUID().uuidString)")
+        let store = ScreenPageStore(directory: dir)
+        let single = layout(columns: 1)
+        store.writes.suspend()
+        store.save(counted(single))
+        let files = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)?.allObjects ?? []
+        #expect(files.isEmpty, "the save wrote on the caller's thread")
+        store.writes.resume()
+        #expect(store.load(book: "alice", layout: single, readingOrder: order) == counted(single))
+    }
+
     /// Counts kept before build 18 could hold a chapter measured in the previous chapter's web view:
     /// they are counted again, not trusted.
     @Test func countsKeptBeforeBuild18AreCountedAgain() throws {
