@@ -16,13 +16,13 @@ final class OpenLiftUITests: XCTestCase {
     /// Upright, no restore runs: the cover lifts as soon as the page says it is ready, so the ready answer alone must
     /// cover the cover page's picture.
     func testTheOpeningCoverLiftsOntoTheCoverPageUpright() throws {
-        try checkLifts(.portrait)
+        try checkLifts(.portrait, opens: 18)
     }
 
-    private func checkLifts(_ orientation: UIDeviceOrientation) throws {
+    private func checkLifts(_ orientation: UIDeviceOrientation, opens: Int = 3) throws {
         XCUIDevice.shared.orientation = orientation
         var lifts: [String] = []
-        for _ in 0..<3 {
+        for _ in 0..<opens {
             let app = XCUIApplication()
             app.launchArguments = [
                 "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldReset", "YES", "-GatefoldSkipWelcome", "YES",
