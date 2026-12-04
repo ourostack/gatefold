@@ -1,5 +1,5 @@
 {
-  "originHash" : "eb3bcadbb383add56cee8885cb4b538824b637e1c20e4fde5491aebc29532d9e",
+  "originHash" : "e534ff1bd9f4e77d6521672fd098e1feb90dced61e10805dbc71eb987cdad955",
   "pins" : [
     {
       "identity" : "cryptoswift",
@@ -60,7 +60,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ourostack/swift-toolkit",
       "state" : {
-        "revision" : "2c0b2288c0077e82b74f30164277044b88b87dad"
+        "revision" : "ac269635200a2a9fe590f4b8033938cb00bb5fbc"
       }
     },
     {
