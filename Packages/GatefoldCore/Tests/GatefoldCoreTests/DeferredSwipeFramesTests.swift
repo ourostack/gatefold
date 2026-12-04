@@ -28,9 +28,17 @@ import Testing
     }
 
     @Test func aLeafThatStandsMidPageIsFrozen() {
-        let r = record([.lift, .turn, .leaf(0.9), .leaf(0.5), .leaf(0.5), .leaf(0.5), .leaf(0.5), .leaf(0.0)])
-        #expect(r.longestStand == 3)
+        let stood = Array(repeating: DeferredSwipeFrames.Frame.leaf(0.5), count: DeferredSwipeFrames.standLimit + 2)
+        let r = record([.lift, .turn, .leaf(0.9)] + stood + [.leaf(0.0)])
+        #expect(r.longestStand == DeferredSwipeFrames.standLimit + 1)
         #expect(!r.whole)
+    }
+
+    /// A tap's turn lifts the corner up and in, then sweeps: the leaf may rest there a frame or two between.
+    @Test func aLeafThatRestsAFrameOrTwoIsNotFrozen() {
+        let r = record([.lift, .turn, .leaf(1.0), .leaf(0.8), .leaf(0.8), .leaf(0.8), .leaf(0.3), .leaf(-0.1)])
+        #expect(r.longestStand == 2)
+        #expect(r.whole)
     }
 
     @Test func aLeafThatGoesBackSnapsBack() {
