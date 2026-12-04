@@ -73,8 +73,15 @@ final class ReopenPictureTurnUITests: XCTestCase {
         var shapes: [Double] = []
         let start = Date()
         while Date().timeIntervalSince(start) < 3 {
-            let shot = Self.block(XCUIScreen.main.screenshot().image)
+            let image = XCUIScreen.main.screenshot().image
+            let shot = Self.block(image)
             guard picture.exists else { break }
+            // The first screenshot after the turn, kept for the pull request's proof (gatefold#970).
+            if shapes.isEmpty, let dir = ProcessInfo.processInfo.environment["GATEFOLD_PROOF_SHOTS"] {
+                try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+                try? image.jpegData(compressionQuality: 0.8)?
+                    .write(to: URL(fileURLWithPath: dir).appendingPathComponent("reopen-turn-attempt\(attempt).jpg"))
+            }
             guard let after = shot else {
                 XCTFail("attempt \(attempt): a screenshot \(Int(Date().timeIntervalSince(start) * 1000)) ms after the turn, with the picture up, was blank")
                 return true
