@@ -39,7 +39,7 @@ final class RefusedJumpUITests: XCTestCase {
 
     /// His finger on the scrubber, twice, quickly, into one slow chapter: the second is made while the first's chapter
     /// loads, and the page lands on the second. Through the real chrome and hit-testing, not the probe; the probe arms
-    /// prove the refusal itself. A third quick drag makes no jump yet (gatefold#994, `testAThirdQuickScrubIsAJump`).
+    /// prove the refusal itself.
     /// The chapter (h-4) is 0.229 to 0.300 of the book, so the two land at about 0.08 and 0.51 of it.
     func testTwoQuickScrubsIntoASlowChapterLandOnTheSecond() {
         let what = "two quick scrubs"
@@ -55,10 +55,9 @@ final class RefusedJumpUITests: XCTestCase {
         landed(what, onLastOf: jumps.targets)
     }
 
-    /// A third quick scrub into the slow chapter, made while the first two jumps are out, is a jump of its own. It isn't
-    /// yet (gatefold#994): in three verifies the third of three quick drags made no jump. The loading sign isn't the
-    /// cause: a second drag begun 1.4 s after the sign showed made its jump. The expected failure stays until #994 is
-    /// fixed; then this passes, the wrapper fails it, and the wrapper comes off.
+    /// A third quick scrub into the slow chapter, made while the first two jumps are out, is a jump of its own, and the
+    /// newest jump wins. Its drags were once 0.03 of the scrubber, 11.8 pt on the iPad, short of the 12 pt the scrubber
+    /// takes, and the ones that fell short read as a lost jump (gatefold#994).
     func testAThirdQuickScrubIsAJump() {
         let what = "a third quick scrub"
         launch(["-GatefoldSlowChapterSeconds", "4"])
@@ -74,9 +73,8 @@ final class RefusedJumpUITests: XCTestCase {
         // Each drag's jump is noted as it finds its place, well within 15 s even under a veil.
         let all = readsUntil(reads: 75) { targets().count >= 3 }
         print("REFUSEDJUMP \(what): reader.seen read \(seen) before the third drag; targets \(targets().joined(separator: " "))")
-        XCTExpectFailure("gatefold#994: the third of three quick scrubs makes no jump") {
-            XCTAssertTrue(all, "\(what): the third drag made no jump; reader.hisJumps reads \(value("reader.hisJumps"))")
-        }
+        XCTAssertTrue(all, "\(what): the third drag made no jump; reader.hisJumps reads \(value("reader.hisJumps"))")
+        if all { landed(what, onLastOf: targets()) }
     }
 
     /// The scrubber, up by a tap on the page, as a quick drag along it from one fraction of its width to another.
