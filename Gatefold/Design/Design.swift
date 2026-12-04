@@ -236,6 +236,10 @@ enum LaunchOptions {
         guard isUITest, defaults.object(forKey: "GatefoldStallOpenScripts") != nil else { return nil }
         return defaults.integer(forKey: "GatefoldStallOpenScripts")
     }
+    /// Tests only: the open's own reveal never comes, so only the cover's cap lifts it (OpenLiftUITests). A page that
+    /// answers none of the app's scripts still answered the reveal's ready ask, and its load at 9.4 s beat the cap
+    /// (main run 47324622017, ipad-place-rest).
+    static var holdOpenReveal: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldOpenReveal") }
     /// Tests only: the reading order's chapter at this index never answers its counter's first look, as a counter
     /// on CI's starved iPad stopped hearing back mid-count and Emma was never counted at the larger size
     /// (run 43462511882, gatefold#378). It answers again once that counter is taken out of the reader.
@@ -285,6 +289,17 @@ enum LaunchOptions {
     static var lateParagraphs: Double? {
         guard isUITest, defaults.object(forKey: "GatefoldLateParagraphs") != nil else { return nil }
         return defaults.double(forKey: "GatefoldLateParagraphs")
+    }
+    /// UI tests only: the refused-jumps probe's steps, made by the app once the opened page shows. "0.3@0,0.7@0.15" is a
+    /// scrubber jump to 0.3 at once and one to 0.7 0.15 s later, each made without waiting for the one before, as two quick
+    /// scrubs are; "turn@0" is a tap's turn forward. A jump made while Readium is still busy with the one before, or with
+    /// the turn, is refused (`RefusedJumps`).
+    static var probeJumps: String? { isUITest ? defaults.string(forKey: "GatefoldProbeJumps") : nil }
+    /// UI tests only: once the opened page shows, every chapter the page asks for is served this many seconds late, as on
+    /// a starved runner, so a jump into another chapter keeps Readium busy that long.
+    static var slowChapterSeconds: Double? {
+        guard isUITest, defaults.object(forKey: "GatefoldSlowChapterSeconds") != nil else { return nil }
+        return defaults.double(forKey: "GatefoldSlowChapterSeconds")
     }
     /// UI tests only: each book's second chapter in its reading order (the first past the cover) is served only this
     /// many seconds after the reader's first turn has landed, so the first turn into it outlasts the turn's own wait and

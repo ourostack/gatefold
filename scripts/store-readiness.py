@@ -112,6 +112,9 @@ TELEMETRY_EVENTS = {
     # their longest frame in each bucket, sent every 50 turns, on closing the book and on leaving the app. How the app
     # performs: performance data.
     "gatefold_turn_frames": {"NSPrivacyCollectedDataTypePerformanceData"},
+    # Page turns' hitches as MetricKit measured them, about once a day: the turns, their hitch and animation time and a
+    # bucket of hitch time per second of turning. How the app performs: performance data.
+    "gatefold_turn_hitches": {"NSPrivacyCollectedDataTypePerformanceData"},
     # Long presses on the page, counted: presses on words and how many ended with no selection (the first since launch
     # apart), and presses off the words; sent on closing the book and on leaving the app. How he uses the page and how
     # often it drops a press: product interaction and diagnostic data.
@@ -129,6 +132,11 @@ TELEMETRY_EVENTS = {
     # How long the picture of the page kept for a later reopen held the main thread when he looked away from the app,
     # in buckets, and whether a picture was kept (#850). Performance data.
     "gatefold_reopen_picture": {"NSPrivacyCollectedDataTypePerformanceData"},
+    # His jumps and turns the page was too busy to take at once, counted: for each way he moved (the scrubber,
+    # Contents, a search hit, a highlight, a bookmark, a link, a turn) how many were sent again and taken, gave up, were
+    # dropped by his next move or replaced by a newer one, and the refusals in all; sent on closing the book and on
+    # leaving the app. How he moves and how often the app drops a move: product interaction and diagnostic data.
+    "gatefold_refused_jumps": {"NSPrivacyCollectedDataTypeProductInteraction", "NSPrivacyCollectedDataTypeOtherDiagnosticData"},
 }
 TELEMETRY_DATA = set().union(*TELEMETRY_EVENTS.values())
 DEVICE_ID = "NSPrivacyCollectedDataTypeDeviceID"
