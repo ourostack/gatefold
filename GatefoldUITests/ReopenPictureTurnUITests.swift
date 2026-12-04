@@ -125,7 +125,7 @@ final class ReopenPictureTurnUITests: XCTestCase {
     }
 
     private func el(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
-    private func value(_ id: String) -> String { let e = el(id); return e.exists ? (e.value as? String ?? "") : "-" }
+    private func value(_ id: String) -> String { el(id).valueText(missing: "-") }
     private var visibleText: String { let e = el("reader.visibleText"); return e.exists ? (e.value as? String ?? "") : "" }
     private var runningHead: String { let e = el("reader.runningHead"); return e.exists ? e.label : "-" }
     private func flat(_ t: String) -> String { t.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
