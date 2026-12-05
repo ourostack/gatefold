@@ -224,6 +224,9 @@ enum LaunchOptions {
     /// Tests only: once a launch, just after a restore has placed the page, the page goes to its file's start, as a
     /// reopen's did in gatefold#780's reds (main's App run 46428376091: put back on his spread, then on the file's first).
     static var slipToFileStart: Bool { isUITest && defaults.bool(forKey: "GatefoldSlipToFileStart") }
+    /// Tests only: after each restore's moves on a spread, the scroll view is left a spread before his, as Real unfold's
+    /// scroll view lagged the page's script at 0.47 (main run 47455350788).
+    static var screenLagsPlace: Bool { isUITest && defaults.bool(forKey: "GatefoldScreenLagsPlace") }
     /// Tests only, with `slowRestorePage`: the page shown unsettled is noted as Readium names it and never by
     /// its words, as on a device whose page scripts wait on the stalled install too (gatefold#133).
     static var shownPageWithoutWords: Bool { isUITest && defaults.bool(forKey: "GatefoldShownPageWithoutWords") }

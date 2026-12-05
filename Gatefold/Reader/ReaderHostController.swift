@@ -2353,8 +2353,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if columns == 2, let target {
             placingGeneration = generation
             let moved = await keepOnLeft(target, purpose: .restore, current: current)?.visible
-            if placingGeneration == generation { placingGeneration = -1 }
             if let moved { after = moved }
+            if LaunchOptions.screenLagsPlace, current(), let scroll = Self.webViewOnScreen(in: navigator.view)?.scrollView,
+               scroll.contentOffset.x >= scroll.bounds.width {
+                scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x - scroll.bounds.width, y: scroll.contentOffset.y), animated: false)
+                readerLog.notice("UI test: the scroll view left on the spread before his after the restore's moves (GatefoldScreenLagsPlace)")
+            }
+            if placingGeneration == generation { placingGeneration = -1 }
         }
         // One page, after a new look: the page starts with his words, as a spread's left page does.
         if columns == 1, newLookUnsettled, preferences.scroll != true, let target {
