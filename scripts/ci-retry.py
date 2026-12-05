@@ -723,21 +723,40 @@ def gh_jobs(run_id):
                 j["shut_down"] = shut_down(annotations)
                 j["log_lost"] = log_lost(annotations)
                 j["hub_lost"] = hub_lost(annotations)
-                j["host_crashed"] = fell_over(annotations) and host_crashed(gh_log(j["id"]))
+                j["host_crashed"] = fell_over(annotations) and host_crashed(gh_log(j["id"], HOST_LOG_UNREAD))
             if j["lost_runner"] and ((m and m["inner"] == "Tests") or place):
-                j["failed_test"] = failed_test(gh_log(j["id"]))
+                j["failed_test"] = failed_test(gh_log(j["id"], LOST_LOG_UNREAD))
         if j["conclusion"] == "cancelled" and m and m["inner"] == "Tests":
-            j["failed_test"] = failed_test(gh_log(j["id"]))
+            j["failed_test"] = failed_test(gh_log(j["id"], CANCEL_LOG_UNREAD))
     return jobs
 
 
-def gh_log(job_id):
-    """A job's log (needs actions: read), or None when GitHub doesn't give it: an unread log is retried, as before."""
-    run = subprocess.run(["gh", "api", f"repos/{{owner}}/{{repo}}/actions/jobs/{job_id}/logs"], capture_output=True, text=True)
-    if run.returncode:
-        print(f"::warning::job {job_id}'s log couldn't be read, so its cancel is retried as one that ran no test")
-        return None
-    return run.stdout
+# Between tries of a job's log. One read that failed left a place red that its log would have retried: main run
+# 47534039965's "Which places were cancelled" (job 145738426010) read "Unfold at 0.12"'s log once at 16:14Z, 16 minutes
+# after the place ended, and couldn't, so the place's SimLaunchHost crash (job 145730260448) was never retried. Read
+# later, that log gives `fell_over` and `host_crashed` both true. A short wait, since a plan may read several logs inside
+# its job's timeout.
+LOG_WAITS = (GH_WAIT, 20)
+# What an unread log means, for the warning.
+HOST_LOG_UNREAD = "its place stays red: whether only the simulator's host crashed is in that log"
+LOST_LOG_UNREAD = "it is retried as one that ran no test"
+CANCEL_LOG_UNREAD = "its cancel is retried as one that ran no test"
+
+
+def gh_log(job_id, unread):
+    """A job's log (needs actions: read), tried again after each of LOG_WAITS, printing gh's own error each time; or
+    None when GitHub still doesn't give it, with a warning that says what that means for the caller (`unread`)."""
+    tries = len(LOG_WAITS) + 1
+    for attempt in range(1, tries + 1):
+        run = subprocess.run(["gh", "api", f"repos/{{owner}}/{{repo}}/actions/jobs/{job_id}/logs"], capture_output=True, text=True)
+        if run.returncode == 0:
+            return run.stdout
+        print(f"gh api .../jobs/{job_id}/logs failed (try {attempt} of {tries}, exit {run.returncode}): {run.stderr.strip()}",
+              file=sys.stderr)
+        if attempt < tries:
+            time.sleep(LOG_WAITS[attempt - 1])
+    print(f"::warning::job {job_id}'s log couldn't be read in {tries} tries, so {unread}")
+    return None
 
 
 def emit(**kv):
@@ -1193,7 +1212,7 @@ def selftest():
         r = classify([{**t("Duo", "a", "failure"), "host_crashed": True}], prefixes, "duo")
         check(r[1] == [], "the rule is a place's: a shard's failure isn't read for it")
         src = open(os.path.abspath(__file__)).read()
-        check('j["host_crashed"] = fell_over(annotations) and host_crashed(gh_log(j["id"]))' in src,
+        check('j["host_crashed"] = fell_over(annotations) and host_crashed(gh_log(j["id"], HOST_LOG_UNREAD))' in src,
               "gh_jobs reads a place's log only when its annotations show it fell over")
         check("the simulator's launch host crashed under it" in src, "the plan says why it retries one")
     except NameError as err_:
@@ -1627,6 +1646,20 @@ def selftest():
         # 47221616601's three plan and two judge jobs each got HTTP 502 three times, 20 s apart, on
         # `gh api .../runs/47221616601/jobs?filter=latest` from 00:51 to 00:58Z, and failed as a bare exit 1, so the run
         # read red on plumbing alone (job 144725476512) while every test in it had passed or was still running.
+        # A job's log too: one read that failed left main run 47534039965's 0.12 red (`LOG_WAITS`).
+        global LOG_WAITS
+        log_waits, LOG_WAITS = LOG_WAITS, (0,) * len(LOG_WAITS)
+        os.remove(fake + ".n")
+        got = gh_log(1, "unread")
+        check(got == '{"id": 1}\n', f"a job's log that failed twice is read on its third try: {got!r}")
+        os.remove(fake + ".n")
+        os.environ["FAILS"] = "1000"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            got = gh_log(1, "its place stays red")
+        check(got is None and "couldn't be read in 3 tries, so its place stays red" in out.getvalue(),
+              f"a log never read says what that means for its caller: {got!r}, {out.getvalue()!r}")
+        LOG_WAITS = log_waits
         os.remove(fake + ".n")
         os.environ["FAILS"] = "3"
         try:
