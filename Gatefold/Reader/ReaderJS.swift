@@ -765,8 +765,21 @@ enum ReaderJS {
     static let lateImagePlace = """
     (() => { const r = document.caretRangeFromPoint ? document.caretRangeFromPoint(innerWidth / 2, innerHeight / 2) : null;
       if (!r) return 'none';
-      const img = document.createElement('img'); img.id = 'gatefoldLateImage'; img.width = 200; img.height = 200; img.alt = '';
+      const img = document.createElement('img'); img.id = 'gatefoldLateImage'; img.alt = '';
+      // Its box is fixed whatever the book's styles say (Readium's make a picture's height its own), so its picture
+      // arriving repaints the page and moves nothing.
+      img.style.cssText = 'width:200px !important;height:200px !important;max-width:none !important;' +
+        'max-height:none !important;display:inline-block !important;vertical-align:top !important;margin:0 !important';
       r.insertNode(img); return 'placed'; })()
+    """
+
+    /// UI tests: where the late image is in the page's view, and whether its picture has arrived:
+    /// "x y w h of W H complete natural".
+    static let lateImageWhere = """
+    (() => { const img = document.getElementById('gatefoldLateImage'); if (!img) return 'none';
+      const r = img.getBoundingClientRect();
+      return [r.left, r.top, r.width, r.height].map(Math.round).join(' ') + ' of ' + innerWidth + ' ' + innerHeight +
+        ' ' + img.complete + ' ' + img.naturalWidth; })()
     """
 
     /// UI tests: the late image's picture arrives, a red square that fills its box. Answers "arrived" or "none".
