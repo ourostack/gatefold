@@ -3501,6 +3501,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private func pageMoved(_ web: WKWebView) {
         guard TurnZoneTaps.isOnScreen(web, in: navigator.view) else { return }
         moveSerial += 1
+        // And it may look different with nothing moved (a picture that arrived late): its leaf is made again once the
+        // map is read again.
+        readyLeaf.drop(.pageChanged)
         readHitMapSoon()
     }
 
@@ -3509,6 +3512,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// from a task of its own; the read waits for that task's scripts to be sent, and then (in the page) for its frame.
     func decorationsChanged() {
         decorationSerial += 1
+        // Highlights his or synced from another device: the leaf is made again with them once they are drawn.
+        readyLeaf.drop(.highlights)
         readHitMapSoon()
     }
 
@@ -4793,15 +4798,17 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// frame doesn't wait for it: taken at the turn's start, it held main 21 to 67 ms of each of CI's iPad turns, inside
     /// the turn's frames, and the curl's first frame came 51 to 100 ms after the tap (probe run 47498499264). One whole
     /// screen's picture, kept between turns: about 20 MB on CI's 13-inch iPad (each upload of one, 19.6 MB, same run).
+    /// The page says when its content changes after it settled (`PageMoveWatch`: any change to its document, a picture
+    /// or a font that loads, a resize), and so do highlights (`decorationsChanged`): either lets the leaf go.
     private var readyLeaf = ReadyLeaf<UIImage>()
     private var leafMaking: Task<Void, Never>?
     /// UI tests (`-GatefoldCheckLeaf`): ready leaves that matched the page as their turn started, and that differed.
     private var leafChecks = (matched: 0, differed: 0)
 
-    /// The page a leaf shows: its place, width and reflow (`neighbourKey`), the height, the scroll, the theme and the
-    /// posture. Nil while a reflow lays out.
+    /// The page a leaf shows: its place, width and reflow, its highlights and the page's own word that its content
+    /// changed (`hitMapKey`), the height, the scroll, the theme and the posture. Nil while a reflow lays out.
     private func leafKey() -> String? {
-        guard let model = weakModel, let place = neighbourKey(width: navigator.view.bounds.width) else { return nil }
+        guard let model = weakModel, let place = hitMapKey() else { return nil }
         let x = Self.webViewOnScreen(in: navigator.view)?.scrollView.contentOffset.x ?? -1
         return "\(place) h\(navigator.view.bounds.height) x\(x) \(model.theme.rawValue) \(model.layout.posture)"
     }
