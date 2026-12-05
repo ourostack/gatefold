@@ -77,8 +77,9 @@ final class ReaderModel {
     @ObservationIgnored private var slipTask: Task<Void, Never>?
     /// The end leaf, once the reader turns past the story's last page.
     private(set) var endLeaf: EndLeaf?
-    /// The book's cover, shown while the first page lays out and on the end leaf.
-    let cover: UIImage?
+    /// The book's cover, shown while the first page lays out and on the end leaf. Asked of the shelf each time: a
+    /// book opened as the app launches may come up before its cover has been read from disk.
+    var cover: UIImage? { app.library.cover(id: bookID) }
     /// The InkPad's highlights and notes, and the reader's own (Highlights.swift).
     let highlights: HighlightStore
     /// The first page is on screen and legible.
@@ -364,7 +365,6 @@ final class ReaderModel {
         self.openedSnapshot = book.localSnapshot
         self.awaitingLanding = book.localSnapshot == nil
             && ((book.remote?.totalProgression ?? 0) > JumpSuggestion.threshold || (book.cloud?.readPercent ?? 0) > 0)
-        self.cover = app.library.cover(for: book)
         self.highlights = HighlightStore(bookID: book.id, cloudBook: book.cloud, sync: app.sync)
         let initial = book.locatorJSON.flatMap { try? Locator(jsonString: $0) }
         self.initialLocator = initial

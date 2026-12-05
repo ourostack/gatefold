@@ -88,6 +88,26 @@ import Testing
         #expect(reopened.books.count == count, "the cached shelf is there at launch, no fetch needed")
     }
 
+    /// The covers saved by one launch come back to the next decoded, read off main, so the shelf's first draw has no
+    /// JPEG to decode on main (`LibraryStore.readCovers`; `UIImage(contentsOfFile:)` read them undecoded). Until
+    /// they arrive each shows its placeholder, never the typeset cover.
+    @Test func coversOnDiskComeBackDecoded() async throws {
+        let (store, root) = makeStore()
+        await store.refresh()
+        let withCovers = store.books.filter { store.cover(for: $0) != nil }
+        try #require(!withCovers.isEmpty, "the fake Cloud's books have covers")
+        let reopened = LibraryStore(sync: FakeSyncService(signedIn: true, latency: .seconds(60)), root: root)
+        for book in withCovers {
+            #expect(!reopened.isCoverless(book), "\(book.title): its placeholder while its cover is read")
+        }
+        await reopened.coversRead?.value
+        for book in withCovers {
+            let cover = try #require(reopened.cover(for: book)?.cgImage, "\(book.title)'s cover came back")
+            #expect(CoverDecode.isDisplayReady(cover), "\(book.title)'s cover is decoded, ready to draw")
+            #expect(max(cover.width, cover.height) <= LibraryStore.coverPixels)
+        }
+    }
+
     @Test func downloadPutsTheBookOnDeviceAndSurvivesReload() async throws {
         let (store, root) = makeStore()
         await store.refresh()

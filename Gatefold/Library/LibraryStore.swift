@@ -24,6 +24,11 @@ final class LibraryStore {
     /// The app is in front with the shelf showing and nothing over it, as a download lands.
     @ObservationIgnored var shelfInFront: @MainActor () -> Bool = { ShelfFront.isShowing }
     private(set) var covers: [String: UIImage] = [:]
+    /// Covers on disk still being read at launch (`readCovers`): each shows its placeholder, never the typeset cover,
+    /// and is neither fetched nor taken from its book meanwhile.
+    private var coversReading: Set<String> = []
+    /// The launch's read of the covers on disk, for a test to wait on.
+    @ObservationIgnored private(set) var coversRead: Task<Void, Never>?
     private(set) var isRefreshing = false
     /// The Cloud has answered at least once since launch, so an empty shelf really is empty.
     private(set) var hasRefreshed = false
@@ -156,6 +161,7 @@ final class LibraryStore {
                 if let url = fileURL(of: book) { try? FileManager.default.removeItem(at: url) }
                 books.removeAll { $0.id == book.id }
                 covers[book.id] = nil
+                coversReading.remove(book.id)
                 try? FileManager.default.removeItem(at: coversDir.appending(path: "\(book.id).jpg"))
             } else {
                 cloudBookRemoved(book.id)
@@ -237,6 +243,7 @@ final class LibraryStore {
         book.noteOtherDevice(cloudBook.position)
         books[i] = book
         downloads[localID] = nil
+        coversReading.remove(localID)
         if let cover = covers.removeValue(forKey: localID) {
             covers[cloudBook.id] = cover
             try? FileManager.default.moveItem(at: coversDir.appending(path: "\(localID).jpg"), to: coversDir.appending(path: "\(cloudBook.id).jpg"))
@@ -248,7 +255,7 @@ final class LibraryStore {
     private func loadCovers(for cloudBooks: [CloudBook]) async {
         if LaunchOptions.holdCovers { return }
         let wanted = cloudBooks.compactMap { book -> (String, URL)? in
-            guard covers[book.id] == nil else { return nil }
+            guard covers[book.id] == nil, !coversReading.contains(book.id) else { return nil }
             guard let url = book.largeCoverURL ?? book.coverURL else {
                 coverless.insert(book.id)
                 return nil
@@ -276,7 +283,7 @@ final class LibraryStore {
 
     /// The book has no cover coming: show the typeset one.
     func isCoverless(_ book: LibraryBook) -> Bool {
-        covers[book.id] == nil && (book.cloud == nil || coverless.contains(book.id))
+        covers[book.id] == nil && !coversReading.contains(book.id) && (book.cloud == nil || coverless.contains(book.id))
     }
 
     /// The book left PocketBook Cloud: a cloud-only book leaves the shelf; a downloaded one stays, unlinked.
@@ -287,6 +294,7 @@ final class LibraryStore {
         } else {
             books.removeAll { $0.id == id }
             covers[id] = nil
+            coversReading.remove(id)
             save()
         }
     }
@@ -394,7 +402,8 @@ final class LibraryStore {
             downloads[book.id] = nil
             landed?.yield(book.id)
             if openAfterDownload.landed(id, shelfInFront: shelfInFront()) == .open { openRequest = id }
-            if covers[book.id] == nil, let meta = try? await BookOpener.shared.metadata(of: target), let cover = meta.cover {
+            if covers[book.id] == nil, !coversReading.contains(book.id), let meta = try? await BookOpener.shared.metadata(of: target),
+               let cover = meta.cover {
                 await storeCover(cover, id: book.id)
                 coverless.remove(book.id)
             }
@@ -670,6 +679,7 @@ final class LibraryStore {
         if book.origin == .imported {
             books.removeAll { $0.id == book.id }
             covers[book.id] = nil
+            coversReading.remove(book.id)
             try? FileManager.default.removeItem(at: coversDir.appending(path: "\(book.id).jpg"))
         } else {
             update(book.id) { $0.fileName = nil }
@@ -844,6 +854,7 @@ final class LibraryStore {
     // MARK: Covers
 
     func cover(for book: LibraryBook) -> UIImage? { covers[book.id] }
+    func cover(id: String) -> UIImage? { covers[id] }
 
     private func storeCover(_ image: UIImage, id: String) async {
         let file = coversDir.appending(path: "\(id).jpg")
@@ -875,13 +886,46 @@ final class LibraryStore {
             }
             return b
         }
-        OwnLaunchWork.measure("covers: read") {
-            for book in books {
-                if let image = UIImage(contentsOfFile: coversDir.appending(path: "\(book.id).jpg").path) {
-                    covers[book.id] = image
-                }
-            }
+        readCovers()
+    }
+
+    /// The longer side a cover is read at: the 600 by 900 it is saved at (`prepared`), never more. The shelf draws it
+    /// smaller, but the opening grows the same cover to fill the page.
+    nonisolated static let coverPixels = 900
+
+    /// Reads the covers on disk off main, decoded, and puts them up together. Read with `UIImage(contentsOfFile:)` on
+    /// main, nothing was decoded until the shelf first drew them, and then RenderBox decoded each JPEG on main in the
+    /// commit: 181 s over 94 holds of 1 s or more in 7 main runs, most just after "shelf placement" (desk evidence
+    /// jank-rank, main-holds-by-view-2026-12-04.md). All at once, not one by one: a shelf filling in cover by cover
+    /// flickers, and the whole read takes a few frames. Until then each shows its placeholder.
+    private func readCovers() {
+        let wanted = books.map { ($0.id, coversDir.appending(path: "\($0.id).jpg")) }
+            .filter { FileManager.default.fileExists(atPath: $0.1.path) }
+        guard !wanted.isEmpty else { return }
+        coversReading = Set(wanted.map(\.0))
+        coversRead = Task { [weak self] in
+            let read = await Task.detached(priority: .userInitiated) { await Self.decodedCovers(wanted) }.value
+            self?.coversArrived(read)
         }
+    }
+
+    nonisolated private static func decodedCovers(_ wanted: [(String, URL)]) async -> [String: UIImage] {
+        await withTaskGroup(of: (String, UIImage?).self) { group in
+            for (id, url) in wanted {
+                group.addTask { (id, CoverDecode.decoded(contentsOf: url, maxPixelSize: coverPixels).map { UIImage(cgImage: $0) }) }
+            }
+            var read: [String: UIImage] = [:]
+            for await (id, image) in group { read[id] = image }
+            return read
+        }
+    }
+
+    /// The launch's read: each cover still wanted, and still missing (a fetch or a download may have stored a newer one).
+    private func coversArrived(_ read: [String: UIImage]) {
+        for (id, image) in read where coversReading.contains(id) && covers[id] == nil {
+            covers[id] = image
+        }
+        coversReading = []
     }
 
     private func save() {
@@ -894,6 +938,7 @@ final class LibraryStore {
     func wipe() {
         books = []
         covers = [:]
+        coversReading = []
         for running in downloadTasks.values { running.task.cancel() }
         downloadTasks = [:]
         downloadStarted = [:]

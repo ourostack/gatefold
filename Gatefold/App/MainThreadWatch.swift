@@ -270,10 +270,30 @@ final class MainThreadWatch: @unchecked Sendable {
         profileTimes.append(CACurrentMediaTime())
     }
 
+    /// Tests only: ends the profile and hands `done`, on the watch's queue, the ms main spent in samples with a frame
+    /// that holds one of `marks`, the samples taken, and the first such sample's frames, innermost first.
+    static func profileStop(matching marks: [String],
+                            _ done: @escaping @Sendable (_ ms: Int, _ samples: Int, _ first: [String]) -> Void) {
+        shared.queue.async {
+            let stacks = shared.endProfileStacks().stacks
+            let matched = stacks.filter { stack in stack.contains { frame in marks.contains { frame.contains($0) } } }
+            done(Int((Double(matched.count) * profileEvery * 1_000).rounded()), stacks.count, matched.first ?? [])
+        }
+    }
+
     private func endProfile() -> String {
+        let started = profileStarted.formatted(.iso8601.time(includingFractionalSeconds: true).timeZone(separator: .omitted))
+        let (stacks, times) = endProfileStacks()
+        return "started \(started) UTC\n" + StackProfile(samples: stacks, every: Self.profileEvery, times: times)
+            .text(top: 80, ours: "(Gatefold", holds: 3, paths: Self.profilePaths, beneath: Self.profileBeneath,
+                  phases: Self.profilePhases)
+    }
+
+    /// Stops the profile and hands back its samples' stacks, each frame named `symbol (image)`, and their times.
+    private func endProfileStacks() -> (stacks: [[String]], times: [Double]) {
         profileTimer?.cancel()
         profileTimer = nil
-        guard let store = profileFrames else { return StackProfile(samples: [], every: Self.profileEvery).text() }
+        guard let store = profileFrames else { return ([], []) }
         var names: [UInt: String] = [:]
         func name(_ address: UInt, isReturn: Bool) -> String {
             let lookup = isReturn && address > 0 ? address - 1 : address
@@ -294,10 +314,7 @@ final class MainThreadWatch: @unchecked Sendable {
         let times = profileTimes
         profileDepths = []
         profileTimes = []
-        let started = profileStarted.formatted(.iso8601.time(includingFractionalSeconds: true).timeZone(separator: .omitted))
-        return "started \(started) UTC\n" + StackProfile(samples: stacks, every: Self.profileEvery, times: times)
-            .text(top: 80, ours: "(Gatefold", holds: 3, paths: Self.profilePaths, beneath: Self.profileBeneath,
-                  phases: Self.profilePhases)
+        return (stacks, times)
     }
 
     private static func describe(_ address: UInt, isReturn: Bool) -> String {
