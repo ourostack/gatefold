@@ -9,9 +9,10 @@ public enum InkBlock {
     /// at least two pixels of ink; nil when there is no block (a blank picture).
     public static func ratio(gray: [UInt8], width: Int, height: Int) -> Double? {
         guard width > 0, height > 0, gray.count >= width * height else { return nil }
+        let corners = screenCorners(gray: gray, width: width, height: height)
         var rows = [Int](repeating: 0, count: height), cols = [Int](repeating: 0, count: width)
         for y in 0..<height {
-            for x in 0..<width where gray[y * width + x] < ink {
+            for x in 0..<width where gray[y * width + x] < ink && !corners.contains(y * width + x) {
                 rows[y] += 1
                 cols[x] += 1
             }
@@ -20,6 +21,22 @@ public enum InkBlock {
               let left = cols.firstIndex(where: { $0 >= 2 }), let right = cols.lastIndex(where: { $0 >= 2 }),
               bottom > top, right > left else { return nil }
         return Double(right - left + 1) / Double(bottom - top + 1)
+    }
+
+    /// The ink reached from the picture's four corner pixels: the screen's rounded corners, black around the window
+    /// as iOS turns it (verify run 47470787721), never words, which stand inside the page's margins.
+    static func screenCorners(gray: [UInt8], width: Int, height: Int) -> Set<Int> {
+        var seen = Set<Int>()
+        var stack = [0, width - 1, (height - 1) * width, height * width - 1].filter { gray[$0] < ink }
+        while let at = stack.popLast() {
+            guard seen.insert(at).inserted else { continue }
+            let x = at % width, y = at / width
+            for (nx, ny) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]
+            where nx >= 0 && nx < width && ny >= 0 && ny < height && gray[ny * width + nx] < ink {
+                stack.append(ny * width + nx)
+            }
+        }
+        return seen
     }
 
     /// The words' shape in `gray` from its lines: the width of their column over the pitch from one line to the next
