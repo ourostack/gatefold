@@ -4957,7 +4957,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         Task { [weak self] in
             let since = (try? await web.callAsyncJavaScript(ReaderJS.lateImageAtLoad, contentWorld: .page)) as? Int ?? -3
             guard let self else { return }
-            await self.leafMaking?.value
+            // A leaf ends by asking for the next one if the page settled meanwhile: wait for that one too.
+            while let making = self.leafMaking { await making.value }
             let ago = (try? await web.evaluateJavaScript(ReaderJS.lateImageDecodedAgo)) as? Int ?? -2
             self.noteGapLeaf("asked \(since) ms after load, " + (ago < 0 ? "before decode" : "after decode (\(ago) ms)"))
             self.readyLeaf.drop(.pageChanged)
