@@ -877,6 +877,7 @@ final class LibraryStore {
 
     private func load() {
         lastSynced = settings.object(forKey: Self.lastSyncedKey) as? Date
+        IndexWrites.waitForWrites()
         guard let data = try? Data(contentsOf: indexURL),
               let saved = try? JSONDecoder().decode([LibraryBook].self, from: data) else { return }
         books = saved.map { book in
@@ -949,6 +950,7 @@ final class LibraryStore {
         openRequest = nil
         coverless = []
         lastSynced = nil
+        IndexWrites.waitForWrites()
         try? FileManager.default.removeItem(at: root)
         try? FileManager.default.createDirectory(at: booksDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: coversDir, withIntermediateDirectories: true)
