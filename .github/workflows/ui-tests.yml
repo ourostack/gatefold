@@ -300,8 +300,9 @@ jobs:
       - name: Record each turn with Instruments (probe only)
         run: |
           mkdir -p "$RUNNER_TEMP/duo/shots/trace"
-          nohup sh scripts/probe-xctrace-watch.sh "$RUNNER_TEMP/duo/shots/trace" "$RUNNER_TEMP/xtrace" > "$RUNNER_TEMP/duo/shots/trace/watch.out" 2>&1 &
+          nohup sh scripts/probe-xctrace-watch.sh "$RUNNER_TEMP/duo/shots/trace" "$RUNNER_TEMP/xtrace" "$UDID" > "$RUNNER_TEMP/duo/shots/trace/watch.out" 2>&1 &
           xcrun xctrace version || true
+          xcrun xctrace list devices || true
       - id: left
         uses: ./.github/actions/time-left
         with:

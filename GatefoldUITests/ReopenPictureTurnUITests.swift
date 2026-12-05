@@ -89,7 +89,7 @@ final class ReopenPictureTurnUITests: XCTestCase {
             FileManager.default.createFile(atPath: base.appendingPathComponent("turn-\(attempt).go").path, contents: Data())
             let started = base.appendingPathComponent("turn-\(attempt).started").path
             let asking = Date()
-            while !FileManager.default.fileExists(atPath: started), Date().timeIntervalSince(asking) < 25 {
+            while !FileManager.default.fileExists(atPath: started), Date().timeIntervalSince(asking) < 60 {
                 Thread.sleep(forTimeInterval: 0.1)
             }
             let said = (try? String(contentsOfFile: started, encoding: .utf8)) ?? "never"

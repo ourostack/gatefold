@@ -3,8 +3,10 @@
 # The test writes <dir>/turn-<n>.go; this attaches `xctrace record` to the simulator's app (a process on this Mac,
 # sampled by the kernel, so the samples neither starve with main nor perturb it), and writes turn-<n>.started once
 # xctrace says it is recording, which the test waits for before it turns the iPad.
-# Usage: probe-xctrace-watch.sh <marker dir> <trace dir>
-dir="$1"; traces="$2"
+# xctrace looks for --attach's pid among the device's processes, so it needs the simulator's --device: on the Mac's own
+# it says "Cannot find process for provided pid" (run 47567267876).
+# Usage: probe-xctrace-watch.sh <marker dir> <trace dir> <simulator udid>
+dir="$1"; traces="$2"; udid="$3"
 mkdir -p "$dir" "$traces"
 while :; do
   for go in "$dir"/turn-*.go; do
@@ -15,11 +17,13 @@ while :; do
     pid=$(pgrep -n -x Gatefold)
     echo "$(date -u +%T.%N) $n: app pid ${pid:-none}" >> "$dir/watch.log"
     [ -n "$pid" ] || { echo "no app" > "$dir/$n.started"; continue; }
-    xcrun xctrace record --template 'Time Profiler' --attach "$pid" --time-limit 6s --no-prompt \
+    xcrun xctrace record --template 'Time Profiler' --device "$udid" --attach "$pid" --time-limit 6s --no-prompt \
       --output "$traces/$n.trace" > "$dir/$n.record.log" 2>&1 &
+    xpid=$!
     i=0
-    while [ $i -lt 150 ]; do
+    while [ $i -lt 300 ]; do
       grep -qi 'recording' "$dir/$n.record.log" 2>/dev/null && break
+      kill -0 "$xpid" 2>/dev/null || break
       sleep 0.1; i=$((i + 1))
     done
     sleep 0.5
