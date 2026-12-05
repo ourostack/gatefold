@@ -71,6 +71,13 @@ final class ListingShotsUITests: XCTestCase {
         }
         // The workflow keeps these lines (tests.log), to measure the waits below and the host's (gatefold#150).
         print(String(format: "ListingShots timing: %@ ready %.1f s after launch", id, Date().timeIntervalSince(launched)))
+        // The place the book opened at, as file and progression (`reader.shownPlace`, never page text), and the ready
+        // label it settled on: one pass opened Moby-Dick at its Cloud place, not the scene's (gatefold#1049).
+        if (scene["args"] as? [String] ?? []).contains("-GatefoldOpenBook") {
+            let place = app.descendants(matching: .any).matching(identifier: "reader.shownPlace").firstMatch
+            let shown = place.exists ? (place.value as? String ?? "") : "none"
+            print("ListingShots place: \(id) shows \(shown.isEmpty ? "none" : shown); \(ready["id"] ?? "?") reads \"\(element.label)\"")
+        }
         // The shelf reads ready seconds after launch, while -GatefoldDownloadAll is still fetching every book: each
         // one downloading pulses its icon, and the host's status bar and screenshots stalled behind that load on all
         // of shelf's tries in three runs (gatefold#150). Hand over only once every book on screen is fetched: none
