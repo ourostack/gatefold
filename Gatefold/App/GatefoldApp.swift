@@ -485,6 +485,17 @@ struct RootView: View {
         guard let full = window?.bounds.size,
               abs(shown.meta.width - full.width) >= 1 || abs(shown.meta.height - full.height) >= 1 else { return }
         let fitted = ReopenSnapshot.refit(found, to: full)
+        // probe/reopen-stretch: main every 2 ms for 2 s from the window's turn under the picture.
+        MainThreadWatch.profileStart()
+        readerLog.notice("PROBE prof: started")
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            MainThreadWatch.profileStop { text in
+                for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+                    readerLog.notice("PROBE prof \(line, privacy: .public)")
+                }
+            }
+        }
         reopenPicture = fitted
         if let model = reader, model.reopenPicture != nil {
             model.reopenPicture = fitted.image
