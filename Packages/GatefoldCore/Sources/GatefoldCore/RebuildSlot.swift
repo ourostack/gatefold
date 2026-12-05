@@ -27,21 +27,41 @@ public struct RebuildSlot<Page: Equatable & Sendable>: Sendable {
     public init() {}
 
     /// A rebuild held for the slot.
-    public var isHolding: Bool { false }
+    public var isHolding: Bool { held != nil }
 
     /// A rebuild is due for `page`. True: build it now. False: a recovery holds the slot, and it is held.
     public mutating func due(_ cause: PageRebuildCause, page: Page, slotHeld: Bool) -> Bool {
-        true
+        guard slotHeld else { return true }
+        held = (cause, page)
+        return false
     }
 
     /// The recoveries have let go of the slot, and `front` is the page in front.
     public mutating func freed(front: Page) -> Next {
-        .none
+        guard let held else { return .none }
+        self.held = nil
+        return owed(held.cause, page: held.page, front: front)
     }
 
     /// A rebuild's page lost the slot before it was swapped in. `giveBack`: the place gets its rebuild back
     /// (`SilentPageRebuilds`), since none happened.
     public mutating func lost(_ cause: PageRebuildCause, page: Page, slotHeld: Bool, front: Page) -> (giveBack: Bool, next: Next) {
-        (false, .none)
+        let giveBack = cause == .noReply
+        if slotHeld {
+            held = (cause, page)
+            return (giveBack, .none)
+        }
+        // Nothing waits to end: what is owed is owed now. A silent page is asked again rather than built again at
+        // once, so the place's allowance is spent only on a page still silent.
+        guard front == page else { return (giveBack, .none) }
+        return (giveBack, cause == .processEnded ? .rebuild(.processEnded) : .probe)
+    }
+
+    /// What a rebuild for `page` is owed once nothing holds the slot, with `front` in front.
+    private func owed(_ cause: PageRebuildCause, page: Page, front: Page) -> Next {
+        if front == page { return .rebuild(cause) }
+        // A recovery's page took its place: a page whose process ended is gone with it, and a new page's own silence
+        // is what would build it again.
+        return cause == .noReply ? .probe : .none
     }
 }
