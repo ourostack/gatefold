@@ -1,0 +1,345 @@
+import Metal
+import QuartzCore
+import SwiftUI
+import UIKit
+
+/// The page curl on a Metal layer (gatefold#1048, behind `-GatefoldMetalCurl` until its A/B passes). The SwiftUI curl
+/// (`CurlOverlay`'s `layerEffect`) is drawn again on main about once a frame for the whole of every turn, 124 to 198 ms
+/// a turn on CI's iPad, though only the shader's arguments change. Here the turn's pictures go up as textures once, and
+/// a display link that runs only while a curl shows has the GPU draw each frame from them: main only sets the finger.
+///
+/// The pipeline is made off main once launch has gone quiet (`prepareWhenQuiet`), never at the first turn: #1047
+/// measured 490 to 1040 ms of RenderBox pipeline compiles on main in the first SwiftUI curl. A turn that comes before
+/// it is made is drawn by SwiftUI, as every turn is without the option.
+@MainActor
+enum MetalCurl {
+    /// The made pipeline, once it is; nil until then, or without the option.
+    private(set) static var renderer: MetalCurlRenderer?
+    private static var preparing = false
+
+    /// Whether a turn in this style is drawn here: the option is on, the pipeline is made and the turn curls (the fade
+    /// stays SwiftUI's, which only changes an opacity).
+    static func draws(_ style: CurlModel.Style) -> Bool { LaunchOptions.metalCurl && renderer != nil && style == .curl }
+
+    /// Makes the device, its library and the curl's pipeline off main, once launch has gone quiet (`MainQuiet`).
+    static func prepareWhenQuiet() async {
+        guard LaunchOptions.metalCurl, !preparing else { return }
+        preparing = true
+        await MainQuiet.wait()
+        let began = ContinuousClock.now
+        let made = await Task.detached(priority: .utility) { await MetalCurlRenderer.make() }.value
+        renderer = made
+        readerLog.notice("metal curl: pipeline \(made == nil ? "not made" : "made", privacy: .public) off main in \(ReaderModel.ms(since: began), privacy: .public) ms, at \(LaunchClock.sinceLaunch, privacy: .public) s after launch")
+    }
+}
+
+/// A texture handed from the thread that made it to main: made and filled there, then only read by the GPU.
+struct MadeTexture: @unchecked Sendable {
+    let texture: MTLTexture?
+}
+
+/// The device, queue and pipeline: made once, off main.
+final class MetalCurlRenderer: Sendable {
+    let device: MTLDevice
+    let queue: MTLCommandQueue
+    let pipeline: MTLRenderPipelineState
+    static let pixelFormat = MTLPixelFormat.bgra8Unorm
+
+    private init(device: MTLDevice, queue: MTLCommandQueue, pipeline: MTLRenderPipelineState) {
+        self.device = device
+        self.queue = queue
+        self.pipeline = pipeline
+    }
+
+    /// With the completion-handler form of `makeRenderPipelineState`, so the compile never waits on the caller's thread.
+    nonisolated static func make() async -> MetalCurlRenderer? {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
+              let library = device.makeDefaultLibrary(),
+              let vertex = library.makeFunction(name: "metalCurlVertex"),
+              let fragment = library.makeFunction(name: "metalCurlFragment") else { return nil }
+        let descriptor = MTLRenderPipelineDescriptor()
+        descriptor.label = "Page curl"
+        descriptor.vertexFunction = vertex
+        descriptor.fragmentFunction = fragment
+        descriptor.colorAttachments[0].pixelFormat = pixelFormat
+        let pipeline: MTLRenderPipelineState? = await withCheckedContinuation { c in
+            device.makeRenderPipelineState(descriptor: descriptor) { state, error in
+                if let error { readerLog.notice("metal curl: the pipeline failed: \(error.localizedDescription, privacy: .public)") }
+                c.resume(returning: state)
+            }
+        }
+        guard let pipeline else { return nil }
+        return MetalCurlRenderer(device: device, queue: queue, pipeline: pipeline)
+    }
+
+    /// A picture as a texture, drawn into 8-bit sRGB as the SwiftUI curl's layer holds it, off main. A wide-colour
+    /// picture is converted (the pixel check's wide-colour cover page says whether that matches today's curl).
+    nonisolated func texture(_ image: CGImage) -> MTLTexture? {
+        let w = image.width, h = image.height
+        guard w > 0, h > 0, let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Self.pixelFormat, width: w, height: h, mipmapped: false)
+        descriptor.usage = .shaderRead
+        descriptor.storageMode = .shared
+        guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        let drew: Bool = bytes.withUnsafeMutableBytes { buffer in
+            guard let ctx = CGContext(data: buffer.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+            else { return false }
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            texture.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: buffer.baseAddress!, bytesPerRow: w * 4)
+            return true
+        }
+        return drew ? texture : nil
+    }
+
+    /// The curl's arguments, laid out as `CurlUniforms` in MetalCurl.metal.
+    struct Uniforms {
+        var size: SIMD2<Float>
+        var scale: Float
+        var mirror: Float
+        var leaf: SIMD4<Float>
+        var corner: SIMD2<Float>
+        var finger: SIMD2<Float>
+        var radius: Float
+        var backMode: Float
+        var dark: Float
+        var topFramed: Float
+        var topFrame: SIMD4<Float>
+        var beneathKind: Float
+        var beneathFrame: SIMD4<Float>
+        var paper: SIMD4<Float>
+        var ink: SIMD4<Float>
+    }
+
+    /// One frame into `target`: the drawable on screen, or a texture for the pixel check.
+    nonisolated func encode(_ uniforms: Uniforms, top: MTLTexture, beneath: MTLTexture?, into target: MTLTexture,
+                            commands: MTLCommandBuffer) {
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
+        encoder.setRenderPipelineState(pipeline)
+        var u = uniforms
+        encoder.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
+        encoder.setFragmentTexture(top, index: 0)
+        encoder.setFragmentTexture(beneath ?? top, index: 1)
+        // The leaf's back in a spread is the page beneath; `backMode` says when it is sampled.
+        encoder.setFragmentTexture(beneath ?? top, index: 2)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        encoder.endEncoding()
+    }
+}
+
+extension CurlModel {
+    /// The shader's arguments for the curl with its finger at `finger`, as `CurlOverlay.curl` passes them.
+    @MainActor func uniforms(finger drawn: CGPoint, scale: CGFloat, beneathReady: Bool) -> MetalCurlRenderer.Uniforms {
+        let w = size.width, h = size.height
+        let leafMinX = isSpread ? w / 2 : 0
+        let corner = mirrored ? CGPoint(x: w - self.corner.x, y: self.corner.y) : self.corner
+        let raw = mirrored ? CGPoint(x: w - drawn.x, y: drawn.y) : drawn
+        let finger = isSpread ? CGPoint(x: max(raw.x, spreadLanding), y: raw.y) : raw
+        func rect(_ r: CGRect?) -> SIMD4<Float> {
+            guard let r else { return .zero }
+            return SIMD4(Float(r.minX), Float(r.minY), Float(r.maxX), Float(r.maxY))
+        }
+        let beneathKind: Float = !beneathReady || beneath == nil ? 0 : beneathFrame == nil ? 1 : 2
+        return .init(
+            size: SIMD2(Float(w), Float(h)),
+            scale: Float(scale),
+            mirror: mirrored ? 1 : 0,
+            leaf: SIMD4(Float(leafMinX), 0, Float(w), Float(h)),
+            corner: SIMD2(Float(corner.x), Float(corner.y)),
+            finger: SIMD2(Float(finger.x), Float(finger.y)),
+            radius: Float(radius(at: drawn)),
+            backMode: isSpread && beneathReady && beneath != nil && beneathFrame == nil ? 1 : 0,
+            dark: isDark ? 1 : 0,
+            topFramed: topFrame == nil ? 0 : 1,
+            topFrame: rect(topFrame),
+            beneathKind: beneathKind,
+            beneathFrame: rect(beneathFrame),
+            paper: Self.premultiplied(paper),
+            ink: Self.premultiplied(ink))
+    }
+
+    /// A colour's sRGB components, premultiplied, as SwiftUI passes `.color` to a shader.
+    @MainActor static func premultiplied(_ color: Color) -> SIMD4<Float> {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a)
+        return SIMD4(Float(r * a), Float(g * a), Float(b * a), Float(a))
+    }
+}
+
+/// The curl's Metal layer, over the SwiftUI overlay's place. Its display link runs only while a curl shows (`begin` to
+/// `end`), and each frame draws the finger where its flight has it (`CurlModel.drawnFinger`).
+@MainActor
+final class MetalCurlView: UIView {
+    override class var layerClass: AnyClass { CAMetalLayer.self }
+    private var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
+    let model: CurlModel
+    private var link: CADisplayLink?
+    private var top: MTLTexture?
+    private var beneath: MTLTexture?
+    /// The picture `beneath` was made from, so a new one is uploaded once.
+    private weak var beneathImage: UIImage?
+    private var uploading: UIImage?
+    /// Frames drawn in this curl, for the log.
+    private(set) var framesDrawn = 0
+
+    init(model: CurlModel) {
+        self.model = model
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        isOpaque = true
+        isHidden = true
+        accessibilityElementsHidden = true
+        metalLayer.pixelFormat = MetalCurlRenderer.pixelFormat
+        metalLayer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        metalLayer.framebufferOnly = true
+        metalLayer.isOpaque = true
+        metalLayer.allowsNextDrawableTimeout = true
+        metalLayer.maximumDrawableCount = 3
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    /// The turn's leaf as a texture, made off main; the turn waits for it before the curl shows. Returns its bytes.
+    func prepare(top image: UIImage, renderer: MetalCurlRenderer) async -> Int? {
+        guard let cg = image.cgImage else { return nil }
+        let made = await Task.detached(priority: .userInitiated) { MadeTexture(texture: renderer.texture(cg)) }.value.texture
+        top = made
+        return made.map { $0.width * $0.height * 4 }
+    }
+
+    /// Shows the curl and starts its display link, at the display's highest rate.
+    func begin() {
+        guard top != nil, let renderer = MetalCurl.renderer else { return }
+        frame = superview?.bounds ?? frame
+        metalLayer.device = renderer.device
+        metalLayer.contentsScale = window?.screen.scale ?? traitCollection.displayScale
+        metalLayer.drawableSize = CGSize(width: bounds.width * metalLayer.contentsScale, height: bounds.height * metalLayer.contentsScale)
+        framesDrawn = 0
+        isHidden = false
+        draw(at: CACurrentMediaTime())
+        link?.invalidate()
+        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        let most = Float(window?.screen.maximumFramesPerSecond ?? 60)
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, most), maximum: most, preferred: most)
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    /// Stops the display link and lets the turn's textures go, at the landing.
+    func end() {
+        link?.invalidate()
+        link = nil
+        isHidden = true
+        top = nil
+        beneath = nil
+        beneathImage = nil
+        uploading = nil
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        draw(at: link.targetTimestamp)
+    }
+
+    private func draw(at time: CFTimeInterval) {
+        guard model.isActive, let renderer = MetalCurl.renderer, let top else { return }
+        uploadBeneathIfNew(renderer)
+        let finger = model.drawnFinger(at: time)
+        if CurlDrawn.probing { CurlDrawn.edge = Double(finger.x / max(1, model.size.width)) }
+        guard let drawable = metalLayer.nextDrawable(), let commands = renderer.queue.makeCommandBuffer() else { return }
+        let ready = beneath != nil && beneathImage === model.beneath
+        let u = model.uniforms(finger: finger, scale: metalLayer.contentsScale, beneathReady: ready)
+        renderer.encode(u, top: top, beneath: ready ? beneath : nil, into: drawable.texture, commands: commands)
+        commands.present(drawable)
+        commands.commit()
+        framesDrawn += 1
+    }
+
+    /// The page beneath goes up once, off main, when the turn has it; the paper shows until then, as in `CurlOverlay`.
+    private func uploadBeneathIfNew(_ renderer: MetalCurlRenderer) {
+        guard let image = model.beneath, image !== beneathImage, image !== uploading, let cg = image.cgImage else { return }
+        uploading = image
+        Task { [weak self] in
+            let made = await Task.detached(priority: .userInitiated) { MadeTexture(texture: renderer.texture(cg)) }.value.texture
+            guard let self, self.uploading === image else { return }
+            self.uploading = nil
+            self.beneath = made
+            self.beneathImage = image
+            readerLog.notice("metal curl: the page beneath's texture holds \(String(format: "%.1f MB", Double((made?.width ?? 0) * (made?.height ?? 0) * 4) / 1_000_000), privacy: .public)")
+        }
+    }
+}
+
+extension MetalCurlRenderer {
+    /// One frame drawn off screen and read back, for the pixel check (`MetalCurlCheck`). Waits for the GPU.
+    nonisolated func image(_ uniforms: Uniforms, top: MTLTexture, beneath: MTLTexture?, width: Int, height: Int) -> CGImage? {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Self.pixelFormat, width: width, height: height, mipmapped: false)
+        descriptor.usage = .renderTarget
+        descriptor.storageMode = .shared
+        guard width > 0, height > 0, let target = device.makeTexture(descriptor: descriptor),
+              let commands = queue.makeCommandBuffer(), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        encode(uniforms, top: top, beneath: beneath, into: target, commands: commands)
+        commands.commit()
+        commands.waitUntilCompleted()
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        bytes.withUnsafeMutableBytes { buffer in
+            target.getBytes(buffer.baseAddress!, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+        }
+        guard let provider = CGDataProvider(data: Data(bytes) as CFData) else { return nil }
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: space,
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+                       provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    }
+}
+
+/// UI tests (`-GatefoldCheckMetalCurl`, gatefold#1048): a Metal curl against `CurlOverlay`'s drawing of the same curl,
+/// SwiftUI's shader and all, at the turn's first frame and at a frame mid-curl. They match when no byte of the two is
+/// more than 1 level apart (`TopFrameCheck.difference`).
+///
+/// Two controls keep a match from being a check that can't see: the Metal mid-curl frame must differ from its first
+/// frame (it drew a curl), and from the same frame with the finger 2 points on (the comparison sees where the leaf is).
+@MainActor
+struct MetalCurlCheck {
+    let first: TopFrameCheck.Difference
+    let midCurl: TopFrameCheck.Difference
+    let curled: TopFrameCheck.Difference
+    let moved: TopFrameCheck.Difference
+
+    var matched: Bool { first.over1 == 0 && midCurl.over1 == 0 }
+    var sees: Bool { curled.over1 > 0 && moved.over1 > 0 }
+    var line: String {
+        "first frame \(first.line); mid-curl \(midCurl.line); controls: curled \(curled.line), finger moved 2 pt \(moved.line)"
+    }
+
+    /// `model` is the turn's curl as it is now: its leaf, and the page beneath once the turn has it.
+    init?(_ model: CurlModel, renderer: MetalCurlRenderer, scale: CGFloat) {
+        guard let topImage = model.top?.cgImage, let top = renderer.texture(topImage) else { return nil }
+        let beneath = model.beneath?.cgImage.flatMap { renderer.texture($0) }
+        let size = model.size
+        let width = Int((size.width * scale).rounded()), height = Int((size.height * scale).rounded())
+        let mid = CGPoint(x: size.width * (model.mirrored ? 0.3 : 0.7), y: size.height * 0.85)
+        func metal(_ finger: CGPoint) -> CGImage? {
+            renderer.image(model.uniforms(finger: finger, scale: scale, beneathReady: beneath != nil), top: top, beneath: beneath,
+                           width: width, height: height)
+        }
+        func swiftUI(_ finger: CGPoint) -> CGImage? {
+            let m = model.copied()
+            m.isActive = true
+            m.finger = finger
+            let renderer = ImageRenderer(content: CurlOverlay(model: m))
+            renderer.scale = scale
+            renderer.proposedSize = ProposedViewSize(size)
+            renderer.isOpaque = true
+            return renderer.cgImage
+        }
+        let metalFirst = metal(model.corner), metalMid = metal(mid)
+        first = TopFrameCheck.difference(metalFirst, swiftUI(model.corner))
+        midCurl = TopFrameCheck.difference(metalMid, swiftUI(mid))
+        curled = TopFrameCheck.difference(metalFirst, metalMid)
+        moved = TopFrameCheck.difference(metalMid, metal(CGPoint(x: mid.x + 2, y: mid.y)))
+    }
+}

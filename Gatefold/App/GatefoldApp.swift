@@ -48,6 +48,7 @@ struct GatefoldApp: App {
                 }
                 .task { await app.start() }
                 .task { LaunchClock.firstFrame(); OwnLaunchWork.firstFrame(); await WebWarmup.startUnlessABookOpens() }
+                .task { await MetalCurl.prepareWhenQuiet() }
                 #if DEBUG
                 .task { LaunchMarkRenderer.renderIfAsked() }
                 .task { await SystemInsetInjector.runIfAsked() }

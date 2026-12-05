@@ -562,6 +562,14 @@ enum LaunchOptions {
     /// both ways, at its frame and as the whole page drawn on the paper, and compares their pixels (`reader.topFrameChecks`,
     /// gatefold#1044).
     static var checksTopFrame: Bool { isUITest && defaults.bool(forKey: "GatefoldCheckTopFrame") }
+    /// UI tests, until its A/B passes (gatefold#1048): the page curl is drawn on a Metal layer (`MetalCurl`), not by
+    /// SwiftUI's shader (`-GatefoldMetalCurl`).
+    static var metalCurl: Bool { isUITest && defaults.bool(forKey: "GatefoldMetalCurl") }
+    /// UI tests: each Metal curl's first frame and a frame mid-curl, drawn off screen, against `CurlOverlay`'s drawing of
+    /// the same curl (`MetalCurlCheck`, `reader.metalCurlChecks`; `-GatefoldCheckMetalCurl`).
+    static var checksMetalCurl: Bool { isUITest && defaults.bool(forKey: "GatefoldCheckMetalCurl") }
+    /// UI tests: `RBTurnProbe` counts RenderBox layer displays on main in each turn (`-GatefoldRBTurnProbe`).
+    static var rbTurnProbe: Bool { isUITest && defaults.bool(forKey: "GatefoldRBTurnProbe") }
     /// UI tests: a picture that arrives late. Once the opened page has settled, a 200-point image with no picture yet is
     /// placed in the text at the page's middle; once the page has settled again, its picture arrives, a red square: the
     /// page repaints and nothing on it moves (`reader.lateImage`).

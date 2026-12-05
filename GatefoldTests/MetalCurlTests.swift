@@ -1,0 +1,170 @@
+import SwiftUI
+import Testing
+import UIKit
+@testable import Gatefold
+
+/// The Metal curl (gatefold#1048) draws what SwiftUI's curl draws, and moves its finger as SwiftUI animates it. Each
+/// curl is drawn both ways from synthetic pages: `CurlOverlay` through `ImageRenderer`, SwiftUI's shader and all, and
+/// `MetalCurlRenderer` off screen. No byte may be more than 1 level apart (`TopFrameCheck.difference`), and two controls
+/// show the comparison sees the curl and where the leaf is.
+@MainActor @Suite struct MetalCurlTests {
+    static let size = CGSize(width: 300, height: 420)
+    static let scale: CGFloat = 2
+
+    /// A page of synthetic "text": rows of short dark bars on the paper, with a coloured block, so a shifted or
+    /// mirrored sample shows. `wide` draws the block in Display P3's reddest red, outside sRGB, as a wide-colour cover.
+    static func page(_ size: CGSize, paper: UIColor, ink: UIColor, seed: Int, wide: Bool = false) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        format.opaque = true
+        format.preferredRange = wide ? .extended : .standard
+        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            paper.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            ink.setFill()
+            var y: CGFloat = 20
+            var n = seed
+            while y < size.height - 20 {
+                var x: CGFloat = 16
+                while x < size.width - 30 {
+                    n = (n &* 1103515245 &+ 12345) & 0x7fffffff
+                    let w = CGFloat(8 + n % 28)
+                    ctx.fill(CGRect(x: x, y: y, width: min(w, size.width - 16 - x), height: 7))
+                    x += w + 5
+                }
+                y += 14
+            }
+            (wide ? UIColor(displayP3Red: 1, green: 0, blue: 0, alpha: 1) : UIColor(red: 0.2, green: 0.45, blue: 0.8, alpha: 1)).setFill()
+            ctx.fill(CGRect(x: size.width * 0.55, y: size.height * 0.6, width: size.width * 0.3, height: size.height * 0.25))
+        }
+    }
+
+    /// A curl as `prepareTurn` sets one up.
+    static func curl(spread: Bool = false, backward: Bool = false, dark: Bool = false, framedTop: Bool = false,
+                     framedBeneath: Bool = false, beneath: Bool = true, wide: Bool = false) -> CurlModel {
+        let m = CurlModel()
+        let size = spread ? CGSize(width: 600, height: 420) : Self.size
+        let paper: UIColor = dark ? UIColor(white: 0.1, alpha: 1) : UIColor(red: 0.98, green: 0.96, blue: 0.91, alpha: 1)
+        let ink: UIColor = dark ? UIColor(white: 0.85, alpha: 1) : UIColor(white: 0.12, alpha: 1)
+        // A framed picture is the web view's own: the page less a margin, drawn on the paper where it sits.
+        let frame = CGRect(x: 12, y: 30, width: size.width - 24, height: size.height - 60)
+        m.size = size
+        m.style = .curl
+        m.isSpread = spread
+        m.mirrored = backward
+        m.paper = Color(paper)
+        m.ink = Color(ink)
+        m.isDark = dark
+        m.top = page(framedTop ? frame.size : size, paper: paper, ink: ink, seed: 1, wide: wide)
+        m.topFrame = framedTop ? frame : nil
+        if beneath {
+            m.beneath = page(framedBeneath ? frame.size : size, paper: paper, ink: ink, seed: 2)
+            m.beneathFrame = framedBeneath ? frame : nil
+        }
+        m.corner = CGPoint(x: backward ? 0 : size.width, y: size.height)
+        m.finger = m.corner
+        m.isActive = true
+        return m
+    }
+
+    static func swiftUI(_ m: CurlModel, finger: CGPoint) -> CGImage? {
+        let copy = m.copied()
+        copy.finger = finger
+        let renderer = ImageRenderer(content: CurlOverlay(model: copy))
+        renderer.scale = scale
+        renderer.proposedSize = ProposedViewSize(m.size)
+        renderer.isOpaque = true
+        return renderer.cgImage
+    }
+
+    static func metal(_ m: CurlModel, finger: CGPoint, renderer: MetalCurlRenderer) -> CGImage? {
+        guard let topImage = m.top?.cgImage, let top = renderer.texture(topImage) else { return nil }
+        let beneath = m.beneath?.cgImage.flatMap { renderer.texture($0) }
+        return renderer.image(m.uniforms(finger: finger, scale: scale, beneathReady: beneath != nil), top: top, beneath: beneath,
+                              width: Int(m.size.width * scale), height: Int(m.size.height * scale))
+    }
+
+    enum Case: String, CaseIterable, CustomTestStringConvertible {
+        case page, backward, dark, framedLeaf, framedBeneath, noBeneathYet, spread, spreadBackward, wideColourCover
+        var testDescription: String { rawValue }
+        @MainActor var model: CurlModel {
+            switch self {
+            case .page: MetalCurlTests.curl()
+            case .backward: MetalCurlTests.curl(backward: true)
+            case .dark: MetalCurlTests.curl(dark: true)
+            case .framedLeaf: MetalCurlTests.curl(framedTop: true)
+            case .framedBeneath: MetalCurlTests.curl(framedBeneath: true)
+            case .noBeneathYet: MetalCurlTests.curl(beneath: false)
+            case .spread: MetalCurlTests.curl(spread: true)
+            case .spreadBackward: MetalCurlTests.curl(spread: true, backward: true)
+            case .wideColourCover: MetalCurlTests.curl(wide: true)
+            }
+        }
+    }
+
+    /// The first frame, a frame mid-curl and one near the landing match SwiftUI's; the curl and a 2-point move of the
+    /// finger both show in the Metal drawing.
+    @Test(arguments: Case.allCases)
+    func metalDrawsWhatSwiftUIDraws(_ c: Case) async throws {
+        let made = await MetalCurlRenderer.make()
+        let renderer = try #require(made, "the Metal curl's pipeline is made")
+        let m = c.model
+        let w = m.size.width, h = m.size.height
+        let along = { (x: CGFloat) in CGPoint(x: m.mirrored ? w - x : x, y: h * 0.85) }
+        for (name, finger) in [("first frame", m.corner), ("mid-curl", along(w * 0.7)), ("near landing", along(w * 0.15))] {
+            let d = TopFrameCheck.difference(Self.metal(m, finger: finger, renderer: renderer), Self.swiftUI(m, finger: finger))
+            #expect(d.over1 == 0, "\(c.rawValue), \(name): Metal against SwiftUI, \(d.line)")
+        }
+        let mid = along(w * 0.7)
+        let metalMid = Self.metal(m, finger: mid, renderer: renderer)
+        let curled = TopFrameCheck.difference(Self.metal(m, finger: m.corner, renderer: renderer), metalMid)
+        let moved = TopFrameCheck.difference(metalMid, Self.metal(m, finger: CGPoint(x: mid.x + 2, y: mid.y), renderer: renderer))
+        #expect(curled.over1 > 0, "\(c.rawValue): the Metal curl drew a curl")
+        #expect(moved.over1 > 0, "\(c.rawValue): the comparison sees a 2-point move of the finger")
+    }
+
+    /// The finger flies along the curve SwiftUI animates it on, lands where it was sent, and says so once.
+    @Test func aFlightFollowsItsCurveAndLandsOnce() {
+        let m = CurlModel()
+        m.size = Self.size
+        m.finger = CGPoint(x: 300, y: 420)
+        var landings = 0
+        m.fly(to: CGPoint(x: 0, y: 420), along: CurlTiming.Curve(c1x: 0.3, c1y: 0.1, c2x: 0.25, c2y: 1, duration: 0.5)) { landings += 1 }
+        let start = m.flight?.start ?? 0
+        #expect(m.finger == CGPoint(x: 0, y: 420), "the model holds where the finger goes, as SwiftUI's animation does")
+        let curve = UnitCurve.bezier(startControlPoint: UnitPoint(x: 0.3, y: 0.1), endControlPoint: UnitPoint(x: 0.25, y: 1))
+        let half = m.drawnFinger(at: start + 0.25)
+        #expect(abs(half.x - (300 - 300 * curve.value(at: 0.5))) < 0.01, "half-way in time, the finger is where the curve has it: \(half)")
+        #expect(landings == 0, "not landed half-way")
+        #expect(m.drawnFinger(at: start + 0.6) == CGPoint(x: 0, y: 420), "it lands where it was sent")
+        _ = m.drawnFinger(at: start + 0.7)
+        #expect(landings == 1, "it says it landed once")
+    }
+
+    /// A curl ended mid-flight (the book closed) still says its flight landed, so the turn waiting on it goes on.
+    @Test func aResetLandsTheFlight() {
+        let m = CurlModel()
+        var landings = 0
+        m.fly(to: .zero, along: CurlTiming.landing(isSpread: false)) { landings += 1 }
+        m.reset()
+        #expect(landings == 1)
+        #expect(m.flight == nil)
+    }
+
+    /// A curl the Metal layer draws: `CurlOverlay` draws nothing, whatever the finger.
+    @Test func swiftUIDrawsNothingForAMetalCurl() {
+        let m = Self.curl()
+        m.drawnByMetal = true
+        let renderer = ImageRenderer(content: CurlOverlay(model: m).frame(width: Self.size.width, height: Self.size.height))
+        renderer.scale = 1
+        let image = renderer.cgImage
+        #expect(image == nil || TopFrameCheck.difference(image, Self.blank()).over1 == 0, "nothing drawn over the page")
+    }
+
+    static func blank() -> CGImage? {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in }.cgImage
+    }
+}
