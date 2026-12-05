@@ -275,6 +275,38 @@ enum ReopenSnapshot {
     }
 }
 
+/// The picture as its layer's own image, fitted to the layer's frame by the render server in every frame. A turn of the
+/// iPad animates that frame from the upright window's shape to the turned one's; drawn into its layer at one size (as
+/// SwiftUI's `Image` is), the picture was stretched to each frame in between until the drawing at the new size landed,
+/// his page 1.279 times as wide to tall in main run 47424842351.
+private struct FittedPicture: UIViewRepresentable {
+    let image: UIImage
+    let paper: UIColor
+
+    func makeUIView(context: Context) -> UIImageView {
+        let view = UIImageView(image: image)
+        view.contentMode = .scaleAspectFit
+        view.backgroundColor = paper
+        view.isUserInteractionEnabled = false
+        view.isAccessibilityElement = false
+        // Its frame is SwiftUI's to set, never the image's own size.
+        view.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        view.setContentHuggingPriority(.defaultLow, for: .vertical)
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        return view
+    }
+
+    func updateUIView(_ view: UIImageView, context: Context) {
+        if view.image !== image { view.image = image }
+        if view.backgroundColor != paper { view.backgroundColor = paper }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIImageView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: image.size)
+    }
+}
+
 /// The saved page, full-window, while the live one lays out beneath it.
 struct ReopenPictureView: View {
     let image: UIImage
@@ -292,13 +324,9 @@ struct ReopenPictureView: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             // At its own shape whatever the frame: a frame of another shape (the iPad turned under it) shows it smaller
-            // on its paper, never stretched (gatefold#970).
-            Image(uiImage: image)
-                .resizable()
-                .interpolation(.none)
-                .aspectRatio(contentMode: .fit)
+            // on its paper, never stretched (gatefold#970), in every frame of the turn too (gatefold#1018).
+            FittedPicture(image: image, paper: theme.uiBackground)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(theme.background)
             if let curl, let leaf, curl.isActive {
                 CurlOverlay(model: curl)
                     .frame(width: leaf.width, height: leaf.height)

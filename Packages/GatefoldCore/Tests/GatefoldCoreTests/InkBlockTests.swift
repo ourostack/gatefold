@@ -28,6 +28,28 @@ struct InkBlockTests {
         #expect(InkBlock.ratio(gray: pixels, width: 300, height: 400) == 0.6)
     }
 
+    /// Black in a corner of the picture is the screen's corner; ink elsewhere still counts.
+    @Test func inkAtACornerIsLeftOutAndTheWordsKept() {
+        var pixels = [UInt8](repeating: 245, count: 300 * 400)
+        for y in 80..<380 { for x in 60..<240 { pixels[y * 300 + x] = 20 } }
+        for (cx, cy) in [(0, 0), (299, 0), (0, 399), (299, 399)] {
+            for dy in 0..<12 { for dx in 0..<12 where dx + dy < 12 {
+                pixels[abs(cy - dy) * 300 + abs(cx - dx)] = 0
+            } }
+        }
+        #expect(InkBlock.ratio(gray: pixels, width: 300, height: 400) == 0.6)
+    }
+
+    /// A dark theme's page (midnight's black, dusk's 0x1C paper) is darker than ink, its words lighter: the measure
+    /// can't read it, and says so (blank, which the test fails) rather than taking the paper, or a part of it, for words.
+    @Test func aDarkPageReadsBlankNeverAShape() {
+        for paper: UInt8 in [0x00, 0x1C] {
+            var pixels = [UInt8](repeating: paper, count: 300 * 400)
+            for y in 80..<380 where y % 12 < 8 { for x in 60..<240 { pixels[y * 300 + x] = 0xB8 } }
+            #expect(InkBlock.ratio(gray: pixels, width: 300, height: 400) == nil)
+        }
+    }
+
     /// The probe's screenshots: 0.600 upright, 1.381 stretched into the turned screen.
     @Test func aStretchedPageDoesNotKeepItsShape() {
         #expect(!InkBlock.keepsShape(1.381, of: 0.600))
@@ -104,6 +126,15 @@ struct InkBlockScreenTests {
         let upright = try #require(try shot("reopen-upright"))
         let refit = try #require(try shot("reopen-refit-turned"))
         #expect(InkBlock.keepsShape(refit, of: upright))
+    }
+
+    /// A screenshot taken as iOS turns the window: the screen's rounded corners stand black around it, and are no
+    /// words. Verify run 47470787721's first reopen at 0 ms, the picture in its shape, read as the whole screen, 1.76
+    /// times as wide to tall.
+    @Test func theScreensCornersAreNoWords() throws {
+        let upright = try #require(try shot("reopen-upright"))
+        let turning = try #require(try shot("reopen-turning-corners"))
+        #expect(InkBlock.keepsShape(turning, of: upright))
     }
 
     /// A frame the app copied from the screen as the iPad turned (verify run 47346237893, its second reopen), grey.

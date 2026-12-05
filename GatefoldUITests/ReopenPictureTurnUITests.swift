@@ -111,17 +111,8 @@ final class ReopenPictureTurnUITests: XCTestCase {
             return false
         }
         for (n, shape) in shapes.enumerated() {
-            let keeps = {
-                XCTAssertTrue(InkBlock.keepsShape(shape, of: 1),
-                              "attempt \(attempt), screenshot \(n + 1) after the turn: the picture keeps its shape (words' block \(String(format: "%.2f", shape)) times as wide to tall as upright)")
-            }
-            // The first screenshot can land in the turn itself, which shows his page stretched while main is busy
-            // laying out the turned window (gatefold#1018). Its fix lifts this.
-            if n == 0 {
-                XCTExpectFailure("gatefold#1018: the first screenshot of the turn shows his page stretched", strict: false, failingBlock: keeps)
-            } else {
-                keeps()
-            }
+            XCTAssertTrue(InkBlock.keepsShape(shape, of: 1),
+                          "attempt \(attempt), screenshot \(n + 1) after the turn: the picture keeps its shape (words' block \(String(format: "%.2f", shape)) times as wide to tall as upright)")
         }
         // The live page lifts the picture onto his place.
         XCTAssertTrue(picture.waitForNonExistence(timeout: 40), "attempt \(attempt): the live page lifted the picture")
