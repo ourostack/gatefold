@@ -2012,6 +2012,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             if generation == self.reflowGeneration {
                 self.settledGeneration = generation; self.reflowRetries = 0
                 self.releaseLateColumns()
+                // The page here answered: a later miss at this place may build it again (`SilentPageRebuilds`).
+                if let place = self.hisPlace() { self.silentRebuilds.settled(at: Self.placeKey(place)) }
             }
         }
         // Begun before the book's web view had loaded (a spread opened cold): its first script can wait
@@ -2116,7 +2118,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return
         }
         // Once per place: a page only slow misses again on the page built for it, and is left to the watchdog.
-        guard silentRebuilds.mayRebuild(at: "\(place.href.string)@\(place.locations.progression ?? -1)") else {
+        guard silentRebuilds.mayRebuild(at: Self.placeKey(place)) else {
             readerLog.notice("reflow: no reply to its script in \(String(describing: Self.replyLimit), privacy: .public) again at a place already built again (\(self.silentRebuilds.refused, privacy: .public) refused); the watchdog goes on")
             // Counts only: a miss refused a rebuild, and how many have been.
             GatefoldTelemetry.shared.capture("gatefold_silent_page", properties: [
@@ -2129,8 +2131,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         rebuildPage(.noReply, at: place)
     }
 
-    /// The places the page was built again at for a missed reply (`SilentPageRebuilds`): once each.
+    /// The places the page was built again at for a missed reply (`SilentPageRebuilds`): once each, until a reflow there
+    /// settles. A page whose process ended is built again whatever they say: that end is a fact, not a timeout.
     private var silentRebuilds = SilentPageRebuilds()
+
+    /// A place, as `SilentPageRebuilds` tells places apart.
+    private static func placeKey(_ place: Locator) -> String {
+        "\(place.href.string)@\(place.locations.progression ?? -1)"
+    }
 
     /// His place: his anchor's, or the page's own when he has none.
     private func hisPlace() -> Locator? {
@@ -6095,7 +6103,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         switch event {
         case .began, .shown, .spinnerStopped: break
         // WebKit ended the page's web content process: it answers nothing more, so it is built again at once.
-        // Readium doesn't load it again too (`reloadsSpreadsOnProcessEnd`, off for the page in front): it loads once.
+        // Readium doesn't load it again too (`reloadsSpreadsOnProcessEnd`, off for the page in front): it loads once. Always,
+        // whatever the missed replies' allowance (`silentRebuilds`): the end is a fact, not a timeout.
         case .terminated: if let place = hisPlace() { rebuildPage(.processEnded, at: place) }
         // The wait begins once the request is at the server: one the server never answers stands still too (run
         // 46790996619). An answer to a request already waited on keeps that wait.

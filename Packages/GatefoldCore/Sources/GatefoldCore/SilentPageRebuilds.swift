@@ -18,5 +18,5 @@ public struct SilentPageRebuilds: Sendable {
     }
 
     /// A reflow at `place` settled: the page there answers, so a later miss there, hours on, may build it again.
-    public mutating func settled(at place: String) {}
+    public mutating func settled(at place: String) { rebuilt.remove(place) }
 }
