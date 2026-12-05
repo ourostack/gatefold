@@ -417,6 +417,59 @@ class FakeSimctl:
         return subprocess.CompletedProcess(cmd, said[0], said[1], "")
 
 
+def png_of(rows, filters=None):
+    """A PNG of RGBA rows (lists of (r, g, b, a)), each row filtered by its type in `filters` (0 to 4)."""
+    import zlib
+    bpp, out, prev = 4, b"", None
+    for y, row in enumerate(rows):
+        line = bytes(c for px in row for c in px)
+        prev = prev or bytes(len(line))
+        f = (filters or [0] * len(rows))[y]
+        enc = bytearray()
+        for x, v in enumerate(line):
+            a = line[x - bpp] if x >= bpp else 0
+            b, c = prev[x], prev[x - bpp] if x >= bpp else 0
+            p = a + b - c
+            paeth = a if abs(p - a) <= abs(p - b) and abs(p - a) <= abs(p - c) else b if abs(p - b) <= abs(p - c) else c
+            enc.append((v - (0, a, b, (a + b) // 2, paeth)[f]) & 255)
+        out += bytes([f]) + bytes(enc)
+        prev = line
+    chunk = lambda kind, body: struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    head = struct.pack(">IIBBBBB", len(rows[0]), len(rows), 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(out)) + chunk(b"IEND", b"")
+
+
+def selftest_mask():
+    """gatefold#988: a Duo frame shot without the screen's corner mask is not kept, and the shooting goes on."""
+    black, paper = (0, 0, 0, 255), (238, 238, 238, 255)
+    with tempfile.TemporaryDirectory() as t:
+        t = pathlib.Path(t)
+        # The corner is read through every PNG row filter.
+        for f in range(5):
+            rows = [[(9 * x + y, 2 * x, 255 - x, 255) for x in range(4)] for y in range(3)]
+            rows[1][1] = black
+            (t / "m.png").write_bytes(png_of(rows, [f, f, f]))
+            assert pixel(t / "m.png", (1, 1)) == (0, 0, 0), (f, pixel(t / "m.png", (1, 1)))
+            assert pixel(t / "m.png", (3, 2)) == (27 + 2, 6, 252), (f, pixel(t / "m.png", (3, 2)))
+        masked = png_of([[black] * 3, [black, black, paper]])
+        bare = png_of([[paper] * 3, [paper, paper, paper]])
+        spec = {"status_bar": {"time": "2026-01-01T17:41:00Z", "args": []}}
+        quiet = lambda *a, **k: None
+        # Three equal frames without the mask (run 47220577597's catch-up, pass b) are not a shot: it shoots on, and
+        # keeps the masked frame once it holds still.
+        sim = FakeSimctl(frames=[bare, bare, bare, masked, masked, masked])
+        ok, why = shoot_into(t, Device("U", run=sim, log=quiet), "1", t / "s.png", spec, [], "s.1",
+                             nap=lambda s: None, mask_at=(1, 1))
+        assert ok and sim.shots == 6 and (t / "s.png").read_bytes() == masked, (ok, why, sim.shots)
+        assert "3 frames without the corner mask" in why, why
+        # A device with no mask to check keeps three equal frames as they are.
+        sim = FakeSimctl(frames=[bare, bare, bare])
+        ok, why = shoot_into(t, Device("U", run=sim, log=quiet), None, t / "s.png", spec, [], "s.1", nap=lambda s: None)
+        assert ok and sim.shots == 3 and "mask" not in why, (ok, why)
+    duo = load(SPEC)["devices"]["duo"]
+    assert duo.get("mask_at") == [1, 1], "the Duo's shots are checked for the corner mask"
+
+
 def selftest_recovery():
     spec = {"status_bar": {"time": "2026-01-01T17:41:00Z", "args": []}}
     quiet = lambda *a, **k: None
@@ -514,6 +567,7 @@ def selftest():
         assert f'cmd == "{c}"' in pathlib.Path(__file__).read_text(), f"capabilities names {c}, which main() doesn't run"
     assert not settled(["a", "b", "a"]) and settled(["x", "a", "a", "a"]) and not settled(["a", "a"])
     selftest_recovery()
+    selftest_mask()
     with tempfile.TemporaryDirectory() as t:
         a, b = pathlib.Path(t, "a"), pathlib.Path(t, "b")
         a.mkdir(); b.mkdir()
