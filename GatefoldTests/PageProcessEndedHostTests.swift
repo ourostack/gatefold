@@ -25,8 +25,11 @@ import WebKit
         let web = try #require(Self.webView(in: old.view), "the page has a web view")
         let delegate = try #require(web.navigationDelegate, "the page's web view has a navigation delegate")
 
+        // Every spread load has an id newer than the last (`SpreadLoad.id`): a reload of the old page would make one.
+        let lastLoad = old.spreadLoads.map(\.id).max() ?? -1
         delegate.webViewWebContentProcessDidTerminate?(web)
 
+        #expect(old.spreadLoads.filter { $0.id > lastLoad }.isEmpty, "Readium loaded the old page's spreads again as its process ended")
         // At once: the page is being built again at his place before anything else runs.
         let rebuilding = try #require(rig.host.rebuildingAt, "the page wasn't being built again at once when its process ended")
         #expect(rebuilding.href == place.href, "built again at \(rebuilding.href), not his \(place.href)")
@@ -42,6 +45,10 @@ import WebKit
         #expect(abs((shown.locations.progression ?? -1) - (place.locations.progression ?? -1)) < 0.05,
                 "the page built again is at \(shown.locations.progression ?? -1) of its chapter, not his \(place.locations.progression ?? -1)")
         #expect(rig.host.rebuildingAt == nil, "the rebuild still says it is under way")
+        // One reload, not two: the page built again, and no reload of the old page by Readium besides.
+        #expect(rig.host.pageRebuilds == 1, "the page was built again \(rig.host.pageRebuilds) times")
+        let reloads = old.spreadLoads.filter { $0.id > lastLoad }.count
+        #expect(reloads == 0, "Readium loaded the old page's spreads again \(reloads) times, besides the page built again")
         rig.window.isHidden = true
     }
 }

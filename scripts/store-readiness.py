@@ -103,7 +103,8 @@ TELEMETRY_EVENTS = {
     # (#813).
     "gatefold_launch_hold": {"NSPrivacyCollectedDataTypePerformanceData"},
     # A page built again because it stopped answering a reflow's script, or because WebKit ended its web content process:
-    # which of the two, whether the new page was swapped in, and the reflow's restarts by then (#1037).
+    # which of the two, whether the new page was swapped in, how many misses were refused a second rebuild at a place
+    # already built again, and the reflow's restarts by then (#1037).
     "gatefold_silent_page": {"NSPrivacyCollectedDataTypePerformanceData"},
     # A reopened page that slipped off his saved place and was put back on it, once: whether it landed there, and which
     # of the guard's looks found it off (#780). The app's own behaviour, not his: other diagnostic data.

@@ -468,6 +468,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Taps, keys and touches on the page in view come here.
     private func wire(_ navigator: EPUBNavigatorViewController) {
         navigator.delegate = self
+        // The page in front is built again when WebKit ends its process (`.terminated`): Readium doesn't reload it too.
+        navigator.reloadsSpreadsOnProcessEnd = false
         navigator.spreadLoadChanged = { [weak self, weak navigator] load, event in
             guard let self, let navigator else { return }
             self.spreadLoadMoved(load, event, in: navigator)
@@ -491,6 +493,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         observers = []
         navigator.delegate = nil
         navigator.spreadLoadChanged = nil
+        navigator.reloadsSpreadsOnProcessEnd = true
         // Its loads go with it: the page in front now has loads of its own.
         endStalledLoads()
     }
@@ -2107,13 +2110,32 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// process was suspended does, and every wait on it waits for good. It is built again, unless the reflow is over or
     /// the page is still loading its chapter (a load the watchdog waits out).
     private func pageStoppedAnswering(generation: Int) {
-        guard generation == reflowGeneration, settledGeneration != generation, !closed, weakModel != nil else { return }
+        guard generation == reflowGeneration, settledGeneration != generation, !closed, let place = hisPlace() else { return }
         if Self.firstWebView(in: navigator.view)?.isLoading ?? false {
             readerLog.notice("reflow: no reply to its script in \(String(describing: Self.replyLimit), privacy: .public), on a page still loading; the watchdog waits on it")
             return
         }
+        // Once per place: a page only slow misses again on the page built for it, and is left to the watchdog.
+        guard silentRebuilds.mayRebuild(at: "\(place.href.string)@\(place.locations.progression ?? -1)") else {
+            readerLog.notice("reflow: no reply to its script in \(String(describing: Self.replyLimit), privacy: .public) again at a place already built again (\(self.silentRebuilds.refused, privacy: .public) refused); the watchdog goes on")
+            // Counts only: a miss refused a rebuild, and how many have been.
+            GatefoldTelemetry.shared.capture("gatefold_silent_page", properties: [
+                "cause": .string(PageRebuild.noReply.rawValue), "rebuilt": .bool(false), "refused": .int(silentRebuilds.refused),
+                "restarts": .int(reflowRetries),
+            ])
+            return
+        }
         readerLog.notice("reflow: no reply to its script in \(String(describing: Self.replyLimit), privacy: .public) (\(self.reflowRetries, privacy: .public) restarts); the page stopped answering")
-        rebuildPage(.noReply)
+        rebuildPage(.noReply, at: place)
+    }
+
+    /// The places the page was built again at for a missed reply (`SilentPageRebuilds`): once each.
+    private var silentRebuilds = SilentPageRebuilds()
+
+    /// His place: his anchor's, or the page's own when he has none.
+    private func hisPlace() -> Locator? {
+        guard let model = weakModel, !model.isClosed else { return nil }
+        return model.keeper.anchor.flatMap { model.locator(for: $0) } ?? navigator.currentLocation
     }
 
     /// Why the page is built again (`rebuildPage`).
@@ -2128,12 +2150,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// `promote`), as a reload of a chapter that never placed is. The page it replaces leaves the reader with the swap, and
     /// a reflow under way ends with the page it was laying out, as a landing's swap ends one
     /// (`ReaderModel.endReflowForSwap`). One at a time; `rebuildingAt` says where while it runs.
-    private func rebuildPage(_ cause: PageRebuild) {
-        guard rebuildingAt == nil, let model = weakModel, !model.isClosed, !closed,
-              let place = model.keeper.anchor.flatMap({ model.locator(for: $0) }) ?? navigator.currentLocation
-        else { return }
+    private func rebuildPage(_ cause: PageRebuild, at place: Locator) {
+        guard rebuildingAt == nil, !closed else { return }
         replies.cancel()
         rebuildingAt = place
+        pageRebuilds += 1
         let old = navigator
         readerLog.notice("page: built again (\(cause.rawValue, privacy: .public)) at \(Self.fileName(place.href.string), privacy: .public) @\(place.locations.progression ?? -1, privacy: .public)")
         prepareStandby(at: place)
@@ -5491,6 +5512,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// The place the page is being built again at, while it is (`rebuildPage`): a page that stopped answering, or whose
     /// web content process ended.
     private(set) var rebuildingAt: Locator?
+    /// The times the page has been built again (`rebuildPage`).
+    private(set) var pageRebuilds = 0
     #if DEBUG
     /// Tests: how long a reload waits on its page before the last resort, for `LastResort.reloadLimit`. Tests whose
     /// reload's load is lost wait less for a page that never loads.
@@ -6072,7 +6095,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         switch event {
         case .began, .shown, .spinnerStopped: break
         // WebKit ended the page's web content process: it answers nothing more, so it is built again at once.
-        case .terminated: rebuildPage(.processEnded)
+        // Readium doesn't load it again too (`reloadsSpreadsOnProcessEnd`, off for the page in front): it loads once.
+        case .terminated: if let place = hisPlace() { rebuildPage(.processEnded, at: place) }
         // The wait begins once the request is at the server: one the server never answers stands still too (run
         // 46790996619). An answer to a request already waited on keeps that wait.
         case .requested:
