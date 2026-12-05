@@ -2362,8 +2362,17 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if columns == 2, let target {
             placingGeneration = generation
             let moved = await keepOnLeft(target, purpose: .restore, current: current)?.visible
-            if placingGeneration == generation { placingGeneration = -1 }
             if let moved { after = moved }
+            if LaunchOptions.screenLagsPlace, current(), let scroll = Self.webViewOnScreen(in: navigator.view)?.scrollView,
+               scroll.contentOffset.x >= scroll.bounds.width {
+                scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x - scroll.bounds.width, y: scroll.contentOffset.y), animated: false)
+                readerLog.notice("UI test: the scroll view left on the spread before his after the restore's moves (GatefoldScreenLagsPlace)")
+            }
+            // The moves are judged by the page's script; the screen is the scroll view's. Real unfold at 0.47 (main run
+            // 47455350788): the script answered his spread while the scroll view stayed a spread before, and the page
+            // was called placed and swung open there, his words off it until the scroll view caught up 0.75 s later.
+            if current(), let shown = await wordsOnScreen(target, stillWanted: current) { after = shown }
+            if placingGeneration == generation { placingGeneration = -1 }
         }
         // One page, after a new look: the page starts with his words, as a spread's left page does.
         if columns == 1, newLookUnsettled, preferences.scroll != true, let target {
@@ -2371,6 +2380,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             let moved = await keepOnTop(target, current: current)
             if placingGeneration == generation { placingGeneration = -1 }
             if let moved { after = moved }
+        }
+        // UI tests: whether the screen (the scroll view, not the page's script) shows his words as the restore calls
+        // the page placed, for Real unfold's verdict. Numbers only.
+        if LaunchOptions.isUITest, columns == 2, current(),
+           let text = target?.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+           let at = await progression(of: text), current(), let now = screenNow() {
+            let shows = ScreenPageGeometry.shows(progression: at, scrollWidth: now.scrollWidth, scrollLeft: now.scrollLeft,
+                                                 viewportWidth: now.viewportWidth)
+            readerLog.notice("restore: the scroll view shows his words' spread \(shows, privacy: .public) (his words at \(at, privacy: .public), the scroll view at \(Int(now.scrollLeft), privacy: .public) of \(Int(now.scrollWidth), privacy: .public) pt)")
         }
         reflowStage("placed", generation: generation)
         guard current() else { return }
@@ -2677,8 +2695,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let started = ContinuousClock.now
         let came = await bringScreen(to: place)
         readerLog.notice("late look: the scroll view was off his words' spread; \(came ? "brought there" : "it never came", privacy: .public) after \(ReaderModel.ms(since: started), privacy: .public) ms")
+        guard stillWanted(), came else { return visible }
+        // The page's script hears the scroll view's move later; read before it had, the page answered the spread before
+        // his (Real unfold probe 47484995670: brought there in 3 ms, then 659 characters of the spread before).
+        if let x = Self.webViewOnScreen(in: navigator.view)?.scrollView.contentOffset.x,
+           !(await pageComesBack(to: x, within: .seconds(1))) {
+            readerLog.notice("late look: the page's script never heard the scroll view's move")
+        }
         guard stillWanted() else { return visible }
-        return came ? await liveVisibleRange() ?? visible : visible
+        return await liveVisibleRange() ?? visible
     }
 
     /// A jump to a place with words (the Cloud's, his own offered back) lands where Readium puts its
