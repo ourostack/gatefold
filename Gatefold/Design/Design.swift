@@ -544,6 +544,8 @@ enum LaunchOptions {
     /// the harness's own queries made about half of a turn's worst frame (the quiet method: desk evidence jank-rank,
     /// README; probe run 47407105810).
     static var quietTurns: Int { isUITest ? max(0, defaults.integer(forKey: "GatefoldQuietTurns")) : 0 }
+    /// PROBE ONLY: `picture` hands the curl's shader a page picture on every turn, as before the fixed pixel.
+    static var curlBackArm: String? { isUITest ? defaults.string(forKey: "GatefoldCurlBackArm") : nil }
     static var theme: ReaderTheme? { defaults.string(forKey: "GatefoldTheme").flatMap(ReaderTheme.init(rawValue:)) }
     /// UI tests: a turn's picture kept as its web view gave it is checked against the same picture drawn again, once per
     /// theme (`reader.wholePageCheck`, gatefold#991).

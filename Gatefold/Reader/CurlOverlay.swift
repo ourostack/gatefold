@@ -145,7 +145,7 @@ struct CurlOverlay: View {
         // Otherwise the shader never reads it, so it gets the one picture made for that. RenderBox copies each new
         // picture handed to a shader into a Metal texture on main, and a whole page's picture took 251 to 303 ms a
         // turn on CI's iPad (probe run 47423492860; FirstTurnUITests).
-        let back = Image(uiImage: showsBack ?? Self.noBack)
+        let back = Image(uiImage: showsBack ?? (LaunchOptions.curlBackArm == "picture" ? beneath ?? top : Self.noBack))
         page(top)
             .scaleEffect(x: mirror, y: 1)
             .layerEffect(

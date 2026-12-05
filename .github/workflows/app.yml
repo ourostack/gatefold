@@ -923,7 +923,7 @@ jobs:
             tests: >-
               NavigationPlaceUITests/testScrolledAfterAStalledSwitchToScrollKeepsWhereHeScrolled
               NavigationPlaceUITests/testScrolledAfterASwitchToScrollWhoseScriptStalledKeepsWhereHeScrolled
-              FirstTurnUITests
+              FirstTurnUITests CurlBackABUITests
             skip: ""
             pr_tests: none
             cold: false
