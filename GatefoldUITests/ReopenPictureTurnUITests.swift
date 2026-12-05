@@ -14,6 +14,12 @@ final class ReopenPictureTurnUITests: XCTestCase {
     /// Reopens judged: each must show the picture before and after the turn.
     private static let rounds = 2
     private static let attempts = 4
+    /// How far the words' block may differ from its upright shape after the turn. Tighter than `InkBlock.tolerance`: a
+    /// turned page reads 0.999 times its upright shape, and the stretched first frame of a cold reopen read 1.058
+    /// (verify run 47510323812), inside that tolerance but a page a person sees stretched (gatefold#1018).
+    private static let sameShape = 0.02
+    /// Screenshots of the screen not yet turned, taken first, that are not judged.
+    private static let upright = 3
 
     override func setUp() {
         continueAfterFailure = true
@@ -70,6 +76,7 @@ final class ReopenPictureTurnUITests: XCTestCase {
             print("REOPENTURN attempt \(attempt): the picture went before it was pictured upright")
             return false
         }
+        let shelfUpright = value("reader.shelfBeneath")
         // Host clock, which the app's log shares, to set each screenshot beside the app's frames of the turn.
         let clock = DateFormatter()
         clock.dateFormat = "HH-mm-ss.SSS"
@@ -77,15 +84,36 @@ final class ReopenPictureTurnUITests: XCTestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
         print("REOPENTURN attempt \(attempt): turn asked at \(clock.string(from: asked)), returned at \(clock.string(from: Date()))")
         var shapes: [Double] = []
+        var skipped = 0
         let start = Date()
         while Date().timeIntervalSince(start) < 3 {
             let taken = Date()
             let image = XCUIScreen.main.screenshot().image
             let shot = Self.block(image)
             guard picture.exists else { break }
+            // A screen still upright: iOS has not begun turning the window, or has only just begun. Its words stand
+            // upright in the screen's own pixels, as they did before the turn; a stretched page stands sideways in them
+            // like any turned screen (probe runs 47520437715 and 47520470075: with main free the turn returned 283 to
+            // 550 ms after it was asked, while the screen still showed the upright page).
+            // Only before the first turned screenshot, and at most `upright` of them: an upright screen after a turned
+            // one, or a turn that never lands, fails.
+            if let raw = Self.unturned(image), InkBlock.keepsShape(raw / before, of: 1) {
+                let ms = Int(taken.timeIntervalSince(start) * 1000)
+                print("REOPENTURN attempt \(attempt): screenshot taken at \(clock.string(from: taken)) (\(ms) ms): the screen not yet turned")
+                guard shapes.isEmpty else {
+                    XCTFail("attempt \(attempt): a screenshot \(ms) ms after the turn showed the screen upright again after it had turned")
+                    break
+                }
+                skipped += 1
+                guard skipped <= Self.upright else {
+                    XCTFail("attempt \(attempt): the screen had not turned in \(skipped) screenshots, \(ms) ms after the turn")
+                    break
+                }
+                continue
+            }
             // Each screenshot after the turn kept, the first for the pull request's proof (gatefold#970).
             let ms = Int(taken.timeIntervalSince(start) * 1000)
-            let judged = shot.map { InkBlock.keepsShape($0 / before, of: 1) ? "" : "-out-of-shape" } ?? "-blank"
+            let judged = shot.map { abs($0 / before - 1) <= Self.sameShape ? "" : "-out-of-shape" } ?? "-blank"
             let band = Self.undrawn(image) ?? 0
             print("REOPENTURN attempt \(attempt): screenshot \(shapes.count + 1) taken at \(clock.string(from: taken)) (\(ms) ms): "
                   + "block \(shot.map { String(format: "%.3f", $0 / before) } ?? "blank") times upright, \(band) columns undrawn")
@@ -105,24 +133,21 @@ final class ReopenPictureTurnUITests: XCTestCase {
             shapes.append(after / before)
         }
         print("REOPENTURN attempt \(attempt): upright words' block \(String(format: "%.3f", before)) wide to tall; after the turn, "
-              + "with the picture up, \(shapes.map { String(format: "%.3f", $0) }) times that")
+              + "with the picture up, \(shapes.map { String(format: "%.3f", $0) }) times that; \(skipped) screenshots before the screen turned")
+        // The shelf under his book keeps the size it had upright, so the turn draws none of its covers again: each was
+        // drawn again into a new texture as the window turned, 255 ms of main in the turn's first frame (probe run
+        // 47506898969), and a held main is what shows the stretched page (gatefold#1018).
+        let shelfTurned = value("reader.shelfBeneath")
+        print("REOPENTURN attempt \(attempt): the shelf beneath laid out at \(shelfUpright) upright, \(shelfTurned) after the turn")
+        XCTAssertFalse(shelfUpright.isEmpty || shelfUpright == "-", "attempt \(attempt): the shelf beneath his book has a size")
+        XCTAssertEqual(shelfTurned, shelfUpright, "attempt \(attempt): the shelf beneath his book keeps its upright size as the iPad turns")
         guard !shapes.isEmpty else {
             print("REOPENTURN attempt \(attempt): the picture went before a screenshot after the turn")
             return false
         }
         for (n, shape) in shapes.enumerated() {
-            let keeps = {
-                XCTAssertTrue(InkBlock.keepsShape(shape, of: 1),
-                              "attempt \(attempt), screenshot \(n + 1) after the turn: the picture keeps its shape (words' block \(String(format: "%.2f", shape)) times as wide to tall as upright)")
-            }
-            // The first screenshot after the turn can still show his page stretched, 1.107 times as wide to tall 1.26 s
-            // after the turn was asked, with the picture already a fitted image view (main run 47484358866, attempt 1
-            // of 2; gatefold#1018). Its fix lifts this.
-            if n == 0 {
-                XCTExpectFailure("gatefold#1018: the first screenshot of the turn shows his page stretched", strict: false, failingBlock: keeps)
-            } else {
-                keeps()
-            }
+            XCTAssertLessThanOrEqual(abs(shape - 1), Self.sameShape,
+                          "attempt \(attempt), screenshot \(n + 1) after the turn: the picture keeps its shape (words' block \(String(format: "%.2f", shape)) times as wide to tall as upright)")
         }
         // The live page lifts the picture onto his place.
         XCTAssertTrue(picture.waitForNonExistence(timeout: 40), "attempt \(attempt): the live page lifted the picture")
@@ -170,6 +195,12 @@ extension ReopenPictureTurnUITests {
             image.draw(in: rect)
             UIGraphicsPopContext()
         }
+    }
+
+    /// The block of words in the screen's own pixels, the screenshot's turn left out: upright while the screen is.
+    static func unturned(_ image: UIImage) -> Double? {
+        guard let cg = image.cgImage, image.imageOrientation != .up else { return nil }
+        return block(UIImage(cgImage: cg, scale: image.scale, orientation: .up))
     }
 
     static func block(_ image: UIImage) -> Double? {

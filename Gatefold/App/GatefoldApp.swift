@@ -288,6 +288,19 @@ struct RootView: View {
     /// Reopening, the first frame is his page's picture, not the shelf beneath it: the shelf is built
     /// just after, so the app's own first frame (in the book's paper) replaces iOS's launch screen sooner.
     @State private var shelfShown = false
+    /// The shelf's size under a book that won't zoom back onto it: the size it had in view, so turning the iPad under
+    /// the book lays out none of it again. Laid out again at the turned window's size, every cover on it (each a
+    /// `drawingGroup`) was drawn again into a new texture on main, 255 ms in the turn's first frame on CI's iPad, and
+    /// that hold left iOS showing the upright window stretched into the turned screen (probe run 47506898969,
+    /// gatefold#1018). Under a book that zooms back onto its cover the shelf takes the window's size at once, so the
+    /// close's zoom lands on the cover where the screen shows it.
+    @State private var shelfSize = SizeHeldUnderCover()
+    /// A book covers the shelf and won't zoom back onto a cover in it: a reopened book, its picture before the reader
+    /// is up, or a book opened with its cover out of view.
+    private var shelfCovered: Bool {
+        if let reader { return !(reader.zoomsFromCover && !reader.reopened) }
+        return reopenPicture != nil
+    }
 
     var body: some View {
         ZStack {
@@ -301,8 +314,18 @@ struct RootView: View {
                         readerLog.notice("launch: shelf built behind the reopen picture at \(LaunchClock.sinceLaunch, privacy: .public) s")
                     }
             } else if app.hasOnboarded {
-                LibraryView(namespace: covers) { book in open(book) }
-                    .environment(\.shelfInView, reader == nil && scenePhase == .active)
+                // The shelf in the window's room, or at the size it had in view while a book covers it (`shelfSize`).
+                Color.clear
+                    .overlay(alignment: .topLeading) {
+                        LibraryView(namespace: covers) { book in open(book) }
+                            .environment(\.shelfInView, reader == nil && scenePhase == .active)
+                            .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                                if LaunchOptions.isUITest { app.shelfSizeProbe = "\(Int(size.width))x\(Int(size.height))" }
+                            }
+                            .frame(width: shelfSize.held?.width, height: shelfSize.held?.height, alignment: .topLeading)
+                    }
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { shelfSize.room($0, covered: shelfCovered) }
+                    .onChange(of: shelfCovered, initial: true) { _, covered in shelfSize.covered(covered) }
                     .transition(.opacity)
             } else {
                 WelcomeView()
