@@ -782,6 +782,9 @@ struct CoverView: View {
 /// renders of the same iPhone shelf where a caption lay over it, whether the composited cover cast it (Screenshots run
 /// 47529574699: 13 pixels under two covers) or a board of its shape did (run 47538584713: 630 pixels under one). The
 /// board is the shelf's own paper, so the cover's antialiased edge shows the same colour over it as over the shelf.
+/// With this board (by day), and also in the dark without it, the first page turn showed no RenderBox pipeline compile
+/// (probe runs 47554494967, 47558845171); before #1045 it compiled 490 to 1040 ms (gatefold#1047). Why the dark is
+/// clean is unknown. A curl drawn with Metal of its own removes the dependency (gatefold#1048).
 struct CoverBoard: View {
     /// Room for the halo around the board: its tail reaches 31 pt below and 23 pt to the sides.
     static let reach: CGFloat = 36
