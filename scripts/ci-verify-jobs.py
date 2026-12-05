@@ -313,7 +313,8 @@ def unpinned(text):
 
 
 CANCEL_IF = "if: failure() && steps.verify.outcome == 'failure'"
-CANCEL_RUN = 'run: gh api -X POST "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/cancel"'
+CANCEL_RUN = 'gh api -X POST "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/cancel"'
+CANCEL_SAYS = 'echo "::error title=Stopped by its own check::'
 
 
 def wiring_problems(text):
@@ -328,8 +329,15 @@ def wiring_problems(text):
     step = job.find(f"        {CANCEL_IF}\n")
     if verify < 0 or step < verify:
         bad.append(f"a step after `verify` with `{CANCEL_IF}`")
-    elif CANCEL_RUN not in job[step:step + 400] or "GH_TOKEN: ${{ github.token }}" not in job[step:step + 400]:
-        bad.append(f"that step must `{CANCEL_RUN}` with GH_TOKEN")
+    else:
+        # The step's own lines: up to the next step, or the job's end.
+        end = job.find("\n      - ", step)
+        body = job[step:end if end >= 0 else len(job)]
+        if CANCEL_RUN not in body or "GH_TOKEN: ${{ github.token }}" not in body:
+            bad.append(f"that step must run `{CANCEL_RUN}` with GH_TOKEN")
+        elif body.find(CANCEL_SAYS) < 0 or body.find(CANCEL_SAYS) > body.find(CANCEL_RUN):
+            # Two lanes read four of these cancels as someone else stopping their run.
+            bad.append(f"that step must say it stops itself (`{CANCEL_SAYS}…`) before it cancels")
     return bad
 
 
@@ -370,6 +378,16 @@ def unfold_wiring_problems(text):
 
 
 def selftest():
+    # The checks below run `main`, which writes a stopped dispatch's summary: never into CI's own job summary.
+    summary = os.environ.pop("GITHUB_STEP_SUMMARY", None)
+    try:
+        return _selftest()
+    finally:
+        if summary is not None:
+            os.environ["GITHUB_STEP_SUMMARY"] = summary
+
+
+def _selftest():
     shards = {"ipad-rotate-midturn": 1, "ipad-place-counting": 1, "duo-scroll": 1, "ipad-taps-edges": 1}
     ok = True
 
@@ -409,6 +427,10 @@ def selftest():
     # red-main's own verify runs (ref auto-revert/verify-<sha>) keep the full suite: its list can name jobs this doesn't
     # map, Real unfold's places among them, and the full suite is how it fails closed.
     shards = {**shards, "duo-contents": 1}
+    said = stopped("Duo shard (duo-contnts) / Tests\n", "verify_jobs names a job this can't map: x.", {"duo-contents": 1, "ipad-place-late": 1})
+    expect("`Duo shard (duo-contnts) / Tests`" in said and "`duo-contents`, `ipad-place-late`" in said
+           and "not by anyone else" in said,
+           f"a stopped dispatch's summary names what verify_jobs said and the shards it knows: {said!r}")
     try:
         expect(closest("Duo shard (duo-contents)", shards) == "Duo shard (duo-contents) / Tests",
                f"#847's name: the closest is it with ' / Tests': {closest('Duo shard (duo-contents)', shards)!r}")
@@ -437,6 +459,9 @@ def selftest():
         # `!cancelled()`), so the step after it cancels the run before they are created.
         text = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".github", "workflows", "app.yml")).read()
         expect(wiring_problems(text) == [], f"app.yml cancels such a dispatch in `changes`: {wiring_problems(text)}")
+        silent = re.sub(r"^.*" + re.escape(CANCEL_SAYS) + r".*\n", "", text, flags=re.M)
+        expect(silent != text and any("say it stops itself" in b for b in wiring_problems(silent)),
+               f"a cancel that doesn't first say it stops itself is caught: {wiring_problems(silent)}")
     except NameError as err:
         expect(False, f"a person's unmappable verify_jobs fails: {err}")
 
@@ -655,6 +680,23 @@ def _env(values):
                 os.environ[k] = v
 
 
+def stopped(names, bad, shards):
+    """The run's summary when a person's dispatch stops on verify_jobs (app.yml then cancels the run, so its macOS jobs
+    never start): what verify_jobs said, why it can't run, and every shard it knows. Two lanes read four such cancels as
+    someone else cancelling their run. Returns the text, also written to GITHUB_STEP_SUMMARY when there is one."""
+    listed = "\n".join(f"- `{n.strip()}`" for n in names.splitlines() if n.strip()) or "- (empty)"
+    known = ", ".join(f"`{s}`" for s in sorted(shards)) or "(none: the shard list couldn't be read)"
+    text = (f"## This run stopped itself: verify_jobs can't be mapped\n\n{bad}\n\nNothing ran, and the run is cancelled "
+            "by its own check (`Stop this run`), not by anyone else.\n\nverify_jobs was:\n\n"
+            f"{listed}\n\nA shard is named as its job shows it, `<...> shard (<shard>) / Tests`. The {len(shards)} "
+            f"shards this run knows: {known}.\n")
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        with open(path, "a") as f:
+            f.write(text)
+    return text
+
+
 def main(argv):
     if argv[1:] == ["--selftest"]:
         return 0 if selftest() else 1
@@ -685,8 +727,10 @@ def main(argv):
     if not os.environ.get("GITHUB_REF_NAME", "").startswith(RED_MAIN_REF):
         bad = problem(names, shards)
         if bad:
-            print(f"::error title=verify_jobs::{bad} Nothing runs: a dispatch by hand fails rather than run the full "
-                  "suite (scripts/ci-verify-jobs.py). Dispatch again with the names as the run's jobs show them.")
+            print(f"::error title=verify_jobs::{bad} Nothing runs: this run stops itself, as cancelled, rather than run "
+                  f"the full suite; nobody else cancelled it (scripts/ci-verify-jobs.py). The {len(shards)} shards it "
+                  "knows are in the run's summary. Dispatch again with the names as the run's jobs show them.")
+            stopped(names, bad, shards)
             return 1
     # Real unfold runs in red-main's verify runs, as it always has, and in a person's when the list names one of its jobs.
     red_main = os.environ.get("GITHUB_REF_NAME", "").startswith(RED_MAIN_REF)

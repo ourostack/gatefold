@@ -526,7 +526,11 @@ jobs:
         if: failure() && steps.verify.outcome == 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api -X POST "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/cancel"
+        # Said before it cancels: two lanes read four of these cancels as someone else stopping their run. The verify
+        # step's error names what verify_jobs said and the closest job; the run's summary lists every shard it knows.
+        run: |
+          echo "::error title=Stopped by its own check::This run cancels itself: verify_jobs names a job it can't map, so nothing runs (the verify_jobs error above, and this run's summary, say which name and list the shards it knows). Nobody else cancelled it."
+          gh api -X POST "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/cancel"
       # A pull request's shards share 19 lanes ("macOS lanes" above): pick each one that runs the lane with the fewest
       # minutes ahead of it now, from the other pull requests' shards still waiting or running, and record the picks
       # (annotation "Lanes picked") for the runs after this one. A main push lays its shards over main's own 16 lanes,
