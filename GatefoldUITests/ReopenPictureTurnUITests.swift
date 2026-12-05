@@ -124,8 +124,9 @@ final class ReopenPictureTurnUITests: XCTestCase {
                               "attempt \(attempt), screenshot \(n + 1) after the turn: the picture keeps its shape (words' block \(String(format: "%.2f", shape)) times as wide to tall as upright)")
             }
             // The first screenshot after the turn can still show his page stretched, 1.107 times as wide to tall 1.26 s
-            // after the turn was asked, with the picture already a fitted image view (main run 47484358866, attempt 1
-            // of 2; gatefold#1018). Its fix lifts this.
+            // after the turn was asked (main run 47484358866, attempt 1 of 2; gatefold#1018). With the shelf beneath
+            // held at its size the first cold reopen still showed 1.058 (verify run 47510323812, 1 of 20 screenshots
+            // in 10 reopens), so main has another hold at the turn on a cold launch. Its fix lifts this.
             if n == 0 {
                 XCTExpectFailure("gatefold#1018: the first screenshot of the turn shows his page stretched", strict: false, failingBlock: keeps)
             } else {
