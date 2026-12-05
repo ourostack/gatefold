@@ -3855,6 +3855,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let beneath = await turnBeneathPicture(wholeBecause: curl.isSpread ? "a spread" : nil)
         curl.beneathFrame = beneath.frame
         curl.beneath = beneath.image
+        readerLog.notice("turn: its pictures hold \(Self.pictureBytes(top), privacy: .public) (leaf) and \(Self.pictureBytes(beneath.image), privacy: .public) (beneath)")
         turnPicturedBeneath()
         turnSignposts.endInterval("turn: picture the page beneath", pictureBeneath)
         beneathFrames = lastSnapshotFrames
@@ -4832,11 +4833,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             }
             self.readyLeaf.keep(picture, key: key)
             // What a kept leaf holds in memory between turns, for the footprint it adds.
-            let bytes = picture.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
-            readerLog.notice("turn: the next turn's leaf is ready, \(bytes / 1_000_000, privacy: .public) MB (\(picture.cgImage?.bitsPerPixel ?? 0, privacy: .public) bits a pixel)")
+            readerLog.notice("turn: the next turn's leaf is ready, holding \(Self.pictureBytes(picture), privacy: .public)")
             self.noteLeaf()
             if LaunchOptions.lateImage { self.lateImageStep() }
         }
+    }
+
+    /// A picture's memory, for the log: "19.6 MB at 32 bits a pixel".
+    static func pictureBytes(_ image: UIImage) -> String {
+        guard let cg = image.cgImage else { return "no bitmap" }
+        return String(format: "%.1f MB at %d bits a pixel", Double(cg.bytesPerRow * cg.height) / 1_000_000, cg.bitsPerPixel)
     }
 
     private func noteLeaf() {
@@ -7506,6 +7512,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let paper = weakModel?.theme.uiBackground ?? .systemBackground
         let format = UIGraphicsImageRendererFormat.preferred()
         format.opaque = true
+        // A book's page is sRGB text and pictures: 4 bytes a pixel. An extended-range screen's preferred format takes 8,
+        // twice the memory a kept leaf holds and twice each upload of it, for nothing the page can show.
+        format.preferredRange = .standard
         return UIGraphicsImageRenderer(bounds: bounds, format: format).image { ctx in
             paper.setFill()
             ctx.fill(bounds)
