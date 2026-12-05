@@ -97,6 +97,15 @@ verdicts lost 6 0 0 0
 expect lost "exit code" "$(cat "$work/lost/code")" 1
 expect lost "names it" "$(says lost "::error::a posture change lost the reader's words")" 1
 
+# 4b. A restore that called the spread placed with the scroll view off his words is red, its words check aside.
+place offscreen <<EOF
+$(L 22:47:48.500 "restore: the scroll view shows his words' spread false (his words at 0.8, the scroll view at 23775 of 30432 pt)")
+$(L 22:47:48.507 "reflow check (restore): anchor-visible 2 columns 2 his words")
+EOF
+verdicts offscreen 6 0 0 0
+expect offscreen "exit code" "$(cat "$work/offscreen/code")" 1
+expect offscreen "names it" "$(says offscreen "::error::a restore called the spread placed with the screen off his words")" 1
+
 # 5. A check that read no words is red; a wordless place only warns.
 place unread <<EOF
 $(L 22:47:48.507 "reflow check (restore): anchor-unread 2 columns 2")
