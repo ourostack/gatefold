@@ -5231,7 +5231,7 @@ final class ReaderModel {
             }
             for jump in made { await jump.value }
             guard let self else { return }
-            self.jumpProbe = "done; target \(target ?? "none"); ends \(self.host?.probeEnds.joined(separator: " ") ?? "")"
+            self.jumpProbe = "done; target \(target ?? "none"); ends \(self.host?.probeEnds.joined(separator: " ") ?? ""); by reload \(self.host?.jumpedByReloadForTest ?? "none")"
         }
     }
 
