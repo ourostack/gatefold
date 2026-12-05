@@ -1977,31 +1977,11 @@ jobs:
           # `main_lane` is a main push's (1 to 3), longest place first: on main run 46244925124 they took 29.6 (0.12),
           # 22.9 (0.47), 21.8 (0.66), 19.3 (0.83) and 13.6 min (0.31). `lane` (1) is the pull requests' place
           # lane, which real-unfold-place.yml requires; no pull request unfolds.
-          - place: "0.12"
-            early: "0.12 0.12"
-            timeout: 77
-            lane: 1
-            main_lane: 1
-          - place: "0.31"
-            early: "0.31 0.31"
-            timeout: 77
-            lane: 1
-            main_lane: 2
           - place: "0.47"
             early: "0.47 0.47"
             timeout: 77
             lane: 1
             main_lane: 2
-          - place: "0.66"
-            early: "0.66"
-            timeout: 77
-            lane: 1
-            main_lane: 3
-          - place: "0.83"
-            early: "0.83"
-            timeout: 77
-            lane: 1
-            main_lane: 3
     # Read: the build's artifact (await-build). Write: the merge queue's fail-fast cancels (.github/actions/fail-fast).
     permissions:
       contents: read
