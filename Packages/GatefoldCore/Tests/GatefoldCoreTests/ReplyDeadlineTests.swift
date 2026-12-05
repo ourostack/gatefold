@@ -134,6 +134,38 @@ import Testing
         #expect(rebuilds.withLock { $0.refused } == 1, "refused \(rebuilds.withLock { $0.refused }) rebuilds, not 1")
     }
 
+    /// A reflow at a place built again that then settles gives the place its rebuild back: he may come back to it hours
+    /// later and meet a page that really stopped answering. On `HandTime`, the second reflow's script answered in time.
+    @Test func aSettledReflowGivesThePlaceItsRebuildBack() async throws {
+        let time = HandTime()
+        let limit: Duration = .seconds(10)
+        let rebuilds = Mutex(SilentPageRebuilds())
+        let place = "h-5@0.31"
+        let outcomes = Outcomes()
+        let deadline = ReplyDeadline(clock: DeadlineClock(time: time), limit: limit) { generation in
+            let rebuild = rebuilds.withLock { $0.mayRebuild(at: place) }
+            outcomes.add(rebuild ? "rebuilt \(generation)" : "watchdog \(generation)")
+        }
+        // Reflow 1 misses: built again.
+        let first = try #require(deadline.sent(1))
+        await time.sleepers(1)
+        time.advance(by: limit)
+        await first.value
+        // Reflow 2 at the same place answers, and settles.
+        let second = try #require(deadline.sent(2))
+        await time.sleepers(2)
+        deadline.answered(2)
+        await second.value
+        rebuilds.withLock { $0.settled(at: place) }
+        // Reflow 3, later, at the same place, misses: built again.
+        let third = try #require(deadline.sent(3))
+        await time.sleepers(3)
+        time.advance(by: limit)
+        await third.value
+        #expect(outcomes.all == ["rebuilt 1", "rebuilt 3"], "the misses went \(outcomes.all)")
+        #expect(rebuilds.withLock { $0.refused } == 0)
+    }
+
     /// Every later miss at a place already built again is refused, and each is counted.
     @Test func everyLaterMissAtThatPlaceIsCounted() {
         var rebuilds = SilentPageRebuilds()
