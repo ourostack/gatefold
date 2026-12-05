@@ -3563,6 +3563,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 let said = result as? String ?? "nothing"
                 readerLog.notice("UI test: the late image \(stage == 0 ? "placed" : "picture arrived", privacy: .public): \(said, privacy: .public)")
                 self?.markForTest("reader.lateImage", said)
+                // Where it is, so the log shows it in view.
+                web.evaluateJavaScript(ReaderJS.lateImageWhere) { at, _ in
+                    readerLog.notice("UI test: the late image is at \(at as? String ?? "?", privacy: .public) (x y w h in the view's w h, its picture complete, its width)")
+                }
             }
         }
     }
