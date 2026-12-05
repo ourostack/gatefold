@@ -5257,6 +5257,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             if let veil, let v = view.subviews.firstIndex(of: veil), let s = view.subviews.firstIndex(of: loadingSign), s < v {
                 view.insertSubview(loadingSign, aboveSubview: veil)
             }
+            // Over a veil, the sign sits on paper: the wash covers the old page's words first, so the sign never reads
+            // as a stray glyph in the text (gatefold#997). The veil's page comes back with the new page's cross-fade.
+            if veil != nil, let wash = veilWash, wash.alpha < 1 {
+                UIView.animate(withDuration: 0.2) { wash.alpha = 1 }
+            }
             loadingSign.center = CGPoint(x: navigator.view.frame.midX, y: navigator.view.frame.midY)
             loadingSign.startAnimating()
         } else if loadingSign.superview != nil {
