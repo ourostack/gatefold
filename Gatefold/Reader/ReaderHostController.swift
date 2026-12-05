@@ -1746,7 +1746,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var newLookUnsettled = false
 
     private func beginReflow(_ reason: ReflowReason) {
-        readerLog.notice("reflow begins: \(String(describing: reason), privacy: .public)")
+        readerLog.notice("reflow begins: \(LogText.reason(reason), privacy: .public)")
         reflowBeganAt = .now
         if reason == .typography { newLookUnsettled = true }
         if LaunchOptions.stallReflow == false, LaunchOptions.slowRestorePage, slowRestoreDeadline == nil, model.hisMoves > 0 {
