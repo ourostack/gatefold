@@ -435,6 +435,7 @@ jobs:
             ${{ runner.temp }}/settle.log
             ${{ runner.temp }}/diag-clients.log
             ${{ runner.temp }}/diag-clients.err
+            ${{ runner.temp }}/diag-captures
             ${{ runner.temp }}/crashes
             ${{ runner.temp }}/ui.log
             ${{ runner.temp }}/hangs
