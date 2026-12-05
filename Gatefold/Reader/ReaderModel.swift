@@ -1792,7 +1792,7 @@ final class ReaderModel {
             await body()
             watch.back = true
             guard let self else { return }
-            let here = self.page?.currentLocation
+            var here = self.page?.currentLocation
             if watch.letGo {
                 // Nothing may suspend between the late jump's return and this reset: a tap swallowed
                 // meanwhile (no report) must not make the late jump's own report a swipe of his.
@@ -1814,8 +1814,12 @@ final class ReaderModel {
                 watch.backOnLateLanding = target
                 return
             }
-            // The jump's page on the screen before its veil lifts (gatefold#793's path).
-            if let here, self.steps == jump, !self.isClosed { await self.jumpOnScreen(here, jump: jump) }
+            // The jump's page on the screen before its veil lifts (gatefold#793's path). A screen that stands off Readium's
+            // stale place is the jump's page: that is where it landed, and the place kept below (App run 47455350788:
+            // the page at h-11 @0.41855, Readium still at the file's start, and the file's start was written as his place).
+            if let named = here, self.steps == jump, !self.isClosed, let shown = await self.jumpOnScreen(named, jump: jump) {
+                here = shown
+            }
             // Landed by a page swapped in at its place: that place stands. Readium's new navigator names its file's start
             // first, and taken for the landing, that start is where an overtaken jump coming back late put the page
             // (gatefold#947).
@@ -1907,17 +1911,20 @@ final class ReaderModel {
     /// script and no wait: a scroll view on Readium's place is the common case and costs nothing. Off it, the page's
     /// script says which lags. The script on the scroll view's page: Readium's report is the stale one, and the screen is
     /// right (#860's stand-in answers that). The script on Readium's: the scroll view lags, and is put there and waited for.
-    private func jumpOnScreen(_ here: Locator, jump: Int) async {
-        guard placeAsShown(naming: here) != nil, let page else { return }
+    /// The screen's place when it stands off Readium's stale one, the jump's page as he sees it; nil when Readium's place
+    /// is the screen's, or the scroll view was put on it.
+    private func jumpOnScreen(_ here: Locator, jump: Int) async -> Locator? {
+        guard placeAsShown(naming: here) != nil, let page else { return nil }
         let move = moves, his = hisSteps
         guard let range = await page.pageRange(), range.href == here.href.string, moves == move, hisSteps == his,
-              steps == jump, !isClosed else { return }
+              steps == jump, !isClosed else { return nil }
         let scripts = shownLocator(here, at: range.start)
         guard placeAsShown(naming: scripts) != nil else {
-            readerLog.notice("jump \(jump, privacy: .public): the scroll view shows the page's own \(Self.placeTag(scripts), privacy: .public), off Readium's \(Self.placeTag(here), privacy: .public); the screen stands")
-            return
+            readerLog.notice("jump \(jump, privacy: .public): the scroll view shows the page's own \(Self.placeTag(scripts), privacy: .public), off Readium's \(Self.placeTag(here), privacy: .public); the screen stands, and its place is the jump's")
+            return scripts
         }
         _ = await landingOnScreen(here, move: move, his: his)
+        return nil
     }
 
     /// Sends the page to `place` under its own veil, for his move `move`, and keeps where it lands as his.
