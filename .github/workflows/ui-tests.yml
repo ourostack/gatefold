@@ -288,6 +288,11 @@ jobs:
           left=$((JOB_START + 30 * 60 - 60 - $(date +%s)))
           sh scripts/ci-warm-metal.sh "$UDID" "$(ls -d "$RUNNER_TEMP"/dd/Build/Products/*-iphonesimulator/Gatefold.app | head -1)" \
             "$RUNNER_TEMP/warm.log" "$((left < 180 ? left : 180))"
+      - name: Drop the simulator's info and debug logging, keeping ours (probe)
+        # Probe (sim log quiet): diagnosticd relays the simulator's log events to the host's as JSON, the runner's
+        # biggest CPU user in run 47474723539. Our subsystems keep their levels (scripts/probe-log-quiet.sh).
+        continue-on-error: true
+        run: sh scripts/probe-log-quiet.sh "$UDID" "$RUNNER_TEMP/log-quiet.log"
       - name: Wait for the runner's setup load to settle (probe)
         # Probe (quiet runner): the first test waits until two load.log samples in a row have fewer runnable threads
         # than twice the CPUs, the 1-minute load logged beside (scripts/ci-settle.sh), at most 10 min and never past
@@ -434,6 +439,7 @@ jobs:
             ${{ runner.temp }}/load.log.threads
             ${{ runner.temp }}/settle.log
             ${{ runner.temp }}/diag-clients.log
+            ${{ runner.temp }}/log-quiet.log
             ${{ runner.temp }}/diag-clients.err
             ${{ runner.temp }}/diag-captures
             ${{ runner.temp }}/crashes
