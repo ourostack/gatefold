@@ -1489,9 +1489,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         readScrollUnderTurn()
         // A turn that reflowed nothing (the same layout either way) leaves no picture behind.
         // Probe only: when the window's rotation animation starts and ends, against main's work in the trace.
-        readerLog.notice("probe rotation: will transition over \(coordinator.transitionDuration, privacy: .public) s")
+        readerLog.notice("probe rotation: will transition over \(coordinator.transitionDuration, privacy: .public) s at media \(CACurrentMediaTime(), privacy: .public)")
         coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-            readerLog.notice("probe rotation: animation ended")
+            readerLog.notice("probe rotation: animation ended at media \(CACurrentMediaTime(), privacy: .public)")
             self?.turnPicture = nil
         }
     }
@@ -2660,6 +2660,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         UIView.performWithoutAnimation { navigator.view.alpha = 1 }
         resumeIfUncovered()
         cover?.removeFromSuperview()
+        readerLog.notice("probe lift: the cover came off at media \(CACurrentMediaTime(), privacy: .public)")
         weakModel?.reflowShown(shownNumber)
         if let shownAtLift { askAgainIfReadiumNamesAnotherPage(shownAtLift, generation: generation) }
     }

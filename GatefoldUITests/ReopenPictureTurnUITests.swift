@@ -47,6 +47,7 @@ final class ReopenPictureTurnUITests: XCTestCase {
 
     /// One reopen turned sideways while its picture shows. False when the picture had gone before it could be judged.
     private func reopenAndTurn(_ attempt: Int) -> Bool {
+        let frameClock = FrameClock()
         XCUIDevice.shared.orientation = .portrait
         app.launchArguments = common + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
                                         "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.74"]
@@ -62,6 +63,8 @@ final class ReopenPictureTurnUITests: XCTestCase {
         sleep(4)
         app.quit()
         app.launchArguments = common
+        // Probe (probe/rotate-frames): the app's frame clock (`FrameLog`) runs through the turn.
+        app.launchEnvironment.merge(frameClock.environment()) { $1 }
         app.relaunch()
 
         let picture = app.descendants(matching: .any)["reader.reopenPicture"].firstMatch
@@ -95,13 +98,25 @@ final class ReopenPictureTurnUITests: XCTestCase {
             let said = (try? String(contentsOfFile: started, encoding: .utf8)) ?? "never"
             print("REOPENTURN attempt \(attempt): recording started: \(said.trimmingCharacters(in: .whitespacesAndNewlines)), after \(Int(Date().timeIntervalSince(asking) * 1000)) ms")
         }
-        let asked = Date()
-        XCUIDevice.shared.orientation = .landscapeLeft
+        var asked = Date()
+        if let traceDir {
+            // Probe: every display-link frame main got, from just before the turn to 3 s after, in the app's media time.
+            let times = frameClock.frames(tail: 3) {
+                asked = Date()
+                XCUIDevice.shared.orientation = .landscapeLeft
+            }
+            let text = (times ?? []).map { String(format: "%.6f", $0) }.joined(separator: "\n")
+            try? text.write(toFile: URL(fileURLWithPath: traceDir).appendingPathComponent("turn-\(attempt).frames.txt").path,
+                            atomically: true, encoding: .utf8)
+            print("REOPENTURN attempt \(attempt): \(times?.count ?? -1) frames logged")
+        } else {
+            XCUIDevice.shared.orientation = .landscapeLeft
+        }
         print("REOPENTURN attempt \(attempt): turn asked at \(clock.string(from: asked)), returned at \(clock.string(from: Date()))")
         var shapes: [Double] = []
         var skipped = 0
         let start = Date()
-        if traceDir != nil { Thread.sleep(forTimeInterval: 4) }
+        if traceDir != nil { Thread.sleep(forTimeInterval: 1) }
         while traceDir == nil, Date().timeIntervalSince(start) < 3 {
             let taken = Date()
             let image = XCUIScreen.main.screenshot().image
