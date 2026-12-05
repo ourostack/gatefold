@@ -877,6 +877,7 @@ final class LibraryStore {
 
     private func load() {
         lastSynced = settings.object(forKey: Self.lastSyncedKey) as? Date
+        IndexWrites.waitForWrites()
         guard let data = try? Data(contentsOf: indexURL),
               let saved = try? JSONDecoder().decode([LibraryBook].self, from: data) else { return }
         books = saved.map { book in
@@ -928,10 +929,11 @@ final class LibraryStore {
         coversReading = []
     }
 
+    /// The writes of this shelf's index (`IndexWrites`).
+    @ObservationIgnored let indexWrites = IndexWrites()
+
     private func save() {
-        if let data = try? JSONEncoder().encode(books) {
-            try? data.write(to: indexURL, options: .atomic)
-        }
+        indexWrites.write(books, to: indexURL)
     }
 
     /// Clears everything (DEBUG launch option for tests and screenshots).
@@ -948,6 +950,7 @@ final class LibraryStore {
         openRequest = nil
         coverless = []
         lastSynced = nil
+        IndexWrites.waitForWrites()
         try? FileManager.default.removeItem(at: root)
         try? FileManager.default.createDirectory(at: booksDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: coversDir, withIntermediateDirectories: true)

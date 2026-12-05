@@ -1,7 +1,9 @@
 name: Auto-revert red main
 
-# Reverts the pull request that keeps main red, with this repository's own GITHUB_TOKEN. The central cron's PAT cannot write
+# Reports the pull request that keeps main red, with this repository's own GITHUB_TOKEN. The central cron's PAT cannot write
 # here (403 on the verify branch), so it never confirmed a red. Rule and guards: ourostack/.github tools/red-main/README.md.
+# The shared workflow's job asks for issues: write, for its report issue (ourostack/.github#578), and a caller that grants
+# less fails every run at startup: every run here from 2026-12-04T23:52Z to this file's change was startup_failure.
 on:
   schedule:
     - cron: "4-59/10 * * * *"
@@ -16,6 +18,7 @@ permissions:
   pull-requests: write
   actions: write
   checks: read
+  issues: write
 
 jobs:
   auto-revert:

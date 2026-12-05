@@ -13,6 +13,9 @@ import XCTest
 final class LaunchHoldUITests: XCTestCase {
     /// The warm-up's pieces that are WebKit's own start, held to a quiet shelf.
     private static let webKitsStart: Set<String> = ["web warm-up: web view", "web warm-up: window"]
+    /// The launch's own measure of the host: WebKit's start, whose CPU time is a slow host's and never our code's.
+    private static let hostControl = "web warm-up: web view"
+    private static let hostSlowAbove = 250, swollenBelow = 150
 
     override func setUp() { continueAfterFailure = false }
 
@@ -35,13 +38,19 @@ final class LaunchHoldUITests: XCTestCase {
         XCTAssertEqual(pieces.count, text == "none" ? 0 : text.components(separatedBy: ", ").count, "every piece read: \(told)")
         // Main waiting for a CPU on a machine short of them (its 1-minute load at or above its CPUs; load 44 on 3 in main
         // run 46580762257) is the runner's: the bar is on main's CPU time there, and on the wall time with CPUs to spare.
+        // A host so slow that main's CPU time swells too, from the other work's share of the caches and cores, shows in
+        // the same launch's WebKit start, which runs none of our code: its web view spent 55 to 201 ms of CPU in 21
+        // launches on both shards since main run 47324622017, and 351 in main run 47495340665, where the warm reader's
+        // 105 ms of CPU (against 25 to 62) failed the bar. Past 250 ms there, our piece under 150 ms of CPU is the host's.
+        let hostSlow = (pieces.first { $0.name == Self.hostControl }?.cpu ?? 0) > Self.hostSlowAbove
         let mine = pieces.filter { !Self.webKitsStart.contains($0.name) }
-        let over = mine.filter { $0.counted > 100 }
-        let starved = mine.filter { $0.ms > 100 && $0.counted <= 100 }
+        let swollen: (Piece) -> Bool = { piece in hostSlow && (piece.cpu ?? .max) < Self.swollenBelow }
+        let over = mine.filter { $0.counted > 100 && !swollen($0) }
+        let starved = mine.filter { $0.ms > 100 && ($0.counted <= 100 || swollen($0)) }
             .map { "\($0.name) \($0.ms) ms, \($0.cpu ?? 0) ms of CPU, load \($0.load ?? 0) on \($0.cpus ?? 0) CPUs" }
         let overText = over.map { "\($0.name) \($0.ms) ms, \($0.cpu ?? -1) ms of CPU, load \($0.load ?? -1) on \($0.cpus ?? -1) CPUs" }
         // Printed as well: CI's log withholds an assertion's text.
-        print("LAUNCHHOLD over the bar: \(overText); starved of the CPU, not counted: \(starved); all: \(told)")
+        print("LAUNCHHOLD over the bar: \(overText); starved of the CPU, not counted: \(starved); host slow: \(hostSlow); all: \(told)")
         XCTAssertTrue(over.isEmpty, "our own work held main over 100 ms after the first frame (CPU time where short of CPUs): \(overText); starved, not counted: \(starved); all: \(told)")
         app.quit()
     }
