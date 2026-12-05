@@ -5191,24 +5191,37 @@ final class ReaderModel {
     /// UI tests: makes the probe's steps once the opened page shows, each at its time from now and without waiting for
     /// the one before, with chapters served late from now on (`LaunchOptions.slowChapterSeconds`).
     private func runJumpProbe() {
-        let steps = (LaunchOptions.probeJumps ?? "").split(separator: ",").compactMap { step -> (what: String, at: Double)? in
+        // "<what>@<seconds>", or "<what>@held": sent once a chapter is served late after the jump before it was sent, so
+        // Readium is busy loading it (`-GatefoldSlowChapterSeconds`), whatever the runner's speed (App run 47455350788:
+        // the third of "@0,@1.0,@1.6" met an idle Readium, and the arm that needs it refused had nothing to give up).
+        let steps = (LaunchOptions.probeJumps ?? "").split(separator: ",").compactMap { step -> (what: String, at: Double?)? in
             let parts = step.split(separator: "@")
-            guard parts.count == 2, let at = Double(parts[1]) else { return nil }
+            guard parts.count == 2 else { return nil }
+            if parts[1] == "held" { return (String(parts[0]), nil) }
+            guard let at = Double(parts[1]) else { return nil }
             return (String(parts[0]), at)
         }
         Task { [weak self] in
             let began = ContinuousClock.now
             var made: [Task<Void, Never>] = []
             var target: String?
+            var heldBeforeLast = BookOpener.slowChaptersHeld
             for step in steps {
-                try? await Task.sleep(until: began + .milliseconds(Int(step.at * 1000)))
+                if let at = step.at {
+                    try? await Task.sleep(until: began + .milliseconds(Int(at * 1000)))
+                } else {
+                    let waited = ContinuousClock.now
+                    let held = await BookOpener.slowChapterHeld(after: heldBeforeLast, limit: .seconds(30))
+                    readerLog.notice("probe: \(held ? "a chapter held" : "no chapter held within 30 s", privacy: .public), \(Self.ms(since: waited), privacy: .public) ms on")
+                }
                 guard let self, !self.isClosed else { return }
+                heldBeforeLast = BookOpener.slowChaptersHeld
                 if step.what == "turn" {
-                    readerLog.notice("probe: a turn forward at \(step.at, privacy: .public) s")
+                    readerLog.notice("probe: a turn forward at \(Self.ms(since: began), privacy: .public) ms")
                     self.host?.turn(forward: true)
                 } else if let to = Double(step.what) {
                     target = await self.publication.locate(progression: to)?.href.string
-                    readerLog.notice("probe: a scrubber jump to \(to, privacy: .public) at \(step.at, privacy: .public) s, into \(target ?? "nothing", privacy: .public)")
+                    readerLog.notice("probe: a scrubber jump to \(to, privacy: .public) at \(Self.ms(since: began), privacy: .public) ms, into \(target ?? "nothing", privacy: .public)")
                     made.append(Task { [weak self] in
                         let sent = ContinuousClock.now
                         await self?.go(toProgression: to, rememberBack: true)
