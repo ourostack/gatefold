@@ -375,7 +375,12 @@ jobs:
           unfold_round() {
             in_time || return 1
             echo "UNFOLD place $1 round $2 $(host)" | tee -a "$out/marks.log"
+            # Probe: screenshots through the swing, named by the host's clock (the app's log shares it).
+            ( for i in $(seq 1 14); do t="$(perl -MPOSIX=strftime -MTime::HiRes=time -e '$t=time; print strftime("%H-%M-%S", localtime $t), sprintf(".%03d", ($t-int $t)*1000)')"
+                xcrun simctl io "$udid" screenshot --display=3 "$out/shots/swing-$1-$2-$t.png" >/dev/null 2>&1; done ) &
+            burst=$!
             move "Open" spread 14 || return 1
+            wait "$burst" 2>/dev/null || true
             shot "$1-$2-open" "unfold $2 at $1" || return 1
             move "Closed" single 12 || return 1
           }
