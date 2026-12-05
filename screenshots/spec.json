@@ -97,6 +97,7 @@
       "name": "iPhone Duo",
       "folder": "duo-outer",
       "display": "1",
+      "mask_at": [1, 1],
       "screen": [
         1398,
         2034
