@@ -184,8 +184,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             // UI tests: the quiet method's turns, each taken by the reader itself once the last has landed.
             if !isTurning, quietTurnsLeft > 0 {
                 quietTurnsLeft -= 1
+                let due = ContinuousClock.now + .milliseconds(LaunchOptions.quietTurnGap)
                 Task { [weak self] in
-                    try? await Task.sleep(for: .milliseconds(1500))
+                    try? await Task.sleep(until: due)
+                    // Probe (leaf A/B): how long main kept this turn waiting past its moment, as it would a tap.
+                    readerLog.notice("quiet turn: began \(ReaderModel.ms(since: due), privacy: .public) ms after it was due, the leaf \(self?.leafMaking == nil ? "not being made" : "being made", privacy: .public)")
                     _ = self?.turn(forward: true)
                 }
             }
