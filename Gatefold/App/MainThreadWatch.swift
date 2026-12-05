@@ -19,7 +19,7 @@ import GatefoldCore
 /// Debug builds only (UI tests run the Debug configuration, `project.yml`), and only in a UI-test launch.
 final class MainThreadWatch: @unchecked Sendable {
     // Everything below is touched only on `queue`, after `startIfUITest` hands it over.
-    private let queue = DispatchQueue(label: "bot.ouro.gatefold.main-watch", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "bot.ouro.gatefold.main-watch", qos: .userInteractive)
     private var timer: DispatchSourceTimer?
     private var outstanding: DispatchTime?
     private var nextStillHeldMark = MainThreadWatch.logAtMs
