@@ -42,6 +42,16 @@ struct SignInTabPlaceTests {
         #expect(at.frame == CGRect(x: 280 + 14, y: 10, width: 669 - 24 - (280 + 14), height: 30))
     }
 
+    /// A band the system reports across the whole top (the iPad's) leaves no room beside it, so the tab stands in the
+    /// page's head band, centred, as the running head does.
+    @Test func aBandAcrossTheTopIsNoCameraToStandBeside() {
+        let single = ReaderLayoutResolver.resolve(.init(containerSize: duoTall))
+        let band = CGRect(x: 0, y: 0, width: 669, height: 32)
+        let at = place(single, camera: band, textTop: 70)
+        #expect(at.frame == CGRect(x: 48, y: 0, width: 669 - 96, height: 40))
+        #expect(at.alignment == .center)
+    }
+
     /// On a spread, it stands in the last page's head band.
     @Test func onASpreadItTakesTheLastPagesHeadBand() {
         let wide = CGSize(width: 951, height: 545)

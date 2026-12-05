@@ -781,32 +781,33 @@ struct ReaderScreen: View {
     /// never under it.
     /// Why the running head is or isn't up, for the log.
     private func headState(layout: ReaderLayout, proxy: GeometryProxy, clearance: ChromeClearance, hidden: Bool) -> String {
-        let camera = occlusions(in: proxy).filter { $0.height <= 120 && $0.minY < 80 }.min { $0.minY < $1.minY }
+        let camera = CameraBand.camera(in: occlusions(in: proxy))
         let textTop = layout.pageFrame.minY + pageTopClearance(layout, clearance: clearance)
         if model.pageTurn == .scroll { return "none (scrolling)" }
         guard let camera else { return "none (no camera band)" }
         if textTop - camera.maxY < -camera.height / 2 || textTop < 40 { return "none (text top \(Int(textTop)), camera \(Int(camera.minY))-\(Int(camera.maxY)))" }
+        if headRoom(layout: layout, camera: camera) == nil {
+            return "in the page's band (no room beside the band \(Int(camera.minX)),\(Int(camera.minY)) \(Int(camera.width))x\(Int(camera.height)) on a \(Int(proxy.size.width))x\(Int(proxy.size.height)) screen)"
+        }
         if hidden { return "hidden (chrome or slip)" }
         if !model.pageReady { return "hidden (page not ready)" }
-        return "shown"
+        let f = layout.pageFrame
+        return "shown beside the camera band \(Int(camera.minX)),\(Int(camera.minY)) \(Int(camera.width))x\(Int(camera.height)) "
+            + "on a \(Int(proxy.size.width))x\(Int(proxy.size.height)) screen, page \(Int(f.minX))-\(Int(f.maxX))"
     }
 
     @ViewBuilder
     private func runningHead(layout: ReaderLayout, proxy: GeometryProxy, clearance: ChromeClearance, hidden: Bool) -> some View {
-        let camera = occlusions(in: proxy).filter { $0.height <= 120 && $0.minY < 80 }.min { $0.minY < $1.minY }
+        let camera = CameraBand.camera(in: occlusions(in: proxy))
         let textTop = layout.pageFrame.minY + pageTopClearance(layout, clearance: clearance)
-        let side: CGFloat = 24
         // Scrolling text runs up through the top band, so nothing is drawn over it there.
         if model.pageTurn == .scroll {
             EmptyView()
         } else if let camera, textTop - camera.maxY >= -camera.height / 2, textTop >= 40,
-           let words = Optional(model.runningHeadWords) {
-            // Clear of the folded "read on" tab, which hangs at the page's leading edge in this band.
-            let tab: CGFloat = model.aheadTab != nil && model.slipFolded && model.slip != nil ? 16 + 112 : 0
-            // Whichever side of the camera has the more room.
-            let left = (layout.pageFrame.minX + max(side, tab), min(layout.pageFrame.maxX - side, camera.minX - 14))
-            let right = (max(layout.pageFrame.minX + side, camera.maxX + 14), layout.pageFrame.maxX - side)
-            let (start, end) = left.1 - left.0 >= right.1 - right.0 ? left : right
+           let room = headRoom(layout: layout, camera: camera), let words = Optional(model.runningHeadWords) {
+            // Whichever side of the camera has the more room. A band with none beside it (the iPad's, reported across
+            // the whole top) is no camera: the head stands in the page's own band (`pageFurniture`).
+            let (start, end) = (room.lowerBound, room.upperBound)
             Text(words)
                 .font(.caption)
                 .foregroundStyle(model.theme.head)
@@ -826,6 +827,13 @@ struct ReaderScreen: View {
         } else {
             pageFurniture(layout: layout, hidden: hidden)
         }
+    }
+
+    /// The room beside the camera's band for the running head (`CameraBand.room`), clear of the folded "read on" tab,
+    /// which hangs at the page's leading edge in this band. Nil when there is none.
+    private func headRoom(layout: ReaderLayout, camera: CGRect) -> ClosedRange<CGFloat>? {
+        let tab: CGFloat = model.aheadTab != nil && model.slipFolded && model.slip != nil ? 16 + 112 : 0
+        return CameraBand.room(pageFrame: layout.pageFrame, camera: camera, leadingClear: tab)
     }
 
     /// A page number centred in the band under each page's words: the pages he sees, numbered through
@@ -934,7 +942,7 @@ struct ReaderScreen: View {
 
     /// Where the sign-in tab stands while he reads (`SignInTabPlace`).
     private func signInTabPlace(layout: ReaderLayout, proxy: GeometryProxy, clearance: ChromeClearance, slipTop: CGFloat) -> (frame: CGRect, alignment: Alignment) {
-        let camera = occlusions(in: proxy).filter { $0.height <= 120 && $0.minY < 80 }.min { $0.minY < $1.minY }
+        let camera = CameraBand.camera(in: occlusions(in: proxy))
         let at = SignInTabPlace.place(
             layout: layout, camera: camera, textTop: layout.pageFrame.minY + pageTopClearance(layout, clearance: clearance),
             headBand: model.textBand.top, scrolling: model.pageTurn == .scroll, screenWidth: proxy.size.width,

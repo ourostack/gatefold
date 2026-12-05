@@ -20,14 +20,13 @@ public enum SignInTabPlace {
     ///   - slipTop: where a floating slip's top goes.
     public static func place(layout: ReaderLayout, camera: CGRect?, textTop: CGFloat, headBand: CGFloat, scrolling: Bool,
                              screenWidth: CGFloat, slipTop: CGFloat, tabHeight: CGFloat) -> (frame: CGRect, alignment: Alignment) {
-        let side: CGFloat = 24, gap: CGFloat = 2
+        let gap: CGFloat = 2
         let frame = layout.pageFrame
-        // Centred in the camera's band, the glass ends half its height below the band's middle.
-        if !scrolling, let camera, camera.midY + tabHeight / 2 + gap <= textTop {
-            let left = (frame.minX + side, min(frame.maxX - side, camera.minX - 14))
-            let right = (max(frame.minX + side, camera.maxX + 14), frame.maxX - side)
-            let (start, end) = left.1 - left.0 >= right.1 - right.0 ? left : right
-            return (CGRect(x: start, y: camera.minY, width: max(0, end - start), height: camera.height), .leading)
+        // Centred in the camera's band, the glass ends half its height below the band's middle. A band with no room
+        // beside it (the iPad's, across the whole top) is no camera to stand beside (`CameraBand.room`).
+        if !scrolling, let camera, camera.midY + tabHeight / 2 + gap <= textTop,
+           let room = CameraBand.room(pageFrame: frame, camera: camera) {
+            return (CGRect(x: room.lowerBound, y: camera.minY, width: room.upperBound - room.lowerBound, height: camera.height), .leading)
         }
         if !scrolling, headBand >= tabHeight + 2 * gap {
             let last = layout.gutter.map { g in CGRect(x: g.midX, y: frame.minY, width: frame.maxX - g.midX, height: frame.height) } ?? frame
