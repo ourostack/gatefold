@@ -353,7 +353,7 @@ jobs:
             press "Closed" || return 1; sleep 6
             ready="$(grep -cE "first page ready|open: page shown" "$out/reader.log" || true)"
             xcrun simctl launch --terminate-running-process "$udid" "$APP" -GatefoldUITest YES -GatefoldFakeCloud YES \
-              -GatefoldReset YES -GatefoldSkipWelcome YES -GatefoldSignedIn YES -GatefoldDownloadAll YES \
+              -GatefoldReset YES -GatefoldScreenLagsPlace YES -GatefoldSkipWelcome YES -GatefoldSignedIn YES -GatefoldDownloadAll YES \
               -GatefoldOpenBook gutenberg-pride-and-prejudice -GatefoldGoTo "$1" >/dev/null 2> "$out/launch.err" \
               || { launch_failed "$1"; return 1; }
             took="$(page_ready "$ready" 25)"; sleep 5
@@ -396,7 +396,7 @@ jobs:
             press "Closed" || return 1; sleep 6
             ready="$(grep -cE "first page ready|open: page shown" "$out/reader.log" || true)"
             xcrun simctl launch --terminate-running-process "$udid" "$APP" -GatefoldUITest YES -GatefoldFakeCloud YES \
-              -GatefoldReset YES -GatefoldSkipWelcome YES -GatefoldSignedIn YES -GatefoldDownloadAll YES \
+              -GatefoldReset YES -GatefoldScreenLagsPlace YES -GatefoldSkipWelcome YES -GatefoldSignedIn YES -GatefoldDownloadAll YES \
               -GatefoldOpenBook gutenberg-pride-and-prejudice -GatefoldGoTo "$1" >/dev/null 2> "$out/launch.err" \
               || { launch_failed "$1"; return 1; }
             took="$(page_ready "$ready" 60)"
