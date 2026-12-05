@@ -4845,7 +4845,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             // What a kept leaf holds in memory between turns, for the footprint it adds.
             readerLog.notice("turn: the next turn's leaf is ready, holding \(Self.pictureBytes(picture), privacy: .public)")
             self.noteLeaf()
-            if LaunchOptions.lateImage { self.lateImageStep() }
+            if LaunchOptions.lateImage {
+                // Whether the late image's picture had arrived in the page this leaf shows.
+                if self.lateImageStage == 2, let web = Self.webViewOnScreen(in: self.navigator.view) {
+                    web.evaluateJavaScript(ReaderJS.lateImageWhere) { at, _ in
+                        readerLog.notice("UI test: as this leaf was kept, the late image is at \(at as? String ?? "?", privacy: .public)")
+                    }
+                }
+                self.lateImageStep()
+            }
         }
     }
 
@@ -4867,6 +4875,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let same = a.flatMap { a in b.map { a.matches($0) } } ?? false
         if same { leafChecks.matched += 1 } else { leafChecks.differed += 1 }
         readerLog.notice("UI test: the ready leaf \(same ? "matched" : "differed from", privacy: .public) the page as its turn started")
+        if !same, let a, let b {
+            readerLog.notice("UI test: where the ready leaf differed: \(a.differences(from: b), privacy: .public)")
+        }
+        if LaunchOptions.lateImage, let web = Self.webViewOnScreen(in: navigator.view) {
+            web.evaluateJavaScript(ReaderJS.lateImageWhere) { at, _ in
+                readerLog.notice("UI test: as the leaf was checked, the late image is at \(at as? String ?? "?", privacy: .public)")
+            }
+        }
         markForTest("reader.leafChecks", "matched \(leafChecks.matched) differed \(leafChecks.differed)")
     }
 
@@ -8278,6 +8294,25 @@ struct PageSignature {
         let sorted = pixels.sorted()
         let median = Int(sorted[sorted.count / 2])
         return pixels.filter { abs(Int($0) - median) > 10 }.count < 6
+    }
+
+    /// For the log: the mean difference, and the cells (of 24 by 32, from the top left) that differ by more than 20,
+    /// as their bounds and each signature's mean grey within them: "mean 7.4, cells 12-18 x 15-21: 249 here, 82 there".
+    func differences(from other: PageSignature) -> String {
+        guard other.pixels.count == pixels.count else { return "sizes differ" }
+        let w = 24
+        let diff = zip(pixels, other.pixels).map { abs(Int($0) - Int($1)) }
+        let mean = Double(diff.reduce(0, +)) / Double(diff.count)
+        // A bitmap context's memory holds the picture's top row first.
+        let cells = diff.indices.filter { diff[$0] > 20 }.map { (x: $0 % w, y: $0 / w) }
+        guard let x0 = cells.map(\.x).min(), let x1 = cells.map(\.x).max(),
+              let y0 = cells.map(\.y).min(), let y1 = cells.map(\.y).max() else { return String(format: "mean %.1f, no cell over 20", mean) }
+        let inBox = { (p: [UInt8]) -> Int in
+            let v = (y0...y1).flatMap { y in (x0...x1).map { x in Int(p[y * w + x]) } }
+            return v.reduce(0, +) / v.count
+        }
+        return String(format: "mean %.1f, %d cells in x %d-%d y %d-%d: %d in the leaf, %d on the page", mean, cells.count, x0, x1, y0, y1,
+                      inBox(pixels), inBox(other.pixels))
     }
 
     func matches(_ other: PageSignature) -> Bool {
