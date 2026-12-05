@@ -28,17 +28,23 @@ struct PipelineWarmup: View {
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .task {
-            guard !Self.drawn, !LaunchOptions.noPipelineWarmup else { return }
+            guard !Self.drawn else { return }
             Self.drawn = true
+            // Off (UI tests only): the same window is timed with nothing drawn, the shelf's own work in it.
+            let draws = !LaunchOptions.noPipelineWarmup
             // The shelf's first frame, committed and on screen.
             let before = await NextFrame.wait()
-            showing = true
+            let turns = MainTurns()
+            let interval = launchSignposts.beginInterval("Pipeline warm-up")
+            if draws { showing = true }
             // The frame that drew it, then one more: its pipelines are built in the first commit after it shows.
             let drew = await NextFrame.wait()
             let after = await NextFrame.wait()
             showing = false
-            let held = Int(((max(drew - before, after - drew)) * 1_000).rounded())
-            readerLog.notice("launch: RenderBox's pipelines built after the shelf's first frame, main held \(held, privacy: .public) ms (gatefold#1047)")
+            launchSignposts.endInterval("Pipeline warm-up", interval)
+            let longest = turns.stop()
+            let apart = Int(((max(drew - before, after - drew)) * 1_000).rounded())
+            readerLog.notice("launch: \(draws ? "RenderBox's pipelines built" : "no pipeline warm-up (off)", privacy: .public) after the shelf's first frame: main's longest turn \(longest.wall, privacy: .public) ms (main's CPU \(longest.cpu, privacy: .public) ms), frames \(apart, privacy: .public) ms apart (gatefold#1047)")
         }
     }
 
@@ -100,5 +106,49 @@ final class NextFrame: NSObject {
         self.link = nil
         arrived?.resume(returning: CACurrentMediaTime())
         arrived = nil
+    }
+}
+
+/// Main's turns of its run loop from now until `stop`, each from its wake to its next wait, Core Animation's commit
+/// included: that is where RenderBox builds a pipeline, in `-[RBLayer display]`. The longest, in wall time and in
+/// main's CPU time (which a CPU-short machine doesn't stretch).
+@MainActor
+final class MainTurns {
+    private final class Longest {
+        var woke = CACurrentMediaTime(), cpu = MainTurns.threadCPU()
+        var wall = 0.0, used = 0.0
+    }
+
+    /// This thread's CPU time so far, in seconds (`OwnLaunchWork.threadCPU`, read from the run loop's observer).
+    private nonisolated static func threadCPU() -> Double {
+        Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1_000_000_000
+    }
+
+    private let longest = Longest()
+    private var observer: CFRunLoopObserver?
+
+    init() {
+        let longest = longest
+        // After Core Animation's commit, whose observer's order is 2_000_000, so a turn's commit is in it.
+        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue,
+                                                          true, 3_000_000) { _, activity in
+            let now = CACurrentMediaTime(), cpu = MainTurns.threadCPU()
+            if activity == .afterWaiting {
+                longest.woke = now
+                longest.cpu = cpu
+            } else {
+                longest.wall = max(longest.wall, now - longest.woke)
+                longest.used = max(longest.used, cpu - longest.cpu)
+            }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+        self.observer = observer
+    }
+
+    /// Stops timing: the longest turn, wall and CPU, in ms.
+    func stop() -> (wall: Int, cpu: Int) {
+        if let observer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) }
+        observer = nil
+        return (Int((longest.wall * 1_000).rounded()), Int((longest.used * 1_000).rounded()))
     }
 }
