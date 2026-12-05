@@ -769,9 +769,17 @@ struct CoverView: View {
         .compositingGroup()
         // In the dark a shadow vanishes into black, so a hairline keeps the cover's edge instead.
         .overlay { if scheme == .dark { Self.shape.stroke(Color.hairline, lineWidth: 1) } }
-        // By day a crisp contact line and a soft halo: a book resting on a table.
-        .shadow(color: .black.opacity(scheme == .dark ? 0 : 0.10), radius: 1, x: 0, y: 1)
-        .shadow(color: .black.opacity(scheme == .dark ? 0 : 0.12), radius: 12, x: 0, y: 8)
+        // By day a crisp contact line and a soft halo: a book resting on a table. Cast by a paper board of the cover's
+        // shape behind it, not by the cover's own pixels: cast by the composited cover, its tail came out a level apart
+        // in two renders of the same iPhone shelf (Screenshots run 47529574699: 13 pixels below two covers). The board
+        // is the shelf's own paper, so the cover's antialiased edge shows the same colour over it as over the shelf.
+        .background {
+            if scheme != .dark {
+                Self.shape.fill(Color.paper)
+                    .shadow(color: .black.opacity(0.10), radius: 1, x: 0, y: 1)
+                    .shadow(color: .black.opacity(0.12), radius: 12, x: 0, y: 8)
+            }
+        }
     }
 
     @Environment(\.colorScheme) private var scheme
