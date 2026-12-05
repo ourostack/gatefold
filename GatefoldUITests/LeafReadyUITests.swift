@@ -116,6 +116,11 @@ final class LeafReadyUITests: XCTestCase {
                       "the gap's leaf was let go, or matched its page: \(line)")
     }
 
+    /// Probe (not for main): the leaf pictured at a large picture's load six times, on its own.
+    func testGapLeafRepeated() {
+        for _ in 0..<6 { testALeafPicturedAtALargePicturesLoadIsLetGoOrShowsIt() }
+    }
+
     /// Probe (not for main): the late picture ten times and the quiet turns three, for how often a ready leaf differs.
     func testLeafChecksRepeated() {
         for _ in 0..<10 { testALatePictureIsInTheNextTurnsLeaf() }

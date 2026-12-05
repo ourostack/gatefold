@@ -4868,7 +4868,6 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             let before = self.pictureCost
             let picture = await self.renderedSnapshot(afterChange: false, why: "the next turn's leaf, made once the page settled",
                                                       stillWanted: { !self.isTurning })
-                                                      stillWanted: { !self.isTurning })
             // Main's time for the leaf, for the counts (`TurnFrames.addLeaf`).
             self.turnFrames.addLeaf(mainMs: Int(self.pictureCost.since(before).mainMs.rounded()))
             if LaunchOptions.lateImageOrder, self.lateImageArrivesInLeaf { await self.lateImageArrivesAfterPicture() }
