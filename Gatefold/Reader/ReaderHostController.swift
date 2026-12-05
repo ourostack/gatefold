@@ -4818,6 +4818,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// it, Readium idle, nothing selected, and the app in front. Called when the page has laid out and been still two
     /// frames (its map read) and when Readium becomes idle; never on a timer.
     private func makeLeafIfIdle() {
+        // Probe (leaf A/B): the `taken` arm makes no leaf before its turns, as before.
+        guard LaunchOptions.turnPicturesArm != "taken" else { return }
         guard leafMaking == nil, !closed, !isTurning, pageSettled, !navigator.isNavigating,
               let model = weakModel, model.pageTurn == .curl || model.pageTurn == .fade,
               navigator.currentSelection == nil, UIApplication.shared.applicationState == .active,
