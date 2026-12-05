@@ -3503,6 +3503,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private func pageMoved(_ web: WKWebView) {
         guard TurnZoneTaps.isOnScreen(web, in: navigator.view) else { return }
         moveSerial += 1
+        if let heard = heardMove { heardMove = nil; heard.resume() }
         // And it may look different with nothing moved (a picture that arrived late): its leaf is made again once the
         // map is read again.
         readyLeaf.drop(.pageChanged)
@@ -3553,6 +3554,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var lateImageStage = 0
     /// UI tests: the leaves kept when the late image was placed, so its picture waits for a leaf made after that.
     private var lateImageKeptAtPlace = 0
+    /// UI tests (`lateImageOrder`): the next leaf brings the late image's picture after it is pictured.
+    private var lateImageArrivesInLeaf = false
+    /// UI tests (`lateImageOrder`): resumed when the page says it moved.
+    private var heardMove: CheckedContinuation<Void, Never>?
 
     /// UI tests: the late image's next step, on a settled page whose map was just read: placed the first time, its picture
     /// the next, once that page's leaf is ready (`ReaderJS.lateImagePlace`, `lateImageArrive`).
@@ -3566,6 +3571,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let stage = lateImageStage
         lateImageStage += 1
         if stage == 0 { lateImageKeptAtPlace = readyLeaf.counts.kept }
+        if stage == 1, LaunchOptions.lateImageOrder {
+            // The picture arrives inside the leaf this change starts, after it is pictured (`makeLeafIfIdle`).
+            lateImageArrivesInLeaf = true
+            readerLog.notice("UI test: the late image's order: highlights change, and its picture arrives inside the next leaf")
+            decorationsChanged()
+            return
+        }
         web.evaluateJavaScript(stage == 0 ? ReaderJS.lateImagePlace : ReaderJS.lateImageArrive) { [weak self] result, _ in
             MainActor.assumeIsolated {
                 let said = result as? String ?? "nothing"
@@ -4842,8 +4854,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             let before = self.pictureCost
             let picture = await self.renderedSnapshot(afterChange: false, why: "the next turn's leaf, made once the page settled",
                                                       stillWanted: { !self.isTurning })
+                                                      stillWanted: { !self.isTurning })
             // Main's time for the leaf, for the counts (`TurnFrames.addLeaf`).
             self.turnFrames.addLeaf(mainMs: Int(self.pictureCost.since(before).mainMs.rounded()))
+            if LaunchOptions.lateImageOrder, self.lateImageArrivesInLeaf { await self.lateImageArrivesAfterPicture() }
             guard !self.isTurning, !self.closed, self.pageSettled, self.leafKey() == key else {
                 readerLog.notice("turn: the next turn's leaf went unkept: the page changed while it was made")
                 return
@@ -4862,6 +4876,28 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 self.lateImageStep()
             }
         }
+    }
+
+    /// UI tests (`lateImageOrder`): the late image's picture arrives after this leaf was pictured, and the leaf waits
+    /// to be kept until the page has said it moved (or 3 s).
+    private func lateImageArrivesAfterPicture() async {
+        lateImageArrivesInLeaf = false
+        guard let web = Self.webViewOnScreen(in: navigator.view) else { return }
+        let serial = moveSerial
+        let said = (try? await web.evaluateJavaScript(ReaderJS.lateImageArrive)) as? String ?? "nothing"
+        readerLog.notice("UI test: the late image picture arrived inside a leaf: \(said, privacy: .public)")
+        let began = ContinuousClock.now
+        if moveSerial == serial {
+            let timeout = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(3))
+                if let heard = self?.heardMove { self?.heardMove = nil; heard.resume() }
+            }
+            await withCheckedContinuation { heardMove = $0 }
+            timeout.cancel()
+        }
+        let at = (try? await web.evaluateJavaScript(ReaderJS.lateImageWhere)) as? String ?? "?"
+        readerLog.notice("UI test: the page \(self.moveSerial == serial ? "never said" : "said", privacy: .public) it moved, \(ReaderModel.ms(since: began), privacy: .public) ms after; the late image is at \(at, privacy: .public)")
+        markForTest("reader.lateImage", said)
     }
 
     /// A picture's memory, for the log: "19.6 MB at 32 bits a pixel".

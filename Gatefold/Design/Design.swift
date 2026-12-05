@@ -558,6 +558,10 @@ enum LaunchOptions {
     /// placed in the text at the page's middle; once the page has settled again, its picture arrives, a red square: the
     /// page repaints and nothing on it moves (`reader.lateImage`).
     static var lateImage: Bool { isUITest && defaults.bool(forKey: "GatefoldLateImage") }
+    /// UI tests, with `lateImage`: the order verify run 47510405476 hints at. Once a leaf holds the placed image without
+    /// its picture, highlights change; the leaf that change starts is pictured, and only then does the image's picture
+    /// arrive, and the leaf is kept or let go only after the page has said it moved (`-GatefoldLateImageOrder`).
+    static var lateImageOrder: Bool { lateImage && defaults.bool(forKey: "GatefoldLateImageOrder") }
     /// UI tests: an arm of gatefold#991's A/B on one runner, `kept` or `redrawn` (`-GatefoldTurnPicturesArm`). The
     /// `redrawn` arm draws every picture of the page again on the paper, as before #991, so the two can be timed side
     /// by side on the same runner (`TurnPicturesABUITests`).
