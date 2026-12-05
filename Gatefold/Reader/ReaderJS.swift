@@ -792,6 +792,26 @@ enum ReaderJS {
       img.src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGO4IyICAALUAQVZcNPCAAAAAElFTkSuQmCC';
       return 'arrived'; })()
     """
+    /// UI tests (`lateImageDecode`): the late image's picture arrives as a large one, a 4096-pixel red square WebKit
+    /// decodes after its load event (asynchronously, as a book's large picture). Notes when it loaded in
+    /// `window.__gatefoldLate`. Answers "arrived" or "none".
+    static let lateImageArriveLarge = """
+    (() => { const img = document.getElementById('gatefoldLateImage'); if (!img) return 'none';
+      const c = document.createElement('canvas'); c.width = 4096; c.height = 4096;
+      const g = c.getContext('2d'); g.fillStyle = '#dc1414'; g.fillRect(0, 0, 4096, 4096);
+      for (let i = 0; i < 4096; i += 64) { g.fillStyle = i % 128 ? '#d81818' : '#e01010'; g.fillRect(i, 0, 32, 4096); }
+      window.__gatefoldLate = { set: performance.now() };
+      img.addEventListener('load', () => { window.__gatefoldLate.load = performance.now(); }, { once: true });
+      img.decoding = 'async';
+      img.src = c.toDataURL('image/jpeg', 0.92); return 'arrived'; })()
+    """
+
+    /// UI tests (`lateImageDecode`): 1 once the large late picture's load event has fired, else 0.
+    static let lateImageLoaded = "window.__gatefoldLate && window.__gatefoldLate.load ? 1 : 0"
+
+    /// UI tests (`lateImageDecode`): ms from the large picture's load to now, or -1 before its load.
+    static let lateImageSinceLoad = "window.__gatefoldLate && window.__gatefoldLate.load ? Math.round(performance.now() - window.__gatefoldLate.load) : -1"
+
     /// 1 when the loaded page's document has no words at all, only pictures (a book's cover): waiting for its words is
     /// waiting for nothing. Judged by the document, never by what has rendered: a chapter whose words lay out late, or
     /// are hidden for now, has text nodes, so it is never wordless. A script's or a style's text isn't words; a page with
