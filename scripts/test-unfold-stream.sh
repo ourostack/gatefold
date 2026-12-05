@@ -16,7 +16,9 @@ fails=0
 
 # Fake xcrun. `simctl spawn <udid> log stream ...` prints the lines the "app" appends to $FAKE/app.log from its start on
 # (a line written while no stream runs is lost, as the real one's are). It aborts as simctl did when $FAKE/die appears,
-# and at its start when $FAKE/refuse exists. Each start is counted in $FAKE/starts.
+# and at its start when $FAKE/refuse exists. Each start is counted in $FAKE/starts. It says how far it has read in
+# $FAKE/at, "<its pid> <bytes>", once it is reading and after each line it passes on: the test hands off by that, never
+# by a sleep (gatefold#1067: on a slow runner a sleep let the app's lines outrun the stream, and the case failed).
 cat > "$work/bin/xcrun" <<'FAKE'
 #!/usr/bin/env bash
 case "$*" in
@@ -30,10 +32,12 @@ case "$*" in
     [ ! -f "$FAKE/refuse" ] || abort
     touch "$FAKE/app.log"
     seen="$(wc -c < "$FAKE/app.log" | tr -d ' ')"
+    at() { echo "$$ $seen" > "$FAKE/at.$$" && mv "$FAKE/at.$$" "$FAKE/at"; }
+    at
     while :; do
       if [ -f "$FAKE/die" ]; then rm -f "$FAKE/die"; abort; fi
       size="$(wc -c < "$FAKE/app.log" | tr -d ' ')"
-      if [ "$size" -gt "$seen" ]; then tail -c +"$((seen + 1))" "$FAKE/app.log" | head -c "$((size - seen))"; seen=$size; fi
+      if [ "$size" -gt "$seen" ]; then tail -c +"$((seen + 1))" "$FAKE/app.log" | head -c "$((size - seen))"; seen=$size; at; fi
       sleep 0.05
     done ;;
   *) echo "fake xcrun: unexpected: $*" >&2; exit 1 ;;
@@ -59,14 +63,26 @@ run() {
     out="$work/$name" udid=U-1
     # shellcheck source=/dev/null
     . "$here/unfold-stream.sh" || exit 99
-    say() { echo "2026-12-01 $*" >> "$FAKE/app.log"; sleep 0.4; }  # the app logs a line
+    # until CONDITION...: waits for it, at most 30 s (a hang guard; nothing waits that long on a healthy run).
+    until_() { local i; for i in $(seq 600); do "$@" && return 0; sleep 0.05; done; echo "until: gave up on $*"; return 1; }
+    # The stream running now has read up to `$1` bytes of the app's log (0: has started reading).
+    stream_read() { local pid bytes; read -r pid bytes < "$FAKE/at" 2>/dev/null || return 1; [ "$pid" = "$stream" ] && [ "$bytes" -ge "$1" ]; }
+    # The app logs a line. While a stream runs, the line is written once that stream is reading, and the app goes on
+    # once the stream has passed it on: a line is lost only when no stream runs, as the real one's are.
+    say() {
+      if stream_alive; then until_ eval 'stream_read 0 || ! stream_alive'; fi
+      echo "2026-12-01 $*" >> "$FAKE/app.log"
+      local size; size="$(wc -c < "$FAKE/app.log" | tr -d ' ')"
+      if stream_alive; then until_ eval 'stream_read "$size" || ! stream_alive'; fi
+    }
     redo_from_folded() { echo "folded" >> "$out/redone"; }
     # A round: its mark, the layout, the verdict. `die_in` NAME makes the stream die between the layout and the verdict.
     round() {
       echo "$1" >> "$out/ran"
       echo "UNFOLD $1" >> "$out/marks.log"
       say "layout spread $1"
-      if [ -f "$out/die-in-$1" ]; then rm -f "$out/die-in-$1"; touch "$FAKE/die"; sleep 0.5; fi
+      # The stream dies here, before the verdict: the round goes on once it has.
+      if [ -f "$out/die-in-$1" ]; then rm -f "$out/die-in-$1"; touch "$FAKE/die"; until_ eval '! stream_alive'; fi
       say "reflow check $1: anchor-visible columns 2"
     }
     failing() { echo "UNFOLD $1" >> "$out/marks.log"; say "layout spread $1"; return 1; }
@@ -167,6 +183,9 @@ expect wiring "the start and restart are the shared helper's" "$(count "$here/un
 for f in scripts/unfold-stream.sh scripts/unfold-verdicts.sh scripts/log-stream.sh; do
   expect wiring "a change to $f unfolds" "$(echo "$f" | grep -cE "$reader" || true)" 1
 done
+
+# No hand-off gave up: each case waited on events, never past its guard.
+expect harness "no hand-off ran out its guard" "$(cat "$work"/*/said | grep -c "until: gave up" || true)" 0
 
 echo "$fails failed"
 [ "$fails" = 0 ]
