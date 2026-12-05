@@ -13,7 +13,7 @@ import WebKit
 /// doesn't bring the chapter either, the last resort shows it at his anchor.
 @MainActor @Suite(.serialized) struct LastResortHostTests {
     /// A reader on Pride and Prejudice in a window, its first page loaded and its contents read.
-    private struct Rig {
+    struct Rig {
         let model: ReaderModel
         let host: ReaderHostController
         let window: UIWindow
@@ -28,7 +28,7 @@ import WebKit
     /// file by then (the last resort shows that page as it stands), which CI's slowest standby asked for in about 6 s.
     private static let reloadLimit: Duration = .seconds(10)
 
-    private static func rig(_ name: String) async throws -> Rig {
+    static func rig(_ name: String) async throws -> Rig {
         let publication = try await HighlightTests.publication()
         let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let window = UIWindow(windowScene: scene)

@@ -2255,6 +2255,15 @@ final class ReaderModel {
         anchorLocator = wordsAt.copy(text: { $0 = Locator.Text(highlight: landing.text.highlight ?? words) })
     }
 
+    /// The reader built a silent page again during a reflow and swapped it in (`ReaderHostController.rebuildPage`,
+    /// gatefold#1037): the reflow ends with the page it was laying out. False when there was no reflow of its own to end.
+    @discardableResult
+    func pageRebuiltDuringReflow() -> Bool {
+        guard !isClosed, keeper.reflowing != nil else { return false }
+        endReflowForSwap()
+        return true
+    }
+
     /// The standby page swapped in was laid out at the size the open reflow brought; the page that
     /// reflow was laying out is retired, so it can never settle. Left open, it held every settle and
     /// retake of the landing's words for good, and the place kept was Readium's boundary, which
