@@ -1381,8 +1381,16 @@ final class ReaderModel {
         // words: a place the Cloud has as a whole percent can land pages away. Anything else (a place
         // of ours, a percent, a page he can already see) is offered, never landed on: only he moves
         // the place (build 20 moved it under him on a foreground check).
+        // A launch jump still to go is a place of this device's, made as the book opened: the newer of it and the
+        // Cloud's place, each by its own time, is where the book opens, so an older Cloud place is neither landed on
+        // ahead of it nor offered once it has gone (gatefold#1049: one Screenshots pass opened Moby-Dick at the fake
+        // Cloud's two-hour-old place, the app's check on becoming active having run before the jump went).
+        let owedJump = launchJumpOwed ? launchGoTo.map {
+            ProgressSnapshot(totalProgression: $0, updated: openedAt, device: "")
+        } : nil
+        let jumpIsNewer = owedJump.map { remote.updated <= $0.updated } ?? false
         if Self.landsAtOpen(neverOpenedHere: openedSnapshot == nil,
-                            exact: target.locator != nil, coverUp: awaitingLanding && !pageReady, moved: hasMoved) {
+                            exact: target.locator != nil, coverUp: awaitingLanding && !pageReady, moved: hasMoved || jumpIsNewer) {
             readerLog.notice("first open: landing on the Cloud place \(remote.pointer ?? "no pointer", privacy: .public)")
             await land(on: target.locator, progression: target.totalProgression, target: aim, cloud: remote.totalProgression, rememberBack: true)
             guard !isClosed else { return }
@@ -1401,7 +1409,7 @@ final class ReaderModel {
         // Ours on a fresh install, not landed (a percent, or the cover already gone): offered like the
         // InkPad's, never dropped.
         let made = JumpSuggestion.make(
-            local: hasMoved ? app.library.book(bookID)?.localSnapshot : openedSnapshot,
+            local: owedJump ?? (hasMoved ? app.library.book(bookID)?.localSnapshot : openedSnapshot),
             remote: ProgressSnapshot(totalProgression: target.totalProgression, updated: remote.updated, device: remote.deviceName),
             totalPages: chapterMap.positionCount > 1 ? chapterMap.positionCount : nil,
             remotePercentOnly: percentOnly
