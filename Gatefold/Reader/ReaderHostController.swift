@@ -314,6 +314,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var serverWaits = ServerWaits()
     /// Page loads whose request stood still unanswered at the server, counted in `serverWaits` once each.
     private var unansweredCounted = Set<Int>()
+    /// Page loads whose request hadn't reached the server when they stood still, counted in `serverWaits` once each.
+    private var unreachedCounted = Set<Int>()
 
     private func noteTurnFrames(_ longestMs: Int?) {
         defer { turnInput = nil; turnLeaf = .absent }
@@ -6233,6 +6235,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 guard case .stoodStill = event.what, event.requested == true, event.answered == false,
                       let serve = event.serve, unansweredCounted.insert(event.id).inserted else { continue }
                 serverWaits.unanswered(serve)
+            }
+            // A load whose request still hadn't reached the server at its first still mark, counted once a load by
+            // kind: the stall before the server (gatefold#94).
+            for event in events {
+                guard case .stoodStill = event.what, event.requested == false,
+                      unreachedCounted.insert(event.id).inserted else { continue }
+                serverWaits.unreached(loads.isFirstDocument(event.id) == false ? .later : .first)
             }
         }
         logLoads(events, as: what)
