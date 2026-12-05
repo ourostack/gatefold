@@ -1,0 +1,72 @@
+iPad Pro 13-inch|ArrivalNoteUITests
+iPad Pro 13-inch|AskedBookOpensUITests
+iPad Pro 13-inch|ChapterJumpProcessUITests
+iPad Pro 13-inch|ContentsCloseUITests
+iPad Pro 13-inch|ControlsOverPageUITests
+iPad Pro 13-inch|ControlsSettleUITests
+iPad Pro 13-inch|ControlsTapUITests
+iPad Pro 13-inch|CountingPlaceholderUITests
+iPad Pro 13-inch|FineTunePlaceUITests
+iPad Pro 13-inch|FineTuneTapUITests
+iPad Pro 13-inch|FirstTurnUITests
+iPad Pro 13-inch|HisJumpWinsUITests
+iPad Pro 13-inch|JumpStalledLoadUITests
+iPad Pro 13-inch|JustifyPlaceUITests
+iPad Pro 13-inch|LaunchHoldUITests
+iPad Pro 13-inch|MarginTapUITests
+iPad Pro 13-inch|NavigationPlaceUITests
+iPad Pro 13-inch|NoAccountUITests
+iPad Pro 13-inch|NothingAnimatesUnseenUITests
+iPad Pro 13-inch|OpenAfterDownloadUITests
+iPad Pro 13-inch|OpenLiftUITests
+iPad Pro 13-inch|PageFurnitureUITests
+iPad Pro 13-inch|PageNumberUITests
+iPad Pro 13-inch|PageResponderUITests
+iPad Pro 13-inch|PlaceUndoUITests
+iPad Pro 13-inch|PositionUITests
+iPad Pro 13-inch|PostureLeafUITests
+iPad Pro 13-inch|QuickLeaveUITests
+iPad Pro 13-inch|ReaderVisibleTextUITests
+iPad Pro 13-inch|RefusedJumpUITests
+iPad Pro 13-inch|ReopenAfterControlsUITests
+iPad Pro 13-inch|ReopenPictureTurnUITests
+iPad Pro 13-inch|ReviewerChecksUITests
+iPad Pro 13-inch|RotationFrameUITests
+iPad Pro 13-inch|RotationMidTransitionUITests
+iPad Pro 13-inch|RotationRepro
+iPad Pro 13-inch|SearchCloseUITests
+iPad Pro 13-inch|ShelfAccessibilityUITests
+iPad Pro 13-inch|SignInPromptUITests
+iPad Pro 13-inch|SingleColumnUITests
+iPad Pro 13-inch|SpreadTurnSettleUITests
+iPad Pro 13-inch|SwallowedTapUITests
+iPad Pro 13-inch|TurnPicturesUITests
+iPad Pro 13-inch|TurnZoneTapUITests
+iPad Pro 13-inch|WarmLaunchCoversUITests
+iPad Pro 13-inch|WindowFitUITests
+iPhone Duo|ArrivalNoteUITests
+iPhone Duo|BackPillFloatsUITests
+iPhone Duo|ChapterNeverPlacedUITests
+iPhone Duo|ContentsCloseUITests
+iPhone Duo|ControlsOverPageUITests
+iPhone Duo|ControlsTapUITests
+iPhone Duo|DuoLayoutUITests
+iPhone Duo|FeelReaderUITests
+iPhone Duo|FineTunePlaceUITests
+iPhone Duo|FineTuneTapUITests
+iPhone Duo|FirstLayoutAnchorUITests
+iPhone Duo|FirstTurnUITests
+iPhone Duo|JustifyPlaceUITests
+iPhone Duo|LaunchHoldUITests
+iPhone Duo|PageNumberUITests
+iPhone Duo|PlaceUndoUITests
+iPhone Duo|PositionUITests
+iPhone Duo|QuickLeaveUITests
+iPhone Duo|ReviewerChecksUITests
+iPhone Duo|ScrollModeUITests
+iPhone Duo|SheetDismissPlaceUITests
+iPhone Duo|SidewaysPanUITests
+iPhone Duo|SingleColumnUITests
+iPhone Duo|TabletopDeckUITests
+iPhone Duo|TurnPicturesUITests
+iPhone Duo|TurnZoneTapUITests
