@@ -39,10 +39,13 @@ public final class ReplyDeadline: Sendable {
             let task = Task { [weak self] in
                 await clock.sleep(for: limit)
                 guard let self else { return }
-                // Red: the deadline passes and no one is told.
-                self.state.withLock { state in
-                    if state.token == token { state = State() }
+                // Still this send's deadline: no reply, no newer send and no cancel came first. Told once, outside the lock.
+                let due = self.state.withLock { state -> Bool in
+                    guard state.token == token else { return false }
+                    state = State()
+                    return true
                 }
+                if due { self.missed(generation) }
             }
             state = State(generation: generation, token: token, task: task)
             return task
