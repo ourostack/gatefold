@@ -99,3 +99,48 @@ import Testing
         #expect(deadline.armed == nil)
     }
 }
+
+/// A page built again because a reflow's script had no reply is built again once per place (gatefold#1037): a page that
+/// is only slow (a long chapter on an old iPad under load) misses again on the page built for it, and building it again
+/// and again would never end. A second miss at the same place falls back to the watchdog and is counted. On `HandTime`.
+@Suite(.timeLimit(.minutes(1))) struct SilentPageRebuildsTests {
+    /// What the reader did with each missed deadline, in order.
+    final class Outcomes: Sendable {
+        private let list = Mutex<[String]>([])
+        var all: [String] { list.withLock { $0 } }
+        func add(_ outcome: String) { list.withLock { $0.append(outcome) } }
+    }
+
+    /// Two reflows at the same place miss their deadline, then one at another place: the first and the third build
+    /// the page again, the second falls back to the watchdog, and the refusal is counted.
+    @Test func aSecondMissAtTheSamePlaceDoesntRebuild() async throws {
+        let time = HandTime()
+        let limit: Duration = .seconds(10)
+        let rebuilds = Mutex(SilentPageRebuilds())
+        let places = Mutex<[Int: String]>([1: "h-5@0.31", 2: "h-5@0.31", 3: "h-6@0.02"])
+        let outcomes = Outcomes()
+        let deadline = ReplyDeadline(clock: DeadlineClock(time: time), limit: limit) { generation in
+            let place = places.withLock { $0[generation] ?? "" }
+            let rebuild = rebuilds.withLock { $0.mayRebuild(at: place) }
+            outcomes.add(rebuild ? "rebuilt \(generation)" : "watchdog \(generation)")
+        }
+        for generation in 1...3 {
+            let armed = try #require(deadline.sent(generation))
+            await time.sleepers(generation)
+            time.advance(by: limit)
+            await armed.value
+        }
+        #expect(outcomes.all == ["rebuilt 1", "watchdog 2", "rebuilt 3"], "the misses went \(outcomes.all)")
+        #expect(rebuilds.withLock { $0.refused } == 1, "refused \(rebuilds.withLock { $0.refused }) rebuilds, not 1")
+    }
+
+    /// Every later miss at a place already built again is refused, and each is counted.
+    @Test func everyLaterMissAtThatPlaceIsCounted() {
+        var rebuilds = SilentPageRebuilds()
+        let first = rebuilds.mayRebuild(at: "h-5@0.31")
+        let second = rebuilds.mayRebuild(at: "h-5@0.31")
+        let third = rebuilds.mayRebuild(at: "h-5@0.31")
+        #expect(first && !second && !third, "the three misses at one place may rebuild: \([first, second, third])")
+        #expect(rebuilds.refused == 2)
+    }
+}
