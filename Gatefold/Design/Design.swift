@@ -124,13 +124,16 @@ enum LaunchOptions {
     /// switched off, so a press selects nothing while the glass still times it. With `-GatefoldDropLongPress late`
     /// they stay on and main is held `droppedPressHoldMs` as WebKit's press begins, past the lift, as WebKit's take of
     /// first responder held it (probe run 47082982285). With `-GatefoldDropLongPress unheard` it is dropped and the
-    /// reader finds none of the recognizers, as on an iOS that renamed them. Nil, the default: WebKit's recognizers
-    /// are left alone.
-    enum DroppedPress { case dropped, unheard, late }
+    /// reader finds none of the recognizers, as on an iOS that renamed them. With `-GatefoldDropLongPress lateUnstamped`
+    /// main is held as with `late`, and the reader doesn't note that WebKit's press began: its selection comes with no
+    /// menu and the reader's own decision leaves it, as on main run 47317088908 (`PressRecovery.postcheck`). Nil, the
+    /// default: WebKit's recognizers are left alone.
+    enum DroppedPress { case dropped, unheard, late, lateUnstamped }
     static var dropLongPress: DroppedPress? {
         guard isUITest else { return nil }
         switch defaults.string(forKey: "GatefoldDropLongPress") {
         case "late": return .late
+        case "lateUnstamped": return .lateUnstamped
         case "unheard": return .unheard
         case "YES", "1", "true": return .dropped
         default: return nil
@@ -155,6 +158,9 @@ enum LaunchOptions {
     static var strandAnIdleCount: Bool { isUITest && defaults.bool(forKey: "GatefoldStrandAnIdleCount") }
     /// UI tests only: the Cloud's covers never arrive, so every cloud book on the shelf shows its pending cover.
     static var holdCovers: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldCovers") }
+    /// UI tests only: main's stack is profiled from launch until the launch's 5 s after the first frame are over, and
+    /// `launch.mainDecode` says how long of it main spent decoding a JPEG (`OwnLaunchWork`, `WarmLaunchCoversUITests`).
+    static var launchProfile: Bool { isUITest && defaults.bool(forKey: "GatefoldLaunchProfile") }
     /// UI tests only: the shelf's sync line says it is checking the Cloud for as long as the app runs.
     static var holdSyncCheck: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldSyncCheck") }
     /// UI tests only: `reader.columns` reports the web view's own count of the text columns on screen.
@@ -180,10 +186,8 @@ enum LaunchOptions {
     /// web warm-up still runs.
     static var noWarmReaders: Bool { isUITest && defaults.bool(forKey: "GatefoldNoWarmReaders") }
     /// UI tests only: the app's Metal shader cache is cleared before anything draws, as after an install, so the curl's
-    /// pipelines are built again (`CurlPrime`, `FirstTurnUITests`).
+    /// pipelines are built again (`ShaderCache`, `FirstTurnUITests`).
     static var clearMetalCache: Bool { isUITest && defaults.bool(forKey: "GatefoldClearMetalCache") }
-    /// UI tests only: how the curl is drawn ahead of the first turn (`CurlPrime.Arm`): `canvas` or `none`.
-    static var curlPrimeArm: String? { isUITest ? defaults.string(forKey: "GatefoldCurlPrime") : nil }
     /// UI tests only: a name for this launch in the log's launch lines.
     static var launchLabel: String? { isUITest ? defaults.string(forKey: "GatefoldLaunchLabel") : nil }
     /// ` (launch <label>)`, or nothing.
@@ -233,6 +237,10 @@ enum LaunchOptions {
         guard isUITest, defaults.object(forKey: "GatefoldStallOpenScripts") != nil else { return nil }
         return defaults.integer(forKey: "GatefoldStallOpenScripts")
     }
+    /// Tests only: the open's own reveal never comes, so only the cover's cap lifts it (OpenLiftUITests). A page that
+    /// answers none of the app's scripts still answered the reveal's ready ask, and its load at 9.4 s beat the cap
+    /// (main run 47324622017, ipad-place-rest).
+    static var holdOpenReveal: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldOpenReveal") }
     /// Tests only: the reading order's chapter at this index never answers its counter's first look, as a counter
     /// on CI's starved iPad stopped hearing back mid-count and Emma was never counted at the larger size
     /// (run 43462511882, gatefold#378). It answers again once that counter is taken out of the reader.
@@ -282,6 +290,17 @@ enum LaunchOptions {
     static var lateParagraphs: Double? {
         guard isUITest, defaults.object(forKey: "GatefoldLateParagraphs") != nil else { return nil }
         return defaults.double(forKey: "GatefoldLateParagraphs")
+    }
+    /// UI tests only: the refused-jumps probe's steps, made by the app once the opened page shows. "0.3@0,0.7@0.15" is a
+    /// scrubber jump to 0.3 at once and one to 0.7 0.15 s later, each made without waiting for the one before, as two quick
+    /// scrubs are; "turn@0" is a tap's turn forward. A jump made while Readium is still busy with the one before, or with
+    /// the turn, is refused (`RefusedJumps`).
+    static var probeJumps: String? { isUITest ? defaults.string(forKey: "GatefoldProbeJumps") : nil }
+    /// UI tests only: once the opened page shows, every chapter the page asks for is served this many seconds late, as on
+    /// a starved runner, so a jump into another chapter keeps Readium busy that long.
+    static var slowChapterSeconds: Double? {
+        guard isUITest, defaults.object(forKey: "GatefoldSlowChapterSeconds") != nil else { return nil }
+        return defaults.double(forKey: "GatefoldSlowChapterSeconds")
     }
     /// UI tests only: each book's second chapter in its reading order (the first past the cover) is served only this
     /// many seconds after the reader's first turn has landed, so the first turn into it outlasts the turn's own wait and
@@ -343,6 +362,14 @@ enum LaunchOptions {
     /// on main run 47051996225 when the first chapter took 7.9 s. Without the hold, the stale report reached Readium
     /// before the restore laid out, there was no wait, and the order never came (verify run 47075089211).
     static var forceRevealDuringStaleWait: Bool { isUITest && defaults.bool(forKey: "GatefoldForceRevealDuringStaleWait") }
+    /// UI tests only: the open's cover cap, in seconds, in place of its 11.5 s. CI's runner holds a chapter request 6 to
+    /// 9.5 s before it reaches the server (gatefold#94), which puts the first page right at the cap: a test of the lift
+    /// the page's ready answer makes (OpenLiftUITests) saw 5 of 6 upright opens forced at it (verify run 47300974360).
+    static var coverCapSeconds: Double? {
+        guard isUITest else { return nil }
+        let seconds = defaults.double(forKey: "GatefoldCoverCap")
+        return seconds > 0 ? seconds : nil
+    }
     /// UI tests only, with `forceRevealDuringStaleWait`: the held stale report is let go this many seconds after the
     /// wait begins, so the open's forced cover has lifted well before Readium names any place. Main run 47094027092's
     /// test read `reader.namedAtLift` as that cover lifted, before the wait (402 ms on #967's verify) had set it.
@@ -504,6 +531,11 @@ enum LaunchOptions {
     static var forcedPosture: Posture? { defaults.string(forKey: "GatefoldForcePosture").flatMap(Posture.init(rawValue:)) }
     /// Tests: every book shows its page numbers, position and pages left (all off by default).
     static var pageFurniture: Bool { defaults.bool(forKey: "GatefoldPageFurniture") }
+    /// UI tests: after his one tap, the reader turns forward by itself this many more times, each 1.5 s after the last
+    /// landed, so a test can time turns with no test input or query under way (`-GatefoldQuietTurns N`). On CI's Duo
+    /// the harness's own queries made about half of a turn's worst frame (the quiet method: desk evidence jank-rank,
+    /// README; probe run 47407105810).
+    static var quietTurns: Int { isUITest ? max(0, defaults.integer(forKey: "GatefoldQuietTurns")) : 0 }
     static var theme: ReaderTheme? { defaults.string(forKey: "GatefoldTheme").flatMap(ReaderTheme.init(rawValue:)) }
     /// UI tests: a turn's picture kept as its web view gave it is checked against the same picture drawn again, once per
     /// theme (`reader.wholePageCheck`, gatefold#991).

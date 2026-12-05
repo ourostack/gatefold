@@ -444,8 +444,9 @@ struct OpeningPlaceholder: View {
             try? await Task.sleep(for: .seconds(1.5))
             withAnimation(.easeOut(duration: 0.3)) { slow = true }
             withAnimation(.easeOut(duration: 8)) { progress = 0.9 }
-            // A first page that never reports in still shows rather than hiding behind the cover.
-            try? await Task.sleep(for: .seconds(10))
+            // A first page that never reports in still shows rather than hiding behind the cover, at 11.5 s in all
+            // (a UI test may set another cap: `LaunchOptions.coverCapSeconds`).
+            try? await Task.sleep(for: .seconds(LaunchOptions.coverCapSeconds.map { max($0 - 1.5, 0) } ?? 10))
             model.forceReady()
         }
     }

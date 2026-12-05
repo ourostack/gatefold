@@ -30,6 +30,10 @@ final class BookOpener {
     /// A held chapter is served all the same this long after it was asked for, so nothing waits on it for good.
     nonisolated static let nextChapterHoldLimit = Duration.seconds(600)
     private let holdNextChapter = LaunchOptions.holdNextChapterSeconds
+    /// UI tests only (`LaunchOptions.slowChapterSeconds`): set once the opened page shows; chapters asked for after it are
+    /// served late. Read on Readium's thread as each chapter is served.
+    nonisolated static let slowChaptersArmed = OSAllocatedUnfairLock(initialState: false)
+    private let slowChapter = LaunchOptions.slowChapterSeconds
     private let freezeNextChapter = LaunchOptions.freezeNextChapterLoads
     private let lateParagraphs = LaunchOptions.lateParagraphs
     private let launchLabel = LaunchOptions.launchLabelSuffix
@@ -42,7 +46,7 @@ final class BookOpener {
             assetRetriever: assetRetriever,
             pdfFactory: DefaultPDFDocumentFactory()
         ),
-        onCreatePublication: { [lateLayout, lateParagraphs, holdNextChapter, freezeNextChapter, launchLabel] manifest, container, _ in
+        onCreatePublication: { [lateLayout, lateParagraphs, holdNextChapter, slowChapter, freezeNextChapter, launchLabel] manifest, container, _ in
             if holdNextChapter != nil, manifest.readingOrder.count > 1 {
                 let next = manifest.readingOrder[1].url().normalized.string
                 BookOpener.nextChapterHold.withLock { _ = $0.hrefs.insert(next) }
@@ -64,6 +68,10 @@ final class BookOpener {
                 return resource.mapAsString { html in
                     BookOpener.chapterAsked(launchLabel)
                     if let holdNextChapter { await BookOpener.waitOutNextChapterHold(path, seconds: holdNextChapter) }
+                    if let slowChapter, !BookOpener.appReading.get(), BookOpener.slowChaptersArmed.withLock({ $0 }) {
+                        readerLog.notice("UI test: \(path, privacy: .public) is served \(slowChapter, privacy: .public) s late")
+                        try? await Task.sleep(for: .seconds(slowChapter))
+                    }
                     var styled = BookStyle.inject(into: html)
                     if path == frozenChapter { styled = FrozenPicture.shown(in: styled) }
                     guard BookOpener.lateLayoutArmed.withLock({ $0 }) else { return styled }

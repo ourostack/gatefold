@@ -67,6 +67,28 @@ final class CurlModel {
     }
 }
 
+/// UI tests: where the curl's leaf edge was drawn last, as a fraction of the page's width on screen (`LeafEdgeProbe`), for
+/// a deferred swipe's frames (`DeferredSwipeFrames`). Never set outside UI tests.
+@MainActor enum CurlDrawn {
+    static let probing = LaunchOptions.isUITest
+    static var edge: Double?
+}
+
+/// Takes the leaf's edge as SwiftUI draws it, each frame of its animation, not the value it animates to.
+nonisolated private struct LeafEdgeProbe: ViewModifier, Animatable {
+    var edge: Double
+    let on: Bool
+    var animatableData: Double {
+        get { edge }
+        set { edge = newValue }
+    }
+
+    @MainActor func body(content: Content) -> some View {
+        if on { CurlDrawn.edge = edge }
+        return content
+    }
+}
+
 struct CurlOverlay: View {
     let model: CurlModel
 
@@ -90,6 +112,7 @@ struct CurlOverlay: View {
                     page(top).opacity(1 - model.fade)
                 case .curl:
                     curl(top: top, beneath: model.beneath, size: size)
+                        .modifier(LeafEdgeProbe(edge: Double(model.finger.x / max(1, size.width)), on: CurlDrawn.probing))
                 }
             }
             .frame(width: size.width, height: size.height)

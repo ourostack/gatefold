@@ -46,7 +46,7 @@ final class FineTuneTapUITests: XCTestCase {
         sleep(2)
     }
 
-    private func value(_ e: XCUIElement) -> String { (e.value as? String) ?? "?" }
+    private func value(_ e: XCUIElement) -> String { e.valueText(missing: "?", unset: "?") }
 
     /// A switch's change is judged in reads of its value, never seconds (gatefold#119). Each read is a round
     /// trip to the app, so a runner starved by #109 makes every read slower instead of counting a touch that

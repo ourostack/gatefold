@@ -1107,6 +1107,29 @@ final class ScriptedPage: ReaderPage {
         f.model.close()
     }
 
+    /// His scrub made while catch-up waits for the first page to show: his scrub is his newest move, so catch-up's
+    /// landing never goes after it (his jump beats our own). Before, the landing took its counters only once it went,
+    /// after his scrub, and moved the page from under him.
+    @Test func catchUpWaitingForThePageGivesWayToHisScrub() async throws {
+        let f = try await Self.make(remote: { pub, mapper in
+            try await Self.inkPadPlace(pub, mapper, index: 12, percent: 40)
+        }, book: { $0.totalProgression = 0.05; $0.lastOpened = Date().addingTimeInterval(-600) }, startAt: 0.05)
+        await f.model.checkRemote()
+        try #require(f.model.suggestion != nil, "the Cloud's place is offered")
+        try #require(!f.model.pageReady, "the first page is still loading")
+        let taking = Task { await f.model.acceptSuggestion() }
+        for _ in 0..<20 { await Task.yield(); try await Task.sleep(for: .milliseconds(10)) }
+        try #require(f.page.jumps.isEmpty && f.page.promoted.isEmpty)
+        await f.model.go(toProgression: 0.8, rememberBack: true)
+        f.model.forceReady()
+        await taking.value
+        let sent = f.page.jumps.map { $0.locations.totalProgression ?? -1 }
+        let his = try #require(sent.firstIndex { abs($0 - 0.8) < 0.05 }, "his scrub went: \(sent)")
+        #expect(sent[his...].allSatisfy { abs($0 - 0.8) < 0.05 } && f.page.promoted.isEmpty,
+                "catch-up's landing went after his scrub: \(sent), promoted \(f.page.promoted.count)")
+        f.model.close()
+    }
+
     /// A landing settle moves the page to its words through the place they resolve to. Resolved to the
     /// page he left (the last place captured), its moves went nowhere: on CI's iPad the Cloud's words
     /// stayed pinned off the spread and every reopen showed another one (#46's reviewer leg, 5 of 5).

@@ -463,7 +463,7 @@ struct ReaderScreen: View {
     /// scroll up clear of the pill: from the screen's foot to a gap above the pill (`ReaderChrome.backButton`).
     private func pillRoom(proxy: GeometryProxy, layout: ReaderLayout) -> CGFloat {
         // Not under a pill moved to the top, clear of a search match low on the page (gatefold#652).
-        let backAlone = model.showJumpBack && !model.chromeVisible && model.backLocator != nil && model.backEdge == .foot
+        let backAlone = model.pillUp && !model.chromeVisible && model.backEdge == .foot
         guard backAlone, model.scrollsReflowable else { return 0 }
         return max(proxy.safeAreaInsets.bottom, 12) + 8 + 44 + 8
     }
@@ -626,6 +626,24 @@ struct ReaderScreen: View {
                 .accessibilityIdentifier("reader.pageWebView")
                 .accessibilityValue(model.pageWebViewProbe)
                 .allowsHitTesting(false)
+            Text("jump probe")
+                .font(.system(size: 1))
+                .opacity(0.01)
+                .accessibilityIdentifier("reader.jumpProbe")
+                .accessibilityValue(model.jumpProbe)
+                .allowsHitTesting(false)
+            Text("deferred swipe")
+                .font(.system(size: 1))
+                .opacity(0.01)
+                .accessibilityIdentifier("reader.deferredSwipe")
+                .accessibilityValue(model.deferredSwipeProbe)
+                .allowsHitTesting(false)
+            Text("his jumps")
+                .font(.system(size: 1))
+                .opacity(0.01)
+                .accessibilityIdentifier("reader.hisJumps")
+                .accessibilityValue(model.hisJumpsProbe)
+                .allowsHitTesting(false)
             Text("jump landing")
                 .font(.system(size: 1))
                 .opacity(0.01)
@@ -763,32 +781,33 @@ struct ReaderScreen: View {
     /// never under it.
     /// Why the running head is or isn't up, for the log.
     private func headState(layout: ReaderLayout, proxy: GeometryProxy, clearance: ChromeClearance, hidden: Bool) -> String {
-        let camera = occlusions(in: proxy).filter { $0.height <= 120 && $0.minY < 80 }.min { $0.minY < $1.minY }
+        let camera = CameraBand.camera(in: occlusions(in: proxy))
         let textTop = layout.pageFrame.minY + pageTopClearance(layout, clearance: clearance)
         if model.pageTurn == .scroll { return "none (scrolling)" }
         guard let camera else { return "none (no camera band)" }
         if textTop - camera.maxY < -camera.height / 2 || textTop < 40 { return "none (text top \(Int(textTop)), camera \(Int(camera.minY))-\(Int(camera.maxY)))" }
+        if headRoom(layout: layout, camera: camera) == nil {
+            return "in the page's band (no room beside the band \(Int(camera.minX)),\(Int(camera.minY)) \(Int(camera.width))x\(Int(camera.height)) on a \(Int(proxy.size.width))x\(Int(proxy.size.height)) screen)"
+        }
         if hidden { return "hidden (chrome or slip)" }
         if !model.pageReady { return "hidden (page not ready)" }
-        return "shown"
+        let f = layout.pageFrame
+        return "shown beside the camera band \(Int(camera.minX)),\(Int(camera.minY)) \(Int(camera.width))x\(Int(camera.height)) "
+            + "on a \(Int(proxy.size.width))x\(Int(proxy.size.height)) screen, page \(Int(f.minX))-\(Int(f.maxX))"
     }
 
     @ViewBuilder
     private func runningHead(layout: ReaderLayout, proxy: GeometryProxy, clearance: ChromeClearance, hidden: Bool) -> some View {
-        let camera = occlusions(in: proxy).filter { $0.height <= 120 && $0.minY < 80 }.min { $0.minY < $1.minY }
+        let camera = CameraBand.camera(in: occlusions(in: proxy))
         let textTop = layout.pageFrame.minY + pageTopClearance(layout, clearance: clearance)
-        let side: CGFloat = 24
         // Scrolling text runs up through the top band, so nothing is drawn over it there.
         if model.pageTurn == .scroll {
             EmptyView()
         } else if let camera, textTop - camera.maxY >= -camera.height / 2, textTop >= 40,
-           let words = Optional(model.runningHeadWords) {
-            // Clear of the folded "read on" tab, which hangs at the page's leading edge in this band.
-            let tab: CGFloat = model.aheadTab != nil && model.slipFolded && model.slip != nil ? 16 + 112 : 0
-            // Whichever side of the camera has the more room.
-            let left = (layout.pageFrame.minX + max(side, tab), min(layout.pageFrame.maxX - side, camera.minX - 14))
-            let right = (max(layout.pageFrame.minX + side, camera.maxX + 14), layout.pageFrame.maxX - side)
-            let (start, end) = left.1 - left.0 >= right.1 - right.0 ? left : right
+           let room = headRoom(layout: layout, camera: camera), let words = Optional(model.runningHeadWords) {
+            // Whichever side of the camera has the more room. A band with none beside it (the iPad's, reported across
+            // the whole top) is no camera: the head stands in the page's own band (`pageFurniture`).
+            let (start, end) = (room.lowerBound, room.upperBound)
             Text(words)
                 .font(.caption)
                 .foregroundStyle(model.theme.head)
@@ -808,6 +827,13 @@ struct ReaderScreen: View {
         } else {
             pageFurniture(layout: layout, hidden: hidden)
         }
+    }
+
+    /// The room beside the camera's band for the running head (`CameraBand.room`), clear of the folded "read on" tab,
+    /// which hangs at the page's leading edge in this band. Nil when there is none.
+    private func headRoom(layout: ReaderLayout, camera: CGRect) -> ClosedRange<CGFloat>? {
+        let tab: CGFloat = model.aheadTab != nil && model.slipFolded && model.slip != nil ? 16 + 112 : 0
+        return CameraBand.room(pageFrame: layout.pageFrame, camera: camera, leadingClear: tab)
     }
 
     /// A page number centred in the band under each page's words: the pages he sees, numbered through
@@ -916,7 +942,7 @@ struct ReaderScreen: View {
 
     /// Where the sign-in tab stands while he reads (`SignInTabPlace`).
     private func signInTabPlace(layout: ReaderLayout, proxy: GeometryProxy, clearance: ChromeClearance, slipTop: CGFloat) -> (frame: CGRect, alignment: Alignment) {
-        let camera = occlusions(in: proxy).filter { $0.height <= 120 && $0.minY < 80 }.min { $0.minY < $1.minY }
+        let camera = CameraBand.camera(in: occlusions(in: proxy))
         let at = SignInTabPlace.place(
             layout: layout, camera: camera, textTop: layout.pageFrame.minY + pageTopClearance(layout, clearance: clearance),
             headBand: model.textBand.top, scrolling: model.pageTurn == .scroll, screenWidth: proxy.size.width,
@@ -1158,14 +1184,20 @@ enum StatusColumn {
         var taken: Bool
         var size: CGSize
     }
-    private static var seenSizes: Set<String>?
+    /// What it remembers: the app's own; a test's own, for the test's task, so no suite reads another's (gatefold#989).
+    final class Memory: @unchecked Sendable { // read and written on main only, through this main-actor enum
+        let store: UserDefaults
+        var seenSizes: Set<String>?
+        init(store: UserDefaults) { self.store = store }
+    }
+    @TaskLocal static var memory = Memory(store: .standard)
     private static let defaultsKey = "GatefoldStatusColumnSizes"
 
     private static func key(_ size: CGSize) -> String { "\(Int(size.width))x\(Int(size.height))" }
     private static var sizes: Set<String> {
-        if let seenSizes { return seenSizes }
-        let stored = Set(UserDefaults.standard.stringArray(forKey: defaultsKey) ?? [])
-        seenSizes = stored
+        if let seen = memory.seenSizes { return seen }
+        let stored = Set(memory.store.stringArray(forKey: defaultsKey) ?? [])
+        memory.seenSizes = stored
         return stored
     }
 
@@ -1176,14 +1208,14 @@ enum StatusColumn {
         guard active, size.width > 0, size.height > 0, !seen(at: size) else { return }
         var all = sizes
         all.insert(key(size))
-        seenSizes = all
-        UserDefaults.standard.set(all.sorted(), forKey: defaultsKey)
+        memory.seenSizes = all
+        memory.store.set(all.sorted(), forKey: defaultsKey)
     }
 
     /// A clean start (`-GatefoldReset`).
     static func forgetEverything() {
-        seenSizes = []
-        UserDefaults.standard.removeObject(forKey: defaultsKey)
+        memory.seenSizes = []
+        memory.store.removeObject(forKey: defaultsKey)
     }
 }
 
@@ -1192,38 +1224,44 @@ enum StatusColumn {
 /// per launch, so the page is placed right on its first frame and never moves under the reader.
 @MainActor
 enum PageTop {
-    private static var settledShift: [String: CGFloat] = [:]
+    /// What it remembers: the app's own; a test's own, for the test's task, so no suite reads another's (gatefold#989).
+    final class Memory: @unchecked Sendable { // read and written on main only, through this main-actor enum
+        let store: UserDefaults
+        var settledShift: [String: CGFloat] = [:]
+        init(store: UserDefaults) { self.store = store }
+    }
+    @TaskLocal static var memory = Memory(store: .standard)
     private static let defaultsKey = "GatefoldPageTopShift"
 
     /// The clearance a bare page last reported at this size, settled once per launch.
     static func settled(_ fresh: CGFloat, known: Bool, size: CGSize, posture: Posture,
                         active: Bool = UIApplication.shared.applicationState == .active) -> CGFloat {
         let key = "\(Int(size.width))x\(Int(size.height))-\(posture.rawValue)"
-        var stored = UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: Double] ?? [:]
+        var stored = memory.store.dictionary(forKey: defaultsKey) as? [String: Double] ?? [:]
         let remembered = stored[key]
         // Only a reading he could be looking at is remembered: once Gatefold leaves, iOS lays it out
         // again for the app switcher (status bar up, transient sizes), and remembering that cut the next
         // launch's pages a line shorter than the ones he read, so a reopen landed before his page.
         if known, active, remembered != Double(fresh) {
             stored[key] = Double(fresh)
-            UserDefaults.standard.set(stored, forKey: defaultsKey)
+            memory.store.set(stored, forKey: defaultsKey)
         }
-        if let done = settledShift[key] { return done }
+        if let done = memory.settledShift[key] { return done }
         if let remembered {
-            settledShift[key] = CGFloat(remembered)
+            memory.settledShift[key] = CGFloat(remembered)
             return CGFloat(remembered)
         }
-        if known { settledShift[key] = fresh }
+        if known { memory.settledShift[key] = fresh }
         return fresh
     }
 
     /// A new launch: what this one settled on is forgotten, what it remembered is kept.
-    static func forgetLaunch() { settledShift = [:] }
+    static func forgetLaunch() { memory.settledShift = [:] }
 
     /// A clean start (`-GatefoldReset`): nothing settled and nothing remembered.
     static func forgetEverything() {
-        settledShift = [:]
-        UserDefaults.standard.removeObject(forKey: defaultsKey)
+        memory.settledShift = [:]
+        memory.store.removeObject(forKey: defaultsKey)
     }
 }
 

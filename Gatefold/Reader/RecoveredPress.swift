@@ -43,6 +43,8 @@ import WebKit
 
     /// Whether a recovered word's menu is up.
     var isShown: Bool { word != nil }
+    /// Called as its menu is about to show (`editMenuInteraction(_:willPresentMenuFor:animator:)`).
+    var presented: () -> Void = {}
 
     /// Selects the word at `point` (in `web`'s own coordinates) and offers its menu. The word, or nil when the point
     /// holds none. With `clearsOnDismiss`, the menu going with nothing chosen takes the selection with it; without, the
@@ -124,6 +126,11 @@ import WebKit
 
     func editMenuInteraction(_ interaction: UIEditMenuInteraction, targetRectFor configuration: UIEditMenuConfiguration) -> CGRect {
         word?.rect ?? .null
+    }
+
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, willPresentMenuFor configuration: UIEditMenuConfiguration,
+                             animator: any UIEditMenuInteractionAnimating) {
+        presented()
     }
 
     func editMenuInteraction(_ interaction: UIEditMenuInteraction, willDismissMenuFor configuration: UIEditMenuConfiguration,

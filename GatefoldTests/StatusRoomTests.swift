@@ -10,11 +10,10 @@ struct StatusRoomTests {
     private let portrait = CGSize(width: 440, height: 956)
     private let landscape = CGSize(width: 956, height: 440)
 
+    /// Runs `body` with a store of its own for the remembered room, empty (gatefold#989).
     private func withRemembered(_ body: () -> Void) {
-        let saved = UserDefaults.standard.object(forKey: "GatefoldStatusRoom")
-        UserDefaults.standard.removeObject(forKey: "GatefoldStatusRoom")
-        body()
-        if let saved { UserDefaults.standard.set(saved, forKey: "GatefoldStatusRoom") } else { UserDefaults.standard.removeObject(forKey: "GatefoldStatusRoom") }
+        let memory = ReaderChrome.StatusRoom.Memory(store: UserDefaults(suiteName: "status-room-\(UUID().uuidString)")!)
+        ReaderChrome.StatusRoom.$memory.withValue(memory, operation: body)
     }
 
     @Test func aSlipKeepsBelowTheIslandWithTheStatusBarHidden() {

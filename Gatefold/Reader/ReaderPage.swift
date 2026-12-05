@@ -17,6 +17,15 @@ protocol ReaderPage: AnyObject {
     /// there is waited for, not given up on.
     var isLoadingChapter: Bool { get }
     func go(to link: ReadiumShared.Link) async
+    /// A jump of his (`ReaderHostController.go(his:)`): sent, and if Readium refuses it while its navigator is busy, held
+    /// and sent again once it is idle, within `limit`. How it ended.
+    func go(his locator: Locator, path: RefusedJumpCounts.Path, limit: Duration) async -> RefusedJumps.Outcome
+    func go(his link: ReadiumShared.Link, path: RefusedJumpCounts.Path, limit: Duration) async -> RefusedJumps.Outcome
+    /// A move of his, or the book closing: a jump of his still held is dropped, never sent after it.
+    func dropHeldJump(_ why: RefusedJumps.Drop)
+    /// Calls `then` once the page shows words with no veil, no loading sign and no jump on its way: at once if it does
+    /// now. A jump that gave up says so only then (`ReaderModel.jumpDidNotGo`).
+    func whenSettled(_ then: @escaping @MainActor () -> Void)
     /// The screen the web view shows, read off its own scroll view at once, with no script (gatefold#866, #867): the
     /// file's path and where the screen sits in it. Nil while nothing can be read so (no web view in view, a load or a
     /// reflow under way, a right-to-left book).
@@ -52,6 +61,8 @@ protocol ReaderPage: AnyObject {
     func dropStandby()
     /// Shows the page `prepareStandby` loaded for `locator`; false when there is none.
     func promoteStandby(for locator: Locator) async -> Bool
+    /// As `promoteStandby(for:)`, dropping the page unswapped once loaded if `stillWanted` says a newer move took over.
+    func promoteStandby(for locator: Locator, stillWanted: @escaping () -> Bool) async -> Bool
     /// The chapter on screen and where the screen is in its columns, for page numbers.
     func screenGeometry() async -> (href: String, geometry: ScreenPageGeometry)?
     /// Lays `hrefs` out out of sight, one by one, at the page's layout, and hands back each one's columns;
@@ -90,6 +101,15 @@ protocol ReaderPage: AnyObject {
 
 extension ReaderPage {
     @discardableResult func go(correcting locator: Locator) async -> Bool { await go(to: locator) }
+    func go(his locator: Locator, path: RefusedJumpCounts.Path, limit: Duration) async -> RefusedJumps.Outcome {
+        await go(to: locator) ? .taken : .refused
+    }
+    func go(his link: ReadiumShared.Link, path: RefusedJumpCounts.Path, limit: Duration) async -> RefusedJumps.Outcome {
+        await go(to: link)
+        return .taken
+    }
+    func dropHeldJump(_ why: RefusedJumps.Drop) {}
+    func whenSettled(_ then: @escaping @MainActor () -> Void) { then() }
     func keepKeys() {}
     func keepWordsOnPage(_ anchor: ReadingAnchor, placing: Bool, stillWanted: @escaping @MainActor () -> Bool) async -> VisibleRange? { nil }
     func wordsOnScreen(_ anchor: ReadingAnchor, stillWanted: @escaping @MainActor () -> Bool) async -> VisibleRange? { nil }
@@ -101,6 +121,10 @@ extension ReaderPage {
     func prepareStandby(at locator: Locator) {}
     func dropStandby() {}
     func promoteStandby(for locator: Locator) async -> Bool { false }
+    func promoteStandby(for locator: Locator, stillWanted: @escaping () -> Bool) async -> Bool {
+        guard stillWanted() else { return false }
+        return await promoteStandby(for: locator)
+    }
     func screenGeometry() async -> (href: String, geometry: ScreenPageGeometry)? { nil }
     func screenNow() -> ScreenNow? { nil }
     func bringScreen(to place: Locator) async -> Bool { true }

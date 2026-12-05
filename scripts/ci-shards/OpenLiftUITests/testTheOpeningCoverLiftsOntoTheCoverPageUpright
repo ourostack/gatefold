@@ -1,2 +1,2 @@
 main|iPad Pro 13-inch|ipad-place-rest
-iPad Pro 13-inch	110	# three opens at the cover, upright; an estimate from the sideways test (108 s in run 47242210694)
+iPad Pro 13-inch	520	# the worst case, six opens all forced at the 40 s cap before a skip: a forced open at the 11.5 s cap took 58 s (run 47290292264), so about 86 s at 40 s; two unforced opens took 109 s in run 47300974360

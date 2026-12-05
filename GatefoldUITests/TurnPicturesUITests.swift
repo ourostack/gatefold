@@ -27,6 +27,36 @@ final class TurnPicturesUITests: XCTestCase {
         return ((mark.value as? String) ?? "").split(separator: " ").compactMap { Int($0) }
     }
 
+    /// The quiet method's seam (`-GatefoldQuietTurns`): after one tap the reader turns by itself, so a test can sleep
+    /// through the turns it times, with no input or query of its own under way.
+    func testAfterOneTapTheReaderTakesItsQuietTurnsByItself() {
+        let quiet = 3
+        app.launchArguments = [
+            "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES", "-GatefoldSignedIn", "YES",
+            "-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
+            "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31", "-GatefoldQuietTurns", "\(quiet)",
+        ]
+        app.launch()
+        XCTAssertNotNil(ReaderReads.opened(app, "the book") { print("QUIETTURNS \($0)") }, "the book opened")
+        XCTAssertFalse(ReaderReads.settle(app, "the opened page") { print("QUIETTURNS \($0)") }.words.isEmpty,
+                       "the opened page showed words")
+        el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+        // Quiet: no query while the reader turns. Each turn starts 1.5 s after the last landed.
+        Thread.sleep(forTimeInterval: Double(quiet + 1) * 5)
+        // Then judged in reads, never seconds: a starved runner's turns take longer (gatefold#166).
+        var reads = 0
+        while (counts("reader.turnLandings").first ?? 0) < quiet + 1, reads < 600 {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            reads += 1
+        }
+        let line = "QUIETTURNS landings \(el("reader.turnLandings").value as? String ?? "none")"
+        print(line)
+        XCTAssertEqual(counts("reader.turnLandings").first ?? 0, quiet + 1, "his turn and the reader's \(quiet) landed: \(line)")
+        // No more after them: the count holds.
+        Thread.sleep(forTimeInterval: 4)
+        XCTAssertEqual(counts("reader.turnLandings").first ?? 0, quiet + 1, "the reader stopped after its \(quiet): \(line)")
+    }
+
     func testATurnWithinAChapterPicturesItsPageOnceAndShowsItReady() {
         app.launchArguments = [
             "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES", "-GatefoldSignedIn", "YES",

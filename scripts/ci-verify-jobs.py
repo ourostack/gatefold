@@ -613,6 +613,11 @@ def selftest():
     step = text[text.find("      - id: verify\n"):]
     step = step[:step.find("\n      - ", 10)]
     expect("CHANGED:" in step and "LISTED:" in step, "app.yml's verify step passes the changed files and the lists")
+    # A failed `ci-shards.py check` left the lists empty, and the dispatch said a changed class was "in no shard's list"
+    # (run 47359886984: the check's real complaint, a new test with no slowest pass, went to /dev/null). The step says
+    # the check's own errors and stops.
+    expect("2>/dev/null" not in step and 'grep "^::error" "$LISTED"' in step,
+           "app.yml's verify step shows a failed shard check's own errors, not a missing class")
     return ok
 
 

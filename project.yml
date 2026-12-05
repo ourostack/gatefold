@@ -42,10 +42,12 @@ packages:
     # how far the server got with a spread's document request (ourostack/swift-toolkit#28, gatefold#94), down to the
     # steps inside its read, each with its time (ourostack/swift-toolkit#29, gatefold#94), and the end hold's put
     # leaving the page's script at the end, its last put checking that the page followed (ourostack/swift-toolkit#31,
-    # main run 47171417565). Keep
+    # main run 47171417565), and the navigator saying when it becomes idle, so a jump it refused while busy can be sent
+    # again (ourostack/swift-toolkit#32), and when WebKit's edit menu is about to show on a page
+    # (ourostack/swift-toolkit#33). Keep
     # Packages/GatefoldCloud/Package.swift on the same revision: both are the package `swift-toolkit`.
     url: https://github.com/ourostack/swift-toolkit
-    revision: 824047ef137c73139e4c9cac5b5f66bcb03354bc
+    revision: daa63c4bb2943dbbf50f65c811f38e46baf37465
   # Ouro UI for Apple: the shelf's empty states, the sync banner, Fine-Tune's rows and their buttons are its OuroHX;
   # the UI tests' Ouro Feel checks are its OuroFeel (Feel's reader checks shipped in 0.11.0,
   # ourostack/ouro-ui-apple#200).
@@ -105,6 +107,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: bot.ouro.gatefold.tests
         GENERATE_INFOPLIST_FILE: YES
+        # Installs `SharedSettingsGuard` before any test (GatefoldTests/SharedSettingsGuard.swift, gatefold#989).
+        INFOPLIST_KEY_NSPrincipalClass: GatefoldTestsPrincipal
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Gatefold.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Gatefold"
         BUNDLE_LOADER: "$(TEST_HOST)"
   GatefoldUITests:

@@ -15,8 +15,9 @@ struct GatefoldApp: App {
         // it can only reach its own first (already Midnight) frame sooner, so the time is logged.
         let entered = LaunchClock.sinceLaunch
         #if DEBUG
-        if LaunchOptions.clearMetalCache { CurlPrime.clearCacheForUITest() }
+        if LaunchOptions.clearMetalCache { ShaderCache.clearForUITest() }
         MainThreadWatch.startIfUITest()
+        if LaunchOptions.launchProfile { MainThreadWatch.profileStart() }
         ViewAnimationLedger.startIfUITest()
         TouchCount.startIfUITest()
         FrameLog.startIfAsked()
@@ -280,6 +281,8 @@ struct RootView: View {
     @State private var warm: [ReaderModel] = []
     /// Reopening at launch: the page as he left it, up from the first frame until the reader is.
     @State private var reopenPicture: ReopenSnapshot.Picture?
+    /// The reopen picture as found at launch, set into the window again each time the window changes size under it.
+    @State private var reopenFound: ReopenSnapshot.Picture?
     @State private var reopenLooked = false
     /// Reopening, the first frame is his page's picture, not the shelf beneath it: the shelf is built
     /// just after, so the app's own first frame (in the book's paper) replaces iOS's launch screen sooner.
@@ -314,7 +317,10 @@ struct RootView: View {
                     }
             }
         }
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in lookForReopenPicture(size: size) }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+            lookForReopenPicture(size: size)
+            refitReopenPicture()
+        }
         // The status bar's room while the shelf or welcome shows it: slips in the reader keep below it
         // once the reader hides the bar and a Dynamic Island leaves the safe area.
         .onGeometryChange(for: [CGFloat].self) { [$0.safeAreaInsets.top, $0.size.width, $0.size.height] } action: { v in
@@ -347,6 +353,18 @@ struct RootView: View {
                     .opacity(0.01)
                     .accessibilityIdentifier("launch.ownWork")
                     .accessibilityValue(told)
+                    .allowsHitTesting(false)
+            }
+        }
+        // UI tests only: main's time decoding a JPEG from launch to the 5 s after the first frame, and the covers then
+        // on the shelf (`LaunchOptions.launchProfile`).
+        .overlay(alignment: .topLeading) {
+            if LaunchOptions.isUITest, let decode = OwnLaunchWork.shared.mainDecode {
+                Text("main decode")
+                    .font(.system(size: 1))
+                    .opacity(0.01)
+                    .accessibilityIdentifier("launch.mainDecode")
+                    .accessibilityValue("\(decode)|covers \(app.library.covers.count)")
                     .allowsHitTesting(false)
             }
         }
@@ -430,7 +448,29 @@ struct RootView: View {
         let full = window?.bounds.size ?? size
         let theme = app.preferences.effective(for: id).resolvedTheme(systemIsDark: colorScheme == .dark)
         reopenPicture = ReopenSnapshot.load(book: id, size: full, theme: theme, place: app.library.book(id)?.locatorJSON)
+        reopenFound = reopenPicture
         readerLog.notice("reopen: \(id, privacy: .public) at \(Int(full.width), privacy: .public)x\(Int(full.height), privacy: .public), picture \(reopenPicture != nil, privacy: .public), at \(LaunchClock.sinceLaunch, privacy: .public) s after launch")
+    }
+
+    /// The window changed size while the reopen picture shows (he turned the iPad as it reopened): the picture stays
+    /// his page at its own shape, never stretched (gatefold#970), now with no leaf to lift and faded from when the live
+    /// page lifts it (`ReopenSnapshot.refit`). The reader's copy too, once the reader is up over it.
+    private func refitReopenPicture() {
+        guard let found = reopenFound, let shown = reopenPicture else { return }
+        guard reader == nil || reader?.reopenPicture != nil else { reopenFound = nil; return }
+        let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow ?? ($0 as? UIWindowScene)?.windows.first }.first
+        guard let full = window?.bounds.size,
+              abs(shown.meta.width - full.width) >= 1 || abs(shown.meta.height - full.height) >= 1 else { return }
+        let fitted = ReopenSnapshot.refit(found, to: full)
+        reopenPicture = fitted
+        if let model = reader, model.reopenPicture != nil {
+            model.reopenPicture = fitted.image
+            model.reopenPageFrame = fitted.meta.pageFrame
+            model.reopenLeaf = fitted.meta.navigatorFrame
+            model.reopenSpread = fitted.meta.columns == 2
+            model.reopenAdapted = fitted.adapted
+        }
+        readerLog.notice("reopen: the window turned to \(Int(full.width), privacy: .public)x\(Int(full.height), privacy: .public) under the picture; set into it, adapted \(fitted.adapted, privacy: .public)")
     }
 
     private func closeReader(_ model: ReaderModel) {

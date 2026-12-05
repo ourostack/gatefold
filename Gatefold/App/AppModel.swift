@@ -21,7 +21,7 @@ final class AppModel {
     /// The account's initial from the last launch, so the avatar is right from the first frame instead
     /// of flipping from a silhouette once the sign-in has been read.
     private(set) var accountInitial: String? {
-        didSet { UserDefaults.standard.set(accountInitial, forKey: Keys.accountInitial) }
+        didSet { settings.set(accountInitial, forKey: Keys.accountInitial) }
     }
     /// The saved sign-in has been read, so a missing account means signed out, not "not yet known".
     private(set) var hasStarted = false
@@ -50,7 +50,7 @@ final class AppModel {
 
     /// Whether the welcome has been seen (signed in, or chose to read without an account).
     var hasOnboarded: Bool {
-        didSet { UserDefaults.standard.set(hasOnboarded, forKey: Keys.onboarded) }
+        didSet { settings.set(hasOnboarded, forKey: Keys.onboarded) }
     }
 
     /// The open book, if any. Remembered across launches, so that if iOS ends Gatefold while he is
@@ -58,7 +58,7 @@ final class AppModel {
     var openBookID: String? {
         didSet {
             guard LaunchOptions.allowsReopen else { return }
-            UserDefaults.standard.set(openBookID, forKey: Keys.reopenBook)
+            settings.set(openBookID, forKey: Keys.reopenBook)
         }
     }
     /// The book being reopened at launch, until its reader is up.
@@ -225,16 +225,22 @@ final class AppModel {
         static let reopenBook = "reopenBook"
     }
 
+    /// The settings kept across launches: the app's own store for the real library, a store of its own for a library
+    /// elsewhere, as each test makes (`LibraryStore.settings(for:)`, gatefold#989).
+    let settings: UserDefaults
+
     init(sync: (any SyncService)? = nil, libraryRoot: URL = LibraryStore.defaultRoot) {
+        let settings = LibraryStore.settings(for: libraryRoot)
+        self.settings = settings
         if LaunchOptions.resetState {
-            UserDefaults.standard.removeObject(forKey: Keys.onboarded)
-            UserDefaults.standard.removeObject(forKey: Keys.preferences)
-            UserDefaults.standard.removeObject(forKey: Keys.accountInitial)
-            UserDefaults.standard.removeObject(forKey: Keys.reopenBook)
+            settings.removeObject(forKey: Keys.onboarded)
+            settings.removeObject(forKey: Keys.preferences)
+            settings.removeObject(forKey: Keys.accountInitial)
+            settings.removeObject(forKey: Keys.reopenBook)
             PageTop.forgetEverything()
             StatusColumn.forgetEverything()
         }
-        self.accountInitial = UserDefaults.standard.string(forKey: Keys.accountInitial)
+        self.accountInitial = settings.string(forKey: Keys.accountInitial)
         let service = sync ?? Self.makeSyncService()
         self.sync = service
         self.library = LibraryStore(sync: service, root: libraryRoot)
@@ -243,7 +249,7 @@ final class AppModel {
         if LaunchOptions.resetState { library.wipe(); catalogs.forgetAll(); folder.stopWatching() }
         LibraryView.startedEmpty = library.books.isEmpty
 
-        var prefs = UserDefaults.standard.data(forKey: Keys.preferences)
+        var prefs = settings.data(forKey: Keys.preferences)
             .flatMap { try? JSONDecoder().decode(PreferencesStore.self, from: $0) }
         let pad = UIDevice.current.userInterfaceIdiom == .pad
         if prefs == nil {
@@ -261,20 +267,20 @@ final class AppModel {
                 untouched: ReaderPreferences.legacyInitialFontScale(forContentSizeRank: Self.contentSizeRank, regularWidth: pad),
                 now: ReaderPreferences.initialFontScale(forContentSizeRank: Self.contentSizeRank, regularWidth: pad)
             )
-            if let moved = prefs, let data = try? JSONEncoder().encode(moved) { UserDefaults.standard.set(data, forKey: Keys.preferences) }
+            if let moved = prefs, let data = try? JSONEncoder().encode(moved) { settings.set(data, forKey: Keys.preferences) }
         }
         if prefs?.furnitureVersion != PreferencesStore.currentFurniture {
             // Saved by build 17, when page furniture was kept per book: it's his, for every book now.
             prefs?.adoptGlobalFurniture()
-            if let moved = prefs, let data = try? JSONEncoder().encode(moved) { UserDefaults.standard.set(data, forKey: Keys.preferences) }
+            if let moved = prefs, let data = try? JSONEncoder().encode(moved) { settings.set(data, forKey: Keys.preferences) }
         }
         if prefs?.alignVersion != PreferencesStore.currentAlign {
             // Saved while Justify Off left the book's own (justified) alignment: it reads On, as the page looked.
             prefs?.adoptTruthfulJustify()
-            if let moved = prefs, let data = try? JSONEncoder().encode(moved) { UserDefaults.standard.set(data, forKey: Keys.preferences) }
+            if let moved = prefs, let data = try? JSONEncoder().encode(moved) { settings.set(data, forKey: Keys.preferences) }
         }
         self.preferences = prefs!
-        self.hasOnboarded = LaunchOptions.skipWelcome || UserDefaults.standard.bool(forKey: Keys.onboarded)
+        self.hasOnboarded = LaunchOptions.skipWelcome || settings.bool(forKey: Keys.onboarded)
         if LaunchOptions.pageFurniture {
             var shown = preferences.defaults
             shown.showsPageNumbers = true
@@ -295,7 +301,7 @@ final class AppModel {
             preferences = PreferencesStore(defaults: forced)
         }
         if LaunchOptions.openBook == nil, LaunchOptions.allowsReopen, hasOnboarded,
-           let id = UserDefaults.standard.string(forKey: Keys.reopenBook) {
+           let id = settings.string(forKey: Keys.reopenBook) {
             reopenBookID = id
             // His book is what the first frames are for: start reading it in before the shelf.
             if let book = library.book(id), let url = library.fileURL(of: book) { BookOpener.shared.openEarly(url) }
@@ -477,7 +483,7 @@ final class AppModel {
 
     private func savePreferences() {
         if let data = try? JSONEncoder().encode(preferences) {
-            UserDefaults.standard.set(data, forKey: Keys.preferences)
+            settings.set(data, forKey: Keys.preferences)
         }
     }
 

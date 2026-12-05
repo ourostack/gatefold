@@ -310,10 +310,16 @@ struct GatefoldPlaceTelemetryTests {
         presses.recovered()
         presses.recognizersNotFound()
         presses.lateMenuOffered()
+        presses.menuOfferedByPostcheck()
+        presses.menuOfferedByPostcheck()
+        presses.announcedMenuMissingAtLastLook()
         let p = GatefoldTelemetry.longPressesProperties(presses.take(), sent: .closed)
         #expect(Set(p.keys) == ["long_press_total", "long_press_dropped", "long_press_recovered", "first_total",
-                                "first_dropped", "off_words", "recognizers_not_found", "late_menu_offered", "sent"])
+                                "first_dropped", "off_words", "recognizers_not_found", "late_menu_offered",
+                                "menu_offered_by_postcheck", "announced_menu_missing_at_last_look", "sent"])
+        #expect(p["announced_menu_missing_at_last_look"] == .int(1))
         #expect(p["late_menu_offered"] == .int(1))
+        #expect(p["menu_offered_by_postcheck"] == .int(2))
         #expect(p["long_press_recovered"] == .int(1))
         #expect(p["recognizers_not_found"] == .int(1))
         #expect(p["long_press_total"] == .int(2))
@@ -603,6 +609,23 @@ struct GatefoldPlaceTelemetryTests {
         #expect(frames.take().turns == 0, "taken: nothing left to send")
     }
 
+    /// His refused jumps: a count for each path and end, the refusals in all, and why it was sent. Nothing about the book,
+    /// the page or him.
+    @Test func aRefusedJumpsSummarySendsOnlyCounts() {
+        var jumps = RefusedJumpCounts()
+        _ = jumps.add(.scrubber, .resent)
+        _ = jumps.add(.search, .gaveUp)
+        let p = GatefoldTelemetry.refusedJumpsProperties(jumps.take(), sent: .closed)
+        #expect(p["scrubber_resent"] == .int(1))
+        #expect(p["search_gave_up"] == .int(1))
+        #expect(p["contents_dropped"] == .int(0))
+        #expect(p["refusals"] == .int(2))
+        #expect(p["sent"] == .string("closed"))
+        let names = Set(p.keys)
+        let counted = Set(RefusedJumpCounts.Path.allCases.flatMap { path in RefusedJumpCounts.End.allCases.map { "\(path.rawValue)_\($0.rawValue)" } })
+        #expect(names == counted.union(["refusals", "sent"]), "a property other than the counts")
+    }
+
     /// Counts only: a count for each kind and bucket, the turns in all, and why it was sent. Nothing about the book.
     @Test func aTurnSummarySendsOnlyCounts() {
         var frames = TurnFrames()
@@ -616,6 +639,20 @@ struct GatefoldPlaceTelemetryTests {
         for (key, value) in p where key != "sent" {
             guard case .int = value else { Issue.record("\(key) is a count"); continue }
         }
+    }
+
+    /// A day's turn hitches from MetricKit: the turns, their hitch and animation time in whole ms (hitch ms per second is
+    /// one over the other), and its bucket. Counts only, nothing about the book or the time.
+    @Test func aDaysTurnHitchesSendOnlyCounts() throws {
+        let hitches = try #require(TurnHitches.sum([
+            .init(name: TurnHitches.name, category: TurnHitches.category, turns: 40, hitchMs: 187.6, animationMs: 30_000.4),
+        ]))
+        let p = GatefoldTelemetry.turnHitchesProperties(hitches)
+        #expect(Set(p.keys) == ["turns", "hitch_ms", "animation_ms", "bucket"])
+        #expect(p["turns"] == .int(40))
+        #expect(p["hitch_ms"] == .int(188))
+        #expect(p["animation_ms"] == .int(30_000))
+        #expect(p["bucket"] == .string("5_10"))
     }
 
     @Test func aBucketIsTheBoundJustAbove() {

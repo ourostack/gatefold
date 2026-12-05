@@ -44,7 +44,7 @@ final class OpenAfterDownloadUITests: XCTestCase {
         return book
     }
 
-    private func value(_ e: XCUIElement) -> String { (e.value as? String) ?? "" }
+    private func value(_ e: XCUIElement) -> String { e.valueText() }
 
     /// The reader's page is up, counted in reads rather than seconds: a starved CI runner can take minutes to open a
     /// book (`ReaderReads.opened`, gatefold#122).
