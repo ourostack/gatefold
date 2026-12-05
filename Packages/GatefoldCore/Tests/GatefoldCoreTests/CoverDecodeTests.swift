@@ -1,3 +1,4 @@
+#if canImport(ImageIO)
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -53,3 +54,4 @@ import UniformTypeIdentifiers
         #expect(CoverDecode.decoded(contentsOf: url.appending(path: "missing"), maxPixelSize: 900) == nil)
     }
 }
+#endif

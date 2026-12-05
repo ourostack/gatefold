@@ -1,3 +1,4 @@
+#if canImport(ImageIO)
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -45,3 +46,4 @@ public enum CoverDecode {
     private static let bitmapInfo = CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue
                                                  | CGImageAlphaInfo.premultipliedFirst.rawValue)
 }
+#endif
