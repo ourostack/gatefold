@@ -24,6 +24,20 @@ final class PageStoppedAnsweringUITests: XCTestCase {
 
     private func el(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
 
+    /// Words with every run of white space made one space, so a line break laid out differently doesn't tell them apart.
+    private func flat(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// The place on screen, as file and progression (`reader.shownPlace`), or nil before there is one.
+    private func shownPlace() -> (file: String, progression: Double)? {
+        let probe = el("reader.shownPlace")
+        guard probe.exists else { return nil }
+        let parts = ((probe.value as? String) ?? "").split(separator: "@")
+        guard parts.count == 2, let p = Double(parts[1]) else { return nil }
+        return (String(parts[0]), p)
+    }
+
     /// The words that open the page: a spread's right page can still be drawing when it is read.
     private func opening(_ text: String) -> String {
         text.split(whereSeparator: \.isWhitespace).prefix(12).joined(separator: " ")
@@ -41,6 +55,8 @@ final class PageStoppedAnsweringUITests: XCTestCase {
         XCTAssertNotNil(ReaderReads.opened(app, "the book") { print("MUTE \($0)") }, "the book opened")
         let first = ReaderReads.settle(app, "the opened page") { print("MUTE \($0)") }.words
         XCTAssertFalse(first.isEmpty, "the opened page shows words")
+        let placeBefore = shownPlace()
+        print("MUTE his place before the switch: \(placeBefore.map { "\($0.file)@\($0.progression)" } ?? "none")")
 
         // The controls: a tap may meet a page that brought them up already, and then a tap puts them away. Up to three
         // taps, each looked for.
@@ -69,8 +85,16 @@ final class PageStoppedAnsweringUITests: XCTestCase {
         let mute = (el("reader.pageMute").value as? String) ?? "never muted"
         XCTAssertEqual(mute, "left", "the page that stopped answering left the reader")
 
-        // His swipes scroll the page that took its place.
+        // The page built again is at his place: the words that opened his page before the switch are on it, in the same
+        // file, near where it was.
         let before = ReaderReads.settle(app, "the page after the switch") { print("MUTE \($0)") }.words
+        let lead = flat(first).split(separator: " ").prefix(5).joined(separator: " ")
+        XCTAssertTrue(flat(before).contains(lead), "the page built again doesn't show his words \"\(lead)\": it shows \"\(opening(before))\"")
+        let placeAfter = shownPlace()
+        print("MUTE his place after the switch: \(placeAfter.map { "\($0.file)@\($0.progression)" } ?? "none")")
+        XCTAssertEqual(placeAfter?.file, placeBefore?.file, "the page built again is in another file")
+
+        // His swipes scroll the page that took its place.
         let page = el("reader.page")
         for _ in 0..<6 { page.swipeUp(velocity: .fast) }
         let scrolled = ReaderReads.settle(app, "the page after his swipes") { print("MUTE \($0)") }.words

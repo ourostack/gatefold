@@ -5442,6 +5442,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// The clock the reader's deadlines run on (`DeadlineClock`): the real one, unless a test skips it past a deadline
     /// in which nothing happens.
     let deadlines = DeadlineClock()
+    /// The place the page is being built again at, while it is (`rebuildPage`): a page that stopped answering, or whose
+    /// web content process ended.
+    private(set) var rebuildingAt: Locator?
     #if DEBUG
     /// Tests: how long a reload waits on its page before the last resort, for `LastResort.reloadLimit`. Tests whose
     /// reload's load is lost wait less for a page that never loads.
@@ -6022,6 +6025,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let ms = ReaderModel.ms(since: loadsClock)
         switch event {
         case .began, .shown, .spinnerStopped: break
+        case .terminated: break
         // The wait begins once the request is at the server: one the server never answers stands still too (run
         // 46790996619). An answer to a request already waited on keeps that wait.
         case .requested:

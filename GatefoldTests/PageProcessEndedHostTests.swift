@@ -1,0 +1,47 @@
+import GatefoldCore
+import ReadiumNavigator
+import ReadiumShared
+import Testing
+import UIKit
+import WebKit
+@testable import Gatefold
+
+/// WebKit ends the page's web content process (under memory pressure on a device, or in a crash): the reader builds
+/// its page again at once, at his place, rather than waiting on scripts the page will never answer (gatefold#1037). The
+/// end is told as WebKit tells it, to the page's web view's navigation delegate (Readium's spread), which says so to the
+/// reader (`SpreadLoadEvent.terminated`, ourostack/swift-toolkit#37).
+@MainActor @Suite(.serialized) struct PageProcessEndedHostTests {
+    /// The page's web view, where WebKit's navigation delegate is.
+    private static func webView(in view: UIView) -> WKWebView? {
+        if let web = view as? WKWebView { return web }
+        for sub in view.subviews { if let web = webView(in: sub) { return web } }
+        return nil
+    }
+
+    @Test(.timeLimit(.minutes(4)), .noPageCount) func aPageWhoseProcessEndsIsBuiltAgainAtOnceAtHisPlace() async throws {
+        let rig = try await LastResortHostTests.rig("process-ended")
+        let old = rig.host.navigator
+        let place = try #require(rig.model.keeper.anchor.flatMap { rig.model.locator(for: $0) } ?? old.currentLocation, "he has a place")
+        let web = try #require(Self.webView(in: old.view), "the page has a web view")
+        let delegate = try #require(web.navigationDelegate, "the page's web view has a navigation delegate")
+
+        delegate.webViewWebContentProcessDidTerminate?(web)
+
+        // At once: the page is being built again at his place before anything else runs.
+        let rebuilding = try #require(rig.host.rebuildingAt, "the page wasn't being built again at once when its process ended")
+        #expect(rebuilding.href == place.href, "built again at \(rebuilding.href), not his \(place.href)")
+        #expect(rebuilding.locations.progression == place.locations.progression,
+                "built again at \(rebuilding.locations.progression ?? -1), not his \(place.locations.progression ?? -1)")
+
+        // Swapped in once it has loaded. 60 s on the clock is a hang guard, not a bar.
+        let guardEnds = ContinuousClock.now + .seconds(60)
+        while rig.host.navigator === old, ContinuousClock.now < guardEnds { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(rig.host.navigator !== old, "the page built again was never swapped in")
+        let shown = try #require(rig.host.navigator.currentLocation, "the page built again has a place")
+        #expect(shown.href == place.href, "the page built again shows \(shown.href), not his \(place.href)")
+        #expect(abs((shown.locations.progression ?? -1) - (place.locations.progression ?? -1)) < 0.05,
+                "the page built again is at \(shown.locations.progression ?? -1) of its chapter, not his \(place.locations.progression ?? -1)")
+        #expect(rig.host.rebuildingAt == nil, "the rebuild still says it is under way")
+        rig.window.isHidden = true
+    }
+}
