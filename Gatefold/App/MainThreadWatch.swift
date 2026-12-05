@@ -194,8 +194,9 @@ final class MainThreadWatch: @unchecked Sendable {
     static func profileStart() { shared.queue.async { shared.beginProfile() } }
 
     /// Ends the profile and hands its text (`StackProfile.text`) to `done`, on the watch's queue.
-    static func profileStop(_ done: @escaping @Sendable (String) -> Void) {
-        shared.queue.async { done(shared.endProfile()) }
+    /// `holds`: how many of the longest holds to list; `first`: phases matched before the usual ones (a probe's own).
+    static func profileStop(holds: Int = 3, first: [StackProfile.Phase] = [], _ done: @escaping @Sendable (String) -> Void) {
+        shared.queue.async { done(shared.endProfile(holds: holds, first: first)) }
     }
 
     private static let profileEvery = 0.002
@@ -281,12 +282,12 @@ final class MainThreadWatch: @unchecked Sendable {
         }
     }
 
-    private func endProfile() -> String {
+    private func endProfile(holds: Int = 3, first: [StackProfile.Phase] = []) -> String {
         let started = profileStarted.formatted(.iso8601.time(includingFractionalSeconds: true).timeZone(separator: .omitted))
         let (stacks, times) = endProfileStacks()
         return "started \(started) UTC\n" + StackProfile(samples: stacks, every: Self.profileEvery, times: times)
-            .text(top: 80, ours: "(Gatefold", holds: 3, paths: Self.profilePaths, beneath: Self.profileBeneath,
-                  phases: Self.profilePhases)
+            .text(top: 80, ours: "(Gatefold", holds: holds, paths: Self.profilePaths, beneath: Self.profileBeneath,
+                  phases: first + Self.profilePhases)
     }
 
     /// Stops the profile and hands back its samples' stacks, each frame named `symbol (image)`, and their times.

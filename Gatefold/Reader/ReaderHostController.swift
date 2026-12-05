@@ -176,12 +176,32 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             if !isTurning, let id = turnSignpost { TurnSignposts.end(id); turnSignpost = nil }
             // Each turn's longest frame, for the log and the counts-only telemetry (`TurnFrames`).
             if isTurning { frames.start() } else { noteTurnFrames(frames.stop(counting: counter != nil)) }
-            // UI tests: the quiet method's turns, each taken by the reader itself once the last has landed.
+            // Probe (turn uploads): what was uploaded and signed inside the turn's frames, and between turns.
+            if isTurning { ProbeCounts.installIfCounting() }
+            if ProbeCounts.on {
+                readerLog.notice("probe: \(self.isTurning ? "between turns" : "in the turn", privacy: .public) \(ProbeCounts.line(ProbeCounts.take()), privacy: .public)")
+            }
+            #if DEBUG
+            if isTurning, ProbeCounts.on, quietTurnsLeft > 0, !probeProfiling {
+                probeProfiling = true
+                MainThreadWatch.profileStart()
+                readerLog.notice("probe: profile started")
+            }
+            #endif
+            // UI tests: the quiet method's turns, each taken by the reader itself once the last has landed. The next
+            // turn waits for the last landing's probe too, so the probe's snapshots never fall inside a turn's frames.
             if !isTurning, quietTurnsLeft > 0 {
                 quietTurnsLeft -= 1
                 Task { [weak self] in
                     try? await Task.sleep(for: .milliseconds(1500))
+                    await self?.waitForLandingProbe()
                     _ = self?.turn(forward: true)
+                }
+            } else if !isTurning, probeProfiling {
+                probeProfiling = false
+                Task { [weak self] in
+                    await self?.waitForLandingProbe()
+                    self?.stopProbeProfile()
                 }
             }
             if LaunchOptions.isUITest {
@@ -219,6 +239,35 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var lastTurnEnded: ContinuousClock.Instant?
     /// UI tests: the turns the reader still takes by itself (`LaunchOptions.quietTurns`).
     private var quietTurnsLeft = LaunchOptions.quietTurns
+    /// The last landing's probe (`reportLanding`), which a quiet turn waits for before it starts.
+    private var landingProbe: Task<Void, Never>?
+    /// Probe (turn uploads): main's 2 ms profile runs from the first quiet turn to the last landing's probe.
+    private var probeProfiling = false
+
+    private func waitForLandingProbe() async {
+        guard let probe = landingProbe else { return }
+        let started = ContinuousClock.now
+        await probe.value
+        let ms = (ContinuousClock.now - started) / .milliseconds(1)
+        if ms >= 1 { readerLog.notice("probe: the next turn waited \(Int(ms), privacy: .public) ms for the last landing's probe") }
+    }
+
+    private func stopProbeProfile() {
+        #if DEBUG
+        let first: [StackProfile.Phase] = [
+            .init("landing probe (tests only)", ["reportLanding"]),
+            .init("upload (prepare_cgimage)", ["prepare_cgimage"]),
+            .init("surface wait", ["wait_image_queue", "waitUntilScheduled"]),
+            .init("leaf redraw (drawnOnPaper)", ["drawnOnPaper"]),
+            .init("page signature", ["PageSignatureV"]),
+        ]
+        MainThreadWatch.profileStop(holds: 60, first: first) { text in
+            for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+                readerLog.notice("RWPROF \(line, privacy: .public)")
+            }
+        }
+        #endif
+    }
     /// The turn under way's MetricKit interval (`TurnSignposts`), nil for a turn that is no page turn of his.
     private var turnSignpost: OSSignpostID?
     /// Turns that pictured the page beneath (the turn-wait probe's count).
@@ -376,7 +425,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         super.viewDidLoad()
         ReaderKeys.watchTyping()
         if let model = weakModel { readerLog.notice("open: host loads after \(Date().timeIntervalSince(model.openedAt), privacy: .public) s") }
-        if let arm = LaunchOptions.turnPicturesArm { readerLog.notice("pictures: this reader is the A/B's \(arm, privacy: .public) arm (gatefold#991)") }
+        // Probe (turn uploads): the count arm says which build it is, unoptimized (-Onone) or optimized (-O).
+        if let arm = LaunchOptions.turnPicturesArm.map({ $0 == "count" ? (_isDebugAssertConfiguration() ? "count_onone" : "count_o") : $0 }) {
+            readerLog.notice("pictures: this reader is the A/B's \(arm, privacy: .public) arm (gatefold#991)")
+        }
+        ProbeCounts.installIfCounting()
         if LaunchOptions.isUITest || LaunchOptions.openTour != nil { traceWebViews() }
         if LaunchOptions.isUITest, let looks = LaunchOptions.holdOpeningLoadLooks, looks > 0 {
             holdLoadForTest(looks: looks)
@@ -3657,7 +3710,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 let moved = await arrivalTurn { forward ? await self.navigator.goForward(options: .init(animated: true)) : await self.navigator.goBackward(options: .init(animated: true)) }
                 isTurning = false
                 if moved { weakModel?.userTurnedPage() } else if forward { weakModel?.reachedEnd() }
-                if moved, Self.probesLanding { let drawn = liveWebFrames(); Task { await reportLanding(drawn: drawn) } }
+                if moved, Self.probesLanding { let drawn = liveWebFrames(); landingProbe = Task { await reportLanding(drawn: drawn) } }
             }
         case .curl, .fade:
             // UI tests: from his first tap's turn on, Readium hears nothing of where the page is. Sent before the turn
@@ -3865,7 +3918,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         stopFilmstrip()
         if complete, Self.probesLanding {
             let drawn = beneathFrames
-            Task { await reportLanding(drawn: drawn, image: uncovered, frame: uncoveredFrame) }
+            landingProbe = Task { await reportLanding(drawn: drawn, image: uncovered, frame: uncoveredFrame) }
         }
         settle?.landed = .now
         // Record the place once the turn has landed, not while the overlay hid it. A turn that sprang
@@ -8051,6 +8104,9 @@ struct PageSignature {
     init?(_ cg: CGImage) {
         let w = 24, h = 32
         var buffer = [UInt8](repeating: 0, count: w * h)
+        // Probe (turn uploads): each signature's time and thread.
+        let started = ProbeCounts.on ? CACurrentMediaTime() : 0
+        defer { ProbeCounts.signature(since: started) }
         guard let ctx = CGContext(data: &buffer, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
                                   space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
         ctx.interpolationQuality = .medium

@@ -1,12 +1,12 @@
 import XCTest
 
-/// Probe (render-server wait): what main waits for in a turn's page pictures. Quiet turns' worst frame tracks the
-/// pictures' time waiting on the render server (r = 0.81 over 21 turns; desk evidence jank-rank, README). This test
-/// alternates launches whose pictures ask for every pixel (`full`, main's) with launches that ask for a quarter of them
-/// (`quarter`, `-GatefoldTurnPicturesArm`), in the order full, quarter, quarter, full, full, quarter, on one runner.
-/// Each launch: one tap, then the reader's own 7 quiet turns while the test sleeps and asks nothing. Before the tap it
-/// prints `TURNRS sample launch <n> arm <arm>`, and the job's sampler (scripts/probe-render-sampler.sh) samples the
-/// simulator's render server and the app for the next 30 s. Not on main: a probe places it in a shard.
+/// Probe (turn uploads): how many pictures each quiet turn uploads, and what main spends the turns doing, in the
+/// unoptimized build (-Onone) and the optimized one (-O). Each launch runs the `count` arm (`-GatefoldTurnPicturesArm`):
+/// the reader counts the simulator's texture uploads and page signatures inside each turn's frames and between turns
+/// (`ProbeCounts`), and profiles main every 2 ms from the first turn to the last landing (`RWPROF` lines). Each launch:
+/// one tap, then the reader's own 7 quiet turns while the test sleeps and asks nothing. The job runs this test once per
+/// build in the order -Onone, -O, -O, -Onone, on one runner. Not on main: a probe places it in a shard. The test keeps
+/// the render-wait probe's name, which the shard records hold.
 @MainActor
 final class TurnRenderWaitUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -23,7 +23,7 @@ final class TurnRenderWaitUITests: XCTestCase {
     }
 
     func testTheRenderServerWaitAtFullAndQuarterPixels() {
-        let arms = ["full", "quarter", "quarter", "full", "full", "quarter"]
+        let arms = ["count", "count"]
         let quiet = 7
         for (launch, arm) in arms.enumerated() {
             app.launchArguments = [
@@ -37,8 +37,7 @@ final class TurnRenderWaitUITests: XCTestCase {
                 continue
             }
             _ = ReaderReads.settle(app, "the opened page, launch \(launch + 1)") { print("TURNRS \($0)") }
-            print("TURNRS sample launch \(launch + 1) arm \(arm)")
-            // The sampler polls ui.log each half second: give it time to start before the tap.
+            print("TURNRS launch \(launch + 1) arm \(arm) taps")
             Thread.sleep(forTimeInterval: 2)
             el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
             // Quiet: no query while the reader turns. Each turn starts 1.5 s after the last landed.

@@ -276,6 +276,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/dd/Build"
           tar -xzf "$RUNNER_TEMP/products.tgz" -C "$RUNNER_TEMP/dd/Build"
           echo "XCTESTRUN=$(ls "$RUNNER_TEMP"/dd/Build/Products/*.xctestrun | head -1)" >> "$GITHUB_ENV"
+          # Probe (turn uploads): the optimized build beside it, when the build made one.
+          if [ -f "$RUNNER_TEMP/products-o.tgz" ]; then
+            mkdir -p "$RUNNER_TEMP/ddo/Build"
+            tar -xzf "$RUNNER_TEMP/products-o.tgz" -C "$RUNNER_TEMP/ddo/Build"
+            echo "XCTESTRUN_O=$(ls "$RUNNER_TEMP"/ddo/Build/Products/*.xctestrun | head -1)" >> "$GITHUB_ENV"
+          fi
       - name: Fill the app's Metal shader cache before the tests (gatefold#487)
         # A first draw compiles its shader on the app's main thread, waiting on the simulator's compiler service, which
         # a busy runner left unrun for 40 s and more (main held up to 207 s, run 44292342494). One launch here draws the
@@ -297,8 +303,6 @@ jobs:
           # Every thread of the app and its busiest neighbours while main is held past 30 s (gatefold#357): the app's
           # own watch names main's work only, and nothing when main waits on another thread or the process starves.
           nohup sh scripts/ci-hang-sample.sh "$RUNNER_TEMP/reader.log" "$RUNNER_TEMP/hangs" >> "$RUNNER_TEMP/hangs.log" 2>&1 &
-          # Probe (render-server wait): samples the render server and the app as TurnRenderWaitUITests turns.
-          nohup sh scripts/probe-render-sampler.sh "$RUNNER_TEMP/ui.log" "$RUNNER_TEMP/rs-captures" > /dev/null 2>&1 &
       - id: left
         uses: ./.github/actions/time-left
         with:
@@ -386,6 +390,22 @@ jobs:
             echo "::error title=The hinge never reached a test::a test skipped in a hinge shard, so the open Duo went unchecked."
             status=1
           fi
+          exit $status
+      - name: "Probe (turn uploads): the probe again, optimized, optimized, then unoptimized"
+        # With the step above's unoptimized run, the builds go -Onone, -O, -O, -Onone on this one runner and simulator.
+        if: ${{ !cancelled() && env.XCTESTRUN_O != '' && contains(github.event.inputs.only_tests, 'TurnRenderWaitUITests') }}
+        timeout-minutes: 45
+        run: |
+          set -o pipefail
+          status=0
+          for leg in o1:"$XCTESTRUN_O" o2:"$XCTESTRUN_O" d2:"$XCTESTRUN"; do
+            name="${leg%%:*}"; run="${leg#*:}"
+            echo "$(date -u +%T) probe leg $name: $run"
+            xcodebuild test-without-building -xctestrun "$run" -destination "$DESTINATION" \
+              -only-testing:GatefoldUITests/TurnRenderWaitUITests -resultBundlePath "$RUNNER_TEMP/ui-$name.xcresult" 2>&1 \
+              | tee "$RUNNER_TEMP/ui-$name.log" | grep --line-buffered -E "Test Case .*(started|passed|failed)|TURNRS|TEST (SUCCEEDED|FAILED)" \
+              || status=1
+          done
           exit $status
       - name: The app did not crash, and the system did not end it for memory (gatefold#76)
         if: ${{ !cancelled() }}
