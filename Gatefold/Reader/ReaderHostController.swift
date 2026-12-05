@@ -280,6 +280,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var refusedJumpCounts = RefusedJumpCounts()
     /// UI tests: how each jump of his ended here, "<path>:<end>", for the refused-jumps probe.
     private(set) var probeEnds: [String] = []
+    /// UI tests: his jumps sent to Readium so far, for `LaunchOptions.readiumBusyForJump`.
+    private var hisSendsForTest = 0
     /// The glass's first finger now down: where (in the navigator's view), when, and whether it has dragged.
     private var pressDown: (point: CGPoint, time: TimeInterval, dragged: Bool)?
     /// Each first finger down's number, so a press recovered late knows whether another has begun since.
@@ -4685,8 +4687,18 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     private func sendHis(_ path: RefusedJumpCounts.Path, limit: Duration, _ go: () async -> Bool) async -> RefusedJumps.Outcome {
         let began = ContinuousClock.now
-        let outcome = await refusedJumps.send(limit: limit, go: go, isNavigating: { [weak self] in self?.navigator.isNavigating ?? false })
-        if LaunchOptions.isUITest { probeEnds.append("\(path.rawValue):\(outcome.counted?.rawValue ?? "taken")") }
+        let outcome: RefusedJumps.Outcome
+        if LaunchOptions.isUITest { hisSendsForTest += 1 }
+        if LaunchOptions.readiumBusyForJump == hisSendsForTest {
+            readerLog.notice("UI test: his jump \(self.hisSendsForTest, privacy: .public) finds Readium busy until its limit")
+            outcome = await refusedJumps.send(limit: limit, go: { false }, isNavigating: { true })
+        } else {
+            outcome = await refusedJumps.send(limit: limit, go: go, isNavigating: { [weak self] in self?.navigator.isNavigating ?? false })
+        }
+        if LaunchOptions.isUITest {
+            probeEnds.append("\(path.rawValue):\(outcome.counted?.rawValue ?? "taken")")
+            weakModel?.hisMoveEndedForProbe()
+        }
         if let end = outcome.counted {
             readerLog.notice("jump: his \(path.rawValue, privacy: .public) jump was refused by Readium, \(end.rawValue, privacy: .public) after \(ReaderModel.ms(since: began), privacy: .public) ms")
             if let batch = refusedJumpCounts.add(path, end) { GatefoldTelemetry.shared.capture(batch, sent: .batch) }

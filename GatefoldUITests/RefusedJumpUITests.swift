@@ -149,9 +149,13 @@ final class RefusedJumpUITests: XCTestCase {
     /// page of words, with no veil and no loading sign: here the earlier jump's, once its late chapter has come. Up over
     /// that jump's bare page and spinner, it said it gave up while the spinner said it was still trying (after7, run
     /// 47337595533).
+    /// The third scrub finds Readium busy until its limit (`-GatefoldReadiumBusyForJump`), so it gives up on every runner.
+    /// Left to Readium, it gave up only when Readium was still loading as it came: on main's App run 47455350788 Readium
+    /// took all three, and the pill rightly said "Back to where you were".
     func testAJumpStillRefusedAtItsLimitSaysSoAndTheTapLands() {
         let what = "a jump that gave up"
-        launch(["-GatefoldProbeJumps", "0.25@0,0.28@1.0,0.27@1.6", "-GatefoldSlowChapterSeconds", "2", "-GatefoldVeilLimitSeconds", "1"])
+        launch(["-GatefoldProbeJumps", "0.25@0,0.28@1.0,0.27@1.6", "-GatefoldSlowChapterSeconds", "2", "-GatefoldVeilLimitSeconds", "1",
+                "-GatefoldReadiumBusyForJump", "3"])
         let pill = el("reader.back")
         var seenUnderIt = ""
         XCTAssertTrue(readsUntil(reads: 300) {

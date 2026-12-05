@@ -1792,7 +1792,7 @@ final class ReaderModel {
             await body()
             watch.back = true
             guard let self else { return }
-            let here = self.page?.currentLocation
+            var here = self.page?.currentLocation
             if watch.letGo {
                 // Nothing may suspend between the late jump's return and this reset: a tap swallowed
                 // meanwhile (no report) must not make the late jump's own report a swipe of his.
@@ -1814,8 +1814,12 @@ final class ReaderModel {
                 watch.backOnLateLanding = target
                 return
             }
-            // The jump's page on the screen before its veil lifts (gatefold#793's path).
-            if let here, self.steps == jump, !self.isClosed { await self.jumpOnScreen(here, jump: jump) }
+            // The jump's page on the screen before its veil lifts (gatefold#793's path). A screen that stands off Readium's
+            // stale place is the jump's page: that is where it landed, and the place kept below (App run 47455350788:
+            // the page at h-11 @0.41855, Readium still at the file's start, and the file's start was written as his place).
+            if let named = here, self.steps == jump, !self.isClosed, let shown = await self.jumpOnScreen(named, jump: jump) {
+                here = shown
+            }
             // Landed by a page swapped in at its place: that place stands. Readium's new navigator names its file's start
             // first, and taken for the landing, that start is where an overtaken jump coming back late put the page
             // (gatefold#947).
@@ -1907,17 +1911,20 @@ final class ReaderModel {
     /// script and no wait: a scroll view on Readium's place is the common case and costs nothing. Off it, the page's
     /// script says which lags. The script on the scroll view's page: Readium's report is the stale one, and the screen is
     /// right (#860's stand-in answers that). The script on Readium's: the scroll view lags, and is put there and waited for.
-    private func jumpOnScreen(_ here: Locator, jump: Int) async {
-        guard placeAsShown(naming: here) != nil, let page else { return }
+    /// The screen's place when it stands off Readium's stale one, the jump's page as he sees it; nil when Readium's place
+    /// is the screen's, or the scroll view was put on it.
+    private func jumpOnScreen(_ here: Locator, jump: Int) async -> Locator? {
+        guard placeAsShown(naming: here) != nil, let page else { return nil }
         let move = moves, his = hisSteps
         guard let range = await page.pageRange(), range.href == here.href.string, moves == move, hisSteps == his,
-              steps == jump, !isClosed else { return }
+              steps == jump, !isClosed else { return nil }
         let scripts = shownLocator(here, at: range.start)
         guard placeAsShown(naming: scripts) != nil else {
-            readerLog.notice("jump \(jump, privacy: .public): the scroll view shows the page's own \(Self.placeTag(scripts), privacy: .public), off Readium's \(Self.placeTag(here), privacy: .public); the screen stands")
-            return
+            readerLog.notice("jump \(jump, privacy: .public): the scroll view shows the page's own \(Self.placeTag(scripts), privacy: .public), off Readium's \(Self.placeTag(here), privacy: .public); the screen stands, and its place is the jump's")
+            return scripts
         }
         _ = await landingOnScreen(here, move: move, his: his)
+        return nil
     }
 
     /// Sends the page to `place` under its own veil, for his move `move`, and keeps where it lands as his.
@@ -5178,6 +5185,11 @@ final class ReaderModel {
     private(set) var hisJumpsProbe = ""
     @ObservationIgnored private var hisJumpTargets: [String] = []
 
+    /// UI tests: a move of his ended at the host (`probeEnds`): the probe says so. A turn's end can come after the last
+    /// jump of his is back (run 47470525502: the deferred swipe's turn went 1 ms after its scrub came back), and only a
+    /// jump made or back refreshed the probe, so the test never read that end.
+    func hisMoveEndedForProbe() { noteHisJumpForProbe(nil) }
+
     /// A jump of his made (`target`), or back (`nil`): the probe says so.
     /// Each target as "<file>@<progression in the file>", so a test tells two jumps into one chapter apart.
     private func noteHisJumpForProbe(_ target: Locator?) {
@@ -5191,24 +5203,37 @@ final class ReaderModel {
     /// UI tests: makes the probe's steps once the opened page shows, each at its time from now and without waiting for
     /// the one before, with chapters served late from now on (`LaunchOptions.slowChapterSeconds`).
     private func runJumpProbe() {
-        let steps = (LaunchOptions.probeJumps ?? "").split(separator: ",").compactMap { step -> (what: String, at: Double)? in
+        // "<what>@<seconds>", or "<what>@held": sent once a chapter is served late after the jump before it was sent, so
+        // Readium is busy loading it (`-GatefoldSlowChapterSeconds`), whatever the runner's speed (App run 47455350788:
+        // the third of "@0,@1.0,@1.6" met an idle Readium, and the arm that needs it refused had nothing to give up).
+        let steps = (LaunchOptions.probeJumps ?? "").split(separator: ",").compactMap { step -> (what: String, at: Double?)? in
             let parts = step.split(separator: "@")
-            guard parts.count == 2, let at = Double(parts[1]) else { return nil }
+            guard parts.count == 2 else { return nil }
+            if parts[1] == "held" { return (String(parts[0]), nil) }
+            guard let at = Double(parts[1]) else { return nil }
             return (String(parts[0]), at)
         }
         Task { [weak self] in
             let began = ContinuousClock.now
             var made: [Task<Void, Never>] = []
             var target: String?
+            var heldBeforeLast = BookOpener.slowChaptersHeld
             for step in steps {
-                try? await Task.sleep(until: began + .milliseconds(Int(step.at * 1000)))
+                if let at = step.at {
+                    try? await Task.sleep(until: began + .milliseconds(Int(at * 1000)))
+                } else {
+                    let waited = ContinuousClock.now
+                    let held = await BookOpener.slowChapterHeld(after: heldBeforeLast, limit: .seconds(30))
+                    readerLog.notice("probe: \(held ? "a chapter held" : "no chapter held within 30 s", privacy: .public), \(Self.ms(since: waited), privacy: .public) ms on")
+                }
                 guard let self, !self.isClosed else { return }
+                heldBeforeLast = BookOpener.slowChaptersHeld
                 if step.what == "turn" {
-                    readerLog.notice("probe: a turn forward at \(step.at, privacy: .public) s")
+                    readerLog.notice("probe: a turn forward at \(Self.ms(since: began), privacy: .public) ms")
                     self.host?.turn(forward: true)
                 } else if let to = Double(step.what) {
                     target = await self.publication.locate(progression: to)?.href.string
-                    readerLog.notice("probe: a scrubber jump to \(to, privacy: .public) at \(step.at, privacy: .public) s, into \(target ?? "nothing", privacy: .public)")
+                    readerLog.notice("probe: a scrubber jump to \(to, privacy: .public) at \(Self.ms(since: began), privacy: .public) ms, into \(target ?? "nothing", privacy: .public)")
                     made.append(Task { [weak self] in
                         let sent = ContinuousClock.now
                         await self?.go(toProgression: to, rememberBack: true)
@@ -5218,7 +5243,7 @@ final class ReaderModel {
             }
             for jump in made { await jump.value }
             guard let self else { return }
-            self.jumpProbe = "done; target \(target ?? "none"); ends \(self.host?.probeEnds.joined(separator: " ") ?? "")"
+            self.jumpProbe = "done; target \(target ?? "none"); ends \(self.host?.probeEnds.joined(separator: " ") ?? ""); by reload \(self.host?.jumpedByReloadForTest ?? "none")"
         }
     }
 
