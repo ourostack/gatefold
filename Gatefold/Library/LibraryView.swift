@@ -736,6 +736,7 @@ struct CoverView: View {
     var coverless = true
 
     var body: some View {
+        let _ = RBDisplayProbe.coverBody()
         ZStack {
             if let image {
                 Image(uiImage: image).resizable().scaledToFill()
