@@ -652,12 +652,14 @@ struct GatefoldPlaceTelemetryTests {
         #expect(names == counted.union(["refusals", "sent"]), "a property other than the counts")
     }
 
-    /// Counts only: a count for each kind and bucket, the turns in all, and why it was sent. Nothing about the book.
+    /// Counts only: a count for each kind and bucket, for each leaf as a turn began and each leaf's time, the turns in
+    /// all, and why it was sent. Nothing about the book.
     @Test func aTurnSummarySendsOnlyCounts() {
         var frames = TurnFrames()
         frames.add(.tap, longestMs: 80)
         let p = GatefoldTelemetry.turnFramesProperties(frames.take(), sent: .left)
-        var keys: Set<String> = ["turns", "sent"]
+        var keys: Set<String> = ["turns", "sent", "leaf_ready", "leaf_making", "leaf_absent",
+                                 "leaf_ms_lt25", "leaf_ms_25_50", "leaf_ms_50_100", "leaf_ms_ge100"]
         for kind in ["first", "tap", "swipe"] {
             for bucket in ["lt50", "50_100", "100_200", "200_400", "ge400"] { keys.insert("\(kind)_\(bucket)") }
         }
