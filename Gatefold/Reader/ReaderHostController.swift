@@ -176,6 +176,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             if !isTurning, let id = turnSignpost { TurnSignposts.end(id); turnSignpost = nil }
             // Each turn's longest frame, for the log and the counts-only telemetry (`TurnFrames`).
             if isTurning { frames.start() } else { noteTurnFrames(frames.stop(counting: counter != nil)) }
+            // Probe (turn uploads, from probe/turn-uploads): what was uploaded inside the turn's frames, and between turns.
+            if isTurning { ProbeCounts.installIfCounting() }
+            if ProbeCounts.on {
+                readerLog.notice("probe: \(self.isTurning ? "between turns" : "in the turn", privacy: .public) \(ProbeCounts.line(ProbeCounts.take()), privacy: .public)")
+            }
             // UI tests: the quiet method's turns, each taken by the reader itself once the last has landed.
             if !isTurning, quietTurnsLeft > 0 {
                 quietTurnsLeft -= 1
@@ -377,6 +382,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         ReaderKeys.watchTyping()
         if let model = weakModel { readerLog.notice("open: host loads after \(Date().timeIntervalSince(model.openedAt), privacy: .public) s") }
         if let arm = LaunchOptions.turnPicturesArm { readerLog.notice("pictures: this reader is the A/B's \(arm, privacy: .public) arm (gatefold#991)") }
+        ProbeCounts.installIfCounting()
         if LaunchOptions.isUITest || LaunchOptions.openTour != nil { traceWebViews() }
         if LaunchOptions.isUITest, let looks = LaunchOptions.holdOpeningLoadLooks, looks > 0 {
             holdLoadForTest(looks: looks)

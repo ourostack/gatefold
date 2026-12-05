@@ -2,7 +2,7 @@ import XCTest
 
 /// PROBE ONLY (never merged): quiet turns' frames with the curl's shader handed a page picture on every turn
 /// (`picture`, before) against one fixed pixel when the leaf shows no page on its back (`fixed`, after), launched
-/// alternately on one runner, the iPad upright (one page). Each launch: one tap, then the reader's own 7 quiet turns while
+/// alternately on one runner, the iPad upright (one page), each turn's texture uploads counted (probe/turn-uploads' swizzle). Each launch: one tap, then the reader's own 7 quiet turns while
 /// the test sleeps and asks nothing. reader.log's `turn frames` lines give each turn's worst frame, by launch label.
 @MainActor
 final class CurlBackABUITests: XCTestCase {
@@ -26,7 +26,7 @@ final class CurlBackABUITests: XCTestCase {
         for (launch, arm) in arms.enumerated() {
             app.launchArguments = [
                 "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES", "-GatefoldSignedIn", "YES",
-                "-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES", "-GatefoldCurlBackArm", arm,
+                "-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES", "-GatefoldCurlBackArm", arm, "-GatefoldTurnPicturesArm", "count",
                 "-GatefoldLaunchLabel", "curlab \(launch + 1) \(arm)",
                 "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31", "-GatefoldQuietTurns", "\(quiet)",
             ]
