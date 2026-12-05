@@ -313,7 +313,8 @@ def unpinned(text):
 
 
 CANCEL_IF = "if: failure() && steps.verify.outcome == 'failure'"
-CANCEL_RUN = 'run: gh api -X POST "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/cancel"'
+CANCEL_RUN = 'gh api -X POST "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/cancel"'
+CANCEL_SAYS = 'echo "::error title=Stopped by its own check::'
 
 
 def wiring_problems(text):
@@ -328,8 +329,15 @@ def wiring_problems(text):
     step = job.find(f"        {CANCEL_IF}\n")
     if verify < 0 or step < verify:
         bad.append(f"a step after `verify` with `{CANCEL_IF}`")
-    elif CANCEL_RUN not in job[step:step + 400] or "GH_TOKEN: ${{ github.token }}" not in job[step:step + 400]:
-        bad.append(f"that step must `{CANCEL_RUN}` with GH_TOKEN")
+    else:
+        # The step's own lines: up to the next step, or the job's end.
+        end = job.find("\n      - ", step)
+        body = job[step:end if end >= 0 else len(job)]
+        if CANCEL_RUN not in body or "GH_TOKEN: ${{ github.token }}" not in body:
+            bad.append(f"that step must run `{CANCEL_RUN}` with GH_TOKEN")
+        elif body.find(CANCEL_SAYS) < 0 or body.find(CANCEL_SAYS) > body.find(CANCEL_RUN):
+            # Two lanes read four of these cancels as someone else stopping their run.
+            bad.append(f"that step must say it stops itself (`{CANCEL_SAYS}…`) before it cancels")
     return bad
 
 
@@ -451,6 +459,9 @@ def _selftest():
         # `!cancelled()`), so the step after it cancels the run before they are created.
         text = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".github", "workflows", "app.yml")).read()
         expect(wiring_problems(text) == [], f"app.yml cancels such a dispatch in `changes`: {wiring_problems(text)}")
+        silent = re.sub(r"^.*" + re.escape(CANCEL_SAYS) + r".*\n", "", text, flags=re.M)
+        expect(silent != text and any("say it stops itself" in b for b in wiring_problems(silent)),
+               f"a cancel that doesn't first say it stops itself is caught: {wiring_problems(silent)}")
     except NameError as err:
         expect(False, f"a person's unmappable verify_jobs fails: {err}")
 
