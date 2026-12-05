@@ -4840,8 +4840,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             guard let self else { return }
             defer { self.leafMaking = nil }
             let before = self.pictureCost
+            // Fresh: a picture of the page as last painted lacked an image that had arrived up to 2.8 s before, with no
+            // event to say when it would show (run 47521415237). Off the turn's path, so the paint it waits for is
+            // between turns.
             let picture = await self.renderedSnapshot(afterChange: false, why: "the next turn's leaf, made once the page settled",
-                                                      stillWanted: { !self.isTurning })
+                                                      fresh: true, stillWanted: { !self.isTurning })
             // Main's time for the leaf, for the counts (`TurnFrames.addLeaf`).
             self.turnFrames.addLeaf(mainMs: Int(self.pictureCost.since(before).mainMs.rounded()))
             guard !self.isTurning, !self.closed, self.pageSettled, self.leafKey() == key else {
@@ -7472,15 +7475,17 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// The page as the web views draw it. `drawHierarchy` misplaces a paginated web view's content
     /// (it drew the page shifted by about a column, with the next one peeking in, and a spread
     /// black), so each visible web view is asked for its own snapshot and laid out where it sits.
-    func snapshot(tallied: Bool = true) async -> UIImage {
-        await picture(tallied: tallied, wholeBecause: "a caller that wants the whole view").image
+    func snapshot(tallied: Bool = true, fresh: Bool = false) async -> UIImage {
+        await picture(tallied: tallied, wholeBecause: "a caller that wants the whole view", fresh: fresh).image
     }
 
     /// The page as `snapshot()` pictures it, and where the picture sits in the reader's view. With `wholeBecause` nil
     /// and one web view in view, the picture is that web view's own snapshot and `frame` where it sits (gatefold#991):
     /// the strips around it are the paper, which the curl draws under it. Otherwise it is drawn on the paper as the
     /// whole view, `frame` nil, and `wholeBecause` is logged as why.
-    func picture(tallied: Bool = true, wholeBecause: String?) async -> (image: UIImage, frame: CGRect?) {
+    /// `fresh`: WebKit updates the page's rendering and paints it before the picture (`afterScreenUpdates`), for a
+    /// picture off the turn's path that must show what has arrived since the last paint.
+    func picture(tallied: Bool = true, wholeBecause: String?, fresh: Bool = false) async -> (image: UIImage, frame: CGRect?) {
         let host = navigator.view!
         let bounds = host.bounds
         var webs: [(WKWebView, CGRect)] = []
@@ -7499,7 +7504,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         var serverMs: [Double] = []
         for (web, frame) in webs {
             let config = WKSnapshotConfiguration()
-            config.afterScreenUpdates = false
+            config.afterScreenUpdates = fresh
             let image: UIImage? = await withCheckedContinuation { done in
                 let asked = CACurrentMediaTime()
                 web.takeSnapshot(with: config) { image, _ in done.resume(returning: image) }
@@ -8157,18 +8162,19 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// `stillWanted`: looked at before each look; once false, the picture as it is now is returned at once (a veil
     /// let go while its page was pictured has nothing left to show it on).
     /// `keeps`: the caller keeps the picture's pixels (false for one that only waits for the page to settle). `why`
-    /// names the caller in the log line.
+    /// names the caller in the log line. `fresh`: each look updates and paints the page first (`picture(fresh:)`).
     func renderedSnapshot(afterChange: Bool, waitsForLoad: Bool = true, keeps: Bool = true, why: String = "",
-                          stillWanted: () -> Bool = { true }) async -> UIImage {
+                          fresh: Bool = false, stillWanted: () -> Bool = { true }) async -> UIImage {
         let before = pictureCost
-        let picture = await lookForRenderedPage(afterChange: afterChange, waitsForLoad: waitsForLoad, stillWanted: stillWanted)
+        let picture = await lookForRenderedPage(afterChange: afterChange, waitsForLoad: waitsForLoad, fresh: fresh,
+                                                stillWanted: stillWanted)
         if keeps { pictureKept(picture) }
         let cost = pictureCost.since(before)
         readerLog.notice("pictures: a wait for \(afterChange ? "a settled page" : "the page as it is", privacy: .public)\(keeps ? "" : " (its picture not kept)", privacy: .public)\(why.isEmpty ? "" : ", \(why)", privacy: .public) took \(cost.line, privacy: .public) in \(self.lastSnapshotLooks, privacy: .public) looks")
         return picture
     }
 
-    private func lookForRenderedPage(afterChange: Bool, waitsForLoad: Bool, stillWanted: () -> Bool) async -> UIImage {
+    private func lookForRenderedPage(afterChange: Bool, waitsForLoad: Bool, fresh: Bool, stillWanted: () -> Bool) async -> UIImage {
         let paper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
         var last: (UIImage, PageSignature)?
         // A turn or a jump into a chapter still loading holds the old page until it has: as long as
@@ -8198,7 +8204,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 if isLoadingPage, loadingLooks < Self.loadingLooks { loadingLooks += 1; last = nil; continue }
             }
             defer { attempt += 1 }
-            let image = await snapshot()
+            let image = await snapshot(fresh: fresh)
             if attempt == 0 { firstLook = image }
             guard let signature = await PageSignature.of(image) else { return image }
             // A test's held load (`holdOldPageLoadLooks`) pictures the old page as a bare one, the
@@ -8214,7 +8220,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if let last { return last.0 }
         // One look was all a page still loading gets: another would only hold the jump back again.
         let final: UIImage
-        if attempts == 1, let firstLook { final = firstLook } else { final = await snapshot() }
+        if attempts == 1, let firstLook { final = firstLook } else { final = await snapshot(fresh: fresh) }
         // A page pictured as it is never shows black under a jump's veil: an empty picture lets the
         // veil's paper show instead.
         if !waitsForLoad, let signature = await PageSignature.of(final), signature.isBlack(paper: paper) {

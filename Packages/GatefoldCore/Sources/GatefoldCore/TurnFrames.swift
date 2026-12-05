@@ -47,6 +47,18 @@ public struct TurnFrames: Sendable, Equatable {
             turns += 1
         }
         mutating func addLeaf(_ bucket: LeafBucket) { leafTimes[bucket, default: 0] += 1 }
+
+        /// The summary's counts by the names the event sends them under, every one present (0 when none): `turns`,
+        /// `<kind>_<bucket>` for each turn's longest frame, `leaf_<leaf>` and `leaf_ms_<bucket>`. Counts only.
+        public var fields: [String: Int] {
+            var f = ["turns": turns]
+            for kind in Kind.allCases {
+                for bucket in Bucket.allCases { f["\(kind.rawValue)_\(bucket.rawValue)"] = count(kind, bucket) }
+            }
+            for leaf in Leaf.allCases { f["leaf_\(leaf.rawValue)"] = count(leaf) }
+            for bucket in LeafBucket.allCases { f["leaf_ms_\(bucket.rawValue)"] = count(bucket) }
+            return f
+        }
     }
 
     public static func leafBucket(ms: Int) -> LeafBucket {

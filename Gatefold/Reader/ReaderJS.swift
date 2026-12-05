@@ -744,7 +744,11 @@ enum ReaderJS {
         if (fresh) moved(); });
       resized.observe(document.documentElement); if (document.body) resized.observe(document.body);
       new MutationObserver(moved).observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
-      document.addEventListener('load', moved, true);
+      // An image moves the page once it is decoded, not at its load: WebKit paints it after decoding, and a leaf
+      // pictured between the two lacked it (run 47521415237). decode() resolves once it can paint; moved's frame is
+      // the one that paints it. One that fails to decode is told at once.
+      document.addEventListener('load', (e) => { const t = e.target;
+        if (t instanceof HTMLImageElement && t.decode) t.decode().then(() => requestAnimationFrame(moved), moved); else moved(); }, true);
       if (document.fonts) document.fonts.addEventListener('loadingdone', moved);
     }
     const vw = window.innerWidth, vh = window.innerHeight, out = [];
