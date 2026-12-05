@@ -3913,6 +3913,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             try? await Task.sleep(for: .milliseconds(240))
         } else {
             let target = complete ? turnedTarget() : curl.corner
+            if LaunchOptions.rbTurnProbe { RBTurnProbe.landing() }
             // The overlay lifts when the leaf has landed, not on a timer: on a busy device a timer
             // can end the turn with the leaf still beside the page, and the page then snaps in.
             // A timer a little past the curve's end backs it up, in case the completion never comes

@@ -142,6 +142,31 @@ final class LeafReadyUITests: XCTestCase {
         }
     }
 
+    /// Probe (gatefold#1048 step 0): the curl's RBLayer displays and CurlOverlay body evaluations in each turn, split into
+    /// before the curl, dragged or lifted, and landing, with the UI tests' `LeafEdgeProbe` off and on (off, on, on, off).
+    /// Each launch: a tap and the reader's own 3 turns, then 3 swipes dragged across the page.
+    func testCurlDisplaysWithTheEdgeProbeOffAndOn() {
+        for probe in ["off", "on", "on", "off"] {
+            app.terminate()
+            launch(["-GatefoldRBTurnProbe", "YES", "-GatefoldQuietTurns", "3"] + (probe == "off" ? ["-GatefoldNoLeafEdgeProbe", "YES"] : []))
+            el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+            Thread.sleep(forTimeInterval: 4 * 3)
+            waitForLandings(4)
+            for swipe in 1...3 {
+                Thread.sleep(forTimeInterval: 2)
+                let page = el("reader.page")
+                page.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.8))
+                    .press(forDuration: 0.1, thenDragTo: page.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.7)),
+                           withVelocity: XCUIGestureVelocity(800), thenHoldForDuration: 0)
+                waitForLandings(4 + swipe)
+            }
+            let line = "LEAFREADY rbstep0 edge probe \(probe) landings \(el("reader.turnLandings").value as? String ?? "none")"
+            print(line)
+            XCTContext.runActivity(named: line) { _ in }
+            XCTAssertEqual(counts("reader.turnLandings").first ?? 0, 7, "his tap, the reader's 3 turns and 3 swipes landed: \(line)")
+        }
+    }
+
     /// On demand, not in a shard (`scripts/ci-shards.unrun`): the late picture ten times, for how often a ready leaf
     /// differs from its page. A probe's dispatch runs it with `only_tests`.
     func testALatePictureTenTimes() {

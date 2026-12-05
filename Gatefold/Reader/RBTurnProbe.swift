@@ -9,7 +9,9 @@ import os
 /// curl starts, and never again frame by frame.
 enum RBTurnProbe {
     nonisolated(unsafe) private static var installed = false
-    nonisolated(unsafe) private static var phase = 0  // 0 off, 1 before the curl shows, 2 while it does
+    nonisolated(unsafe) private static var phase = 0  // 0 off, 1 before the curl shows, 2 dragged or lifted, 3 landing
+    /// CurlOverlay's body evaluations in each phase (index 1 to 3).
+    nonisolated(unsafe) private static var bodies = [0, 0, 0, 0]
     nonisolated(unsafe) private static var turn = 0
     nonisolated(unsafe) private static var displays: [(phase: Int, ms: Double, layer: String)] = []
 
@@ -17,22 +19,29 @@ enum RBTurnProbe {
         install()
         turn += 1
         displays = []
+        bodies = [0, 0, 0, 0]
         phase = 1
     }
 
     @MainActor static func curlShows() { if phase == 1 { phase = 2 } }
 
+    /// From the landing's animation (`finish`): what follows is the leaf landing, which SwiftUI animates.
+    @MainActor static func landing() { if phase >= 1 { phase = 3 } }
+
+    /// From `CurlOverlay.body`.
+    @MainActor static func body() { if phase != 0 { bodies[phase] += 1 } }
+
     /// At the landing: one line for the turn, and one for each layer that displayed.
     @MainActor static func end() {
         guard phase != 0 else { return }
         phase = 0
-        let before = displays.filter { $0.phase == 1 }, during = displays.filter { $0.phase == 2 }
-        let ms = displays.reduce(0) { $0 + $1.ms }
-        readerLog.notice("PROBE rbturn \(turn, privacy: .public): \(displays.count, privacy: .public) displays (\(before.count, privacy: .public) before the curl, \(during.count, privacy: .public) during it), \(Int(ms.rounded()), privacy: .public) ms on main (its frames: the turn frames line beside it)")
+        let count = { (p: Int) in displays.filter { $0.phase == p }.count }
+        let ms = { (p: Int) in Int(displays.filter { $0.phase == p }.reduce(0) { $0 + $1.ms }.rounded()) }
+        readerLog.notice("PROBE rbturn2 \(turn, privacy: .public): displays before \(count(1), privacy: .public) dragged \(count(2), privacy: .public) landing \(count(3), privacy: .public); ms before \(ms(1), privacy: .public) dragged \(ms(2), privacy: .public) landing \(ms(3), privacy: .public); bodies before \(bodies[1], privacy: .public) dragged \(bodies[2], privacy: .public) landing \(bodies[3], privacy: .public); leaf edge probe \(CurlDrawn.probing ? "on" : "off", privacy: .public)")
         var by: [String: (before: Int, during: Int, ms: Double)] = [:]
         for d in displays {
             var e = by[d.layer] ?? (0, 0, 0)
-            if d.phase == 1 { e.before += 1 } else { e.during += 1 }
+            if d.phase == 1 { e.before += 1 } else { e.during += 1 }  // during: dragged and landing
             e.ms += d.ms
             by[d.layer] = e
         }

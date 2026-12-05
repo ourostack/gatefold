@@ -22,3 +22,4 @@ SyncSafetyUITests	No shard ran it when this file was written (2026-11-27); no re
 LeafReadyUITests/testALatePictureTenTimes	A repeat for a probe's dispatch (only_tests), about 15 minutes; testALatePictureIsInTheNextTurnsLeaf runs once in ipad-undo-rest.
 LeafFrameABUITests	Probe (gatefold#1044) on its own branch, never on main: a paired A/B dispatched with only_tests.
 LeafReadyUITests/testRBDisplaysPerTurnFramedAgainstWhole	Probe (gatefold#1044) on its own branch, never on main: dispatched with only_tests.
+LeafReadyUITests/testCurlDisplaysWithTheEdgeProbeOffAndOn	Probe (gatefold#1048 step 0) on its own branch, never on main: dispatched with only_tests.

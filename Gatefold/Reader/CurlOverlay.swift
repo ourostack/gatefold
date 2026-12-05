@@ -75,7 +75,7 @@ final class CurlModel {
 /// UI tests: where the curl's leaf edge was drawn last, as a fraction of the page's width on screen (`LeafEdgeProbe`), for
 /// a deferred swipe's frames (`DeferredSwipeFrames`). Never set outside UI tests.
 @MainActor enum CurlDrawn {
-    static let probing = LaunchOptions.isUITest
+    static let probing = LaunchOptions.isUITest && !LaunchOptions.noLeafEdgeProbe
     static var edge: Double?
 }
 
@@ -98,6 +98,7 @@ struct CurlOverlay: View {
     let model: CurlModel
 
     var body: some View {
+        let _ = LaunchOptions.rbTurnProbe ? RBTurnProbe.body() : ()
         if model.isActive, let top = model.top {
             let size = model.size
             ZStack(alignment: .topLeading) {

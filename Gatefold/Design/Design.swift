@@ -569,6 +569,9 @@ enum LaunchOptions {
     /// `redrawn` arm draws every picture of the page again on the paper, as before #991, so the two can be timed side
     /// by side on the same runner (`TurnPicturesABUITests`).
     /// Probe (gatefold#1044): `RBTurnProbe` counts RBLayer displays on main in each turn (`-GatefoldRBTurnProbe`).
+    /// Probe (gatefold#1048 step 0): `LeafEdgeProbe` off in a UI test (`-GatefoldNoLeafEdgeProbe`), so the curl's displays
+    /// are counted as a reader's are.
+    static var noLeafEdgeProbe: Bool { isUITest && defaults.bool(forKey: "GatefoldNoLeafEdgeProbe") }
     static var rbTurnProbe: Bool { isUITest && defaults.bool(forKey: "GatefoldRBTurnProbe") }
     static var turnPicturesArm: String? { isUITest ? defaults.string(forKey: "GatefoldTurnPicturesArm") : nil }
     static var redrawsPictures: Bool { turnPicturesArm == "redrawn" }
