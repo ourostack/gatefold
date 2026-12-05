@@ -770,12 +770,55 @@ struct CoverView: View {
         // In the dark a shadow vanishes into black, so a hairline keeps the cover's edge instead.
         .overlay { if scheme == .dark { Self.shape.stroke(Color.hairline, lineWidth: 1) } }
         // By day a crisp contact line and a soft halo: a book resting on a table.
-        .shadow(color: .black.opacity(scheme == .dark ? 0 : 0.10), radius: 1, x: 0, y: 1)
-        .shadow(color: .black.opacity(scheme == .dark ? 0 : 0.12), radius: 12, x: 0, y: 8)
+        .background { if scheme != .dark { CoverBoard() } }
     }
 
     @Environment(\.colorScheme) private var scheme
     private static let shape = CoverShape()
+}
+
+/// The paper board under a cover by day, with its crisp contact line and soft halo: drawn once on the CPU and stretched
+/// to each cover between its corners. Blurred live on every render, the halo's tail came out a level apart in two
+/// renders of the same iPhone shelf where a caption lay over it, whether the composited cover cast it (Screenshots run
+/// 47529574699: 13 pixels under two covers) or a board of its shape did (run 47538584713: 630 pixels under one). The
+/// board is the shelf's own paper, so the cover's antialiased edge shows the same colour over it as over the shelf.
+struct CoverBoard: View {
+    /// Room for the halo around the board: its tail reaches 31 pt below and 23 pt to the sides.
+    static let reach: CGFloat = 36
+    /// From this far past a corner, the halo along an edge no longer changes, so the rest can stretch.
+    static let corner: CGFloat = 36
+
+    @Environment(\.displayScale) private var scale
+    @Environment(\.layoutDirection) private var direction
+
+    var body: some View {
+        Image(uiImage: Self.image(scale: scale, direction: direction))
+            .resizable(capInsets: EdgeInsets(top: Self.cap, leading: Self.cap, bottom: Self.cap, trailing: Self.cap), resizingMode: .stretch)
+            .padding(-Self.reach)
+            .accessibilityHidden(true)
+    }
+
+    private static let cap = reach + corner
+    @MainActor private static var images: [String: UIImage] = [:]
+
+    /// A board two corners and a sliver across, in the halo's room, at the screen's scale.
+    @MainActor static func image(scale: CGFloat, direction: LayoutDirection) -> UIImage {
+        let key = "\(scale) \(direction)"
+        if let image = images[key] { return image }
+        let side = corner * 2 + 2
+        let board = CoverShape().fill(Color.paper)
+            .shadow(color: .black.opacity(0.10), radius: 1, x: 0, y: 1)
+            .shadow(color: .black.opacity(0.12), radius: 12, x: 0, y: 8)
+            .frame(width: side, height: side)
+            .padding(reach)
+            .environment(\.colorScheme, .light)
+            .environment(\.layoutDirection, direction)
+        let renderer = ImageRenderer(content: board)
+        renderer.scale = scale
+        let image = renderer.uiImage ?? UIImage()
+        images[key] = image
+        return image
+    }
 }
 
 /// Add's glass button, a squircle; beside the cover screen's reserved column, the account badge's size, so the two
