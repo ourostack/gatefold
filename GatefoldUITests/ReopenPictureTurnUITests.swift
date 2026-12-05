@@ -12,8 +12,8 @@ import XCTest
 final class ReopenPictureTurnUITests: XCTestCase {
     private var app: XCUIApplication!
     /// Reopens judged: each must show the picture before and after the turn.
-    private static let rounds = 2
-    private static let attempts = 4
+    private static let rounds = 10
+    private static let attempts = 14
     /// How far the words' block may differ from its upright shape after the turn. Tighter than `InkBlock.tolerance`: a
     /// turned page reads 0.999 times its upright shape, and the stretched first frame of a cold reopen read 1.058
     /// (verify run 47510323812), inside that tolerance but a page a person sees stretched (gatefold#1018).
