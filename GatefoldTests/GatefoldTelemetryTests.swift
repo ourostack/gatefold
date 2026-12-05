@@ -591,6 +591,32 @@ struct GatefoldPlaceTelemetryTests {
         #expect(p["sent"] == .string("closed"))
     }
 
+    /// Each turn's leaf as it began goes out as counts (ready, being made, neither), and each leaf pictured by main's
+    /// time for it (<25, 25-50, 50-100, >=100 ms). A leaf counts with the turns and never sends a summary by itself.
+    @Test func turnsSendTheirLeafAsTheyBeganAndEachLeafsTime() {
+        var frames = TurnFrames()
+        frames.addLeaf(mainMs: 24)
+        frames.addLeaf(mainMs: 40)
+        frames.addLeaf(mainMs: 66)
+        frames.addLeaf(mainMs: 642)
+        #expect(frames.add(.tap, longestMs: 80, leaf: .ready) == nil)
+        #expect(frames.add(.tap, longestMs: 90, leaf: .making) == nil)
+        #expect(frames.add(.swipe, longestMs: 70, leaf: .absent) == nil)
+        #expect(frames.add(.tap, longestMs: 60, leaf: .ready) == nil)
+        let p = GatefoldTelemetry.turnFramesProperties(frames.take(), sent: .closed)
+        #expect(p["leaf_ready"] == .int(2))
+        #expect(p["leaf_making"] == .int(1))
+        #expect(p["leaf_absent"] == .int(1))
+        #expect(p["leaf_ms_lt25"] == .int(1))
+        #expect(p["leaf_ms_25_50"] == .int(1))
+        #expect(p["leaf_ms_50_100"] == .int(1))
+        #expect(p["leaf_ms_ge100"] == .int(1))
+        #expect(p["turns"] == .int(4), "leaves are not turns")
+        #expect(TurnFrames.leafBucket(ms: 25) == .to50)
+        #expect(TurnFrames.leafBucket(ms: 50) == .to100)
+        #expect(TurnFrames.leafBucket(ms: 100) == .over100)
+    }
+
     /// One summary for every 50 turns, not one event a turn: the 50th turn hands back the batch and starts the next.
     /// A batch after the first has no first turn in it.
     @Test func everyFiftyTurnsMakeOneSummary() {

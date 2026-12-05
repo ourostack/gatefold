@@ -236,6 +236,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// What began the turn under way, for `turnFrames`: a tap's (or key's) turn or a swipe's. Nil for a turn that is
     /// no page turn of his (a riffle to a jump, a scroll pulled past a chapter's end): it isn't counted.
     private var turnInput: TurnFrames.Kind?
+    /// The turn under way's leaf as it began, for `turnFrames`: ready, being made, or neither.
+    private var turnLeaf: TurnFrames.Leaf = .absent
     /// The turns' longest frames since the book opened, sent every `TurnFrames.batch` turns, when the book closes and
     /// when he leaves the app.
     private var turnFrames = TurnFrames()
@@ -314,9 +316,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var unansweredCounted = Set<Int>()
 
     private func noteTurnFrames(_ longestMs: Int?) {
-        defer { turnInput = nil }
+        defer { turnInput = nil; turnLeaf = .absent }
         guard let input = turnInput, let longestMs else { return }
-        if let batch = turnFrames.add(input, longestMs: longestMs) { GatefoldTelemetry.shared.capture(batch, sent: .batch) }
+        if let batch = turnFrames.add(input, longestMs: longestMs, leaf: turnLeaf) { GatefoldTelemetry.shared.capture(batch, sent: .batch) }
     }
     private var panStart: CGPoint = .zero
     /// Where the swipe's finger went down (`shouldReceive`): the pan begins only after the finger has already
@@ -3778,6 +3780,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // which lets any other go; a selection shows on the page, so a page with one is pictured as it is.
         let ready = readyLeaf.take(key: navigator.currentSelection == nil ? leafKey() : nil)
         noteLeaf()
+        // Whether his tap came while the leaf was pictured, for the counts: CI's turns can't say how often a reader's do.
+        turnLeaf = ready != nil ? .ready : leafMaking != nil ? .making : .absent
         turnInput = committed ? .tap : .swipe
         isTurning = true
         turnsBegun += 1
@@ -4835,8 +4839,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         leafMaking = Task { [weak self] in
             guard let self else { return }
             defer { self.leafMaking = nil }
+            let before = self.pictureCost
             let picture = await self.renderedSnapshot(afterChange: false, why: "the next turn's leaf, made once the page settled",
                                                       stillWanted: { !self.isTurning })
+            // Main's time for the leaf, for the counts (`TurnFrames.addLeaf`).
+            self.turnFrames.addLeaf(mainMs: Int(self.pictureCost.since(before).mainMs.rounded()))
             guard !self.isTurning, !self.closed, self.pageSettled, self.leafKey() == key else {
                 readerLog.notice("turn: the next turn's leaf went unkept: the page changed while it was made")
                 return
