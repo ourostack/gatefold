@@ -63,6 +63,12 @@ public enum LastResort {
         return false
     }
 
+    /// How long from now until the loading sign shows (`showsSign`) with nothing else changing: zero once it shows, nil
+    /// when no time brings it (no veil held and no page bare). The reader sets one deadline by it, never a look loop.
+    public static func signDue(veilHeld: Duration?, bareFor: Duration?, underAJump: Bool = true) -> Duration? {
+        nil
+    }
+
     /// What he sees, read in one look (UI tests' `reader.seen`): "sign" with the loading sign up, else "veil" with a
     /// veil over the page, else what the page shows ("words", "spinner" or "bare"). One look, so a test can't pair a
     /// bare page from before a reload's swap with no sign from after it (main run 46632243878 called that 3 s blank;
