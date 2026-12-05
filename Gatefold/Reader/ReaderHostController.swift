@@ -4817,10 +4817,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// or a font that loads, a resize), and so do highlights (`decorationsChanged`): either lets the leaf go.
     private var readyLeaf = ReadyLeaf<UIImage>()
     private var leafMaking: Task<Void, Never>?
-    /// The page settled again while a leaf was being made: once it is done, the next is asked for. That leaf may go
-    /// unkept for the change, and with nothing else to ask, the next turn had none (probe run 47526079814: a leaf went
-    /// unkept, and the next was made only at his turn, 2.5 minutes later).
-    private var leafAskedWhileMaking = false
+    /// One leaf made at a time, and an ask while one is made kept for when it ends (`LeafAsks`).
+    private var leafAsks = LeafAsks()
     /// UI tests (`-GatefoldCheckLeaf`): ready leaves that matched the page as their turn started, and that differed.
     private var leafChecks = (matched: 0, differed: 0)
 
@@ -4836,16 +4834,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// it, Readium idle, nothing selected, and the app in front. Called when the page has laid out and been still two
     /// frames (its map read) and when Readium becomes idle; never on a timer.
     private func makeLeafIfIdle() {
-        if leafMaking != nil { leafAskedWhileMaking = true; return }
+        guard leafAsks.ask() else { return }
         guard !closed, !isTurning, pageSettled, !navigator.isNavigating,
               let model = weakModel, model.pageTurn == .curl || model.pageTurn == .fade,
               navigator.currentSelection == nil, UIApplication.shared.applicationState == .active,
-              let key = leafKey(), !readyLeaf.holds(key: key) else { return }
+              let key = leafKey(), !readyLeaf.holds(key: key) else { leafAsks.notMade(); return }
         leafMaking = Task { [weak self] in
             guard let self else { return }
             defer {
                 self.leafMaking = nil
-                if self.leafAskedWhileMaking { self.leafAskedWhileMaking = false; self.makeLeafIfIdle() }
+                if self.leafAsks.made() { self.makeLeafIfIdle() }
             }
             let before = self.pictureCost
             // Fresh: a picture of the page as last painted lacked an image that had arrived up to 2.8 s before, with no
