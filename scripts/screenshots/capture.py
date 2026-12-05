@@ -203,26 +203,67 @@ def png_size(path):
     return struct.unpack(">II", head[16:24])
 
 
+def pixel(path, at):
+    """The (r, g, b) of one pixel of an 8-bit RGB or RGBA PNG, decoding only the rows down to it."""
+    import zlib
+    data = pathlib.Path(path).read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError(f"{path} is not a PNG")
+    x0, y0 = at
+    i, inflate, raw, width, bpp = 8, zlib.decompressobj(), b"", None, None
+    while i < len(data):
+        size, kind = struct.unpack(">I4s", data[i:i + 8])
+        body, i = data[i + 8:i + 8 + size], i + 12 + size
+        if kind == b"IHDR":
+            width, _, depth, colour, _, _, interlace = struct.unpack(">IIBBBBB", body)
+            if depth != 8 or colour not in (2, 6) or interlace:
+                raise ValueError(f"{path}: an 8-bit RGB or RGBA PNG, not interlaced, is read; it is depth {depth}, "
+                                 f"colour type {colour}, interlace {interlace}")
+            bpp = 3 if colour == 2 else 4
+        elif kind == b"IDAT":
+            raw += inflate.decompress(body)
+            if len(raw) >= (y0 + 1) * (width * bpp + 1):
+                break
+    stride, prev = width * bpp, bytes(width * bpp)
+    for y in range(y0 + 1):
+        kind, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for x in range(stride):
+            a = line[x - bpp] if x >= bpp else 0
+            b, c = prev[x], prev[x - bpp] if x >= bpp else 0
+            if kind == 1:
+                line[x] = (line[x] + a) & 255
+            elif kind == 2:
+                line[x] = (line[x] + b) & 255
+            elif kind == 3:
+                line[x] = (line[x] + (a + b) // 2) & 255
+            elif kind == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[x] = (line[x] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        prev = bytes(line)
+    return tuple(prev[x0 * bpp:x0 * bpp + 3])
+
+
 def settled(hashes, n=STABLE_FRAMES):
     """True when the last n frame hashes are the same."""
     return len(hashes) >= n and len(set(hashes[-n:])) == 1
 
 
-def shoot(dev, display, out, spec, handoff=None):
+def shoot(dev, display, out, spec, handoff=None, mask_at=None):
     """Shoots until the screen holds still. Returns (ok, why); raises Stuck when the device stopped answering."""
     hashes = []
     with tempfile.TemporaryDirectory(prefix="shot-") as t:
-        return shoot_into(pathlib.Path(t), dev, display, out, spec, hashes, handoff or out.stem)
+        return shoot_into(pathlib.Path(t), dev, display, out, spec, hashes, handoff or out.stem, mask_at=mask_at)
 
 
-def shoot_into(tmp, dev, display, out, spec, hashes, handoff, nap=time.sleep):
+def shoot_into(tmp, dev, display, out, spec, hashes, handoff, nap=time.sleep, mask_at=None):
     dev.begin()
     # Again for each hand-off: after a launch the iPad's bar works out its weekday anew. Before the first frame, and
     # outside SHOOT_LIMIT, so a slow answer costs no frame time.
     dev.call(status_bar_cmd(dev.udid, spec), "status_bar", handoff, limit=STATUS_BAR_LIMIT, again=False)
     dev.lost = 0.0
     started = time.monotonic()
-    i = 0
+    i = bare = 0
     # SHOOT_LIMIT counts the time spent shooting; a call that never answered is bounded by count (ASKS), not by it.
     while time.monotonic() - started - dev.lost < SHOOT_LIMIT:
         before = dev.unanswered
@@ -233,11 +274,19 @@ def shoot_into(tmp, dev, display, out, spec, hashes, handoff, nap=time.sleep):
         dev.call(cmd + [str(frame)], "io screenshot", handoff)
         if dev.unanswered != before:
             hashes.clear()  # what the screen did while a call hung is unknown, so the run of equal frames starts again
-        hashes.append(hashlib.sha256(frame.read_bytes()).hexdigest())
+        # A frame without the screen's corner mask is not the screen as shot (gatefold#988: once in 18, simctl gave the
+        # Duo's outer display with no mask and its camera drawn as a black circle). It never counts toward a still
+        # screen, so the shooting goes on until the masked screen holds still, or SHOOT_LIMIT says why not.
+        if mask_at and pixel(frame, mask_at) != (0, 0, 0):
+            bare += 1
+            hashes.clear()
+        else:
+            hashes.append(hashlib.sha256(frame.read_bytes()).hexdigest())
         if settled(hashes):
             frame.replace(out)
             lost = f", {dev.unanswered} calls asked again" if dev.unanswered else ""
-            return True, f"settled after {i + 1} frames ({dev.took()}{lost})"
+            unmasked = f", {bare} frames without the corner mask shot again" if bare else ""
+            return True, f"settled after {i + 1} frames ({dev.took()}{lost}{unmasked})"
         i += 1
         nap(FRAME_GAP)
     # Keep the last two frames in unsettled/, out of the shots' own glob, so the artifact shows what kept moving.
@@ -246,18 +295,20 @@ def shoot_into(tmp, dev, display, out, spec, hashes, handoff, nap=time.sleep):
     for n, j in enumerate((i - 2, i - 1), 1):
         if j >= 0 and (tmp / f"{j}.png").exists():
             shutil.copyfile(tmp / f"{j}.png", keep / f"{handoff}-{n}.png")
-    return False, f"the screen never held still for {STABLE_FRAMES} frames in {SHOOT_LIMIT} s"
+    unmasked = f" ({bare} frames without the corner mask)" if bare else ""
+    return False, f"the screen never held still for {STABLE_FRAMES} frames in {SHOOT_LIMIT} s{unmasked}"
 
 
 def watch(udid, device, d, spec, dev=None):
     d = pathlib.Path(d)
     display = spec["devices"][device].get("display")
+    mask_at = spec["devices"][device].get("mask_at")
     force = os.environ.get("CAPTURE_FORCE_HANG") or "0"
     dev = dev or Device(udid, force=int(force) if force.isdigit() else 0)
     print(f"watching {d} for {device} scenes" + (f", the first {dev.force} screenshot calls forced to hang"
                                                  if dev.force else ""), flush=True)
     while not (d / "finished").exists():
-        sweep(d, dev, display, spec)
+        sweep(d, dev, display, spec, mask_at=mask_at)
         time.sleep(0.3)
 
 
@@ -296,7 +347,7 @@ def witness(dev, d, handoff, log):
         log(f"{handoff}: no screenshot of the stuck screen either", flush=True)
 
 
-def sweep(d, dev, display, spec, log=print):
+def sweep(d, dev, display, spec, log=print, mask_at=None):
     """Shoot every scene that is ready and not yet answered."""
     # <scene>.<try>.ready: each try has its own hand-off files, so a late answer to one never passes the next.
     for ready in sorted(d.glob("*.ready")):
@@ -305,7 +356,8 @@ def sweep(d, dev, display, spec, log=print):
         if (d / f"{handoff}.done").exists() or (d / f"{handoff}.fail").exists():
             continue
         try:
-            ok, why = shoot(dev, display, d / f"{scene}.png", spec, handoff)
+            at = tuple(mask_at) if mask_at else None
+            ok, why = shoot(dev, display, d / f"{scene}.png", spec, handoff, mask_at=at)
         except Stuck as exc:
             where = ("the device listing answered, so the device is stuck, not the service"
                      if dev.listing_answers() else "the device listing did not answer either")
