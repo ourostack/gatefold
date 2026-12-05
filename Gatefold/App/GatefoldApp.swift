@@ -20,6 +20,7 @@ struct GatefoldApp: App {
         if LaunchOptions.launchProfile { MainThreadWatch.profileStart() }
         ViewAnimationLedger.startIfUITest()
         TouchCount.startIfUITest()
+        KeyboardWatch.startIfUITest()
         FrameLog.startIfAsked()
         #endif
         // Readium's own log lines (its end hold's stops among them) go to the reader log.
