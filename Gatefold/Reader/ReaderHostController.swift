@@ -374,6 +374,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         super.viewDidLoad()
         ReaderKeys.watchTyping()
         if let model = weakModel { readerLog.notice("open: host loads after \(Date().timeIntervalSince(model.openedAt), privacy: .public) s") }
+        if let arm = LaunchOptions.turnPicturesArm { readerLog.notice("pictures: this reader is the A/B's \(arm, privacy: .public) arm (gatefold#991)") }
         if LaunchOptions.isUITest || LaunchOptions.openTour != nil { traceWebViews() }
         if LaunchOptions.isUITest, let looks = LaunchOptions.holdOpeningLoadLooks, looks > 0 {
             holdLoadForTest(looks: looks)
@@ -3717,12 +3718,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         curl.isDark = model.theme.palette.isDark
         curl.top = top
         curl.beneath = nil
+        curl.beneathFrame = nil
         curl.fade = 0
         let cornerY: CGFloat = point.y > size.height / 2 ? size.height : 0
         // The corner is always on the leaf's outer edge (mirrored when turning back).
         curl.corner = CGPoint(x: forward ? size.width : 0, y: cornerY)
         curl.finger = curl.corner
         curl.isActive = true
+        startFilmstrip()
         await nextFrame()
 
         let chapterBefore = navigator.currentLocation?.href.string.split(separator: "#").first
@@ -3762,7 +3765,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // Wait until the destination has painted and stopped changing (a spread lays out two
         // columns; caught halfway it ghosts).
         let pictureBeneath = turnSignposts.beginInterval("turn: picture the page beneath", id: turnPost)
-        curl.beneath = await turnBeneathPicture()
+        let beneath = await turnBeneathPicture(wholeBecause: curl.isSpread ? "a spread" : nil)
+        curl.beneathFrame = beneath.frame
+        curl.beneath = beneath.image
         turnPicturedBeneath()
         turnSignposts.endInterval("turn: picture the page beneath", pictureBeneath)
         beneathFrames = lastSnapshotFrames
@@ -3846,10 +3851,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             }
             try? await Task.sleep(for: .milliseconds(120))
         }
-        let uncovered = curl.beneath
+        let uncovered = curl.beneath, uncoveredFrame = curl.beneathFrame
         curl.reset()
         isTurning = false
-        if complete, Self.probesLanding { let drawn = beneathFrames; Task { await reportLanding(drawn: drawn, image: uncovered) } }
+        stopFilmstrip()
+        if complete, Self.probesLanding {
+            let drawn = beneathFrames
+            Task { await reportLanding(drawn: drawn, image: uncovered, frame: uncoveredFrame) }
+        }
         settle?.landed = .now
         // Record the place once the turn has landed, not while the overlay hid it. A turn that sprang
         // back is no move: just take the anchor again from the page that's showing.
@@ -4030,7 +4039,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         // Readium is on the turn's page, beneath the leaf: leaving now leaves it.
         weakModel?.turnCommitted()
-        lifted.beneath = await turnBeneathPicture()
+        // The reopen leaf is the reader's view where it was pictured, so a frame in that view places the page beneath.
+        let sameSize = abs(lifted.size.width - navigator.view.bounds.width) < 0.5 && abs(lifted.size.height - navigator.view.bounds.height) < 0.5
+        let beneath = await turnBeneathPicture(wholeBecause: lifted.isSpread ? "a spread" : sameSize ? nil : "a reopen leaf of another size")
+        lifted.beneathFrame = beneath.frame
+        lifted.beneath = beneath.image
         turnPicturedBeneath()
         let t = lifted.turnedFinger
         let target = lifted.mirrored ? CGPoint(x: lifted.size.width - t.x, y: t.y) : t
@@ -6842,6 +6855,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private func leaf(top: UIImage, beneath: UIImage, index: Int, size: CGSize, forward: Bool, duration: Double) async {
         curl.top = top
         curl.beneath = beneath
+        curl.beneathFrame = nil
         let y = size.height * (0.92 - CGFloat(index % 5) * 0.06)
         let corner = CGPoint(x: forward ? size.width : 0, y: size.height)
         let leafWidth = curl.isSpread ? size.width / 2 : size.width
@@ -7216,6 +7230,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// (it drew the page shifted by about a column, with the next one peeking in, and a spread
     /// black), so each visible web view is asked for its own snapshot and laid out where it sits.
     func snapshot(tallied: Bool = true) async -> UIImage {
+        await picture(tallied: tallied, wholeBecause: "a caller that wants the whole view").image
+    }
+
+    /// The page as `snapshot()` pictures it, and where the picture sits in the reader's view. With `wholeBecause` nil
+    /// and one web view in view, the picture is that web view's own snapshot and `frame` where it sits (gatefold#991):
+    /// the strips around it are the paper, which the curl draws under it. Otherwise it is drawn on the paper as the
+    /// whole view, `frame` nil, and `wholeBecause` is logged as why.
+    func picture(tallied: Bool = true, wholeBecause: String?) async -> (image: UIImage, frame: CGRect?) {
         let host = navigator.view!
         let bounds = host.bounds
         var webs: [(WKWebView, CGRect)] = []
@@ -7242,11 +7264,45 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             }
             if let image { parts.append((image, frame)) }
         }
+        // One web view: its own snapshot is the picture, kept where it sits (gatefold#991). Drawing it again into a new
+        // one on the paper held main 31 to 96 ms a turn on CI's Duo, waiting for the snapshot's surface and copying
+        // every pixel (run 47294751155); kept as it came, the render server shows it and main copies nothing.
+        let reason = wholeBecause ?? (LaunchOptions.redrawsPictures ? "the A/B's redrawn arm" : Self.redrawReason(parts, bounds: bounds))
+        if reason == nil, let first = parts.first {
+            let (part, frame) = first
+            lastKeptPart = part
+            guard tallied else { return (part, frame) }
+            let mainMs = pictureCost.add(serverMs: serverMs, drawingMs: 0, redrawn: false)
+            recentPictures.add(part, mainMs: mainMs)
+            return (part, frame)
+        }
+        noteRedrawn(reason ?? "?", parts: parts, bounds: bounds)
+        let drawing = CACurrentMediaTime()
+        let picture = drawnOnPaper(parts, bounds: bounds)
+        guard tallied else { return (picture, nil) }
+        let mainMs = pictureCost.add(serverMs: serverMs, drawingMs: (CACurrentMediaTime() - drawing) * 1000)
+        recentPictures.add(picture, mainMs: mainMs)
+        return (picture, nil)
+    }
+
+    /// The part of a picture of the whole reader's view at `frame`, to compare with a picture kept there; the whole
+    /// picture when `frame` is nil. Cropping copies no pixels.
+    static func cropped(_ image: UIImage, to frame: CGRect?) -> UIImage {
+        guard let frame, let cg = image.cgImage else { return image }
+        let s = image.scale
+        let rect = CGRect(x: frame.minX * s, y: frame.minY * s, width: frame.width * s, height: frame.height * s).integral
+        guard let part = cg.cropping(to: rect) else { return image }
+        return UIImage(cgImage: part, scale: s, orientation: .up)
+    }
+
+    /// The parts drawn into one picture on the theme's paper, where they sit; with none, the reader's view as the screen
+    /// last drew it.
+    private func drawnOnPaper(_ parts: [(UIImage, CGRect)], bounds: CGRect) -> UIImage {
+        let host = navigator.view!
         let paper = weakModel?.theme.uiBackground ?? .systemBackground
         let format = UIGraphicsImageRendererFormat.preferred()
         format.opaque = true
-        let drawing = CACurrentMediaTime()
-        let picture = UIGraphicsImageRenderer(bounds: bounds, format: format).image { ctx in
+        return UIGraphicsImageRenderer(bounds: bounds, format: format).image { ctx in
             paper.setFill()
             ctx.fill(bounds)
             if parts.isEmpty {
@@ -7255,10 +7311,40 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 for (image, frame) in parts { image.draw(in: frame) }
             }
         }
-        guard tallied else { return picture }
-        let mainMs = pictureCost.add(serverMs: serverMs, drawingMs: (CACurrentMediaTime() - drawing) * 1000)
-        recentPictures.add(picture, mainMs: mainMs)
-        return picture
+    }
+
+    /// Why web view snapshots must be drawn into a new picture on the paper, or nil when the one web view's own picture
+    /// can be kept where it sits: one web view within the reader's view, its picture the web view's size, upright, with a
+    /// bitmap behind it. The web view is inset on both CI devices (iPad 0,157 900x1002 in 900x1364; Duo 0,44 466x543 in
+    /// 466x631, run 47323838106), so a picture had to be kept at its frame, not only when it fills the view.
+    static func redrawReason(_ parts: [(UIImage, CGRect)], bounds: CGRect) -> String? {
+        func near(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 0.5 }
+        guard let first = parts.first else { return "no web view snapshot" }
+        let (image, frame) = first
+        if parts.count > 1 { return "\(parts.count) web views" }
+        if !bounds.insetBy(dx: -0.5, dy: -0.5).contains(frame) { return "a web view past the page" }
+        if !(near(image.size.width, frame.width) && near(image.size.height, frame.height)) { return "a picture of another size" }
+        if image.imageOrientation != .up { return "a picture turned" }
+        if image.cgImage == nil { return "a picture with no bitmap" }
+        return nil
+    }
+
+    /// The last picture kept as its web view gave it, so a turn knows whether its picture was one (`checkWholePage`).
+    private weak var lastKeptPart: UIImage?
+    /// Every picture drawn again since this reader opened, by why: logged with each turn's pictures. The first logs
+    /// the parts' frames and sizes, so a device whose pictures always copy says why.
+    private var redrawnBecause: [String: Int] = [:]
+    private var redrawnLine: String {
+        redrawnBecause.isEmpty ? "none" : redrawnBecause.sorted { $0.key < $1.key }.map { "\($0.value) for \($0.key)" }.joined(separator: ", ")
+    }
+    private func noteRedrawn(_ reason: String, parts: [(UIImage, CGRect)], bounds: CGRect) {
+        redrawnBecause[reason, default: 0] += 1
+        guard redrawnBecause.values.reduce(0, +) == 1 else { return }
+        func rect(_ r: CGRect) -> String { "\(Int(r.minX)),\(Int(r.minY)) \(Int(r.width))x\(Int(r.height))" }
+        let described = parts.map { image, frame in
+            "\(rect(frame)) picture \(Int(image.size.width))x\(Int(image.size.height)) orientation \(image.imageOrientation.rawValue) bitmap \(image.cgImage != nil)"
+        }
+        readerLog.notice("pictures: the first drawn again into one picture of \(rect(bounds), privacy: .public), for \(reason, privacy: .public) [\(described.joined(separator: "; "), privacy: .public)]")
     }
 
     /// `picture`, one of the last few `snapshot()` took, had its pixels kept: it counts as used, not only judging.
@@ -7538,30 +7624,114 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// every turn in which one held main 250 ms or more had a frame of 250 ms or more (main runs 47069939603,
     /// 47122028682 and 47203244691). A page still loading, one that says it didn't load, or no ready answer keeps the
     /// pictures (`renderedSnapshot`): they hold the old page for a chapter's whole load, past the answer's limits.
-    private func turnBeneathPicture() async -> UIImage {
+    /// The ready picture is the web view's own, kept where it sits (`frame`, gatefold#991), unless `wholeBecause` says
+    /// why the curl needs the whole page (a spread's leaf shows it on its back).
+    private func turnBeneathPicture(wholeBecause: String?) async -> (image: UIImage, frame: CGRect?) {
         let before = pictureCost
         let why = "the turn's page beneath"
         if loadMessage?.superview == nil, !pageLoadPending, await askPageReady(why: why) {
-            let picture = await snapshot()
-            pictureKept(picture)
+            let (image, frame) = await picture(wholeBecause: wholeBecause)
+            pictureKept(image)
             lastSnapshotLooks = 1
             let cost = pictureCost.since(before)
-            readerLog.notice("pictures: \(why, privacy: .public), for the leaf's underside as it falls and the landing's words check, took \(cost.line, privacy: .public) in 1 look")
+            readerLog.notice("pictures: \(why, privacy: .public), for the leaf's underside as it falls and the landing's words check, took \(cost.line, privacy: .public) in 1 look\(frame == nil ? "" : ", kept where its web view sits", privacy: .public); drawn again since the reader opened: \(self.redrawnLine, privacy: .public)")
             noteTurnPictures(cost, fellBack: false)
-            return picture
+            if LaunchOptions.checksWholePage, let frame, image === lastKeptPart { checkWholePage(image, frame: frame) }
+            return (image, frame)
         }
-        let picture = await renderedSnapshot(afterChange: true, why: "\(why) (\(pageLoadPending || loadMessage?.superview != nil ? "loading" : "ready fallback"))")
+        let image = await renderedSnapshot(afterChange: true, why: "\(why) (\(pageLoadPending || loadMessage?.superview != nil ? "loading" : "ready fallback"))")
         noteTurnPictures(pictureCost.since(before), fellBack: true)
-        return picture
+        return (image, nil)
     }
 
     /// The page in view is still loading (Readium's spinner, or a test's held load), read without spending a held
     /// look, as `isLoadingPage` does.
     private var pageLoadPending: Bool { heldSends > 0 || heldUntilCatchUp || heldLoadLooks > 0 || readiumSpinner != nil }
 
+    /// UI tests: a turn's picture kept as its web view gave it, against the same picture drawn on the paper as before
+    /// (gatefold#991), once per theme: the same scale and color space, and the same colors at 48x64
+    /// (`reader.wholePageCheck`). A kept picture in another color space would show the page's colors shifted.
+    private var wholePageThemes: Set<String> = []
+    private var wholePageTally = (checked: 0, scaleDiffers: 0, spaceDiffers: 0, unlike: 0)
+
+    private func checkWholePage(_ kept: UIImage, frame: CGRect) {
+        guard let theme = weakModel?.theme, wholePageThemes.insert(theme.rawValue).inserted else { return }
+        let drawn = Self.cropped(drawnOnPaper([(kept, frame)], bounds: navigator.view.bounds), to: frame)
+        let space = { (image: UIImage) in (image.cgImage?.colorSpace?.name as String?) ?? "none" }
+        let a = WholePageColors(kept), b = WholePageColors(drawn)
+        let diff = a.flatMap { a in b.map { a.difference($0) } }
+        wholePageTally.checked += 1
+        if kept.scale != drawn.scale { wholePageTally.scaleDiffers += 1 }
+        if space(kept) != space(drawn) { wholePageTally.spaceDiffers += 1 }
+        if diff.map({ $0.max > 8 || $0.mean > 1 }) ?? true { wholePageTally.unlike += 1 }
+        readerLog.notice("pictures: \(theme.rawValue, privacy: .public)'s kept picture at scale \(kept.scale, privacy: .public) in \(space(kept), privacy: .public), drawn again at scale \(drawn.scale, privacy: .public) in \(space(drawn), privacy: .public); colors at 48x64 differ by \(diff.map { "at most \($0.max), \(String(format: "%.2f", $0.mean)) on average" } ?? "unread", privacy: .public)")
+        let t = wholePageTally
+        markForTest("reader.wholePageCheck", "checked \(t.checked) scale differs \(t.scaleDiffers) space differs \(t.spaceDiffers) unlike \(t.unlike)")
+    }
+
+    /// UI tests (gatefold#991): the screen through each turn, as the screen last drew it (`drawHierarchy` of the window,
+    /// at 1x), written as PNGs into `GATEFOLD_FILMSTRIP_DIR`/turn-N from the leaf's lift until 300 ms after it lands, every
+    /// other display frame, 80 at most. Each file says what was beneath the leaf: nothing yet, the web view's own picture
+    /// kept where it sits, or the whole page drawn on the paper. `reader.turnFilmstrip` reads "turn N frames F kept K
+    /// whole W" once a turn's frames are written. The test reads the running head's band in every frame.
+    private var filmstrip: (dir: URL, turn: Int, link: CADisplayLink?, frames: Int, kept: Int, whole: Int, ticks: Int, writes: [Task<Void, Never>])?
+    private var filmstripTurns = 0
+    private static let filmstripDir: URL? = {
+        guard LaunchOptions.isUITest, let path = ProcessInfo.processInfo.environment["GATEFOLD_FILMSTRIP_DIR"] else { return nil }
+        return URL(fileURLWithPath: path)
+    }()
+
+    private func startFilmstrip() {
+        guard let root = Self.filmstripDir else { return }
+        filmstrip?.link?.invalidate()
+        filmstripTurns += 1
+        let dir = root.appending(path: "turn-\(filmstripTurns)")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let link = CADisplayLink(target: self, selector: #selector(filmstripTick))
+        link.add(to: .main, forMode: .common)
+        filmstrip = (dir, filmstripTurns, link, 0, 0, 0, 0, [])
+        filmstripFrame()
+    }
+
+    @objc private func filmstripTick() {
+        guard filmstrip != nil else { return }
+        filmstrip!.ticks += 1
+        if filmstrip!.ticks % 2 == 0 { filmstripFrame() }
+    }
+
+    private func filmstripFrame() {
+        guard let strip = filmstrip, strip.frames < 80, let window = view.window else { return }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let shot = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
+            _ = window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+        }
+        let beneath = curl.beneath == nil ? "none" : curl.beneathFrame == nil ? "whole" : "kept"
+        let ms = Int((CACurrentMediaTime() * 1000).rounded())
+        let url = strip.dir.appending(path: String(format: "frame-%03d-%@-%d.png", strip.frames, beneath, ms))
+        filmstrip!.frames += 1
+        if beneath == "kept" { filmstrip!.kept += 1 }
+        if beneath == "whole" { filmstrip!.whole += 1 }
+        filmstrip!.writes.append(Task.detached(priority: .utility) { try? shot.pngData()?.write(to: url) })
+    }
+
+    private func stopFilmstrip() {
+        guard let turn = filmstrip?.turn else { return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard let self, let strip = self.filmstrip, strip.turn == turn else { return }
+            strip.link?.invalidate()
+            self.filmstrip = nil
+            for write in strip.writes { await write.value }
+            self.markForTest("reader.turnFilmstrip", "turn \(strip.turn) frames \(strip.frames) kept \(strip.kept) whole \(strip.whole)")
+        }
+    }
+
     /// UI tests: every turn's pictures of the page beneath, summed (`reader.turnPictures`). A turn the page's ready
-    /// answer pictured once should judge nothing; a fallback's judging pictures are counted apart.
-    private var turnPictureTally = (turns: 0, used: 0, judging: 0, fallbacks: 0, fallbackJudging: 0)
+    /// answer pictured once should judge nothing, and keep that picture as the web view gave it, drawing it again
+    /// nowhere (gatefold#991); a fallback's judging pictures are counted apart.
+    private var turnPictureTally = (turns: 0, used: 0, judging: 0, fallbacks: 0, fallbackJudging: 0, redrawn: 0)
 
     private func noteTurnPictures(_ cost: PictureCost, fellBack: Bool) {
         guard LaunchOptions.isUITest else { return }
@@ -7572,9 +7742,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             turnPictureTally.fallbackJudging += cost.judging
         } else {
             turnPictureTally.judging += cost.judging
+            turnPictureTally.redrawn += cost.redrawn
         }
         let t = turnPictureTally
-        markForTest("reader.turnPictures", "turns \(t.turns) used \(t.used) judging \(t.judging) fallbacks \(t.fallbacks) fallback judging \(t.fallbackJudging)")
+        markForTest("reader.turnPictures", "turns \(t.turns) used \(t.used) judging \(t.judging) fallbacks \(t.fallbacks) fallback judging \(t.fallbackJudging) redrawn \(t.redrawn)")
     }
 
     /// UI tests: every landed turn's page as the screen shows it once it has come to rest (`screenCopy`), summed
@@ -7583,15 +7754,18 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// page, so it is counted, not judged, until known-good turns show it never mismatches.
     private var landingTally = (landed: 0, bare: 0, black: 0, wordsDiffer: 0, unlike: 0)
 
-    private func checkLandedPage(uncovered: UIImage?, sameWords: Bool) async {
+    private func checkLandedPage(uncovered: UIImage?, frame: CGRect?, sameWords: Bool) async {
         guard LaunchOptions.isUITest else { return }
         let started = CACurrentMediaTime()
         let paper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
-        let screen = await PageSignature.of(screenCopy())
+        let copy = screenCopy()
+        let screen = await PageSignature.of(copy)
         let picture: PageSignature? = if let uncovered { await PageSignature.of(uncovered) } else { nil }
         let bare = screen?.isBare(paper: paper) ?? true
         let black = screen?.isBlack(paper: paper) ?? false
-        let like = screen.flatMap { s in picture.map { s.matches($0) } }
+        // A picture kept where its web view sits is compared with the screen there (gatefold#991).
+        let screenThere = frame == nil ? screen : await PageSignature.of(Self.cropped(copy, to: frame))
+        let like = screenThere.flatMap { s in picture.map { s.matches($0) } }
         landingTally.landed += 1
         if bare { landingTally.bare += 1 }
         if black { landingTally.black += 1 }
@@ -7696,7 +7870,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return (image, nil)
     }
 
-    private func reportLanding(drawn: [CGRect], image: UIImage? = nil) async {
+    /// `frame`: where `image` sits in the reader's view when it is only the web view's picture (gatefold#991); the live
+    /// page and the screen are compared there.
+    private func reportLanding(drawn: [CGRect], image: UIImage? = nil, frame: CGRect? = nil) async {
         let overlay = curlHost.view.convert(curlHost.view.bounds, to: nil)
         let page = navigator.view.convert(navigator.view.bounds, to: nil)
         let atLift = liveWebFrames()
@@ -7710,12 +7886,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let overlayOK = abs(overlay.minX - page.minX) < 0.5 && abs(overlay.width - page.width) < 0.5
         // The words too: the picture the leaf uncovered and the live page, a moment later, are one page.
         var sameWords = true
-        if let image, let before = PageSignature(image), let after = PageSignature(await snapshot()) {
+        if let image, let before = PageSignature(image), let after = PageSignature(Self.cropped(await snapshot(), to: frame)) {
             sameWords = before.matches(after)
         }
         let inPlace = overlayOK && close(drawn, atLift) && close(atLift, rest) && sameWords
         landedTurns += 1
-        await checkLandedPage(uncovered: image, sameWords: sameWords)
+        await checkLandedPage(uncovered: image, frame: frame, sameWords: sameWords)
         if LaunchOptions.isUITest, isLoadingChapter {
             landedLoading = (landedTurns, .now)
             readerLog.notice("turn: \(self.landedTurns, privacy: .public) landed while its chapter still loads (gatefold#94)")
@@ -8439,5 +8615,27 @@ private final class ScriptAnswer {
     func wait() async -> String? {
         if let given { return given }
         return await withCheckedContinuation { waiting = $0 }
+    }
+}
+
+/// A picture's colors at 48x64, in sRGB, to tell two copies of one page apart by color (gatefold#991).
+struct WholePageColors {
+    var rgba: [UInt8]
+
+    init?(_ image: UIImage) {
+        guard let cg = image.cgImage, let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let w = 48, h = 64
+        var buffer = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &buffer, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .medium
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        rgba = buffer
+    }
+
+    /// The largest difference in any channel of any pixel, and the mean difference.
+    func difference(_ other: WholePageColors) -> (max: Int, mean: Double) {
+        let d = zip(rgba, other.rgba).map { abs(Int($0) - Int($1)) }
+        return (d.max() ?? 0, Double(d.reduce(0, +)) / Double(max(1, d.count)))
     }
 }

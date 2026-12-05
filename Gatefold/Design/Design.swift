@@ -537,6 +537,14 @@ enum LaunchOptions {
     /// README; probe run 47407105810).
     static var quietTurns: Int { isUITest ? max(0, defaults.integer(forKey: "GatefoldQuietTurns")) : 0 }
     static var theme: ReaderTheme? { defaults.string(forKey: "GatefoldTheme").flatMap(ReaderTheme.init(rawValue:)) }
+    /// UI tests: a turn's picture kept as its web view gave it is checked against the same picture drawn again, once per
+    /// theme (`reader.wholePageCheck`, gatefold#991).
+    static var checksWholePage: Bool { isUITest && defaults.bool(forKey: "GatefoldCheckWholePage") }
+    /// UI tests: an arm of gatefold#991's A/B on one runner, `kept` or `redrawn` (`-GatefoldTurnPicturesArm`). The
+    /// `redrawn` arm draws every picture of the page again on the paper, as before #991, so the two can be timed side
+    /// by side on the same runner (`TurnPicturesABUITests`).
+    static var turnPicturesArm: String? { isUITest ? defaults.string(forKey: "GatefoldTurnPicturesArm") : nil }
+    static var redrawsPictures: Bool { turnPicturesArm == "redrawn" }
     /// Tests: every book turns its pages this way.
     static var pageTurn: PageTurnStyle? { defaults.string(forKey: "GatefoldPageTurn").flatMap(PageTurnStyle.init(rawValue:)) }
     static var showChrome: Bool { defaults.bool(forKey: "GatefoldShowChrome") }

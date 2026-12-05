@@ -15,6 +15,9 @@ public struct PictureCost: Sendable, Equatable {
     public private(set) var serverMs = 0.0
     /// Main's time drawing the parts into one picture.
     public private(set) var drawingMs = 0.0
+    /// Pictures whose parts were drawn again into a new one on main, rather than kept as a web view snapshot gave them
+    /// (gatefold#991): the drawing waits for the snapshot's surface and copies every pixel.
+    public private(set) var redrawn = 0
     /// Pictures that held main `slowMs` or more.
     public private(set) var slow = 0
     /// Pictures whose pixels were kept, and main's time in them.
@@ -28,12 +31,13 @@ public struct PictureCost: Sendable, Equatable {
     public var judging: Int { pictures - used }
     public var judgingMs: Double { mainMs - usedMs }
 
-    /// One picture: main's time in each of its web view snapshot calls, and in drawing it. Returns its main time, for
-    /// `markUsed` if its pixels are kept.
+    /// One picture: main's time in each of its web view snapshot calls, and in drawing it, and whether its parts were
+    /// drawn again into a new picture. Returns its main time, for `markUsed` if its pixels are kept.
     @discardableResult
-    public mutating func add(serverMs snapshots: [Double], drawingMs drawing: Double) -> Double {
+    public mutating func add(serverMs snapshots: [Double], drawingMs drawing: Double, redrawn: Bool = true) -> Double {
         let server = snapshots.reduce(0, +)
         pictures += 1
+        if redrawn { self.redrawn += 1 }
         webSnapshots += snapshots.count
         serverMs += server
         drawingMs += drawing
@@ -54,6 +58,7 @@ public struct PictureCost: Sendable, Equatable {
         cost.webSnapshots = webSnapshots - earlier.webSnapshots
         cost.serverMs = serverMs - earlier.serverMs
         cost.drawingMs = drawingMs - earlier.drawingMs
+        cost.redrawn = redrawn - earlier.redrawn
         cost.slow = slow - earlier.slow
         cost.used = used - earlier.used
         cost.usedMs = usedMs - earlier.usedMs

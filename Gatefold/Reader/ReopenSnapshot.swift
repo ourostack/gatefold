@@ -344,6 +344,7 @@ struct ReopenPictureView: View {
             curl.top = top
             // Beneath, for now, the page itself: the corner lifts off a stack of them.
             curl.beneath = top
+            curl.beneathFrame = nil
             curl.fade = 0
             curl.corner = CGPoint(x: forward ? size.width : 0, y: size.height)
             curl.finger = curl.corner
