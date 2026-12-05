@@ -311,12 +311,38 @@ final class PageResponderUITests: XCTestCase {
         XCTAssertEqual(highlights(), 1, "one Highlight offered, past the reader's last look at the press")
     }
 
-    /// A tap's turn hands the page to WebKit's tap; the keys turn after it all the same.
+    /// Who holds the keys (`reader.keysHolder`): the reader, the page, a field he types in, or nobody.
+    private func keysHolder() -> String { el("reader.keysHolder").value as? String ?? "" }
+
+    /// A tap that brings the controls up, or takes them down, leaves the keys with the reader. WebKit's tap made the
+    /// page's web view first responder on every tap, and the take set the keyboard up for the page on main: after a
+    /// tap that only brought the controls, main held 1.0 to 1.6 s, in each of four main runs (jank ranking
+    /// 2026-12-05, evidence/jank-rank/top-2026-12-05.md). The page needs the keys only for a selection, which a long
+    /// press makes; the arrows and space are the reader's own (`ReaderKeys`).
+    func testATapForTheControlsLeavesTheKeysWithTheReader() {
+        openBook()
+        _ = ReaderReads.settle(app, "the opened page", say: { print("RESPONDER \($0)") })
+        print("RESPONDER keys before the tap: \(keysHolder())")
+        XCTAssertEqual(keysHolder(), "reader", "the reader holds the keys before the tap")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        XCTAssertTrue(readsUntil(reads: 50) { el("reader.close").exists }, "a tap on the middle brings the controls")
+        _ = ReaderReads.settle(app, "after the controls", say: { print("RESPONDER \($0)") })
+        print("RESPONDER keys after the tap for the controls: \(keysHolder())")
+        XCTAssertEqual(keysHolder(), "reader", "a tap for the controls gave the keys to the page")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        XCTAssertTrue(readsUntil(reads: 50) { !el("reader.close").exists }, "a second tap takes them down")
+        XCTAssertEqual(keysHolder(), "reader", "a tap that took the controls down gave the keys to the page")
+        keyTurns(.rightArrow, "an arrow after the controls")
+        keyTurns(.leftArrow, "an arrow back")
+    }
+
+    /// A tap's turn leaves the keys with the reader, and they turn after it.
     func testKeysTurnAfterATapsTurn() {
         openBook()
         let before = landed()
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         lands(after: before, "a tap's turn")
+        XCTAssertEqual(keysHolder(), "reader", "a tap's turn gave the keys to the page")
         keyTurns(.rightArrow, "an arrow after a tap's turn")
         keyTurns(.rightArrow, "a second arrow")
         keyTurns(.leftArrow, "an arrow back")
