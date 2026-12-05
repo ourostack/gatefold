@@ -689,10 +689,11 @@ final class LibraryStore {
 
     // MARK: Reading state
 
-    func update(_ id: String, _ change: (inout LibraryBook) -> Void) {
+    /// `place`: the change is his reading place (`save`).
+    func update(_ id: String, place: Bool = false, _ change: (inout LibraryBook) -> Void) {
         guard let i = books.firstIndex(where: { $0.id == id }) else { return }
         change(&books[i])
-        save()
+        save(place: place)
     }
 
     /// Saves the place here and queues it for the Cloud. `position` carries the exact CFI when the
@@ -703,7 +704,7 @@ final class LibraryStore {
         // a Cloud place, what we send is on the Cloud's scale (and the shelf shows it, `displayProgression`),
         // so a difference in how two readers count never shows as lost progress.
         let totalProgression = book(bookID)?.cloudScale?.onCloudScale(readium) ?? readium
-        update(bookID) {
+        update(bookID, place: true) {
             $0.locatorJSON = locatorJSON
             $0.totalProgression = readium
             $0.lastOpened = now
@@ -932,8 +933,9 @@ final class LibraryStore {
     /// The writes of this shelf's index (`IndexWrites`).
     @ObservationIgnored let indexWrites = IndexWrites()
 
-    private func save() {
-        indexWrites.write(books, to: indexURL)
+    /// `place`: the write carries his reading place.
+    private func save(place: Bool = false) {
+        indexWrites.write(books, to: indexURL, place: place)
     }
 
     /// Clears everything (DEBUG launch option for tests and screenshots).
