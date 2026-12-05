@@ -149,19 +149,31 @@ final class RefusedJumpUITests: XCTestCase {
     /// page of words, with no veil and no loading sign: here the earlier jump's, once its late chapter has come. Up over
     /// that jump's bare page and spinner, it said it gave up while the spinner said it was still trying (after7, run
     /// 47337595533).
-    /// The jump that gives up is sent once the second's chapter is being served late (`@held`), into another chapter than
-    /// the first's, so Readium is busy loading it, on any runner. Sent at a set time, it met an idle Readium on a slow one
-    /// (App run 47455350788: the second landed in the first's chapter, still loading, and the third was taken).
-    func testAJumpStillRefusedAtItsLimitSaysSoAndTheTapLands() {
+    /// The third scrub is sent once a chapter is being served late after the second was sent (`@held`), so Readium is
+    /// loading when it comes. All three go into one chapter: into another, the second goes by a reload, which Readium
+    /// never refuses. Still, Readium can take all three on a slow runner (App run 47455350788: the first's chapter request
+    /// reached the server 0.8 s late, and the second and third went into its spread while it loaded). Nothing gives up
+    /// then, and the pill rightly says "Back to where you were": the arm is skipped, as it has nothing to test.
+    func testAJumpStillRefusedAtItsLimitSaysSoAndTheTapLands() throws {
         let what = "a jump that gave up"
-        launch(["-GatefoldProbeJumps", "0.25@0,0.7@1.0,0.27@held", "-GatefoldSlowChapterSeconds", "2", "-GatefoldVeilLimitSeconds", "1"])
+        launch(["-GatefoldProbeJumps", "0.25@0,0.28@1.0,0.27@held", "-GatefoldSlowChapterSeconds", "2", "-GatefoldVeilLimitSeconds", "1"])
         let pill = el("reader.back")
         var seenUnderIt = ""
+        var tookAll: [String]?
         XCTAssertTrue(readsUntil(reads: 300) {
-            guard pill.exists, pill.label == Self.tryAgain else { return false }
-            seenUnderIt = value("reader.seen")
-            return true
+            if pill.exists, pill.label == Self.tryAgain {
+                seenUnderIt = value("reader.seen")
+                return true
+            }
+            let ends = self.ends()
+            if ends.count >= 3, ends.allSatisfy({ $0.hasSuffix(":taken") }) { tookAll = ends; return true }
+            return false
         }, "\(what): the pill never said the jump didn't go; it reads \(pill.exists ? pill.label : "nothing")")
+        if let tookAll {
+            XCTAssertFalse(pill.exists && pill.label == Self.tryAgain, "\(what): Readium took every jump, yet the pill says one didn't go")
+            print("REFUSEDJUMP \(what): Readium took every jump (\(tookAll.joined(separator: " "))); the pill reads \(pill.exists ? pill.label : "nothing")")
+            throw XCTSkip("\(what): Readium took every jump on this runner (\(tookAll.joined(separator: " "))), so none gave up")
+        }
         shoot("\(what): the pill")
         print("REFUSEDJUMP \(what): under the pill, reader.seen read \(seenUnderIt)")
         XCTAssertEqual(seenUnderIt, "words", "\(what): the pill came up over no page of words (sign, veil, spinner or bare)")
@@ -198,6 +210,12 @@ final class RefusedJumpUITests: XCTestCase {
         let probe = value("reader.jumpProbe")
         print("REFUSEDJUMP \(what): \(probe), back \(String(format: "%.1f", Date().timeIntervalSince(began))) s after the page came up")
         return probe
+    }
+
+    /// How each of his moves has ended at the host so far.
+    private func ends() -> [String] {
+        let fields = value("reader.hisJumps").components(separatedBy: "; ")
+        return fields.first { $0.hasPrefix("ends ") }.map { $0.dropFirst("ends ".count).split(separator: " ").map(String.init) } ?? []
     }
 
     /// His jumps' places as he made them, and how each of his moves ended at the host, once `count` have ended. None
