@@ -3549,15 +3549,21 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// UI tests (`-GatefoldLateImage`): 0 until the late image is placed, 1 until its picture arrives, then 2.
     private var lateImageStage = 0
+    /// UI tests: the leaves kept when the late image was placed, so its picture waits for a leaf made after that.
+    private var lateImageKeptAtPlace = 0
 
     /// UI tests: the late image's next step, on a settled page whose map was just read: placed the first time, its picture
     /// the next, once that page's leaf is ready (`ReaderJS.lateImagePlace`, `lateImageArrive`).
     private func lateImageStep() {
         guard lateImageStage < 2, !isTurning, pageSettled, let web = Self.webViewOnScreen(in: navigator.view) else { return }
-        // Its picture arrives once the page's next leaf has been made without it.
-        if lateImageStage == 1, !readyLeaf.holds(key: leafKey()) { return }
+        // Placed once the book is open in front and a leaf is ready, as its placing moves the page (verify run 47504200927
+        // placed it in the book opened behind the shelf, and the open's last move made the leaf again after its picture
+        // came). Its picture arrives once a leaf has been made since it was placed, without the picture.
+        guard let model = weakModel, model.pageReady, !model.isWarming, readyLeaf.holds(key: leafKey()),
+              lateImageStage == 0 || readyLeaf.counts.kept > lateImageKeptAtPlace else { return }
         let stage = lateImageStage
         lateImageStage += 1
+        if stage == 0 { lateImageKeptAtPlace = readyLeaf.counts.kept }
         web.evaluateJavaScript(stage == 0 ? ReaderJS.lateImagePlace : ReaderJS.lateImageArrive) { [weak self] result, _ in
             MainActor.assumeIsolated {
                 let said = result as? String ?? "nothing"
