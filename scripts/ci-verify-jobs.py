@@ -577,10 +577,10 @@ def selftest():
         listed_path = fh.name
     wide = {**shards, "ipad-reviewer-contents": 1, "duo-sheets": 1, "ipad-taps-rest": 1}
 
-    def edited(names, ref, changed):
+    def edited(names, ref, changed, only_tests=""):
         out = io.StringIO()
         env = {"VERIFY_JOBS": names, "TIMEOUTS": json.dumps(wide), "GITHUB_REF_NAME": ref, "GITHUB_OUTPUT": "",
-               "CHANGED": changed, "LISTED": listed_path}
+               "CHANGED": changed, "LISTED": listed_path, "ONLY_TESTS": only_tests}
         real = globals().get("read_source"), globals().get("ui_files")
         globals()["read_source"], globals()["ui_files"] = (lambda path: sources.get(path)), (lambda: files)
         try:
@@ -608,6 +608,17 @@ def selftest():
            f"a helper no test class uses: the dispatch fails, saying what to do: {(code, said)}")
     code, only, said = edited(duo, probe, "")
     expect((code, only) == (0, "duo-contents"), f"no UI test changed: only what was named: {(code, only)}")
+    # A probe's dispatch (only_tests): the named shards run only the named tests, and a changed class in no shard's
+    # list, the probe's own, neither fails the dispatch nor adds a shard.
+    code, only, said = edited(duo, probe, "GatefoldUITests/NewOneUITests.swift GatefoldUITests/Settle.swift", "NewOneUITests")
+    expect((code, only) == (0, "duo-contents") and "only NewOneUITests (only_tests)" in said,
+           f"only_tests: the named shard alone, saying it runs only the probe's tests: {(code, only, said)}")
+    for names, ref, why in (("", probe, "no verify_jobs: every shard would run them"),
+                            ("Build for testing", probe, "verify_jobs names no shard"),
+                            ("Real unfold", red_main, "a list that maps to the full suite")):
+        code, only, said = edited(names, ref, "", "NewOneUITests")
+        expect(code == 1 and "::error title=only_tests::" in said and only is None,
+               f"only_tests with {why}: the dispatch fails and nothing runs: {(code, only, said)}")
     os.unlink(listed_path)
     text = open(os.path.join(root, "app.yml")).read()
     step = text[text.find("      - id: verify\n"):]
@@ -618,6 +629,15 @@ def selftest():
     # the check's own errors and stops.
     expect("2>/dev/null" not in step and 'grep "^::error" "$LISTED"' in step,
            "app.yml's verify step shows a failed shard check's own errors, not a missing class")
+    # only_tests reaches this script and the shard check here, and the shards only in a dispatch: a push or a pull
+    # request never reads it, so main and normal verifies keep their lists and the full check.
+    expect("ONLY_TESTS: ${{ inputs.only_tests }}" in step and '--only-tests "$ONLY_TESTS"' in step,
+           "app.yml's verify step passes only_tests to this script and to the shard check")
+    expect("inputs.verify_jobs != '' || inputs.only_tests != ''" in step,
+           "app.yml's verify step runs when only_tests is given without verify_jobs, so the dispatch fails there")
+    shard_text = open(os.path.join(root, "ui-tests.yml")).read()
+    expect("ONLY: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.only_tests || '' }}" in shard_text,
+           "ui-tests.yml reads only_tests in a dispatch alone")
     return ok
 
 
@@ -643,6 +663,19 @@ def main(argv):
     except ValueError:
         shards = {}
     names = os.environ.get("VERIFY_JOBS", "")
+    # A probe's dispatch (app.yml's input `only_tests`) runs only the UI tests it names, in place of each shard's lists
+    # (ui-tests.yml), so it must name the shards: without them every shard would run those tests, or the full suite
+    # would. It runs a probe's one test without the rest of its shard's lists.
+    only_tests = os.environ.get("ONLY_TESTS", "").split()
+    if only_tests and not shards:
+        print("::error title=only_tests::The shard list couldn't be read, so only_tests can't be held to the shards "
+              "verify_jobs names. Nothing runs (scripts/ci-verify-jobs.py).")
+        return 1
+    if only_tests and not names.strip():
+        print("::error title=only_tests::only_tests runs its tests in the shards verify_jobs names, and verify_jobs is "
+              "empty, so every shard would run them. Name the shards in verify_jobs. Nothing runs "
+              "(scripts/ci-verify-jobs.py).")
+        return 1
     if not shards and names.strip():
         print("::notice::The shard list couldn't be read: the full suite runs.")
         write(None, [])
@@ -658,11 +691,19 @@ def main(argv):
     # Real unfold runs in red-main's verify runs, as it always has, and in a person's when the list names one of its jobs.
     red_main = os.environ.get("GITHUB_REF_NAME", "").startswith(RED_MAIN_REF)
     only, skip, notice = select(names, shards, places=not red_main)
+    if only_tests and not any(o in shards for o in only or []):
+        print("::error title=only_tests::only_tests needs verify_jobs to name at least one shard to run its tests in, and "
+              "it names none it can map. Nothing runs (scripts/ci-verify-jobs.py).")
+        return 1
     # A person's verify run of a branch also runs every shard that lists a UI test class the branch changes (CHANGED,
     # against main; LISTED, `ci-shards.py check --list`): #921's run named duo-contents only, and main went red on
     # ipad-reviewer-contents, which runs the same class. It fails closed on a changed class no shard lists.
     changed = [c for c in os.environ.get("CHANGED", "").split() if UI_TEST.match(c)]
-    if not red_main and only is not None and changed:
+    # A probe's dispatch (only_tests) runs no shard's lists, so it adds no shard for them: it proves nothing for a tree.
+    if only_tests:
+        notice += (f" Its shards run only {' '.join(only_tests)} (only_tests), not their lists, and no shard is added "
+                   "for the UI tests this branch changes.")
+    elif not red_main and only is not None and changed:
         try:
             with open(os.environ.get("LISTED") or "") as f:
                 listed = f.read()
