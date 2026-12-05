@@ -370,6 +370,16 @@ def unfold_wiring_problems(text):
 
 
 def selftest():
+    # The checks below run `main`, which writes a stopped dispatch's summary: never into CI's own job summary.
+    summary = os.environ.pop("GITHUB_STEP_SUMMARY", None)
+    try:
+        return _selftest()
+    finally:
+        if summary is not None:
+            os.environ["GITHUB_STEP_SUMMARY"] = summary
+
+
+def _selftest():
     shards = {"ipad-rotate-midturn": 1, "ipad-place-counting": 1, "duo-scroll": 1, "ipad-taps-edges": 1}
     ok = True
 
@@ -409,6 +419,10 @@ def selftest():
     # red-main's own verify runs (ref auto-revert/verify-<sha>) keep the full suite: its list can name jobs this doesn't
     # map, Real unfold's places among them, and the full suite is how it fails closed.
     shards = {**shards, "duo-contents": 1}
+    said = stopped("Duo shard (duo-contnts) / Tests\n", "verify_jobs names a job this can't map: x.", {"duo-contents": 1, "ipad-place-late": 1})
+    expect("`Duo shard (duo-contnts) / Tests`" in said and "`duo-contents`, `ipad-place-late`" in said
+           and "not by anyone else" in said,
+           f"a stopped dispatch's summary names what verify_jobs said and the shards it knows: {said!r}")
     try:
         expect(closest("Duo shard (duo-contents)", shards) == "Duo shard (duo-contents) / Tests",
                f"#847's name: the closest is it with ' / Tests': {closest('Duo shard (duo-contents)', shards)!r}")
@@ -655,6 +669,23 @@ def _env(values):
                 os.environ[k] = v
 
 
+def stopped(names, bad, shards):
+    """The run's summary when a person's dispatch stops on verify_jobs (app.yml then cancels the run, so its macOS jobs
+    never start): what verify_jobs said, why it can't run, and every shard it knows. Two lanes read four such cancels as
+    someone else cancelling their run. Returns the text, also written to GITHUB_STEP_SUMMARY when there is one."""
+    listed = "\n".join(f"- `{n.strip()}`" for n in names.splitlines() if n.strip()) or "- (empty)"
+    known = ", ".join(f"`{s}`" for s in sorted(shards)) or "(none: the shard list couldn't be read)"
+    text = (f"## This run stopped itself: verify_jobs can't be mapped\n\n{bad}\n\nNothing ran, and the run is cancelled "
+            "by its own check (`Stop this run`), not by anyone else.\n\nverify_jobs was:\n\n"
+            f"{listed}\n\nA shard is named as its job shows it, `<...> shard (<shard>) / Tests`. The {len(shards)} "
+            f"shards this run knows: {known}.\n")
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        with open(path, "a") as f:
+            f.write(text)
+    return text
+
+
 def main(argv):
     if argv[1:] == ["--selftest"]:
         return 0 if selftest() else 1
@@ -685,8 +716,10 @@ def main(argv):
     if not os.environ.get("GITHUB_REF_NAME", "").startswith(RED_MAIN_REF):
         bad = problem(names, shards)
         if bad:
-            print(f"::error title=verify_jobs::{bad} Nothing runs: a dispatch by hand fails rather than run the full "
-                  "suite (scripts/ci-verify-jobs.py). Dispatch again with the names as the run's jobs show them.")
+            print(f"::error title=verify_jobs::{bad} Nothing runs: this run stops itself, as cancelled, rather than run "
+                  f"the full suite; nobody else cancelled it (scripts/ci-verify-jobs.py). The {len(shards)} shards it "
+                  "knows are in the run's summary. Dispatch again with the names as the run's jobs show them.")
+            stopped(names, bad, shards)
             return 1
     # Real unfold runs in red-main's verify runs, as it always has, and in a person's when the list names one of its jobs.
     red_main = os.environ.get("GITHUB_REF_NAME", "").startswith(RED_MAIN_REF)
