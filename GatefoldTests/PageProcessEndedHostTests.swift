@@ -51,4 +51,31 @@ import WebKit
         #expect(reloads == 0, "Readium loaded the old page's spreads again \(reloads) times, besides the page built again")
         rig.window.isHidden = true
     }
+
+    /// The page's process ends while a recovery holds the standby slot: the rebuild doesn't take the slot from it, and
+    /// is built once the recovery lets go with the dead page still in front (gatefold#829's slot, #1043).
+    @Test(.timeLimit(.minutes(4)), .noPageCount) func aPageWhoseProcessEndsUnderARecoveryIsBuiltAgainOnceItLetsGo() async throws {
+        let rig = try await LastResortHostTests.rig("process-ended-slot")
+        let old = rig.host.navigator
+        let place = try #require(rig.model.keeper.anchor.flatMap { rig.model.locator(for: $0) } ?? old.currentLocation, "he has a place")
+        let web = try #require(Self.webView(in: old.view), "the page has a web view")
+        let delegate = try #require(web.navigationDelegate, "the page's web view has a navigation delegate")
+
+        rig.host.recoverySlotHeldForTest = true
+        delegate.webViewWebContentProcessDidTerminate?(web)
+        #expect(rig.host.rebuildingAt == nil, "the rebuild took the standby slot from a recovery holding it")
+        #expect(rig.host.pageRebuilds == 0, "the page was built again under a recovery holding the slot")
+
+        // The recovery lets go, its page never swapped in: the dead page is still in front, and is built again.
+        rig.host.recoverySlotHeldForTest = false
+        let guardEnds = ContinuousClock.now + .seconds(60)
+        while rig.host.navigator === old, ContinuousClock.now < guardEnds { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(rig.host.navigator !== old, "the page whose process ended was never built again once the slot was free")
+        let shown = try #require(rig.host.navigator.currentLocation, "the page built again has a place")
+        #expect(shown.href == place.href, "the page built again shows \(shown.href), not his \(place.href)")
+        #expect(abs((shown.locations.progression ?? -1) - (place.locations.progression ?? -1)) < 0.05,
+                "the page built again is at \(shown.locations.progression ?? -1) of its chapter, not his \(place.locations.progression ?? -1)")
+        #expect(rig.host.pageRebuilds == 1, "the page was built again \(rig.host.pageRebuilds) times")
+        rig.window.isHidden = true
+    }
 }

@@ -5522,6 +5522,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private(set) var rebuildingAt: Locator?
     /// The times the page has been built again (`rebuildPage`).
     private(set) var pageRebuilds = 0
+    /// Tests: a recovery holds the standby slot (as a jump's reload, a chapter that never placed, Try again or a stalled
+    /// load's fresh page does), until set back.
+    var recoverySlotHeldForTest = false
     #if DEBUG
     /// Tests: how long a reload waits on its page before the last resort, for `LastResort.reloadLimit`. Tests whose
     /// reload's load is lost wait less for a page that never loads.
