@@ -67,4 +67,30 @@ struct ServerWaitsTests {
         #expect(counts.loads == 0)
         #expect(!counts.isEmpty)
     }
+
+    /// gatefold#94: a chapter load whose document request still hadn't reached the server when it had stood still its
+    /// first mark (15 s, `ChapterLoads.stillMarksMs`) is counted by kind, so phones say whether theirs stall before the
+    /// server, where nothing else counts them. It is not another load: a request that reaches the server later is
+    /// counted then.
+    @Test func aRequestThatNeverReachedTheServerCountsByKind() {
+        var waits = ServerWaits()
+        waits.add(.later, ms: 300)
+        waits.unreached(.first)
+        waits.unreached(.first)
+        waits.unreached(.later)
+        let counts = waits.take()
+        #expect(counts.unreached(.first) == 2)
+        #expect(counts.unreached(.later) == 1)
+        #expect(counts.loads == 1, "not another load")
+        #expect(waits.take().unreached(.first) == 0, "taken, it starts again")
+    }
+
+    /// Unreached requests alone are still sent: they are the stall this counts.
+    @Test func unreachedRequestsAloneAreStillSent() {
+        var waits = ServerWaits()
+        waits.unreached(.later)
+        let counts = waits.take()
+        #expect(counts.loads == 0)
+        #expect(!counts.isEmpty)
+    }
 }
