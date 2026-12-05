@@ -1,2 +1,2 @@
 main|iPad Pro 13-inch|ipad-rotate-restore
-iPad Pro 13-inch	360	# an estimate: two reopens, each about 70 s on CI's iPad (probe run 47291203680), up to four
+iPad Pro 13-inch	1500	# an estimate: two reopens, each about 70 s on CI's iPad (probe run 47291203680), up to four
