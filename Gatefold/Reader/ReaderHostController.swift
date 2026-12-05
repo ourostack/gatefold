@@ -1449,8 +1449,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         readerLog.notice("keys: a search sheet opens; the keys were the \(self.keysBeforePanel?.rawValue ?? "", privacy: .public)'s, the reader \(took ? "holds" : "was refused", privacy: .public) them")
     }
 
-    /// A search sheet closes: the reader takes the keys, which ends his typing in its field, and keeps them until his
-    /// next touch on the page gives them to the page itself. Left to UIKit, the keys went back to the page's web view as
+    /// A search sheet closes: the reader takes the keys, which ends his typing in its field, and keeps them until a long
+    /// press on the page, which selects words, gives them to the page itself (a tap doesn't: ourostack/swift-toolkit#36). Left to UIKit, the keys went back to the page's web view as
     /// the sheet went, and WebKit's take of them (`becomeFirstResponderForWebView`, then `stopDeferringInputViewUpdates`
     /// waiting on the page's process) fell in main's hold after the tap (tap-to-words probe run 46855618995, at 1053 and
     /// 1280 ms). A view controller's take costs nothing like it. Nothing the page answers needs its web view to hold
