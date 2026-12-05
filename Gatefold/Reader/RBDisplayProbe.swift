@@ -15,6 +15,14 @@ enum RBDisplayProbe {
     nonisolated(unsafe) private static var installed = false
     nonisolated(unsafe) private static var textures: [String] = []
     nonisolated(unsafe) private static var depth = 0
+    /// Each RBLayer's bounds and display count at its last display, from the first layout on.
+    nonisolated(unsafe) private static var seen: [ObjectIdentifier: (size: CGSize, displays: Int)] = [:]
+
+    /// From the first layout: install, so the turn's displays can say whether their layer is new or resized.
+    @MainActor static func track() {
+        install()
+        readerLog.notice("PROBE rb: tracking")
+    }
 
     @MainActor static func watch(for seconds: Double) {
         install()
@@ -30,14 +38,32 @@ enum RBDisplayProbe {
             typealias Display = @convention(c) (AnyObject, Selector) -> Void
             let original = unsafeBitCast(method_getImplementation(method), to: Display.self)
             let timed: @convention(block) (AnyObject) -> Void = { layer in
-                guard Thread.isMainThread, CACurrentMediaTime() < until else { original(layer, display); return }
+                guard Thread.isMainThread else { original(layer, display); return }
+                guard CACurrentMediaTime() < until else {
+                    original(layer, display)
+                    if let l = layer as? CALayer {
+                        let id = ObjectIdentifier(l)
+                        seen[id] = (l.bounds.size, (seen[id]?.displays ?? 0) + 1)
+                    }
+                    return
+                }
                 depth += 1
                 if depth == 1 { textures = [] }
                 let start = CACurrentMediaTime()
                 original(layer, display)
                 let ms = (CACurrentMediaTime() - start) * 1000
                 depth -= 1
-                guard depth == 0, ms >= 8, let layer = layer as? CALayer else { return }
+                guard depth == 0, let layer = layer as? CALayer else { return }
+                let id = ObjectIdentifier(layer)
+                let before = seen[id]
+                seen[id] = (layer.bounds.size, (before?.displays ?? 0) + 1)
+                let why = before.map { b in b.size == layer.bounds.size ? "same size, display \(b.displays + 1)" : "was \(Int(b.size.width))x\(Int(b.size.height)), display \(b.displays + 1)" } ?? "new layer"
+                let hidden = MainActor.assumeIsolated { () -> String in
+                    var l: CALayer? = layer
+                    while let c = l { if c.isHidden || c.opacity == 0 { return "hidden" }; l = c.superlayer }
+                    return "shown"
+                }
+                guard ms >= 8 || before != nil else { return }
                 let chain: [String] = MainActor.assumeIsolated {
                     var chain: [String] = []
                     var owner: CALayer? = layer
@@ -52,7 +78,7 @@ enum RBDisplayProbe {
                     return chain
                 }
                 let made = textures.isEmpty ? "none" : textures.joined(separator: " ")
-                readerLog.notice("PROBE rb: display \(Int(ms.rounded()), privacy: .public) ms, layer \(Int(layer.bounds.width), privacy: .public)x\(Int(layer.bounds.height), privacy: .public), textures made \(textures.count, privacy: .public) [\(made, privacy: .public)], views \(chain.joined(separator: " < "), privacy: .public)")
+                readerLog.notice("PROBE rb: display \(Int(ms.rounded()), privacy: .public) ms (\(why, privacy: .public), \(hidden, privacy: .public), scale \(layer.contentsScale, privacy: .public)), layer \(Int(layer.bounds.width), privacy: .public)x\(Int(layer.bounds.height), privacy: .public), textures made \(textures.count, privacy: .public) [\(made, privacy: .public)], views \(chain.joined(separator: " < "), privacy: .public)")
             }
             method_setImplementation(method, imp_implementationWithBlock(timed))
         } else {

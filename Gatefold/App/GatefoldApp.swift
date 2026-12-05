@@ -465,6 +465,7 @@ struct RootView: View {
     private func lookForReopenPicture(size: CGSize) {
         guard !reopenLooked else { return }
         reopenLooked = true
+        RBDisplayProbe.track()
         guard let id = app.reopenBookID else { return }
         // The window's own size, safe area and all, as the picture was taken.
         let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow ?? ($0 as? UIWindowScene)?.windows.first }.first
