@@ -3530,6 +3530,25 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             self.hitMap = rects.map { TurnZoneCatch.HitMap(key: key, rects: $0.map(\.rect)) }
             self.inBookLinks = rects?.filter(\.inBook).map(\.rect) ?? []
             if LaunchOptions.isUITest { self.publishTurnZoneProbe() }
+            if LaunchOptions.lateImage { self.lateImageStep() }
+        }
+    }
+
+    /// UI tests (`-GatefoldLateImage`): 0 until the late image is placed, 1 until its picture arrives, then 2.
+    private var lateImageStage = 0
+
+    /// UI tests: the late image's next step, on a settled page whose map was just read: placed the first time, its picture
+    /// the next (`ReaderJS.lateImagePlace`, `lateImageArrive`).
+    private func lateImageStep() {
+        guard lateImageStage < 2, !isTurning, pageSettled, let web = Self.webViewOnScreen(in: navigator.view) else { return }
+        let stage = lateImageStage
+        lateImageStage += 1
+        web.evaluateJavaScript(stage == 0 ? ReaderJS.lateImagePlace : ReaderJS.lateImageArrive) { [weak self] result, _ in
+            MainActor.assumeIsolated {
+                let said = result as? String ?? "nothing"
+                readerLog.notice("UI test: the late image \(stage == 0 ? "placed" : "picture arrived", privacy: .public): \(said, privacy: .public)")
+                self?.markForTest("reader.lateImage", said)
+            }
         }
     }
 

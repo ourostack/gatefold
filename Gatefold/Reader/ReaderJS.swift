@@ -759,6 +759,22 @@ enum ReaderJS {
     """
 
     static let visibleText = "window.gatefold ? window.gatefold.visibleText() : null"
+
+    /// UI tests (`-GatefoldLateImage`): a 200-point image with no picture yet, placed in the text at the page's middle, as
+    /// a book's image whose box is laid out before its picture loads. Answers "placed" or "none".
+    static let lateImagePlace = """
+    (() => { const r = document.caretRangeFromPoint ? document.caretRangeFromPoint(innerWidth / 2, innerHeight / 2) : null;
+      if (!r) return 'none';
+      const img = document.createElement('img'); img.id = 'gatefoldLateImage'; img.width = 200; img.height = 200; img.alt = '';
+      r.insertNode(img); return 'placed'; })()
+    """
+
+    /// UI tests: the late image's picture arrives, a red square that fills its box. Answers "arrived" or "none".
+    static let lateImageArrive = """
+    (() => { const img = document.getElementById('gatefoldLateImage'); if (!img) return 'none';
+      img.src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGO4IyICAALUAQVZcNPCAAAAAElFTkSuQmCC';
+      return 'arrived'; })()
+    """
     /// 1 when the loaded page's document has no words at all, only pictures (a book's cover): waiting for its words is
     /// waiting for nothing. Judged by the document, never by what has rendered: a chapter whose words lay out late, or
     /// are hidden for now, has text nodes, so it is never wordless. A script's or a style's text isn't words; a page with
