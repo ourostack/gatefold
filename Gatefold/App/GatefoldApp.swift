@@ -1,5 +1,6 @@
 import GatefoldCore
 import OuroHX
+import ReadiumNavigator
 import ReadiumShared
 import SwiftUI
 import WebKit
@@ -146,10 +147,14 @@ enum LaunchClock {
 }
 
 /// Starts WebKit while the shelf is up (its frameworks, network process and window-side services), so the first book
-/// opens on a warm engine instead of paying for its start behind the cover.
+/// opens on a warm engine instead of paying for its start behind the cover. Its web view is the one Readium keeps for
+/// the next navigator's first spread (`EPUBNavigatorViewController.prewarmWebView()`), so that spread loads in a page
+/// process already started: one made at the tap launched in about 1.5 s on CI's Duo and handled its first message 3.4
+/// to 4.2 s after that, 5.6 to 6.2 s from the tap to the first request (gatefold#1063).
 @MainActor
 enum WebWarmup {
-    private(set) static var view: WKWebView?
+    /// Held weakly: Readium keeps it until a spread takes it, and that spread's page holds it after.
+    private(set) static weak var view: UIView?
     /// A book opening (behind the shelf, or the reader's own at launch) starts WebKit itself, and
     /// sooner; the warm-up would only hold the main thread beside it.
     static var bookIsOpening = false
@@ -223,8 +228,11 @@ enum WebWarmup {
         let mine = run
         let began = Date()
         defer { readerLog.notice("launch: web warm-up took \(Date().timeIntervalSince(began), privacy: .public) s, a frame between its pieces") }
-        let web = OwnLaunchWork.measure("web warm-up: web view") { WKWebView(frame: CGRect(x: 0, y: 0, width: 10, height: 10)) }
+        let before = MemoryFootprint.appBytes()
+        let web = OwnLaunchWork.measure("web warm-up: web view") { EPUBNavigatorViewController.prewarmWebView() }
         view = web
+        // Its page process is its own and isn't counted here (CI reads it from the host); this is the app's side.
+        readerLog.notice("launch: web warm-up kept a web view for the next book; the app's footprint \(MemoryFootprint.text(MemoryFootprint.appBytes()), privacy: .public), \(MemoryFootprint.text(MemoryFootprint.appBytes() - before), privacy: .public) of it since the web view")
         // A book that began to open meanwhile starts WebKit itself; the rest would only hold main and share the CPU
         // with its first chapter.
         await nextFrame()
@@ -232,14 +240,14 @@ enum WebWarmup {
         // WebKit's network process, shared by every web view of the default store, the books' too: asked for its
         // records, it starts, off the main thread.
         OwnLaunchWork.measure("web warm-up: network") {
-            web.configuration.websiteDataStore.fetchDataRecords(ofTypes: [WKWebsiteDataTypeCookies]) { _ in }
+            WKWebsiteDataStore.default().fetchDataRecords(ofTypes: [WKWebsiteDataTypeCookies]) { _ in }
         }
         await nextFrame()
         if bookIsOpening || run != mine { return }
         // A web view's first trip into a window loads WebKit's window-side services (Screen Time's page
         // controller among them) on the main thread; pay that here, not on the first open.
+        let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
         OwnLaunchWork.measure("web warm-up: window") {
-            let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
             web.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
             web.alpha = 0.01
             web.isUserInteractionEnabled = false
@@ -248,10 +256,11 @@ enum WebWarmup {
         }
         // Then out again, and kept: WebKit stays started. Left in the window, its scroll view re-insets in
         // UIKit's animation each time the status bar shows or hides with the reader's controls, and a UI test's
-        // taps wait on those animations (one that never stopped held every tap after it 60 s).
+        // taps wait on those animations (one that never stopped held every tap after it 60 s). A book that opened
+        // meanwhile took it into its page: it stays there.
         tripOut = Task { @MainActor in
             try? await Task.sleep(for: tripOutAfter)
-            guard !Task.isCancelled, run == mine else { return }
+            guard !Task.isCancelled, run == mine, let window, web.superview === window else { return }
             OwnLaunchWork.measure("web warm-up: out of the window") { web.removeFromSuperview() }
         }
     }
@@ -623,7 +632,7 @@ struct RootView: View {
         // A book not open behind the shelf: how long its first chapter takes to be asked of it.
         BookOpener.tapped()
         // Its start and its end, so an open that hangs in the parse is told from one that never began (gatefold#432).
-        readerLog.notice("open: \(book.id, privacy: .public) parsing (no warm page)")
+        readerLog.notice("open: \(book.id, privacy: .public) parsing (no warm page); a warm web view \(EPUBNavigatorViewController.hasWarmWebView, privacy: .public)")
         Task {
             defer { opening = false }
             do {
