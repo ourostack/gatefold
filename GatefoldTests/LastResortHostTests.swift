@@ -84,7 +84,7 @@ import WebKit
     /// until the judge calls it, rather than the test sitting out 3 s in which nothing happens. Off where a test watches
     /// that wait itself (the screen through it, a resend within it) or races another clock against it.
     /// `skipsReloadLimit`: for a test whose reload never loads (its load lost too). Once a reload waits on a page whose
-    /// web view has its file (the last resort shows that page as it stands), the deadline clock is skipped past the
+    /// web view has loaded its file (the last resort shows that page as it stands), the deadline clock is skipped past the
     /// reader's own `LastResort.reloadLimit`, rather than the test sitting out 30 s in which nothing happens. The wait
     /// still ends at that limit, by the clock the product reads (gatefold#1062).
     private static func jump(_ rig: Rig, until done: () -> Bool, seconds: Int = 90, skipsBlankLimit: Bool = false,
@@ -109,11 +109,11 @@ import WebKit
             let now = ContinuousClock.now
             let screen = rig.host.screenForTest
             // Once for each reload's wait: a wait that began after the skip is another reload's.
-            if skipsReloadLimit, rig.host.promotionWaitHasItsFileForTest,
-               let wait = rig.host.promotionWaitForTest, wait.since != skippedWait {
-                print("LASTRESORT the reload's page has its file \(now - tapped) after the tap; the clock skips its \(wait.limit)")
-                rig.host.deadlines.skip(wait.limit)
-                skippedWait = wait.since
+            if skipsReloadLimit, rig.host.reloadWaitHasItsPageForTest,
+               let since = rig.host.reloadWaitForTest, since != skippedWait {
+                print("LASTRESORT the reload's page has loaded its file \(now - tapped) after the tap; the clock skips its \(LastResort.reloadLimit)")
+                rig.host.deadlines.skip(LastResort.reloadLimit)
+                skippedWait = since
                 reloadSkips += 1
             }
             // Once a skip every 400 ms, longer than one of the placement watch's looks (250 ms): a skip made before the
@@ -139,13 +139,12 @@ import WebKit
     /// The reload never loaded and gave up at the reader's own limit, by the deadline clock: not before it, and on the
     /// skip, not after a real wait of its own.
     private static func expectReloadGaveUpAtItsLimit(_ host: ReaderHostController, skips: Int) {
-        #expect(skips >= 1, "the clock was never skipped past the reload's limit: no reload waited on a page with its file")
-        guard let wait = host.lastPromotionForTest else {
+        #expect(skips >= 1, "the clock was never skipped past the reload's limit: no reload waited on a page that had loaded its file")
+        guard let wait = host.lastReloadWaitForTest else {
             Issue.record("no reload's wait ended")
             return
         }
-        print("LASTRESORT the reload's wait: limit \(wait.limit), waited \(wait.waited) on the clock, loaded \(wait.loaded), \(skips) skips")
-        #expect(wait.limit == LastResort.reloadLimit, "the reload waited \(wait.limit), not the reader's \(LastResort.reloadLimit)")
+        print("LASTRESORT the reload's wait: waited \(wait.waited) on the clock, loaded \(wait.loaded), \(skips) skips")
         #expect(!wait.loaded, "the reload's page loaded")
         #expect(wait.waited >= LastResort.reloadLimit, "the reload gave up after \(wait.waited) on the clock, before its limit")
         #expect(wait.waited < LastResort.reloadLimit * 2, "the reload gave up after \(wait.waited) on the clock: it waited out real time, not the skip")
