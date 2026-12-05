@@ -72,25 +72,38 @@ final class MetalCurlRenderer: Sendable {
         return MetalCurlRenderer(device: device, queue: queue, pipeline: pipeline)
     }
 
-    /// A picture as a texture, drawn into 8-bit sRGB as the SwiftUI curl's layer holds it, off main. A wide-colour
-    /// picture is converted (the pixel check's wide-colour cover page says whether that matches today's curl).
+    /// A picture as a texture, off main, holding what the SwiftUI curl's layer holds: 8-bit sRGB for an sRGB picture, and
+    /// for a wide-colour one (16 bits a component, or a wide gamut) half floats in extended sRGB, whose colours past sRGB
+    /// the curl shades before they are clamped, as SwiftUI's layer does. Drawn into 8 bits first, a Display P3 red was
+    /// up to 44 levels apart from SwiftUI's mid-curl, over 20,000 pixels near the landing (MetalCurlTests).
     nonisolated func texture(_ image: CGImage) -> MTLTexture? {
         let w = image.width, h = image.height
-        guard w > 0, h > 0, let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Self.pixelFormat, width: w, height: h, mipmapped: false)
+        let wide = image.bitsPerComponent > 8 || (image.colorSpace?.isWideGamutRGB ?? false)
+        let bytesPerPixel = wide ? 8 : 4
+        guard w > 0, h > 0, let space = CGColorSpace(name: wide ? CGColorSpace.extendedSRGB : CGColorSpace.sRGB) else { return nil }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: wide ? .rgba16Float : Self.pixelFormat,
+                                                                  width: w, height: h, mipmapped: false)
         descriptor.usage = .shaderRead
         descriptor.storageMode = .shared
         guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
-        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        let info = wide
+            ? CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.floatComponents.rawValue | CGBitmapInfo.byteOrder16Little.rawValue
+            : CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        var bytes = [UInt8](repeating: 0, count: w * h * bytesPerPixel)
         let drew: Bool = bytes.withUnsafeMutableBytes { buffer in
-            guard let ctx = CGContext(data: buffer.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+            guard let ctx = CGContext(data: buffer.baseAddress, width: w, height: h, bitsPerComponent: wide ? 16 : 8,
+                                      bytesPerRow: w * bytesPerPixel, space: space, bitmapInfo: info)
             else { return false }
             ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-            texture.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: buffer.baseAddress!, bytesPerRow: w * 4)
+            texture.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: buffer.baseAddress!, bytesPerRow: w * bytesPerPixel)
             return true
         }
         return drew ? texture : nil
+    }
+
+    /// A texture's bytes, for the log and the counts.
+    nonisolated static func bytes(of texture: MTLTexture) -> Int {
+        texture.width * texture.height * (texture.pixelFormat == .rgba16Float ? 8 : 4)
     }
 
     /// The curl's arguments, laid out as `CurlUniforms` in MetalCurl.metal.
@@ -209,7 +222,7 @@ final class MetalCurlView: UIView {
         guard let cg = image.cgImage else { return nil }
         let made = await Task.detached(priority: .userInitiated) { MadeTexture(texture: renderer.texture(cg)) }.value.texture
         top = made
-        return made.map { $0.width * $0.height * 4 }
+        return made.map(MetalCurlRenderer.bytes(of:))
     }
 
     /// Shows the curl and starts its display link, at the display's highest rate.
@@ -269,7 +282,7 @@ final class MetalCurlView: UIView {
             self.uploading = nil
             self.beneath = made
             self.beneathImage = image
-            readerLog.notice("metal curl: the page beneath's texture holds \(String(format: "%.1f MB", Double((made?.width ?? 0) * (made?.height ?? 0) * 4) / 1_000_000), privacy: .public)")
+            readerLog.notice("metal curl: the page beneath's texture holds \(String(format: "%.1f MB", Double(made.map(MetalCurlRenderer.bytes(of:)) ?? 0) / 1_000_000), privacy: .public)")
         }
     }
 }

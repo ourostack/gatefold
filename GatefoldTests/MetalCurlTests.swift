@@ -144,6 +144,7 @@ import UIKit
     /// A curl ended mid-flight (the book closed) still says its flight landed, so the turn waiting on it goes on.
     @Test func aResetLandsTheFlight() {
         let m = CurlModel()
+        m.drawnByMetal = true  // only a Metal turn flies its finger
         var landings = 0
         m.fly(to: .zero, along: CurlTiming.landing(isSpread: false)) { landings += 1 }
         m.reset()

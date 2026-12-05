@@ -55,10 +55,16 @@ static half4 onPaper(texture2d<half> picture, float2 u, float framed, float4 fra
     return picture.sample(linearClamp, u / size);
 }
 
-// `CurlOverlay`'s `page(top)` as the shader's layer samples it, at a point in effect space.
+// `CurlOverlay`'s `page(top)` as the shader's layer samples it, at a point in effect space. SwiftUI's layer is
+// transparent past its edges, and its linear sample there mixes the edge pixel with that: so a sample within a pixel
+// of the edge fades by how far past the last pixel's centre it is, and one further out is transparent. The underside
+// samples past the page's edge as it rolls (up to 42 levels apart along the roll without this, MetalCurlTests).
 static half4 layer(texture2d<half> top, float2 s, constant CurlUniforms &k, half4 paper) {
     float2 u = k.mirror > 0.5 ? float2(k.size.x - s.x, s.y) : s;
-    return onPaper(top, u, k.topFramed, k.topFrame, k.size, paper);
+    float2 px = u * k.scale;
+    float2 edge = k.size * k.scale;
+    float2 cover = clamp(px + 0.5, 0.0, 1.0) * clamp(edge + 0.5 - px, 0.0, 1.0);
+    return onPaper(top, u, k.topFramed, k.topFrame, k.size, paper) * half(cover.x * cover.y);
 }
 
 fragment half4 metalCurlFragment(CurlVertexOut in [[stage_in]],
