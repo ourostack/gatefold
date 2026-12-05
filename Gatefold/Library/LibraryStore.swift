@@ -928,10 +928,11 @@ final class LibraryStore {
         coversReading = []
     }
 
+    /// The writes of this shelf's index (`IndexWrites`).
+    @ObservationIgnored let indexWrites = IndexWrites()
+
     private func save() {
-        if let data = try? JSONEncoder().encode(books) {
-            try? data.write(to: indexURL, options: .atomic)
-        }
+        indexWrites.write(books, to: indexURL)
     }
 
     /// Clears everything (DEBUG launch option for tests and screenshots).
