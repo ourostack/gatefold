@@ -370,6 +370,7 @@ struct ReopenPictureView: View {
             curl.ink = theme.text
             curl.isDark = theme.palette.isDark
             curl.top = top
+            curl.topFrame = nil
             // Beneath, for now, the page itself: the corner lifts off a stack of them.
             curl.beneath = top
             curl.beneathFrame = nil

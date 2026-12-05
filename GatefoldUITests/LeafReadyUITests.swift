@@ -90,6 +90,40 @@ final class LeafReadyUITests: XCTestCase {
         XCTAssertEqual(checks.dropFirst().first ?? 0, 0, "the turn's leaf showed the late picture, not the page before it: \(line)")
     }
 
+    /// The leaf kept as its web view's own picture (gatefold#1044) draws the turn's curl, at its first frame and mid-curl,
+    /// the same as the whole page drawn on the paper: no byte more than 1 level apart (`-GatefoldCheckTopFrame`), with
+    /// controls that show the check sees the curl and where the leaf sits. ["matched", "differed", "whole", "blind"]
+    private func checkTopFrames(_ name: String, extra: [String]) -> (counts: [Int], line: String) {
+        let quiet = 3
+        launch(["-GatefoldCheckTopFrame", "YES", "-GatefoldQuietTurns", "\(quiet)"] + extra)
+        el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+        // Quiet: no query while the reader turns.
+        Thread.sleep(forTimeInterval: Double(quiet + 1) * 3)
+        waitForLandings(quiet + 1)
+        let line = "LEAFREADY \(name) top frames \(el("reader.topFrameChecks").value as? String ?? "none"); leaf \(el("reader.leafReady").value as? String ?? "none"); landings \(el("reader.turnLandings").value as? String ?? "none")"
+        print(line)
+        XCTContext.runActivity(named: line) { _ in }
+        XCTAssertEqual(counts("reader.turnLandings").first ?? 0, quiet + 1, "his turn and the reader's \(quiet) landed: \(line)")
+        let c = counts("reader.topFrameChecks")
+        XCTAssertEqual(c.count, 4, "each turn's curl was checked: \(line)")
+        XCTAssertEqual(c.dropFirst().first ?? -1, 0, "no turn's curl at its leaf's frame differed from the whole page: \(line)")
+        XCTAssertEqual(c.dropFirst(3).first ?? -1, 0, "every check's controls saw the curl and where the leaf sat: \(line)")
+        return (c, line)
+    }
+
+    func testATurnsCurlIsTheSameAtItsLeafsFrame() {
+        let (c, line) = checkTopFrames("page", extra: [])
+        XCTAssertGreaterThanOrEqual(c.first ?? 0, 3, "the reader's turns' leaves were kept at their frames and checked: \(line)")
+    }
+
+    func testASpreadsCurlIsTheSameAtItsLeafsFrame() {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let (c, line) = checkTopFrames("spread", extra: ["-GatefoldForcePosture", "spread"])
+        // A spread's leaf may be the whole page (two web views are drawn again on the paper); either way none differs.
+        XCTAssertGreaterThanOrEqual((c.first ?? 0) + (c.dropFirst(2).first ?? 0), 3, "the reader's turns were checked: \(line)")
+    }
+
     /// On demand, not in a shard (`scripts/ci-shards.unrun`): the late picture ten times, for how often a ready leaf
     /// differs from its page. A probe's dispatch runs it with `only_tests`.
     func testALatePictureTenTimes() {

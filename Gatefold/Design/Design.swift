@@ -554,6 +554,10 @@ enum LaunchOptions {
     /// UI tests: a turn whose leaf picture was made before it, once the page had settled, also pictures the page as the
     /// turn starts and compares the two (`reader.leafChecks`), so a leaf that no longer shows the page can't go unseen.
     static var checksLeaf: Bool { isUITest && defaults.bool(forKey: "GatefoldCheckLeaf") }
+    /// UI tests: a turn whose leaf is kept where its web view sits draws its curl's first frame, and a frame mid-curl,
+    /// both ways, at its frame and as the whole page drawn on the paper, and compares their pixels (`reader.topFrameChecks`,
+    /// gatefold#1044).
+    static var checksTopFrame: Bool { isUITest && defaults.bool(forKey: "GatefoldCheckTopFrame") }
     /// UI tests: a picture that arrives late. Once the opened page has settled, a 200-point image with no picture yet is
     /// placed in the text at the page's middle; once the page has settled again, its picture arrives, a red square: the
     /// page repaints and nothing on it moves (`reader.lateImage`).
