@@ -239,6 +239,10 @@ final class MainThreadWatch: @unchecked Sendable {
     private var profileDepths: [Int] = []
     /// Each sample's time (`CACurrentMediaTime`), so a hold the whole process stalled in is as long as the clock says.
     private var profileTimes: [Double] = []
+    /// Probe (reopen stretch): main's CPU time (ms) and run state at each sample, so a gap in the samples says whether
+    /// main ran through it (the sampler starved) or not (the process starved, or main waited).
+    private var profileCPU: [Double] = []
+    private var profileState: [Int32] = []
     /// When the profile began, so its holds (timed from its start) can be laid against reader.log's lines.
     private var profileStarted = Date()
     /// One profile sample's frames, as `frames` is the watch's own: filled while main is suspended.
@@ -256,6 +260,10 @@ final class MainThreadWatch: @unchecked Sendable {
         profileDepths.reserveCapacity(Self.profileCapacity)
         profileTimes = []
         profileTimes.reserveCapacity(Self.profileCapacity)
+        profileCPU = []
+        profileCPU.reserveCapacity(Self.profileCapacity)
+        profileState = []
+        profileState.reserveCapacity(Self.profileCapacity)
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now(), repeating: .microseconds(Int(Self.profileEvery * 1_000_000)), leeway: .microseconds(200))
         timer.setEventHandler { [unowned self] in profileTick() }
@@ -270,6 +278,20 @@ final class MainThreadWatch: @unchecked Sendable {
         for i in 0..<count { base[i] = sample[i] }
         profileDepths.append(count)
         profileTimes.append(CACurrentMediaTime())
+        var info = thread_basic_info()
+        var infoCount = mach_msg_type_number_t(MemoryLayout<thread_basic_info>.size / MemoryLayout<natural_t>.size)
+        let got = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(infoCount)) { thread_info(mainThread, thread_flavor_t(THREAD_BASIC_INFO), $0, &infoCount) }
+        }
+        if got == KERN_SUCCESS {
+            let ms = Double(info.user_time.seconds + info.system_time.seconds) * 1000
+                + Double(info.user_time.microseconds + info.system_time.microseconds) / 1000
+            profileCPU.append(ms)
+            profileState.append(info.run_state)
+        } else {
+            profileCPU.append(-1)
+            profileState.append(-1)
+        }
     }
 
     /// Tests only: ends the profile and hands `done`, on the watch's queue, the ms main spent in samples with a frame
@@ -285,10 +307,28 @@ final class MainThreadWatch: @unchecked Sendable {
 
     private func endProfile() -> String {
         let started = profileStarted.formatted(.iso8601.time(includingFractionalSeconds: true).timeZone(separator: .omitted))
+        let cpu = profileCPU, states = profileState
         let (stacks, times) = endProfileStacks()
+        // Probe: each gap of 10 ms or more between samples, with how much CPU main used across it.
+        var gaps: [String] = []
+        let stateName = [1: "running", 2: "stopped", 3: "waiting", 4: "uninterruptible", 5: "halted"]
+        func top(_ stack: [String]) -> String {
+            stack.prefix(8).map { $0.count > 70 ? String($0.prefix(70)) : $0 }.joined(separator: " < ")
+        }
+        var lostTotal = 0.0, ranTotal = 0.0
+        for i in 1..<max(1, min(times.count, cpu.count, stacks.count)) {
+            let gap = (times[i] - times[i - 1]) * 1000
+            guard gap >= 10, cpu[i] >= 0, cpu[i - 1] >= 0 else { continue }
+            let ran = cpu[i] - cpu[i - 1]
+            lostTotal += gap; ranTotal += ran
+            gaps.append(String(format: "gap %.0f ms at %.0f ms: main ran %.0f ms of it; state %@ before, %@ after; before: %@ | after: %@",
+                               gap, (times[i - 1] - times[0]) * 1000, ran, stateName[Int(states[i - 1])] ?? "\(states[i - 1])",
+                               stateName[Int(states[i])] ?? "\(states[i])", top(stacks[i - 1]), top(stacks[i])))
+        }
+        gaps.insert(String(format: "gaps of 10 ms or more: %d, %.0f ms; main ran %.0f ms of them", gaps.count, lostTotal, ranTotal), at: 0)
         return "started \(started) UTC\n" + StackProfile(samples: stacks, every: Self.profileEvery, times: times)
             .text(top: 80, ours: "(Gatefold", holds: 3, paths: Self.profilePaths, beneath: Self.profileBeneath,
-                  phases: Self.profilePhases)
+                  phases: Self.profilePhases) + "\n" + gaps.map { "PROBEGAP " + $0 }.joined(separator: "\n")
     }
 
     /// Stops the profile and hands back its samples' stacks, each frame named `symbol (image)`, and their times.
