@@ -80,6 +80,18 @@ import Testing
         #expect(try #require(frankenstein.otherSince) < before, "the InkPad's own date, not the fetch time")
     }
 
+    /// The shelf's index is written off main. After a Cloud merge, its write's fsync held main 1.0 and 1.3 s as books
+    /// opened on CI (main run 47495340665, ipad-place-justify-more and ipad-taps-portrait; desk evidence jank-rank,
+    /// top-2026-12-05.md).
+    @Test func theShelfsIndexIsWrittenOffMain() async {
+        let (store, _) = makeStore()
+        await store.refresh()
+        IndexWrites.waitForWrites()
+        let writes = store.indexWrites.wroteOnMain
+        #expect(!writes.isEmpty, "the merge saved the shelf's index")
+        #expect(!writes.contains(true), "the shelf's index was written on main: \(writes)")
+    }
+
     @Test func theShelfComesBackFromDiskBeforeAnyFetch() async throws {
         let (store, root) = makeStore()
         await store.refresh()
