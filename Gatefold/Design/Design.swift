@@ -568,6 +568,8 @@ enum LaunchOptions {
     /// UI tests: an arm of gatefold#991's A/B on one runner, `kept` or `redrawn` (`-GatefoldTurnPicturesArm`). The
     /// `redrawn` arm draws every picture of the page again on the paper, as before #991, so the two can be timed side
     /// by side on the same runner (`TurnPicturesABUITests`).
+    /// Probe (gatefold#1044): `RBTurnProbe` counts RBLayer displays on main in each turn (`-GatefoldRBTurnProbe`).
+    static var rbTurnProbe: Bool { isUITest && defaults.bool(forKey: "GatefoldRBTurnProbe") }
     static var turnPicturesArm: String? { isUITest ? defaults.string(forKey: "GatefoldTurnPicturesArm") : nil }
     static var redrawsPictures: Bool { turnPicturesArm == "redrawn" }
     /// Tests: every book turns its pages this way.

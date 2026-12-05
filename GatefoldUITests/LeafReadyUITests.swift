@@ -124,6 +124,24 @@ final class LeafReadyUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual((c.first ?? 0) + (c.dropFirst(2).first ?? 0), 3, "the reader's turns were checked: \(line)")
     }
 
+    /// Probe (gatefold#1044): RBLayer displays on main in each turn (`-GatefoldRBTurnProbe`), the leaf at its frame
+    /// against the leaf as the whole page, arms in the order framed, wholeleaf, wholeleaf, framed; the curl's pixels
+    /// checked each turn as well.
+    func testRBDisplaysPerTurnFramedAgainstWhole() {
+        for arm in ["framed", "wholeleaf", "wholeleaf", "framed"] {
+            app.terminate()
+            launch(["-GatefoldRBTurnProbe", "YES", "-GatefoldTurnPicturesArm", arm, "-GatefoldCheckTopFrame", "YES",
+                    "-GatefoldQuietTurns", "5"])
+            el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+            Thread.sleep(forTimeInterval: 6 * 3)
+            waitForLandings(6)
+            let line = "LEAFREADY rb \(arm) top frames \(el("reader.topFrameChecks").value as? String ?? "none"); leaf \(el("reader.leafReady").value as? String ?? "none"); landings \(el("reader.turnLandings").value as? String ?? "none")"
+            print(line)
+            XCTContext.runActivity(named: line) { _ in }
+            XCTAssertEqual(counts("reader.turnLandings").first ?? 0, 6, "his turn and the reader's 5 landed: \(line)")
+        }
+    }
+
     /// On demand, not in a shard (`scripts/ci-shards.unrun`): the late picture ten times, for how often a ready leaf
     /// differs from its page. A probe's dispatch runs it with `only_tests`.
     func testALatePictureTenTimes() {

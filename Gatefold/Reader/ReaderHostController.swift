@@ -180,7 +180,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             if isTurning, turnInput != nil { turnSignpost = TurnSignposts.begin() }
             if !isTurning, let id = turnSignpost { TurnSignposts.end(id); turnSignpost = nil }
             // Each turn's longest frame, for the log and the counts-only telemetry (`TurnFrames`).
-            if isTurning { frames.start() } else { noteTurnFrames(frames.stop(counting: counter != nil)) }
+            if isTurning { frames.start() } else {
+                let summary = frames.stop(counting: counter != nil)
+                if LaunchOptions.rbTurnProbe { RBTurnProbe.end() }
+                noteTurnFrames(summary)
+            }
             // UI tests: the quiet method's turns, each taken by the reader itself once the last has landed.
             if !isTurning, quietTurnsLeft > 0 {
                 quietTurnsLeft -= 1
@@ -3779,6 +3783,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// way and its page's words read in the layout he turned in (gatefold#534).
     private func prepareTurn(forward: Bool, startingAt point: CGPoint, committed: Bool = false) async -> Bool {
         guard !isTurning, weakModel != nil else { return false }
+        if LaunchOptions.rbTurnProbe { RBTurnProbe.begin() }
         // The leaf made once the page settled, if it shows this page (`makeLeafIfIdle`). Taken before the turn begins,
         // which lets any other go; a selection shows on the page, so a page with one is pictured as it is.
         let ready = readyLeaf.take(key: navigator.currentSelection == nil ? leafKey() : nil)
@@ -3831,6 +3836,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         curl.finger = curl.corner
         if LaunchOptions.checksTopFrame { checkTopFrame() }
         curl.isActive = true
+        if LaunchOptions.rbTurnProbe { RBTurnProbe.curlShows() }
         startFilmstrip()
         await nextFrame()
 
