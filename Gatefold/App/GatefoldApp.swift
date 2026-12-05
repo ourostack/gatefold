@@ -488,6 +488,7 @@ struct RootView: View {
         // probe/reopen-stretch: main every 2 ms for 2 s from the window's turn under the picture.
         MainThreadWatch.profileStart()
         readerLog.notice("PROBE prof: started")
+        RBDisplayProbe.watch(for: 2)
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(2))
             MainThreadWatch.profileStop { text in
