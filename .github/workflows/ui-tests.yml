@@ -300,9 +300,10 @@ jobs:
       - name: Record each turn with Instruments (probe only)
         run: |
           mkdir -p "$RUNNER_TEMP/duo/shots/trace"
-          nohup sh scripts/probe-xctrace-watch.sh "$RUNNER_TEMP/duo/shots/trace" "$RUNNER_TEMP/xtrace" "$UDID" > "$RUNNER_TEMP/duo/shots/trace/watch.out" 2>&1 &
+          XTRACE_TEMPLATE="Animation Hitches" nohup sh scripts/probe-xctrace-watch.sh "$RUNNER_TEMP/duo/shots/trace" "$RUNNER_TEMP/xtrace" "$UDID" > "$RUNNER_TEMP/duo/shots/trace/watch.out" 2>&1 &
           xcrun xctrace version || true
           xcrun xctrace list devices || true
+          xcrun xctrace list templates || true
       - id: left
         uses: ./.github/actions/time-left
         with:
@@ -421,9 +422,12 @@ jobs:
             [ -e "$t" ] || continue
             n=$(basename "$t" .trace)
             xcrun xctrace export --input "$t" --toc > "$RUNNER_TEMP/duo/shots/trace/$n.toc.xml" 2>&1 || true
-            xcrun xctrace export --input "$t" --xpath '/trace-toc/run[@number="1"]/data/table[@schema="time-profile"]' \
-              > "$RUNNER_TEMP/duo/shots/trace/$n.time-profile.xml" 2> "$RUNNER_TEMP/duo/shots/trace/$n.export.err" || true
-            gzip -f "$RUNNER_TEMP/duo/shots/trace/$n.time-profile.xml" || true
+            # Every table of hitches, frames and display, and the time profile, each its own file.
+            for schema in $(grep -o 'schema="[^"]*"' "$RUNNER_TEMP/duo/shots/trace/$n.toc.xml" | sed 's/schema="//; s/"$//' | sort -u | grep -iE 'hitch|frame|display|render|commit|vsync|time-profile'); do
+              xcrun xctrace export --input "$t" --xpath "/trace-toc/run[@number=\"1\"]/data/table[@schema=\"$schema\"]" \
+                > "$RUNNER_TEMP/duo/shots/trace/$n.$schema.xml" 2>> "$RUNNER_TEMP/duo/shots/trace/$n.export.err" || true
+              gzip -f "$RUNNER_TEMP/duo/shots/trace/$n.$schema.xml" || true
+            done
           done
           ls -la "$RUNNER_TEMP/duo/shots/trace" || true
           pkill -f "ouro-devicehub serve" || true

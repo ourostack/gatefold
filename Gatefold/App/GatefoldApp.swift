@@ -25,17 +25,6 @@ struct GatefoldApp: App {
         #endif
         // Readium's own log lines (its end hold's stops among them) go to the reader log.
         ReadiumLog.enable()
-        // Probe only (probe/rotate-xctrace-warm): one conformance search that finds nothing, off main, 3 s after launch,
-        // to see whether the first rotation's cold search (Instruments, probe runs 47570050789, 47573143035) is a cost
-        // of the process's first search, whoever makes it.
-        Task.detached(priority: .utility) {
-            try? await Task.sleep(for: .seconds(3))
-            let began = ContinuousClock.now
-            let found = (ProbeWarmUp() as Any) as? any CustomDebugStringConvertible
-            let took = began.duration(to: .now).components
-            let ms = Double(took.seconds) * 1000 + Double(took.attoseconds) / 1e15
-            readerLog.notice("probe warm: a conformance search off main took \(ms, privacy: .public) ms, found \(found != nil, privacy: .public)")
-        }
         // Counts-only download telemetry (TestFlight and release builds only), each report saying phone, pad or foldable.
         GatefoldTelemetry.shared.learnDeviceClass()
         GatefoldTelemetry.shared.start()
@@ -773,6 +762,3 @@ enum SystemInsetInjector {
     }
 }
 #endif
-
-/// Probe only: a type no protocol is asked about, so a cast of it searches every image's conformances.
-private struct ProbeWarmUp {}

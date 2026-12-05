@@ -17,7 +17,7 @@ while :; do
     pid=$(pgrep -n -x Gatefold)
     echo "$(date -u +%T.%N) $n: app pid ${pid:-none}" >> "$dir/watch.log"
     [ -n "$pid" ] || { echo "no app" > "$dir/$n.started"; continue; }
-    xcrun xctrace record --template 'Time Profiler' --device "$udid" --attach "$pid" --time-limit 6s --no-prompt \
+    xcrun xctrace record --template "${XTRACE_TEMPLATE:-Time Profiler}" --device "$udid" --attach "$pid" --time-limit 4s --no-prompt \
       --output "$traces/$n.trace" > "$dir/$n.record.log" 2>&1 &
     xpid=$!
     i=0
