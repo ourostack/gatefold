@@ -23,10 +23,6 @@ import WebKit
     }
 
     private static let chapterFile = "909196632077550380_1342-h-9.htm.html"
-    /// How long the tests whose reload never loads wait on it before the last resort, for the reader's 30 s: their
-    /// reload's load is lost, so it never loads however long it waits. Long enough that its web view has its page's
-    /// file by then (the last resort shows that page as it stands), which CI's slowest standby asked for in about 6 s.
-    private static let reloadLimit: Duration = .seconds(10)
 
     static func rig(_ name: String) async throws -> Rig {
         let publication = try await HighlightTests.publication()
@@ -62,8 +58,10 @@ import WebKit
         // made then. The jump waits for main to answer on time for 1 s, so the tests measure the jump, not the open (that
         // hold is gatefold#832). Most tests count no pages (`noPageCount`): none reads a page number, and the count took
         // 15 to 28 s of each test (main's runs 46676547102, 46657121020 and 46632243878). With it on, the jump also
-        // waits for the count to begin.
-        if LaunchOptions.counters != 0 {
+        // waits for the count to begin. Only a host that counts (`countsPagesForTest`): under `noPageCount` the count
+        // never begins, and the wait ran its full 15 s in every test (gatefold#1062; `LaunchOptions.counters` is nil in
+        // unit tests, and nil is not 0).
+        if host.countsPagesForTest {
             let counting = ContinuousClock.now + .seconds(15)
             while !host.countingForTest, ContinuousClock.now < counting { try await Task.sleep(for: .milliseconds(100)) }
         }
@@ -85,23 +83,39 @@ import WebKit
     /// `skipsBlankLimit`: once the page is bare, the host's deadline clock is skipped past `NeverPlaced.blankLimit`
     /// until the judge calls it, rather than the test sitting out 3 s in which nothing happens. Off where a test watches
     /// that wait itself (the screen through it, a resend within it) or races another clock against it.
-    private static func jump(_ rig: Rig, until done: () -> Bool, seconds: Int = 90,
-                             skipsBlankLimit: Bool = false) async throws -> (blank: Duration, done: Bool) {
+    /// `skipsReloadLimit`: for a test whose reload never loads (its load lost too). Once a reload waits on a page whose
+    /// web view has its file (the last resort shows that page as it stands), the deadline clock is skipped past the
+    /// reader's own `LastResort.reloadLimit`, rather than the test sitting out 30 s in which nothing happens. The wait
+    /// still ends at that limit, by the clock the product reads (gatefold#1062).
+    private static func jump(_ rig: Rig, until done: () -> Bool, seconds: Int = 90, skipsBlankLimit: Bool = false,
+                             skipsReloadLimit: Bool = false) async throws -> (blank: Duration, done: Bool, reloadSkips: Int) {
         rig.host.loseNextChapterLoad = true
         let tapped = ContinuousClock.now
         Task { await rig.model.go(to: rig.entry) }
-        return try await watch(rig, from: tapped, until: done, seconds: seconds, skipsBlankLimit: skipsBlankLimit)
+        return try await watch(rig, from: tapped, until: done, seconds: seconds, skipsBlankLimit: skipsBlankLimit,
+                               skipsReloadLimit: skipsReloadLimit)
     }
 
     /// Samples the screen every 100 ms from a tap at `tapped` until `done` or `seconds`, as `jump` does.
     private static func watch(_ rig: Rig, from tapped: ContinuousClock.Instant, until done: () -> Bool,
-                              seconds: Int, skipsBlankLimit: Bool = false) async throws -> (blank: Duration, done: Bool) {
+                              seconds: Int, skipsBlankLimit: Bool = false,
+                              skipsReloadLimit: Bool = false) async throws -> (blank: Duration, done: Bool, reloadSkips: Int) {
         let allowed = tapped + .seconds(1)
         var worst: Duration = .zero, lastFine = tapped, blank = false
         var skippedAt: ContinuousClock.Instant?
+        var reloadSkips = 0
+        var skippedWait: ContinuousClock.Instant?
         while !done(), ContinuousClock.now - tapped < .seconds(seconds) {
             let now = ContinuousClock.now
             let screen = rig.host.screenForTest
+            // Once for each reload's wait: a wait that began after the skip is another reload's.
+            if skipsReloadLimit, rig.host.promotionWaitHasItsFileForTest,
+               let wait = rig.host.promotionWaitForTest, wait.since != skippedWait {
+                print("LASTRESORT the reload's page has its file \(now - tapped) after the tap; the clock skips its \(wait.limit)")
+                rig.host.deadlines.skip(wait.limit)
+                skippedWait = wait.since
+                reloadSkips += 1
+            }
             // Once a skip every 400 ms, longer than one of the placement watch's looks (250 ms): a skip made before the
             // page's look settled is followed by another once it has (`skipPastBlankLimit`).
             if skipsBlankLimit, rig.host.neverPlacedAt == nil, screen.page == .bare,
@@ -119,7 +133,22 @@ import WebKit
             }
             try await Task.sleep(for: .milliseconds(100))
         }
-        return (worst, done())
+        return (worst, done(), reloadSkips)
+    }
+
+    /// The reload never loaded and gave up at the reader's own limit, by the deadline clock: not before it, and on the
+    /// skip, not after a real wait of its own.
+    private static func expectReloadGaveUpAtItsLimit(_ host: ReaderHostController, skips: Int) {
+        #expect(skips >= 1, "the clock was never skipped past the reload's limit: no reload waited on a page with its file")
+        guard let wait = host.lastPromotionForTest else {
+            Issue.record("no reload's wait ended")
+            return
+        }
+        print("LASTRESORT the reload's wait: limit \(wait.limit), waited \(wait.waited) on the clock, loaded \(wait.loaded), \(skips) skips")
+        #expect(wait.limit == LastResort.reloadLimit, "the reload waited \(wait.limit), not the reader's \(LastResort.reloadLimit)")
+        #expect(!wait.loaded, "the reload's page loaded")
+        #expect(wait.waited >= LastResort.reloadLimit, "the reload gave up after \(wait.waited) on the clock, before its limit")
+        #expect(wait.waited < LastResort.reloadLimit * 2, "the reload gave up after \(wait.waited) on the clock: it waited out real time, not the skip")
     }
 
     private static func waitFor(_ seconds: Int, _ done: () -> Bool) async -> Bool {
@@ -316,7 +345,6 @@ import WebKit
         let elsewhere = try #require(rig.model.toc.first { $0.link.href.contains("pgepubid00096") }, "a chapter in h-3")
         let elsewhereFile = "909196632077550380_1342-h-3.htm.html"
         host.chapterLoadsToLose = 2
-        host.reloadLimitForTest = Self.reloadLimit
         let tapped = ContinuousClock.now
         let first = try await Self.jump(rig, until: {
             ContinuousClock.now - tapped >= .milliseconds(1_500) && host.screenForTest.page == .bare
@@ -327,9 +355,10 @@ import WebKit
         let run = try await Self.watch(rig, from: jumped, until: {
             host.lastResortShown != nil && host.webOnScreenForTest?.url?.lastPathComponent == elsewhereFile
                 && !host.screenForTest.veil && host.screenForTest.page == .words
-        }, seconds: 100)
+        }, seconds: 100, skipsReloadLimit: true)
         print("LASTRESORT a jump elsewhere whose reload never loads: shown \(run.done), at \(host.webOnScreenForTest?.url?.lastPathComponent ?? "none"), \(host.screenForTest)")
         #expect(run.done, "the other chapter was shown by the last resort within 100 s of the jump; screen \(host.screenForTest)")
+        Self.expectReloadGaveUpAtItsLimit(host, skips: run.reloadSkips)
         #expect(run.blank <= .seconds(1), "the screen showed no words, no veil with its sign and no loading sign for \(run.blank) after the first second")
         let at = try #require(await Self.anchorNow("pgepubid00096", in: host), "the page in view has the other chapter's heading")
         print("LASTRESORT a jump elsewhere whose reload never loads: anchor left \(at.left) of \(at.width)")
@@ -449,9 +478,10 @@ import WebKit
         defer { rig.model.close(); rig.window.isHidden = true }
         let host = rig.host
         host.chapterLoadsToLose = 2
-        host.reloadLimitForTest = Self.reloadLimit
-        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil }, seconds: 150, skipsBlankLimit: true)
+        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil }, seconds: 150,
+                                      skipsBlankLimit: true, skipsReloadLimit: true)
         try #require(run.done, "the last resort showed the chapter within 150 s and the veil lifted; screen \(host.screenForTest)")
+        Self.expectReloadGaveUpAtItsLimit(host, skips: run.reloadSkips)
         #expect(host.reloadedForTest == nil, "the reload never loaded, so it was never swapped in; swapped in \(host.reloadedForTest ?? "none")")
         #expect(run.blank <= .seconds(1), "the screen showed no words, no veil with its sign and no loading sign for \(run.blank) after the first second")
         try await Self.expectHisAnchor(host, "the reload never loaded")
