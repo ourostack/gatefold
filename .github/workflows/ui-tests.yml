@@ -416,6 +416,7 @@ jobs:
           pkill -f "log stream --style compact" || true
           pkill -f "ci-load-sample.sh" || true
           pkill -f "ci-hang-sample.sh" || true
+          pkill -INT -f "simctl io .* recordVideo" || true
           pkill -f "probe-xctrace-watch.sh" || true
           sleep 8
           for t in "$RUNNER_TEMP"/xtrace/*.trace; do
@@ -429,6 +430,7 @@ jobs:
               gzip -f "$RUNNER_TEMP/duo/shots/trace/$n.$schema.xml" || true
             done
           done
+          cp "$RUNNER_TEMP"/xtrace/*.mp4 "$RUNNER_TEMP/duo/shots/trace/" 2>/dev/null || true
           ls -la "$RUNNER_TEMP/duo/shots/trace" || true
           pkill -f "ouro-devicehub serve" || true
           wc -l < "$RUNNER_TEMP/place.log" || true

@@ -26,6 +26,17 @@ while :; do
       kill -0 "$xpid" 2>/dev/null || break
       sleep 0.1; i=$((i + 1))
     done
+    # What the screen showed: the simulator's own video of the turn (probe/rotate-frames), stopped 6 s later.
+    xcrun simctl io "$udid" recordVideo --codec=h264 --force "$traces/$n.mp4" > "$dir/$n.video.log" 2>&1 &
+    vpid=$!
+    j=0
+    while [ $j -lt 50 ]; do
+      grep -qi 'recording started' "$dir/$n.video.log" 2>/dev/null && break
+      kill -0 "$vpid" 2>/dev/null || break
+      sleep 0.1; j=$((j + 1))
+    done
+    echo "$(date -u +%T.%N) $n: video started after $j polls" >> "$dir/watch.log"
+    ( sleep 6; kill -INT "$vpid" ) &
     sleep 0.5
     echo "$(date -u +%T.%N) $n: started after $i polls: $(head -c 300 "$dir/$n.record.log" | tr '\n' ' ')" >> "$dir/watch.log"
     date -u +%T.%N > "$dir/$n.started"
