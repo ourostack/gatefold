@@ -4831,6 +4831,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 return
             }
             self.readyLeaf.keep(picture, key: key)
+            // What a kept leaf holds in memory between turns, for the footprint it adds.
+            let bytes = picture.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+            readerLog.notice("turn: the next turn's leaf is ready, \(bytes / 1_000_000, privacy: .public) MB (\(picture.cgImage?.bitsPerPixel ?? 0, privacy: .public) bits a pixel)")
             self.noteLeaf()
             if LaunchOptions.lateImage { self.lateImageStep() }
         }
