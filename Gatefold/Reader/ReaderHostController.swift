@@ -2377,6 +2377,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             if placingGeneration == generation { placingGeneration = -1 }
             if let moved { after = moved }
         }
+        // UI tests: whether the screen (the scroll view, not the page's script) shows his words as the restore calls
+        // the page placed, for Real unfold's verdict. Numbers only.
+        if LaunchOptions.isUITest, columns == 2, current(),
+           let text = target?.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+           let at = await progression(of: text), current(), let now = screenNow() {
+            let shows = ScreenPageGeometry.shows(progression: at, scrollWidth: now.scrollWidth, scrollLeft: now.scrollLeft,
+                                                 viewportWidth: now.viewportWidth)
+            readerLog.notice("restore: the scroll view shows his words' spread \(shows, privacy: .public) (his words at \(at, privacy: .public), the scroll view at \(Int(now.scrollLeft), privacy: .public) of \(Int(now.scrollWidth), privacy: .public) pt)")
+        }
         reflowStage("placed", generation: generation)
         guard current() else { return }
         // Tests only: the page goes to its file's start just after the restore placed it, as it did in #780's reds,
