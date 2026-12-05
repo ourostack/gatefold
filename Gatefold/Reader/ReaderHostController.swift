@@ -2695,8 +2695,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let started = ContinuousClock.now
         let came = await bringScreen(to: place)
         readerLog.notice("late look: the scroll view was off his words' spread; \(came ? "brought there" : "it never came", privacy: .public) after \(ReaderModel.ms(since: started), privacy: .public) ms")
+        guard stillWanted(), came else { return visible }
+        // The page's script hears the scroll view's move later; read before it had, the page answered the spread before
+        // his (Real unfold probe 47484995670: brought there in 3 ms, then 659 characters of the spread before).
+        if let x = Self.webViewOnScreen(in: navigator.view)?.scrollView.contentOffset.x,
+           !(await pageComesBack(to: x, within: .seconds(1))) {
+            readerLog.notice("late look: the page's script never heard the scroll view's move")
+        }
         guard stillWanted() else { return visible }
-        return came ? await liveVisibleRange() ?? visible : visible
+        return await liveVisibleRange() ?? visible
     }
 
     /// A jump to a place with words (the Cloud's, his own offered back) lands where Readium puts its
