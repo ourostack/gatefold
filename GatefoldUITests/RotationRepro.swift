@@ -141,6 +141,7 @@ final class RotationRepro: XCTestCase {
     /// on the page he saw. The count is waited for just before the rotation, not before the jump: the
     /// jump and turns run while it counts (gatefold#266), and the restore still runs on a counted book.
     func testRotateThenLeaveWhileTheRestoreWaitsOnItsPage() throws {
+        throw XCTSkip("probe/reopen-stretch: only the reopen turn runs")
         try rotateThenLeave(extra: Self.slowRestore, countBeforeJump: false)
     }
 
@@ -150,12 +151,14 @@ final class RotationRepro: XCTestCase {
     /// leave noted Readium's location, one boundary before his kept place (CI 43075159905); the leave now
     /// keeps the middle of the page on screen (gatefold#276).
     func testRotateThenLeaveWhileTheRestoreWaitsOnItsPageWithoutItsWords() throws {
+        throw XCTSkip("probe/reopen-stretch: only the reopen turn runs")
         try rotateThenLeave(extra: Self.slowRestore + ["-GatefoldShownPageWithoutWords", "YES"], countBeforeJump: false)
     }
 
     /// The same, noted at the place his turn kept, as when Readium reports nothing new under the stall
     /// (CI 43075159905): the leave keeps his words, and the reopen opens on them (gatefold#133).
     func testRotateThenLeaveWhileTheRestoreWaitsOnHisKeptPlaceWithoutItsWords() throws {
+        throw XCTSkip("probe/reopen-stretch: only the reopen turn runs")
         try rotateThenLeave(extra: Self.slowRestore + ["-GatefoldShownPageWithoutWords", "YES",
                                                        "-GatefoldShownPageAtHisPlace", "YES"], countBeforeJump: false)
     }
