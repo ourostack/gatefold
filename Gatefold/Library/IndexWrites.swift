@@ -15,7 +15,7 @@ final class IndexWrites: Sendable {
 
     func write(_ books: [LibraryBook], to url: URL) {
         guard let data = try? JSONEncoder().encode(books) else { return }
-        Self.queue.async { [onMain] in
+        Self.queue.async { [self] in
             onMain.withLock { $0.append(Thread.isMainThread) }
             try? data.write(to: url, options: .atomic)
         }
