@@ -5474,6 +5474,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     // MARK: Jumps
 
+    /// The veil's wash of paper over the old page's picture (`veiledJump`).
+    private weak var veilWash: UIView?
     private var veil: UIView? {
         didSet {
             if veil == nil { veilTappedAt = nil } else { watchSign() }
@@ -6394,6 +6396,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         wash.alpha = 0
         cover.addSubview(image)
         cover.addSubview(wash)
+        veilWash = wash
         view.insertSubview(cover, belowSubview: curlHost.view)
         veilTappedAt = jumpTapped
         veil = cover
@@ -6570,6 +6573,17 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return LastResort.seen(sign: self.loadingSign.superview != nil, veil: self.veil != nil, page: self.pageShowsNow)
         }
         view.addSubview(seen)
+        // What the veil shows under the loading sign: "words" while its old page reads through its wash, "paper" once
+        // the wash covers it, "none" with no sign over a veil (gatefold#997).
+        let under = LiveValueMarker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        under.isAccessibilityElement = true
+        under.isUserInteractionEnabled = false
+        under.accessibilityIdentifier = "reader.underTheSign"
+        under.read = { [weak self] in
+            guard let self, self.veil != nil, self.loadingSign.superview != nil else { return "none" }
+            return (self.veilWash?.alpha ?? 0) >= 0.99 ? "paper" : "words"
+        }
+        view.addSubview(under)
     }
 
     /// UI tests: up with `reader.veilLetGo`, its value what the open book's page shows at the moment a test reads
