@@ -67,11 +67,34 @@ final class LeafReadyUITests: XCTestCase {
         XCTAssertEqual(checks.dropFirst().first ?? 0, 0, "the turn's leaf showed the late picture: \(line)")
     }
 
+    /// The gap between a picture's load and its paint: a large late picture, which WebKit decodes after its load event,
+    /// and a leaf pictured as soon as the page says it moved after that load. The next turn's leaf must show it.
+    func testALargeLatePictureDecodedAfterItsLoadIsInTheNextTurnsLeaf() {
+        launch(["-GatefoldLateImage", "YES", "-GatefoldLateImageDecode", "YES"])
+        var reads = 0
+        while (el("reader.lateImage").value as? String) != "arrived", reads < 150 {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            reads += 1
+        }
+        XCTAssertEqual(el("reader.lateImage").value as? String, "arrived", "the large late picture arrived")
+        Thread.sleep(forTimeInterval: 3)
+        el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+        waitForLandings(1)
+        let checks = counts("reader.leafChecks")
+        let line = "LEAFREADY decode leaf \(el("reader.leafReady").value as? String ?? "none"); checks \(el("reader.leafChecks").value as? String ?? "none"); landings \(el("reader.turnLandings").value as? String ?? "none")"
+        print(line)
+        XCTContext.runActivity(named: line) { _ in }
+        XCTAssertEqual(counts("reader.turnLandings").first ?? 0, 1, "the turn landed: \(line)")
+        XCTAssertEqual(checks.first ?? 0, 1, "the turn's leaf was ready and checked: \(line)")
+        XCTAssertEqual(checks.dropFirst().first ?? 0, 0, "the turn's leaf showed the large late picture: \(line)")
+    }
+
     /// Probe (not for main): the late picture ten times and the quiet turns three, for how often a ready leaf differs.
     func testLeafChecksRepeated() {
         for _ in 0..<10 { testALatePictureIsInTheNextTurnsLeaf() }
         for _ in 0..<3 { testEachQuietTurnFindsItsLeafReady() }
         for _ in 0..<3 { testALatePictureArrivingAsItsLeafIsMadeIsInTheNextTurnsLeaf() }
+        for _ in 0..<3 { testALargeLatePictureDecodedAfterItsLoadIsInTheNextTurnsLeaf() }
     }
 
     /// The quiet method: one tap, then the reader's own seven turns, each 1.5 s after the last landed. Each of those

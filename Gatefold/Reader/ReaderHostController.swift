@@ -3502,6 +3502,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard TurnZoneTaps.isOnScreen(web, in: navigator.view) else { return }
         moveSerial += 1
         if let heard = heardMove { heardMove = nil; heard.resume() }
+        if LaunchOptions.lateImageDecode { lateImageLeafInDecodeGap(web) }
         // And it may look different with nothing moved (a picture that arrived late): its leaf is made again once the
         // map is read again.
         readyLeaf.drop(.pageChanged)
@@ -3556,6 +3557,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var lateImageArrivesInLeaf = false
     /// UI tests (`lateImageOrder`): resumed when the page says it moved.
     private var heardMove: CheckedContinuation<Void, Never>?
+    /// UI tests (`lateImageDecode`): the leaf inside the large picture's load-to-paint gap was asked for.
+    private var lateImageDecodeLeafAsked = false
 
     /// UI tests: the late image's next step, on a settled page whose map was just read: placed the first time, its picture
     /// the next, once that page's leaf is ready (`ReaderJS.lateImagePlace`, `lateImageArrive`).
@@ -3576,7 +3579,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             decorationsChanged()
             return
         }
-        web.evaluateJavaScript(stage == 0 ? ReaderJS.lateImagePlace : ReaderJS.lateImageArrive) { [weak self] result, _ in
+        let arrive = LaunchOptions.lateImageDecode ? ReaderJS.lateImageArriveLarge : ReaderJS.lateImageArrive
+        web.evaluateJavaScript(stage == 0 ? ReaderJS.lateImagePlace : arrive) { [weak self] result, _ in
             MainActor.assumeIsolated {
                 let said = result as? String ?? "nothing"
                 readerLog.notice("UI test: the late image \(stage == 0 ? "placed" : "picture arrived", privacy: .public): \(said, privacy: .public)")
@@ -4864,6 +4868,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     web.evaluateJavaScript(ReaderJS.lateImageWhere) { at, _ in
                         readerLog.notice("UI test: as this leaf was kept, the late image is at \(at as? String ?? "?", privacy: .public)")
                     }
+                    if LaunchOptions.lateImageDecode {
+                        web.evaluateJavaScript(ReaderJS.lateImageSinceLoad) { since, _ in
+                            readerLog.notice("UI test: as this leaf was kept, the large late picture loaded \(since as? Int ?? -2, privacy: .public) ms ago")
+                        }
+                    }
                 }
                 self.lateImageStep()
             }
@@ -4890,6 +4899,21 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let at = (try? await web.evaluateJavaScript(ReaderJS.lateImageWhere)) as? String ?? "?"
         readerLog.notice("UI test: the page \(self.moveSerial == serial ? "never said" : "said", privacy: .public) it moved, \(ReaderModel.ms(since: began), privacy: .public) ms after; the late image is at \(at, privacy: .public)")
         markForTest("reader.lateImage", said)
+    }
+
+    /// UI tests (`lateImageDecode`): once the page says it moved after the large picture's load, the next leaf is
+    /// pictured at once, before WebKit has decoded and painted it, rather than after the map's read.
+    private func lateImageLeafInDecodeGap(_ web: WKWebView) {
+        guard lateImageStage == 2, !lateImageDecodeLeafAsked else { return }
+        Task { [weak self] in
+            let loaded = (try? await web.evaluateJavaScript(ReaderJS.lateImageLoaded)) as? Int ?? 0
+            guard let self, loaded == 1, !self.lateImageDecodeLeafAsked else { return }
+            self.lateImageDecodeLeafAsked = true
+            await self.leafMaking?.value
+            let since = (try? await web.evaluateJavaScript(ReaderJS.lateImageSinceLoad)) as? Int ?? -1
+            readerLog.notice("UI test: the large late picture loaded \(since, privacy: .public) ms ago; its leaf is pictured now")
+            self.makeLeafIfIdle()
+        }
     }
 
     /// A picture's memory, for the log: "19.6 MB at 32 bits a pixel".
