@@ -744,7 +744,11 @@ enum ReaderJS {
         if (fresh) moved(); });
       resized.observe(document.documentElement); if (document.body) resized.observe(document.body);
       new MutationObserver(moved).observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
-      document.addEventListener('load', moved, true);
+      // An image moves the page once it is decoded, not at its load: WebKit paints it after decoding, and a leaf
+      // pictured between the two lacked it (run 47521415237). decode() resolves once it can paint; moved's frame is
+      // the one that paints it. One that fails to decode is told at once.
+      document.addEventListener('load', (e) => { const t = e.target;
+        if (t instanceof HTMLImageElement && t.decode) t.decode().then(() => requestAnimationFrame(moved), moved); else moved(); }, true);
       if (document.fonts) document.fonts.addEventListener('loadingdone', moved);
     }
     const vw = window.innerWidth, vh = window.innerHeight, out = [];
@@ -759,6 +763,35 @@ enum ReaderJS {
     """
 
     static let visibleText = "window.gatefold ? window.gatefold.visibleText() : null"
+
+    /// UI tests (`-GatefoldLateImage`): a 200-point image with no picture yet, placed in the text at the page's middle, as
+    /// a book's image whose box is laid out before its picture loads. Answers "placed" or "none".
+    static let lateImagePlace = """
+    (() => { const r = document.caretRangeFromPoint ? document.caretRangeFromPoint(innerWidth / 2, innerHeight / 2) : null;
+      if (!r) return 'none';
+      const img = document.createElement('img'); img.id = 'gatefoldLateImage'; img.alt = '';
+      // Its box is fixed whatever the book's styles say (Readium's make a picture's height its own), so its picture
+      // arriving repaints the page and moves nothing.
+      img.style.cssText = 'width:200px !important;height:200px !important;max-width:none !important;' +
+        'max-height:none !important;display:inline-block !important;vertical-align:top !important;margin:0 !important';
+      r.insertNode(img); return 'placed'; })()
+    """
+
+    /// UI tests: where the late image is in the page's view, and whether its picture has arrived:
+    /// "x y w h of W H complete natural".
+    static let lateImageWhere = """
+    (() => { const img = document.getElementById('gatefoldLateImage'); if (!img) return 'none';
+      const r = img.getBoundingClientRect();
+      return [r.left, r.top, r.width, r.height].map(Math.round).join(' ') + ' of ' + innerWidth + ' ' + innerHeight +
+        ' ' + img.complete + ' ' + img.naturalWidth; })()
+    """
+
+    /// UI tests: the late image's picture arrives, a red square that fills its box. Answers "arrived" or "none".
+    static let lateImageArrive = """
+    (() => { const img = document.getElementById('gatefoldLateImage'); if (!img) return 'none';
+      img.src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGO4IyICAALUAQVZcNPCAAAAAElFTkSuQmCC';
+      return 'arrived'; })()
+    """
     /// 1 when the loaded page's document has no words at all, only pictures (a book's cover): waiting for its words is
     /// waiting for nothing. Judged by the document, never by what has rendered: a chapter whose words lay out late, or
     /// are hidden for now, has text nodes, so it is never wordless. A script's or a style's text isn't words; a page with

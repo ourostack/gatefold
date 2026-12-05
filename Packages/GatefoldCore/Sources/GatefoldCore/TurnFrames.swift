@@ -3,7 +3,8 @@
 ///
 /// The app adds each turn as it ends, from the book's open until it closes. Every `batch` turns `add` hands back a
 /// summary to send and starts the next; on closing the book or leaving the app, `take` hands back what is left.
-/// Nothing about the book, the page or the time.
+/// With them, each turn's leaf as it began and main's time for each leaf pictured (`Leaf`, `LeafBucket`). Nothing about
+/// the book, the page or the time.
 public struct TurnFrames: Sendable, Equatable {
     /// Turns in one summary, so a long read sends one event every `batch` turns, not one a turn.
     public static let batch = 50
@@ -16,6 +17,15 @@ public struct TurnFrames: Sendable, Equatable {
         case under50 = "lt50", to100 = "50_100", to200 = "100_200", to400 = "200_400", over400 = "ge400"
     }
 
+    /// The next turn's leaf as the turn began: ready (made before it), being made (his tap came while it was pictured,
+    /// so main may have kept the turn waiting), or neither (the turn pictured its page itself).
+    public enum Leaf: String, CaseIterable, Sendable { case ready, making, absent }
+
+    /// Main's time to picture one leaf: <25, 25-50, 50-100 or >=100 ms.
+    public enum LeafBucket: String, CaseIterable, Sendable {
+        case under25 = "lt25", to50 = "25_50", to100 = "50_100", over100 = "ge100"
+    }
+
     /// Why a summary was sent: `batch` turns were in it, the book closed, or he left the app.
     public enum Sent: String, Sendable { case batch, closed, left }
 
@@ -23,11 +33,40 @@ public struct TurnFrames: Sendable, Equatable {
     public struct Counts: Sendable, Equatable {
         public private(set) var counts: [Kind: [Bucket: Int]] = [:]
         public private(set) var turns = 0
+        /// Turns by their leaf as they began.
+        public private(set) var leaves: [Leaf: Int] = [:]
+        /// Leaves pictured, by main's time for each: kept or not, with a turn or without.
+        public private(set) var leafTimes: [LeafBucket: Int] = [:]
         public init() {}
         public func count(_ kind: Kind, _ bucket: Bucket) -> Int { counts[kind]?[bucket] ?? 0 }
-        mutating func add(_ kind: Kind, _ bucket: Bucket) {
+        public func count(_ leaf: Leaf) -> Int { leaves[leaf] ?? 0 }
+        public func count(_ bucket: LeafBucket) -> Int { leafTimes[bucket] ?? 0 }
+        mutating func add(_ kind: Kind, _ bucket: Bucket, _ leaf: Leaf) {
             counts[kind, default: [:]][bucket, default: 0] += 1
+            leaves[leaf, default: 0] += 1
             turns += 1
+        }
+        mutating func addLeaf(_ bucket: LeafBucket) { leafTimes[bucket, default: 0] += 1 }
+
+        /// The summary's counts by the names the event sends them under, every one present (0 when none): `turns`,
+        /// `<kind>_<bucket>` for each turn's longest frame, `leaf_<leaf>` and `leaf_ms_<bucket>`. Counts only.
+        public var fields: [String: Int] {
+            var f = ["turns": turns]
+            for kind in Kind.allCases {
+                for bucket in Bucket.allCases { f["\(kind.rawValue)_\(bucket.rawValue)"] = count(kind, bucket) }
+            }
+            for leaf in Leaf.allCases { f["leaf_\(leaf.rawValue)"] = count(leaf) }
+            for bucket in LeafBucket.allCases { f["leaf_ms_\(bucket.rawValue)"] = count(bucket) }
+            return f
+        }
+    }
+
+    public static func leafBucket(ms: Int) -> LeafBucket {
+        switch ms {
+        case ..<25: .under25
+        case ..<50: .to50
+        case ..<100: .to100
+        default: .over100
         }
     }
 
@@ -46,15 +85,20 @@ public struct TurnFrames: Sendable, Equatable {
 
     public init() {}
 
-    /// A turn ended, begun by `input` (`tap` or `swipe`), its longest frame `longestMs`. The first since the open
-    /// counts as `first`. Returns the summary to send once it holds `batch` turns.
+    /// A turn ended, begun by `input` (`tap` or `swipe`), its longest frame `longestMs`, its leaf `leaf` as it began.
+    /// The first since the open counts as `first`. Returns the summary to send once it holds `batch` turns.
     @discardableResult
-    public mutating func add(_ input: Kind, longestMs: Int) -> Counts? {
+    public mutating func add(_ input: Kind, longestMs: Int, leaf: Leaf = .absent) -> Counts? {
         let kind: Kind = hadFirst ? input : .first
         hadFirst = true
-        counts.add(kind, Self.bucket(ms: longestMs))
+        counts.add(kind, Self.bucket(ms: longestMs), leaf)
         guard counts.turns >= Self.batch else { return nil }
         return take()
+    }
+
+    /// A leaf was pictured, taking main `mainMs`. Counted with the turns; it never sends a summary by itself.
+    public mutating func addLeaf(mainMs: Int) {
+        counts.addLeaf(Self.leafBucket(ms: mainMs))
     }
 
     /// What is counted and not yet sent, and a fresh start. Empty (`turns` 0) when there is nothing to send.

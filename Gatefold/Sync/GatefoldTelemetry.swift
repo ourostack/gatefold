@@ -350,14 +350,13 @@ final class GatefoldTelemetry: @unchecked Sendable {
     }
 
     /// Turns' longest frames, counted (`TurnFrames`): for each kind (the first after the open, a tap's, a swipe's) and
-    /// bucket of longest frame, how many turns; the turns in all; and why it was sent. Counts only, nothing about the book.
+    /// bucket of longest frame, how many turns; how many began with their leaf ready, being made, or neither; the leaves
+    /// pictured by main's time for each; the turns in all; and why it was sent. Counts only, nothing about the book.
     static func turnFramesProperties(_ counts: TurnFrames.Counts, sent: TurnFrames.Sent) -> [String: Value] {
-        var p: [String: Value] = ["turns": .int(counts.turns), "sent": .string(sent.rawValue)]
-        for kind in TurnFrames.Kind.allCases {
-            for bucket in TurnFrames.Bucket.allCases {
-                p["\(kind.rawValue)_\(bucket.rawValue)"] = .int(counts.count(kind, bucket))
-            }
-        }
+        // Each turn's longest frame by kind, whether his turns began while their leaf was being pictured, and main's
+        // time for each leaf (`TurnFrames.Counts.fields`).
+        var p = counts.fields.mapValues { Value.int($0) }
+        p["sent"] = .string(sent.rawValue)
         return p
     }
 

@@ -551,6 +551,13 @@ enum LaunchOptions {
     /// UI tests: a turn's picture kept as its web view gave it is checked against the same picture drawn again, once per
     /// theme (`reader.wholePageCheck`, gatefold#991).
     static var checksWholePage: Bool { isUITest && defaults.bool(forKey: "GatefoldCheckWholePage") }
+    /// UI tests: a turn whose leaf picture was made before it, once the page had settled, also pictures the page as the
+    /// turn starts and compares the two (`reader.leafChecks`), so a leaf that no longer shows the page can't go unseen.
+    static var checksLeaf: Bool { isUITest && defaults.bool(forKey: "GatefoldCheckLeaf") }
+    /// UI tests: a picture that arrives late. Once the opened page has settled, a 200-point image with no picture yet is
+    /// placed in the text at the page's middle; once the page has settled again, its picture arrives, a red square: the
+    /// page repaints and nothing on it moves (`reader.lateImage`).
+    static var lateImage: Bool { isUITest && defaults.bool(forKey: "GatefoldLateImage") }
     /// UI tests: an arm of gatefold#991's A/B on one runner, `kept` or `redrawn` (`-GatefoldTurnPicturesArm`). The
     /// `redrawn` arm draws every picture of the page again on the paper, as before #991, so the two can be timed side
     /// by side on the same runner (`TurnPicturesABUITests`).
