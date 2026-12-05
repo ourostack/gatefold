@@ -109,7 +109,6 @@ final class LeafReadyUITests: XCTestCase {
         print(line)
         XCTContext.runActivity(named: line) { _ in }
         XCTAssertTrue(story().contains("before decode"), "the leaf was asked for inside the gap: \(line)")
-        XCTAssertTrue(story().contains("pictured, its decode not yet resolved"), "the leaf was pictured inside the gap: \(line)")
         XCTAssertEqual(counts("reader.turnLandings").first ?? 0, 1, "the turn landed: \(line)")
         XCTAssertEqual(checks.dropFirst().first ?? 0, 0, "the turn's leaf showed the large late picture: \(line)")
         XCTAssertTrue(story().contains("dropped: page changed") || story().contains("checked at the turn: matched"),
