@@ -200,9 +200,10 @@ final class MainThreadWatch: @unchecked Sendable {
 
     private static let profileEvery = 0.002
     /// System functions whose callers a profile lists (`StackProfile.paths`): a first-responder change (the keyboard's
-    /// input views reload), the render server's synchronous snapshots, and SwiftUI rendering a layer on main.
+    /// input views reload), the render server's synchronous snapshots, SwiftUI rendering a layer on main, and a picture copied
+    /// into a Metal texture (`FirstTurnUITests` reads which of those the curl's shader asked for).
     private static let profilePaths = ["-[UIResponder becomeFirstResponder]", "takeSnapshotWithConfiguration",
-                                       "CARenderServerSnapshot (", "-[RBLayer display]"]
+                                       "CARenderServerSnapshot (", "-[RBLayer display]", "TextureCache15prepare_cgimage"]
     /// What these ran, for a hold that is mostly the system's: whose layout, which keyboard restore, which observers.
     private static let profileBeneath = ["-[UIView(CALayerDelegate) layoutSublayersOfLayer:]",
                                          "-[UIKeyboardSceneDelegate _restoreInputViewsWithId:animated:]",

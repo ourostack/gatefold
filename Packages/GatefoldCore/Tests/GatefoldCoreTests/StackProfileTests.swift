@@ -174,4 +174,17 @@ struct StackProfileTests {
         #expect(text.contains("xctest 2 of 4 busy samples are XCTest's snapshot"))
         #expect(text.contains("hold 1: 6 ms from 0 ms, 2 samples XCTest's"))
     }
+
+    /// A profile's text read back by a UI test: the ms of its listed paths through one function that pass through
+    /// another (a picture's upload under the curl's shader), and none from another list or a path that doesn't.
+    @Test func aTextsPathsThroughAFunctionAreReadBackByCaller() {
+        let viaShader = ["upload", "imagePrepare", "shaderPrepare", "display", "UIApplicationMain"]
+        let viaFill = ["upload", "imagePrepare", "addTexture", "display", "UIApplicationMain"]
+        let text = StackProfile(samples: [viaShader, viaShader, viaShader, viaFill, turn], every: 0.002)
+            .text(top: 3, paths: ["imagePrepare", "display"])
+        #expect(StackProfile.ms(inText: text, through: "imagePrepare", via: "shaderPrepare") == 6)
+        #expect(StackProfile.ms(inText: text, through: "imagePrepare", via: "addTexture") == 2)
+        #expect(StackProfile.ms(inText: text, through: "imagePrepare", via: "nowhere") == 0)
+        #expect(StackProfile.ms(inText: "samples 0 busy 0 every 2.0 ms\n", through: "imagePrepare", via: "shaderPrepare") == 0)
+    }
 }

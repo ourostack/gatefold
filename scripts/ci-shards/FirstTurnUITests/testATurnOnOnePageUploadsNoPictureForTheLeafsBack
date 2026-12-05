@@ -1,0 +1,4 @@
+main|iPad Pro 13-inch
+main|iPhone Duo
+iPad Pro 13-inch	240	# an estimate until CI has timed it: one launch, eight profiled turns
+iPhone Duo	240	# an estimate until CI has timed it: one launch, eight profiled turns, as the iPad's
