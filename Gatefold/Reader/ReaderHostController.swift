@@ -2064,6 +2064,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 readerLog.notice("reflow: no settle after 12 s; the page stays covered for the test (GatefoldHoldReflowWatchdog)")
                 return
             }
+            // A restart whose first script still hasn't come back (gatefold#1037): the page has stopped answering, as one
+            // whose web content process was suspended does. Every wait on it waits for good: main's iPad sat 7 minutes in
+            // the loading wait below, and a restore started again on it hears nothing either. The page is built again.
+            if self.reflowRetries > 0, self.firstScriptBack < generation {
+                if await self.rebuildSilentPage(generation: generation) { return }
+                guard generation == self.reflowGeneration, self.settledGeneration != generation else { return }
+            }
             // Twelve seconds is already too long to look at a picture of the old page: show the page as
             // it is now, then try the settle again behind nothing. A page still loading isn't shown:
             // that would be a blank page and a spinner.
@@ -2082,6 +2089,37 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             self.settleReflowSoon()
         }
     }
+    /// Builds the page again at his place, for a restore that the watchdog started again and whose first script never
+    /// came back (gatefold#1037): a fresh navigator, swapped in once it has loaded (`prepareStandby`, `promote`), as a
+    /// reload of a chapter that never placed is. The silent page leaves the reader with the swap, and the reflow ends
+    /// with the page it was laying out, as a landing's swap ends one (`ReaderModel.endReflowForSwap`). False when no
+    /// page came: the caller goes on as before.
+    private func rebuildSilentPage(generation: Int) async -> Bool {
+        guard let model = weakModel, !model.isClosed,
+              let place = model.keeper.anchor.flatMap({ model.locator(for: $0) }) ?? navigator.currentLocation
+        else { return false }
+        readerLog.notice("reflow: its first script still out 12 s after the watchdog started it again (\(self.reflowRetries, privacy: .public)); the page stopped answering and is built again at \(Self.fileName(place.href.string), privacy: .public) @\(place.locations.progression ?? -1, privacy: .public)")
+        let silent = navigator
+        prepareStandby(at: place)
+        let wanted = { [weak self] in
+            self.map { generation == $0.reflowGeneration && $0.settledGeneration != generation && !$0.closed && $0.navigator === silent } ?? false
+        }
+        let promotion = await promote(for: place, within: reloadLimit, stillWanted: wanted)
+        // Counts only: whether the page built again was swapped in, and how many restarts the reflow had by then.
+        GatefoldTelemetry.shared.capture("gatefold_silent_page", properties: [
+            "rebuilt": .bool(promotion == .swapped), "restarts": .int(reflowRetries),
+        ])
+        guard promotion == .swapped else {
+            readerLog.notice("reflow: the page built again for the silent one was not swapped in (\(String(describing: promotion), privacy: .public))")
+            if standby?.locator == place { dropStandby() }
+            return false
+        }
+        readerLog.notice("reflow: the silent page was built again and swapped in")
+        // The model ends its reflow, and the page's with it; one whose reflow already ended has only the page's to end.
+        if weakModel?.pageRebuiltDuringReflow() != true { endReflowForSwap() }
+        return true
+    }
+
     /// Waits until the page's web view has taken the new layout's size, and its script sees that size, twice running
     /// a beat apart: from then on a read of the page is of the new layout. A fixed 550 ms stood here, and the page was
     /// laid out by its end every time it was measured (a turn of the iPad: its words read 5 ms after it), so the old
