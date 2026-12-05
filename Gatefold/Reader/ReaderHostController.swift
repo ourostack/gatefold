@@ -7275,6 +7275,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         for (web, frame) in webs {
             let config = WKSnapshotConfiguration()
             config.afterScreenUpdates = false
+            // Probe (render-server wait): the quarter arm asks for a quarter of the pixels, half the width in points.
+            if LaunchOptions.turnPicturesArm == "quarter" { config.snapshotWidth = NSNumber(value: Double(frame.width / 2)) }
             let image: UIImage? = await withCheckedContinuation { done in
                 let asked = CACurrentMediaTime()
                 web.takeSnapshot(with: config) { image, _ in done.resume(returning: image) }
@@ -7285,7 +7287,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // One web view: its own snapshot is the picture, kept where it sits (gatefold#991). Drawing it again into a new
         // one on the paper held main 31 to 96 ms a turn on CI's Duo, waiting for the snapshot's surface and copying
         // every pixel (run 47294751155); kept as it came, the render server shows it and main copies nothing.
-        let reason = wholeBecause ?? (LaunchOptions.redrawsPictures ? "the A/B's redrawn arm" : Self.redrawReason(parts, bounds: bounds))
+        let reason = wholeBecause ?? (LaunchOptions.redrawsPictures ? "the A/B's redrawn arm"
+            : LaunchOptions.turnPicturesArm == "quarter" ? nil : Self.redrawReason(parts, bounds: bounds))
         if reason == nil, let first = parts.first {
             let (part, frame) = first
             lastKeptPart = part

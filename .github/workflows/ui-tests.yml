@@ -297,6 +297,8 @@ jobs:
           # Every thread of the app and its busiest neighbours while main is held past 30 s (gatefold#357): the app's
           # own watch names main's work only, and nothing when main waits on another thread or the process starves.
           nohup sh scripts/ci-hang-sample.sh "$RUNNER_TEMP/reader.log" "$RUNNER_TEMP/hangs" >> "$RUNNER_TEMP/hangs.log" 2>&1 &
+          # Probe (render-server wait): samples the render server and the app as TurnRenderWaitUITests turns.
+          nohup sh scripts/probe-render-sampler.sh "$RUNNER_TEMP/ui.log" "$RUNNER_TEMP/rs-captures" > /dev/null 2>&1 &
       - id: left
         uses: ./.github/actions/time-left
         with:
@@ -399,6 +401,7 @@ jobs:
         run: |
           sh scripts/ci-app-log.sh --close "$RUNNER_TEMP" || true
           pkill -f "log stream --style compact" || true
+          pkill -f "probe-render-sampler.sh" || true
           pkill -f "ci-load-sample.sh" || true
           pkill -f "ci-hang-sample.sh" || true
           pkill -f "ouro-devicehub serve" || true
@@ -426,6 +429,7 @@ jobs:
             ${{ runner.temp }}/ui.log
             ${{ runner.temp }}/hangs
             ${{ runner.temp }}/hangs.log
+            ${{ runner.temp }}/rs-captures
             ${{ runner.temp }}/devicehub.log
             ${{ runner.temp }}/duo/shots
             ${{ runner.temp }}/proof
