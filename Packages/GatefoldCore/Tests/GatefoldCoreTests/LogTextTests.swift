@@ -22,4 +22,18 @@ struct LogTextTests {
         #expect(LogText.rects([a, b]) == "(0.0, 455.5, 669.0, 40.0) (1.0, 2.0, 3.0, 4.0)")
         #expect(LogText.rects([]) == "")
     }
+
+    /// The hinge and a reflow's reason read as they did through `String(describing:)`, which the log used before and
+    /// which searched every loaded image's conformances on a process's first rotation (profile in probe run 47570050789).
+    @Test func aHingeReadsAsItsCase() {
+        let hinges: [HingeState] = [.none, .closed, .partiallyOpen(angleDegrees: 92.5), .fullyOpen]
+        #expect(hinges.map(LogText.hinge) == ["none", "closed", "partiallyOpen(angleDegrees: 92.5)", "fullyOpen"])
+        for hinge in hinges { #expect(LogText.hinge(hinge) == String(describing: hinge)) }
+    }
+
+    @Test func aReflowReasonReadsAsItsCase() {
+        let reasons: [ReflowReason] = [.posture, .rotation, .resize, .typography]
+        #expect(reasons.map(LogText.reason) == ["posture", "rotation", "resize", "typography"])
+        for reason in reasons { #expect(LogText.reason(reason) == String(describing: reason)) }
+    }
 }
