@@ -51,7 +51,7 @@ final class FirstTurnUITests: XCTestCase {
                                "-GatefoldSignedIn", "YES", "-GatefoldNoLatency", "YES", "-GatefoldReset", "YES",
                                "-GatefoldDownloadAll", "YES", "-GatefoldTheme", "vellum", "-GatefoldClearMetalCache", "YES",
                                "-GatefoldOpenBook", Self.book, "-GatefoldGoTo", "0.31"]
-        app.launchEnvironment.merge(clock.environment()) { $1 }
+        app.launchEnvironment.merge(clock.environment(profiles: true)) { $1 }
         app.launch()
         guard ReaderReads.opened(app, "the book (launch \(n))", say: say) != nil else {
             XCTFail("launch \(n): the book opened")
@@ -73,7 +73,12 @@ final class FirstTurnUITests: XCTestCase {
     /// A tap at the right edge, its frames logged through the turn and 2.5 s past it, then the page settled.
     private func turn(_ what: String) -> FrameHitches? {
         let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5))
-        guard let times = clock.frames(tail: 2.5, during: { edge.tap() }) else {
+        // Probe (gatefold#1047): main's profile through the turn, for the first turn and the first later one.
+        let (profiled, profile) = clock.profile(tail: 2.5, during: { edge.tap() })
+        if what.hasSuffix("the first turn") || what.hasSuffix("later turn 1") {
+            for line in (profile ?? "no profile written").split(separator: "\n") { print("FIRSTTURN-PROFILE \(device) | \(what) | \(line)") }
+        }
+        guard let times = profiled else {
             XCTFail("\(what): the app's frame log answered")
             return nil
         }
