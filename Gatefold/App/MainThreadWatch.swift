@@ -213,8 +213,10 @@ final class MainThreadWatch: @unchecked Sendable {
     private static let profilePhases: [StackProfile.Phase] = [
         .init("XCTest's snapshot", ["(XCTAutomationSupport)", "_accessibilityUserTestingSnapshot"]),
         .init("keyboard restore", ["_restoreInputViewsWithId", "_reloadInputViewsForResponder", "-[UIResponder becomeFirstResponder]"]),
-        .init("sheet close", ["SheetBridge", "UISheetPresentationController", "-[UIPresentationController",
-                              "dismissViewControllerWithTransition"]),
+        // A sheet opening or closing: these frames run under both. It was named "sheet close" until profile run
+        // 47472578113, whose 586 ms in it came from opening Contents.
+        .init("sheet presentation", ["SheetBridge", "UISheetPresentationController", "-[UIPresentationController",
+                                     "dismissViewControllerWithTransition"]),
         .init("page picture (ours)", ["ReaderHostControllerC8snapshot", "ReaderHostControllerC16renderedSnapshot",
                                       "PageSignatureV", "takeSnapshotWithConfiguration", "CARenderServerSnapshot"]),
         .init("Readium move", ["EPUBNavigatorViewController", "PaginationView", "EPUBSpreadView", "EPUBReflowableSpreadView"]),

@@ -148,7 +148,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var slowRestoreDeadline: ContinuousClock.Instant?
     /// The old page, held over the web view while it repaginates, so a reflow never shows bare paper.
     private var reflowCover: UIView? {
-        didSet { if reflowCover == nil { resumeIfUncovered() } }
+        didSet {
+            if reflowCover == nil { resumeIfUncovered() }
+            signMayChange()
+        }
     }
     /// Set while a reflow from one page to a spread is the unfold.
     private var unfolding = false
@@ -642,8 +645,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         endLoadsWatch()
         stopCounting()
         placementWatch?.cancel()
-        signWatch?.cancel()
-        signWatch = nil
+        signDeadline?.cancel()
+        signDeadline = nil
+        signWatching = false
         endSettleWaits(.closed)
         loadingSign.stopAnimating()
         loadingSign.removeFromSuperview()
@@ -788,6 +792,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // Its own page in front now: a last resort's is gone with the navigator it stood on.
         lastResortPage = nil
         wire(navigator)
+        signMayChange()
         standbyInsets = nil
         Self.retire(old)
         // A jump of his held on the old navigator goes to this one, idle with its page loaded.
@@ -1391,6 +1396,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         keepKeys()
+        signMayChange()
         // Tests only: a standby page comes up under this one this long after the open, on this very page.
         if LaunchOptions.isUITest, let seconds = LaunchOptions.standbyAfter, !standbyScheduled {
             standbyScheduled = true
@@ -1563,6 +1569,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Lets the open's reveal go once the page is no longer hidden (`untilPageUncovered`); `all` lets it go whatever
     /// the page shows (the book closed, or the cover lifted at its cap).
     func resumeIfUncovered(all: Bool = false) {
+        // Every way the page is uncovered after a reflow or the unfold comes here: what the page shows may have changed.
+        signMayChange()
         guard !uncoverWaiters.isEmpty, all || closed || !pageHiddenByRestore else { return }
         let waiters = uncoverWaiters
         uncoverWaiters = []
@@ -2362,8 +2370,17 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if columns == 2, let target {
             placingGeneration = generation
             let moved = await keepOnLeft(target, purpose: .restore, current: current)?.visible
-            if placingGeneration == generation { placingGeneration = -1 }
             if let moved { after = moved }
+            if LaunchOptions.screenLagsPlace, current(), let scroll = Self.webViewOnScreen(in: navigator.view)?.scrollView,
+               scroll.contentOffset.x >= scroll.bounds.width {
+                scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x - scroll.bounds.width, y: scroll.contentOffset.y), animated: false)
+                readerLog.notice("UI test: the scroll view left on the spread before his after the restore's moves (GatefoldScreenLagsPlace)")
+            }
+            // The moves are judged by the page's script; the screen is the scroll view's. Real unfold at 0.47 (main run
+            // 47455350788): the script answered his spread while the scroll view stayed a spread before, and the page
+            // was called placed and swung open there, his words off it until the scroll view caught up 0.75 s later.
+            if current(), let shown = await wordsOnScreen(target, stillWanted: current) { after = shown }
+            if placingGeneration == generation { placingGeneration = -1 }
         }
         // One page, after a new look: the page starts with his words, as a spread's left page does.
         if columns == 1, newLookUnsettled, preferences.scroll != true, let target {
@@ -2371,6 +2388,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             let moved = await keepOnTop(target, current: current)
             if placingGeneration == generation { placingGeneration = -1 }
             if let moved { after = moved }
+        }
+        // UI tests: whether the screen (the scroll view, not the page's script) shows his words as the restore calls
+        // the page placed, for Real unfold's verdict. Numbers only.
+        if LaunchOptions.isUITest, columns == 2, current(),
+           let text = target?.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+           let at = await progression(of: text), current(), let now = screenNow() {
+            let shows = ScreenPageGeometry.shows(progression: at, scrollWidth: now.scrollWidth, scrollLeft: now.scrollLeft,
+                                                 viewportWidth: now.viewportWidth)
+            readerLog.notice("restore: the scroll view shows his words' spread \(shows, privacy: .public) (his words at \(at, privacy: .public), the scroll view at \(Int(now.scrollLeft), privacy: .public) of \(Int(now.scrollWidth), privacy: .public) pt)")
         }
         reflowStage("placed", generation: generation)
         guard current() else { return }
@@ -2677,8 +2703,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let started = ContinuousClock.now
         let came = await bringScreen(to: place)
         readerLog.notice("late look: the scroll view was off his words' spread; \(came ? "brought there" : "it never came", privacy: .public) after \(ReaderModel.ms(since: started), privacy: .public) ms")
+        guard stillWanted(), came else { return visible }
+        // The page's script hears the scroll view's move later; read before it had, the page answered the spread before
+        // his (Real unfold probe 47484995670: brought there in 3 ms, then 659 characters of the spread before).
+        if let x = Self.webViewOnScreen(in: navigator.view)?.scrollView.contentOffset.x,
+           !(await pageComesBack(to: x, within: .seconds(1))) {
+            readerLog.notice("late look: the page's script never heard the scroll view's move")
+        }
         guard stillWanted() else { return visible }
-        return came ? await liveVisibleRange() ?? visible : visible
+        return await liveVisibleRange() ?? visible
     }
 
     /// A jump to a place with words (the Cloud's, his own offered back) lands where Readium puts its
@@ -2855,7 +2888,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     }
 
     /// The picture a correction on a spread he is reading holds over the page (`WebSpread.hold`).
-    private var settlePicture: UIView?
+    private var settlePicture: UIView? {
+        didSet { signMayChange() }
+    }
     /// The settle picture the landing guard holds (gatefold#780), so its release never takes another settle's.
     private var landingPicture: UIView?
 
@@ -3412,7 +3447,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     func navigator(_ navigator: Navigator, locationDidChange locator: Locator) {
         guard let model = weakModel else { return }
-        if navigator === self.navigator { staleReportArrived?(locator) }
+        if navigator === self.navigator { staleReportArrived?(locator); signMayChange() }
         if navigator === self.navigator, let asked = askedAgainAt {
             askedAgainAt = nil
             readerLog.notice("place: Readium reported again \(ReaderModel.ms(since: asked), privacy: .public) ms after it was asked (\(ReaderModel.placeTag(locator), privacy: .public))")
@@ -4662,9 +4697,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         watchSign()
     }
 
-    /// Waiting for a page of words (`whenSettled`): the sign's watch, which already looks while a veil is up, a jump is
-    /// on its way or the page is bare, lets them go on once it is settled, and keeps looking while any wait. A move of
-    /// his, the close, or the page saying it didn't load drops them.
+    /// Waiting for a page of words (`whenSettled`): the sign's watch, which already looks on each change while a veil is
+    /// up, a jump is on its way or the page is bare (`signMayChange`), lets them go on once it is settled, and keeps
+    /// watching while any wait. A move of his, the close, or the page saying it didn't load drops them.
     private var settleWaits = SettleWaits<@MainActor () -> Void>()
 
     /// The page shows words, with no veil over it, no loading sign and no jump on its way.
@@ -4839,7 +4874,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
     }
     /// A jump to another chapter is watched until its page shows (`watchPlacement`).
-    private var placementWatching = false
+    private var placementWatching = false {
+        didSet { if placementWatching != oldValue { signMayChange() } }
+    }
     private var placementGeneration = 0
     /// Whether the watch on now reloads a chapter that never places (`watchPlacement`'s `reloads`), so a watch handed
     /// over and back (`replaceStalled`) comes back as it was.
@@ -5011,6 +5048,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         web.scrollView.alpha = 1
         if let spread = web.superview { Self.stopSpinners(in: spread) }
+        signMayChange()
         lastResortPage = (watched, file, target)
         lastResortShown = (.now, how)
         arrival.recovered(recovered)
@@ -5217,25 +5255,54 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         sign.accessibilityIdentifier = "reader.loadingSign"
         return sign
     }()
-    private var signWatch: Task<Void, Never>?
+    /// Whether the sign is watched: from a veil going up, a jump setting out or a wait for a settled page
+    /// (`whenSettled`), until none is left, no page is bare and the sign is down.
+    private var signWatching = false
+    private var signLookQueued = false
+    /// The sign's one deadline: when a veil held or a page left bare brings it up with nothing else changing.
+    private var signDeadline: Task<Void, Never>?
     /// Since when the page has been bare under a jump on its way, with no veil over it.
     private var bareSince: ContinuousClock.Instant?
 
-    /// Looks every 100 ms while a veil is up, a jump is on its way or something waits for a settled page
-    /// (`whenSettled`), and shows or hides the loading sign.
+    /// The sign is watched from now on, and looked at once.
     private func watchSign() {
-        guard signWatch == nil else { return }
-        signWatch = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                guard let self, !self.closed else { return }
-                let on = self.updateSign()
-                self.callSettleWaiters()
-                if !on, self.veil == nil, !self.placementWatching, self.bareSince == nil, self.settleWaits.isEmpty {
-                    self.signWatch = nil
-                    return
-                }
-                try? await Task.sleep(for: .milliseconds(100))
-            }
+        signWatching = true
+        signMayChange()
+    }
+
+    /// Something the sign or a settled page reads changed: a veil, a jump on its way, a picture over the page, a
+    /// spread's load or its showing (`spreadLoadChanged`), the page's own alpha. While the sign is watched, it is
+    /// looked at once, on the main actor's next turn, however many changes came together. Nothing looks on a timer
+    /// but its one deadline (gatefold#1000: it looked every 100 ms).
+    private func signMayChange() {
+        guard signWatching, !signLookQueued, !closed else { return }
+        signLookQueued = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.signLookQueued = false
+            self.lookAtSign()
+        }
+    }
+
+    /// One look: the sign up or down, a settled page's waiters let go, and the deadline set again.
+    private func lookAtSign() {
+        signDeadline?.cancel()
+        signDeadline = nil
+        guard signWatching, !closed else { return }
+        let on = updateSign()
+        callSettleWaiters()
+        if !on, veil == nil, !placementWatching, bareSince == nil, settleWaits.isEmpty {
+            signWatching = false
+            return
+        }
+        guard !on, let due = LastResort.signDue(veilHeld: veil == nil ? nil : veilTappedAt.map { ContinuousClock.now - $0 },
+                                                bareFor: bareSince.map { ContinuousClock.now - $0 },
+                                                underAJump: placementWatching), due > .zero else { return }
+        signDeadline = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: due)
+            guard !Task.isCancelled, let self else { return }
+            self.signDeadline = nil
+            self.lookAtSign()
         }
     }
 
@@ -5483,12 +5550,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private weak var veilWash: UIView?
     private var veil: UIView? {
         didSet {
-            if veil == nil { veilTappedAt = nil } else { watchSign() }
+            if veil == nil { veilTappedAt = nil; signMayChange() } else { watchSign() }
         }
     }
     /// When the jump under the veil was asked for: a veil held `LastResort.veilSignAfter` from then shows the loading
     /// sign, so he can tell his tap took.
-    private var veilTappedAt: ContinuousClock.Instant?
+    private var veilTappedAt: ContinuousClock.Instant? {
+        didSet { signMayChange() }
+    }
     /// A jump has begun (its old page is being pictured for the veil): no tap or swipe turns meanwhile.
     private var jumpStarting = false
 
@@ -5909,9 +5978,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                                  in page: EPUBNavigatorViewController) {
         guard page === navigator, !closed else { return }
         lookSoon()
+        signMayChange()
         let ms = ReaderModel.ms(since: loadsClock)
         switch event {
-        case .began: break
+        case .began, .shown, .spinnerStopped: break
         // The wait begins once the request is at the server: one the server never answers stands still too (run
         // 46790996619). An answer to a request already waited on keeps that wait.
         case .requested:
@@ -6193,6 +6263,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return
         }
         if let spread = web.superview { Self.stopSpinners(in: spread) }
+        signMayChange()
         let message = loadMessage ?? makeLoadMessage()
         loadMessage = message
         let ink = weakModel.map { UIColor($0.theme.text) } ?? .label
@@ -7131,6 +7202,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             guard (placed as? NSNumber)?.intValue == 1, web.superview === asked, web.scrollView.alpha < 0.01 else { continue }
             web.scrollView.alpha = 1
             if let spread = web.superview { Self.stopSpinners(in: spread) }
+            signMayChange()
             readerLog.notice("open: page shown once placed and painted, not after Readium's fixed wait")
         }
     }

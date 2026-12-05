@@ -147,6 +147,8 @@ verdicts() {
   # A check that read no words proved nothing: it is never counted as his words kept (gatefold#534). Every line counts,
   # the restore's and the late look's: a later pass doesn't excuse an earlier check that failed.
   elif printf '%s\n' "$all" | grep -q "anchor-unread"; then red="a posture change's check read no words, so it proved nothing"
+  # The restore called the spread placed while the screen showed another: the swing opens on it (main run 47455350788).
+  elif grep -q "the scroll view shows his words' spread false" "$log"; then red="a restore called the spread placed with the screen off his words"
   fi
   # A place with no words to look for (the open's bare place) can't be judged by words: told, not hidden.
   if printf '%s\n' "$all" | grep -q "anchor-wordless"; then

@@ -26,9 +26,16 @@ final class ReaderModel {
     nonisolated(unsafe) let publication: Publication
     private let app: AppModel
 
-    private(set) var location: Locator?
-    private(set) var chapterMap = ChapterMap(chapters: [], positionCount: 1)
-    private(set) var toc: [TOCEntry] = []
+    private(set) var location: Locator? { didSet { updateCurrentTOCEntry() } }
+    private(set) var chapterMap = ChapterMap(chapters: [], positionCount: 1) { didSet { updateCurrentTOCEntry() } }
+    private(set) var toc: [TOCEntry] = [] {
+        didSet {
+            currentContents = CurrentContentsEntry(entries: toc.map {
+                .init(id: $0.id, href: $0.link.url().removingFragment().string, fragment: $0.link.url().fragment, level: $0.level)
+            })
+            updateCurrentTOCEntry()
+        }
+    }
     private(set) var chromeVisible = false
     private(set) var layout = ReaderLayoutResolver.resolve(.init(containerSize: CGSize(width: 400, height: 800)))
     private(set) var isBookmarked = false
@@ -44,7 +51,7 @@ final class ReaderModel {
     private(set) var readingOrderHrefs: [String] = []
     private var resourceStarts: [Double] = []
     /// The contents anchor above the first line on screen (from the web view).
-    var contentsFragment: String?
+    var contentsFragment: String? { didSet { updateCurrentTOCEntry() } }
     /// Where the reader was before a jump, so Back can return there.
     private(set) var backLocator: Locator?
     var errorMessage: String?
@@ -478,16 +485,18 @@ final class ReaderModel {
         return chapterMap.chapters.isEmpty ? location?.title : chapterMap.chapter(at: totalProgression)?.title
     }
     /// The contents entry the reader is in: the one whose anchor is above the first line on screen,
-    /// else the file's own entry, else the chapter by progression.
-    var currentTOCEntryID: Int? {
-        if let href = location?.href.string {
-            let here = toc.filter { ContentsIndex.sameResource($0.link.url().removingFragment().string, href) }
-            if let fragment = contentsFragment, let hit = here.last(where: { $0.link.url().fragment == fragment }) { return hit.id }
-            if let whole = here.first(where: { $0.link.url().fragment == nil }) { return whole.id }
+    /// else the file's own entry, else the chapter by progression (`CurrentContentsEntry`). Kept, and worked out again
+    /// only when the place, the anchor or the contents change, so a Contents row reads it for free.
+    private(set) var currentTOCEntryID: Int?
+    /// The contents with each entry's file normalized once, for `currentTOCEntryID`.
+    @ObservationIgnored private var currentContents = CurrentContentsEntry(entries: [])
+
+    private func updateCurrentTOCEntry() {
+        let progression = totalProgression
+        let id = currentContents.id(href: location?.href.string, fragment: contentsFragment) { [chapterMap] in
+            chapterMap.chapterIndex(at: progression)
         }
-        let level0 = toc.filter { $0.level == 0 }
-        guard let i = chapterMap.chapterIndex(at: totalProgression), i < level0.count else { return nil }
-        return level0[i].id
+        if id != currentTOCEntryID { currentTOCEntryID = id }
     }
 
     /// "12 of 340", in the pages he sees; empty until the book is counted at this layout, as Apple Books.
