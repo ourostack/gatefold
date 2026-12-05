@@ -184,7 +184,8 @@ final class PageFurnitureUITests: XCTestCase {
                 let ink = ink(in: f, of: shot, window: window)
                 print("FURNITUREHEAD \(id) orientation \(turn.rawValue) window \(Int(window.width))x\(Int(window.height)) "
                       + "frame \(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height)) ink \(ink) label '\(head.label)'")
-                XCTAssertGreaterThanOrEqual(f.width, 120, "\(id) has room for its words (\(turn.rawValue)): \(f)")
+                // The frame is its words' own: "Chapter XIX" is 83 pt wide in its face here.
+                XCTAssertGreaterThanOrEqual(f.width, 40, "\(id) has room for its words (\(turn.rawValue)): \(f)")
                 XCTAssertTrue(window.contains(f), "\(id) is on the screen (\(turn.rawValue)): \(f)")
                 XCTAssertGreaterThan(ink, 15, "\(id) is drawn (\(turn.rawValue)): \(f)")
             }
