@@ -280,7 +280,7 @@ struct ReaderScreen: View {
             .onChange(of: input, initial: true) { _, new in
                 // The fold as the reader reads it: telemetry's device class, should the root not have seen it yet.
                 if new.division != nil || new.hinge != .none { GatefoldTelemetry.shared.noteFold() }
-                readerLog.notice("layout input \(new.containerSize.width, privacy: .public)x\(new.containerSize.height, privacy: .public) fold \(new.division.map { "\(LogText.rect($0.frame)) active \($0.isActive)" } ?? "none", privacy: .public) hinge \(String(describing: new.hinge), privacy: .public)")
+                readerLog.notice("layout input \(new.containerSize.width, privacy: .public)x\(new.containerSize.height, privacy: .public) fold \(new.division.map { "\(LogText.rect($0.frame)) active \($0.isActive)" } ?? "none", privacy: .public) hinge \(LogText.hinge(new.hinge), privacy: .public)")
             }
             .onChange(of: layout, initial: true) { old, new in
                 // Set from the input this very layout came from, before anything reads it (gatefold#537).
