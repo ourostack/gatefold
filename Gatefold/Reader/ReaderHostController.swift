@@ -4667,7 +4667,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private func sendHis(_ path: RefusedJumpCounts.Path, limit: Duration, _ go: () async -> Bool) async -> RefusedJumps.Outcome {
         let began = ContinuousClock.now
         let outcome = await refusedJumps.send(limit: limit, go: go, isNavigating: { [weak self] in self?.navigator.isNavigating ?? false })
-        if LaunchOptions.isUITest { probeEnds.append("\(path.rawValue):\(outcome.counted?.rawValue ?? "taken")") }
+        if LaunchOptions.isUITest {
+            probeEnds.append("\(path.rawValue):\(outcome.counted?.rawValue ?? "taken")")
+            weakModel?.hisMoveEndedForProbe()
+        }
         if let end = outcome.counted {
             readerLog.notice("jump: his \(path.rawValue, privacy: .public) jump was refused by Readium, \(end.rawValue, privacy: .public) after \(ReaderModel.ms(since: began), privacy: .public) ms")
             if let batch = refusedJumpCounts.add(path, end) { GatefoldTelemetry.shared.capture(batch, sent: .batch) }

@@ -5178,6 +5178,11 @@ final class ReaderModel {
     private(set) var hisJumpsProbe = ""
     @ObservationIgnored private var hisJumpTargets: [String] = []
 
+    /// UI tests: a move of his ended at the host (`probeEnds`): the probe says so. A turn's end can come after the last
+    /// jump of his is back (run 47470525502: the deferred swipe's turn went 1 ms after its scrub came back), and only a
+    /// jump made or back refreshed the probe, so the test never read that end.
+    func hisMoveEndedForProbe() { noteHisJumpForProbe(nil) }
+
     /// A jump of his made (`target`), or back (`nil`): the probe says so.
     /// Each target as "<file>@<progression in the file>", so a test tells two jumps into one chapter apart.
     private func noteHisJumpForProbe(_ target: Locator?) {
