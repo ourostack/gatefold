@@ -80,13 +80,29 @@ final class ReopenPictureTurnUITests: XCTestCase {
         // Host clock, which the app's log shares, to set each screenshot beside the app's frames of the turn.
         let clock = DateFormatter()
         clock.dateFormat = "HH-mm-ss.SSS"
+        // Probe (probe/rotate-xctrace): the host records this turn with Instruments, and the test asks nothing of the app
+        // while it does (no query, no screenshot), so the harness's own work on the app's main thread isn't counted.
+        let traceDir = ProcessInfo.processInfo.environment["GATEFOLD_TRACE_DIR"]
+        if let traceDir {
+            let base = URL(fileURLWithPath: traceDir)
+            try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: base.appendingPathComponent("turn-\(attempt).go").path, contents: Data())
+            let started = base.appendingPathComponent("turn-\(attempt).started").path
+            let asking = Date()
+            while !FileManager.default.fileExists(atPath: started), Date().timeIntervalSince(asking) < 25 {
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+            let said = (try? String(contentsOfFile: started, encoding: .utf8)) ?? "never"
+            print("REOPENTURN attempt \(attempt): recording started: \(said.trimmingCharacters(in: .whitespacesAndNewlines)), after \(Int(Date().timeIntervalSince(asking) * 1000)) ms")
+        }
         let asked = Date()
         XCUIDevice.shared.orientation = .landscapeLeft
         print("REOPENTURN attempt \(attempt): turn asked at \(clock.string(from: asked)), returned at \(clock.string(from: Date()))")
         var shapes: [Double] = []
         var skipped = 0
         let start = Date()
-        while Date().timeIntervalSince(start) < 3 {
+        if traceDir != nil { Thread.sleep(forTimeInterval: 4) }
+        while traceDir == nil, Date().timeIntervalSince(start) < 3 {
             let taken = Date()
             let image = XCUIScreen.main.screenshot().image
             let shot = Self.block(image)
@@ -141,6 +157,7 @@ final class ReopenPictureTurnUITests: XCTestCase {
         print("REOPENTURN attempt \(attempt): the shelf beneath laid out at \(shelfUpright) upright, \(shelfTurned) after the turn")
         XCTAssertFalse(shelfUpright.isEmpty || shelfUpright == "-", "attempt \(attempt): the shelf beneath his book has a size")
         XCTAssertEqual(shelfTurned, shelfUpright, "attempt \(attempt): the shelf beneath his book keeps its upright size as the iPad turns")
+        if traceDir != nil { app.terminate(); return true }
         guard !shapes.isEmpty else {
             print("REOPENTURN attempt \(attempt): the picture went before a screenshot after the turn")
             return false

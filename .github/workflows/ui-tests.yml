@@ -297,6 +297,11 @@ jobs:
           # Every thread of the app and its busiest neighbours while main is held past 30 s (gatefold#357): the app's
           # own watch names main's work only, and nothing when main waits on another thread or the process starves.
           nohup sh scripts/ci-hang-sample.sh "$RUNNER_TEMP/reader.log" "$RUNNER_TEMP/hangs" >> "$RUNNER_TEMP/hangs.log" 2>&1 &
+      - name: Record each turn with Instruments (probe only)
+        run: |
+          mkdir -p "$RUNNER_TEMP/duo/shots/trace"
+          nohup sh scripts/probe-xctrace-watch.sh "$RUNNER_TEMP/duo/shots/trace" "$RUNNER_TEMP/xtrace" > "$RUNNER_TEMP/duo/shots/trace/watch.out" 2>&1 &
+          xcrun xctrace version || true
       - id: left
         uses: ./.github/actions/time-left
         with:
@@ -327,6 +332,8 @@ jobs:
           TEST_RUNNER_GATEFOLD_SPREAD_FLOOR: ${{ inputs.cold && '90' || '' }}
           # Screenshots a test takes as a pull request's proof (GatefoldUITests/ArrivalNoteUITests.swift), kept with the logs.
           TEST_RUNNER_GATEFOLD_PROOF_SHOTS: ${{ runner.temp }}/proof
+          # Probe only: the reopen turn asks the host to record each turn with Instruments (scripts/probe-xctrace-watch.sh).
+          TEST_RUNNER_GATEFOLD_TRACE_DIR: ${{ runner.temp }}/duo/shots/trace
         run: |
           set -o pipefail
           # A pull request runs the PR list, and in a smoke shard the UI test classes it edits; main and full-list pull
@@ -407,6 +414,17 @@ jobs:
           pkill -f "log stream --style compact" || true
           pkill -f "ci-load-sample.sh" || true
           pkill -f "ci-hang-sample.sh" || true
+          pkill -f "probe-xctrace-watch.sh" || true
+          sleep 8
+          for t in "$RUNNER_TEMP"/xtrace/*.trace; do
+            [ -e "$t" ] || continue
+            n=$(basename "$t" .trace)
+            xcrun xctrace export --input "$t" --toc > "$RUNNER_TEMP/duo/shots/trace/$n.toc.xml" 2>&1 || true
+            xcrun xctrace export --input "$t" --xpath '/trace-toc/run[@number="1"]/data/table[@schema="time-profile"]' \
+              > "$RUNNER_TEMP/duo/shots/trace/$n.time-profile.xml" 2> "$RUNNER_TEMP/duo/shots/trace/$n.export.err" || true
+            gzip -f "$RUNNER_TEMP/duo/shots/trace/$n.time-profile.xml" || true
+          done
+          ls -la "$RUNNER_TEMP/duo/shots/trace" || true
           pkill -f "ouro-devicehub serve" || true
           wc -l < "$RUNNER_TEMP/place.log" || true
           sh scripts/ci-app-log.sh --check "$RUNNER_TEMP"
