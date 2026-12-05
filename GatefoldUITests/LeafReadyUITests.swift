@@ -44,6 +44,36 @@ final class LeafReadyUITests: XCTestCase {
         }
     }
 
+    /// The order verify run 47510405476 hints at: a highlights change starts a leaf, the late image's picture arrives
+    /// only after that leaf was pictured, and the leaf is kept or let go after the page says it moved. The next turn's
+    /// leaf must still show the picture.
+    func testALatePictureArrivingAsItsLeafIsMadeIsInTheNextTurnsLeaf() {
+        launch(["-GatefoldLateImage", "YES", "-GatefoldLateImageOrder", "YES"])
+        var reads = 0
+        while (el("reader.lateImage").value as? String) != "arrived", reads < 150 {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            reads += 1
+        }
+        XCTAssertEqual(el("reader.lateImage").value as? String, "arrived", "the late image's picture arrived inside a leaf")
+        Thread.sleep(forTimeInterval: 2)
+        el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+        waitForLandings(1)
+        let checks = counts("reader.leafChecks")
+        let line = "LEAFREADY order leaf \(el("reader.leafReady").value as? String ?? "none"); checks \(el("reader.leafChecks").value as? String ?? "none"); landings \(el("reader.turnLandings").value as? String ?? "none")"
+        print(line)
+        XCTContext.runActivity(named: line) { _ in }
+        XCTAssertEqual(counts("reader.turnLandings").first ?? 0, 1, "the turn landed: \(line)")
+        XCTAssertEqual(checks.first ?? 0, 1, "the turn's leaf was ready and checked: \(line)")
+        XCTAssertEqual(checks.dropFirst().first ?? 0, 0, "the turn's leaf showed the late picture: \(line)")
+    }
+
+    /// Probe (not for main): the late picture ten times and the quiet turns three, for how often a ready leaf differs.
+    func testLeafChecksRepeated() {
+        for _ in 0..<10 { testALatePictureIsInTheNextTurnsLeaf() }
+        for _ in 0..<3 { testEachQuietTurnFindsItsLeafReady() }
+        for _ in 0..<3 { testALatePictureArrivingAsItsLeafIsMadeIsInTheNextTurnsLeaf() }
+    }
+
     /// The quiet method: one tap, then the reader's own seven turns, each 1.5 s after the last landed. Each of those
     /// seven finds its leaf ready, and every ready leaf showed the page its turn started on.
     func testEachQuietTurnFindsItsLeafReady() {
