@@ -33,6 +33,8 @@ public struct ServerWaits: Sendable, Equatable {
         public init() {}
         public func count(_ kind: Kind, _ bucket: Bucket) -> Int { counts[kind]?[bucket] ?? 0 }
         public func unanswered(_ stage: RequestServe.Stage) -> Int { unansweredByStage[stage] ?? 0 }
+        /// Requests that hadn't reached the server when their load stood still (`ServerWaits.unreached(_:)`).
+        public func unreached(_ kind: Kind) -> Int { 0 }
         /// Nothing to send.
         public var isEmpty: Bool { loads == 0 && unansweredByStage.isEmpty }
         mutating func add(_ kind: Kind, _ bucket: Bucket) {
@@ -76,6 +78,9 @@ public struct ServerWaits: Sendable, Equatable {
     public mutating func unanswered(_ serve: RequestServe) {
         counts.addUnanswered(serve)
     }
+
+    /// A load whose document request hadn't reached the server when it stood still its first mark (gatefold#94).
+    public mutating func unreached(_ kind: Kind) {}
 
     /// What is counted and not yet sent, and a fresh start. Empty (`isEmpty`) when there is nothing to send.
     public mutating func take() -> Counts {

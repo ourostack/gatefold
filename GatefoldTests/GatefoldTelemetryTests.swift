@@ -529,7 +529,7 @@ struct GatefoldPlaceTelemetryTests {
         waits.add(.first, ms: 5_800)
         waits.add(.later, ms: 128)
         let p = GatefoldTelemetry.serverWaitsProperties(waits.take(), sent: .closed)
-        var keys: Set<String> = ["loads", "sent", "unanswered_stopped"]
+        var keys: Set<String> = ["loads", "sent", "unanswered_stopped", "unreached_first", "unreached_later"]
         for stage in ["started", "resource_ready", "length_read", "file_opened", "body_read", "read_done", "response_sent"] {
             keys.insert("unanswered_\(stage)")
         }
@@ -558,6 +558,19 @@ struct GatefoldPlaceTelemetryTests {
         #expect(p["unanswered_read_done"] == .int(1))
         #expect(p["unanswered_stopped"] == .int(1))
         #expect(p["loads"] == .int(1))
+    }
+
+    /// A chapter request that hadn't reached the server when its load stood still is counted by kind (gatefold#94):
+    /// counts only, nothing about the book or the chapter.
+    @Test func theServerWaitsCountRequestsThatNeverReachedIt() {
+        var waits = ServerWaits()
+        waits.unreached(.first)
+        waits.unreached(.later)
+        waits.unreached(.later)
+        let p = GatefoldTelemetry.serverWaitsProperties(waits.take(), sent: .left)
+        #expect(p["unreached_first"] == .int(1))
+        #expect(p["unreached_later"] == .int(2))
+        #expect(p["loads"] == .int(0))
     }
 
     /// A turn's longest frame lands in the bucket whose range holds it: <50, 50-100, 100-200, 200-400, >=400 ms.
