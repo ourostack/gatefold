@@ -50,13 +50,16 @@ struct ContentsSheet: View {
     @State private var tab = 0
 
     var body: some View {
+        // The model keeps the current entry (`CurrentContentsEntry`); each row asking it to work the entry out again
+        // made a render O(n²), up to 176 ms of main in each Contents open on the iPad (profile run 47472578113).
+        let currentID = model.currentTOCEntryID
         VStack(spacing: 0) {
             header
             ScrollViewReader { scroller in
             List {
                 if tab == 0 {
                     ForEach(model.toc) { entry in
-                        let current = isCurrent(entry)
+                        let current = entry.id == currentID
                         Button {
                             Task { await model.go(to: entry) }
                             dismiss()
@@ -122,7 +125,7 @@ struct ContentsSheet: View {
                 }
             }
             .onAppear {
-                if let current = model.toc.first(where: isCurrent) { scroller.scrollTo(current.id, anchor: .center) }
+                if let id = model.currentTOCEntryID { scroller.scrollTo(id, anchor: .center) }
             }
             .onScrollPhaseChange { old, new, context in
                 let lifted = old == .interacting && new != .interacting
@@ -172,10 +175,6 @@ struct ContentsSheet: View {
                 .allowsHitTesting(false)
         }
         #endif
-    }
-
-    private func isCurrent(_ entry: TOCEntry) -> Bool {
-        model.currentTOCEntryID == entry.id
     }
 }
 
