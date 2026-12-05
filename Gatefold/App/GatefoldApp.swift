@@ -326,6 +326,8 @@ struct RootView: View {
                     }
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { shelfSize.room($0, covered: shelfCovered) }
                     .onChange(of: shelfCovered, initial: true) { _, covered in shelfSize.covered(covered) }
+                    // Once the shelf's first frame is up: RenderBox's pipelines, for the first page turn (gatefold#1047).
+                    .background { PipelineWarmup() }
                     .transition(.opacity)
             } else {
                 WelcomeView()

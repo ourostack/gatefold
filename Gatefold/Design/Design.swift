@@ -158,6 +158,9 @@ enum LaunchOptions {
     static var strandAnIdleCount: Bool { isUITest && defaults.bool(forKey: "GatefoldStrandAnIdleCount") }
     /// UI tests only: the Cloud's covers never arrive, so every cloud book on the shelf shows its pending cover.
     static var holdCovers: Bool { isUITest && defaults.bool(forKey: "GatefoldHoldCovers") }
+    /// UI tests only: RenderBox's pipelines aren't built after the shelf's first frame (`PipelineWarmup`), so a probe can
+    /// lay launches without it beside launches with it (gatefold#1047).
+    static var noPipelineWarmup: Bool { isUITest && defaults.bool(forKey: "GatefoldNoPipelineWarmup") }
     /// UI tests only: main's stack is profiled from launch until the launch's 5 s after the first frame are over, and
     /// `launch.mainDecode` says how long of it main spent decoding a JPEG (`OwnLaunchWork`, `WarmLaunchCoversUITests`).
     static var launchProfile: Bool { isUITest && defaults.bool(forKey: "GatefoldLaunchProfile") }
