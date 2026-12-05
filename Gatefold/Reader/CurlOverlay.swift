@@ -34,8 +34,9 @@ final class CurlModel {
     var isDark = false
     /// A leaf lifted on the reopen picture, waiting for the live page: it breathes until it lands.
     var holding = false
-    /// This turn is drawn on the Metal layer (`MetalCurlView`, gatefold#1048), and `CurlOverlay` draws nothing.
-    var drawnByMetal = false
+    /// This turn is drawn on the Metal layer (`MetalCurlView`, gatefold#1048), and `CurlOverlay` draws nothing. Not
+    /// observed: it is set before `isActive` and cleared with it, which `CurlOverlay` does observe.
+    @ObservationIgnored var drawnByMetal = false
     /// The Metal layer drawing this curl, ended with it (`reset`).
     @ObservationIgnored weak var metal: MetalCurlView?
 
@@ -103,12 +104,15 @@ final class CurlModel {
     }
 
     func reset() {
-        let landed = flight?.landed
-        flight = nil
-        landed?()
-        metal?.end()
-        metal = nil
-        drawnByMetal = false
+        // A SwiftUI curl (every curl without `-GatefoldMetalCurl`) never sets these, and skips them.
+        if drawnByMetal {
+            let landed = flight?.landed
+            flight = nil
+            landed?()
+            metal?.end()
+            metal = nil
+            drawnByMetal = false
+        }
         isActive = false
         holding = false
         top = nil
@@ -144,10 +148,14 @@ nonisolated private struct LeafEdgeProbe: ViewModifier, Animatable {
 struct CurlOverlay: View {
     let model: CurlModel
 
+    /// Whether a curl here may be drawn on the Metal layer instead (`-GatefoldMetalCurl`, read once). False, as it is
+    /// without the option, the body reads nothing of the Metal curl's. Tests set it.
+    static var metalMayDraw = LaunchOptions.metalCurl
+
     var body: some View {
         let _ = LaunchOptions.rbTurnProbe ? RBTurnProbe.body() : ()
         // Read first and alone: a curl the Metal layer draws reads nothing else here, so its finger never draws this again.
-        if model.drawnByMetal {
+        if Self.metalMayDraw && model.drawnByMetal {
             EmptyView()
         } else if model.isActive, let top = model.top {
             let size = model.size

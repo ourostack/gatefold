@@ -3956,8 +3956,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if curl.style == .curl, !(weakModel?.reduceMotion ?? false) {
             let w = curl.size.width, h = curl.size.height
             let lift = CGPoint(x: forward ? w * 0.80 : w * 0.20, y: h * 0.80)
-            let rise = CurlTiming.Curve(c1x: 0, c1y: 0, c2x: 0.58, c2y: 1, duration: 0.12)  // SwiftUI's easeOut
-            if curl.drawnByMetal { curl.fly(to: lift, along: rise) } else { withAnimation(rise.animation) { curl.finger = lift } }
+            if curl.drawnByMetal {
+                curl.fly(to: lift, along: CurlTiming.Curve(c1x: 0, c1y: 0, c2x: 0.58, c2y: 1, duration: 0.12))  // SwiftUI's easeOut
+            } else {
+                withAnimation(.easeOut(duration: 0.12)) { curl.finger = lift }
+            }
             try? await Task.sleep(for: .milliseconds(120))
         }
         await finish(complete: true, velocity: 0)
@@ -4022,7 +4025,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         curl.corner = CGPoint(x: forward ? size.width : 0, y: cornerY)
         curl.finger = curl.corner
         if LaunchOptions.checksTopFrame { checkTopFrame() }
-        turnDrawnByMetal = await drawsOnMetal(top)
+        if LaunchOptions.metalCurl { turnDrawnByMetal = await drawsOnMetal(top) }
         curl.isActive = true
         if turnDrawnByMetal { metalCurlView.begin() }
         if LaunchOptions.rbTurnProbe { RBTurnProbe.curlShows() }
@@ -4111,16 +4114,21 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
                 var resumed = false
                 let resume = { if !resumed { resumed = true; c.resume() } }
-                let curve = complete ? landing : CurlTiming.Curve(c1x: 0.3, c1y: 0.1, c2x: 0.25, c2y: 1, duration: duration)
-                let landed = { [weak self] in
-                    // UI tests: the landing itself, not the timer backing it up, says a deferred swipe's turn finished.
-                    if complete { self?.deferredSwipe?.add(.landed) }
-                    resume()
-                }
                 if curl.drawnByMetal {
-                    curl.fly(to: target, along: curve, landed: landed)
+                    // The Metal layer flies the finger along the same curve, and says when it lands.
+                    let curve = complete ? landing : CurlTiming.Curve(c1x: 0.3, c1y: 0.1, c2x: 0.25, c2y: 1, duration: duration)
+                    curl.fly(to: target, along: curve) { [weak self] in
+                        if complete { self?.deferredSwipe?.add(.landed) }
+                        resume()
+                    }
                 } else {
-                    withAnimation(curve.animation, completionCriteria: .removed) { curl.finger = target } completion: { landed() }
+                    withAnimation(complete ? landing.animation : .timingCurve(0.3, 0.1, 0.25, 1, duration: duration), completionCriteria: .removed) {
+                        curl.finger = target
+                    } completion: { [weak self] in
+                        // UI tests: the landing itself, not the timer backing it up, says a deferred swipe's turn finished.
+                        if complete { self?.deferredSwipe?.add(.landed) }
+                        resume()
+                    }
                 }
                 Task { @MainActor in
                     try? await Task.sleep(for: .seconds(duration + 0.25))
@@ -4430,7 +4438,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         let delta = CGPoint(x: point.x - panStart.x, y: point.y - panStart.y)
         // The corner follows the finger; a little vertical travel tilts the fold like paper.
-        curl.flight = nil
+        if curl.drawnByMetal { curl.flight = nil }
         curl.finger = CGPoint(x: curl.corner.x + delta.x, y: curl.corner.y + delta.y * 0.6 - (curl.corner.y > 0 ? min(40, abs(delta.x) * 0.08) : -min(40, abs(delta.x) * 0.08)))
     }
 

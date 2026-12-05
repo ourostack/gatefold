@@ -47,8 +47,12 @@ struct GatefoldApp: App {
                     app.handOver(url)
                 }
                 .task { await app.start() }
-                .task { LaunchClock.firstFrame(); OwnLaunchWork.firstFrame(); await WebWarmup.startUnlessABookOpens() }
-                .task { await MetalCurl.prepareWhenQuiet() }
+                .task {
+                    LaunchClock.firstFrame(); OwnLaunchWork.firstFrame()
+                    // UI tests (`-GatefoldMetalCurl`, gatefold#1048): the Metal curl's pipeline, made once launch is quiet.
+                    if LaunchOptions.metalCurl { Task { await MetalCurl.prepareWhenQuiet() } }
+                    await WebWarmup.startUnlessABookOpens()
+                }
                 #if DEBUG
                 .task { LaunchMarkRenderer.renderIfAsked() }
                 .task { await SystemInsetInjector.runIfAsked() }

@@ -155,6 +155,8 @@ import UIKit
     @Test func swiftUIDrawsNothingForAMetalCurl() {
         let m = Self.curl()
         m.drawnByMetal = true
+        CurlOverlay.metalMayDraw = true
+        defer { CurlOverlay.metalMayDraw = LaunchOptions.metalCurl }
         let renderer = ImageRenderer(content: CurlOverlay(model: m).frame(width: Self.size.width, height: Self.size.height))
         renderer.scale = 1
         let image = renderer.cgImage
