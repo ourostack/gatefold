@@ -184,8 +184,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             // UI tests: the quiet method's turns, each taken by the reader itself once the last has landed.
             if !isTurning, quietTurnsLeft > 0 {
                 quietTurnsLeft -= 1
+                let due = ContinuousClock.now + .milliseconds(LaunchOptions.quietTurnGap)
                 Task { [weak self] in
-                    try? await Task.sleep(for: .milliseconds(1500))
+                    try? await Task.sleep(until: due)
+                    // Probe (leaf frame A/B): how long main kept this turn waiting past its moment, as it would a tap.
+                    readerLog.notice("quiet turn: began \(ReaderModel.ms(since: due), privacy: .public) ms after it was due, the leaf \(self?.leafMaking == nil ? "not being made" : "being made", privacy: .public)")
                     _ = self?.turn(forward: true)
                 }
             }
@@ -4861,7 +4864,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             // event to say when it would show (run 47521415237). Off the turn's path, so the paint it waits for is
             // between turns.
             let (image, frame) = await self.renderedPicture(afterChange: false, why: "the next turn's leaf, made once the page settled",
-                                                            wholeBecause: nil, fresh: true, stillWanted: { !self.isTurning })
+                                                            wholeBecause: LaunchOptions.turnPicturesArm == "wholeleaf" ? "the A/B's wholeleaf arm" : nil,
+                                                            fresh: true, stillWanted: { !self.isTurning })
             let picture = LeafPicture(image: image, frame: frame)
             // Main's time for the leaf, for the counts (`TurnFrames.addLeaf`).
             self.turnFrames.addLeaf(mainMs: Int(self.pictureCost.since(before).mainMs.rounded()))

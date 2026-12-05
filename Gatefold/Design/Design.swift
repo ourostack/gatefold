@@ -547,6 +547,9 @@ enum LaunchOptions {
     /// the harness's own queries made about half of a turn's worst frame (the quiet method: desk evidence jank-rank,
     /// README; probe run 47407105810).
     static var quietTurns: Int { isUITest ? max(0, defaults.integer(forKey: "GatefoldQuietTurns")) : 0 }
+    /// Probe (leaf frame A/B): the gap after a landing before the reader's next quiet turn, in ms (`-GatefoldQuietTurnGap`;
+    /// 1500 when unset). A fast reader's taps come about 250 ms after each landing.
+    static var quietTurnGap: Int { isUITest ? (defaults.object(forKey: "GatefoldQuietTurnGap") as? Int ?? 1500) : 1500 }
     static var theme: ReaderTheme? { defaults.string(forKey: "GatefoldTheme").flatMap(ReaderTheme.init(rawValue:)) }
     /// UI tests: a turn's picture kept as its web view gave it is checked against the same picture drawn again, once per
     /// theme (`reader.wholePageCheck`, gatefold#991).
