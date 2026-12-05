@@ -283,6 +283,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var refusedJumpCounts = RefusedJumpCounts()
     /// UI tests: how each jump of his ended here, "<path>:<end>", for the refused-jumps probe.
     private(set) var probeEnds: [String] = []
+    /// UI tests: his jumps sent to Readium so far, for `LaunchOptions.readiumBusyForJump`.
+    private var hisSendsForTest = 0
     /// The glass's first finger now down: where (in the navigator's view), when, and whether it has dragged.
     private var pressDown: (point: CGPoint, time: TimeInterval, dragged: Bool)?
     /// Each first finger down's number, so a press recovered late knows whether another has begun since.
@@ -1626,7 +1628,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // mid-curl keeps the curl's own handling (gatefold#534); a page not shown has nothing to picture. A Duo turned
         // on its side moves no hinge: its page is pictured whole, as an iPad's is, never cut off at the new size
         // (gatefold#648: a clipped column, a grey band and text cut off on the right in each turn).
-        guard weakModel?.hingeMovedLately == false, pageShown, !curl.isActive, reflowCover == nil, settlePicture == nil,
+        // Under the reopen picture the page can't be seen, and a picture of it waits on the render server inside the
+        // turn's layout, holding the turn's first frame (gatefold#1018).
+        guard weakModel?.hingeMovedLately == false, weakModel?.reopenPicture == nil, pageShown, !curl.isActive,
+              reflowCover == nil, settlePicture == nil,
               let page = navigator.viewIfLoaded, page.window != nil, page.alpha > 0.5,
               let picture = page.snapshotView(afterScreenUpdates: false) else { return }
         turnPicture = (picture, page.bounds.size)
@@ -1767,8 +1772,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 container.insertSubview(held, aboveSubview: page)
                 reflowCover = held
                 readerLog.notice("reflow: the unfold covered by the picture held as the hinge moved")
-            } else if reflowCover == nil, page.alpha > 0.5, let container = page.superview,
+            } else if reflowCover == nil, page.alpha > 0.5, weakModel?.reopenPicture == nil, let container = page.superview,
                let cover = page.snapshotView(afterScreenUpdates: false) {
+                // Not under the reopen picture, which covers the reflow itself: the snapshot waits on the render server
+                // inside the turn's layout (main's samples in two of four turns in probe run 47446033237), and the screen
+                // keeps the upright page until that layout is done (gatefold#1018).
                 cover.frame = page.frame
                 cover.isUserInteractionEnabled = false
                 container.insertSubview(cover, aboveSubview: page)
@@ -4689,8 +4697,18 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     private func sendHis(_ path: RefusedJumpCounts.Path, limit: Duration, _ go: () async -> Bool) async -> RefusedJumps.Outcome {
         let began = ContinuousClock.now
-        let outcome = await refusedJumps.send(limit: limit, go: go, isNavigating: { [weak self] in self?.navigator.isNavigating ?? false })
-        if LaunchOptions.isUITest { probeEnds.append("\(path.rawValue):\(outcome.counted?.rawValue ?? "taken")") }
+        let outcome: RefusedJumps.Outcome
+        if LaunchOptions.isUITest { hisSendsForTest += 1 }
+        if LaunchOptions.readiumBusyForJump == hisSendsForTest {
+            readerLog.notice("UI test: his jump \(self.hisSendsForTest, privacy: .public) finds Readium busy until its limit")
+            outcome = await refusedJumps.send(limit: limit, go: { false }, isNavigating: { true })
+        } else {
+            outcome = await refusedJumps.send(limit: limit, go: go, isNavigating: { [weak self] in self?.navigator.isNavigating ?? false })
+        }
+        if LaunchOptions.isUITest {
+            probeEnds.append("\(path.rawValue):\(outcome.counted?.rawValue ?? "taken")")
+            weakModel?.hisMoveEndedForProbe()
+        }
         if let end = outcome.counted {
             readerLog.notice("jump: his \(path.rawValue, privacy: .public) jump was refused by Readium, \(end.rawValue, privacy: .public) after \(ReaderModel.ms(since: began), privacy: .public) ms")
             if let batch = refusedJumpCounts.add(path, end) { GatefoldTelemetry.shared.capture(batch, sent: .batch) }

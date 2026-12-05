@@ -33,6 +33,36 @@ final class BookOpener {
     /// UI tests only (`LaunchOptions.slowChapterSeconds`): set once the opened page shows; chapters asked for after it are
     /// served late. Read on Readium's thread as each chapter is served.
     nonisolated static let slowChaptersArmed = OSAllocatedUnfairLock(initialState: false)
+    /// UI tests only: the chapters served late so far, and the jump probe's waits for the next one (`slowChapterHeld`).
+    nonisolated private static let slowChapterHolds = OSAllocatedUnfairLock<(count: Int, waits: [Int: (after: Int, wait: CheckedContinuation<Void, Never>)], next: Int)>(initialState: (0, [:], 0))
+    /// UI tests only: how many chapters have been served late so far.
+    nonisolated static var slowChaptersHeld: Int { slowChapterHolds.withLock { $0.count } }
+    /// UI tests only: returns once more than `count` chapters have been served late, or after `limit`: a held chapter is
+    /// one Readium is loading for a jump, so it is busy until the chapter comes. True if one was.
+    nonisolated static func slowChapterHeld(after count: Int, limit: Duration) async -> Bool {
+        let id = slowChapterHolds.withLock { s -> Int in s.next += 1; return s.next }
+        await withCheckedContinuation { (wait: CheckedContinuation<Void, Never>) in
+            let now = slowChapterHolds.withLock { s -> Bool in
+                if s.count > count { return true }
+                s.waits[id] = (count, wait)
+                return false
+            }
+            if now { wait.resume(); return }
+            Task {
+                try? await Task.sleep(for: limit)
+                slowChapterHolds.withLock { $0.waits.removeValue(forKey: id) }?.wait.resume()
+            }
+        }
+        return slowChaptersHeld > count
+    }
+    nonisolated private static func noteSlowChapterHeld() {
+        let due = slowChapterHolds.withLock { s -> [CheckedContinuation<Void, Never>] in
+            s.count += 1
+            let ids = s.waits.filter { $0.value.after < s.count }.map(\.key)
+            return ids.compactMap { s.waits.removeValue(forKey: $0)?.wait }
+        }
+        due.forEach { $0.resume() }
+    }
     private let slowChapter = LaunchOptions.slowChapterSeconds
     private let freezeNextChapter = LaunchOptions.freezeNextChapterLoads
     private let lateParagraphs = LaunchOptions.lateParagraphs
@@ -70,6 +100,7 @@ final class BookOpener {
                     if let holdNextChapter { await BookOpener.waitOutNextChapterHold(path, seconds: holdNextChapter) }
                     if let slowChapter, !BookOpener.appReading.get(), BookOpener.slowChaptersArmed.withLock({ $0 }) {
                         readerLog.notice("UI test: \(path, privacy: .public) is served \(slowChapter, privacy: .public) s late")
+                        BookOpener.noteSlowChapterHeld()
                         try? await Task.sleep(for: .seconds(slowChapter))
                     }
                     var styled = BookStyle.inject(into: html)

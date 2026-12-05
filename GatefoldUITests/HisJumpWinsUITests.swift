@@ -50,6 +50,32 @@ final class HisJumpWinsUITests: XCTestCase {
         stillOn(what, targets.last ?? "?", over: 6)
     }
 
+    /// Two quick scrubs into two slow chapters, the second made while the first's chapter is held (`@held`), so its page
+    /// is hidden on its way and the second goes by a reload: a fresh page made at its place and swapped in. Readium's
+    /// fresh navigator names its file's start while the page stands at the jump's place, as on main's iPad (App run
+    /// 47455350788: the page at h-11 @0.41855, Readium at h-11 @0.0), where the file's start was written as his place. The
+    /// page he sees, his saved place (a reopen's) and the head over it all stay on the second jump's page.
+    func testASecondJumpByAReloadKeepsThePageHeSees() {
+        let what = "a second jump by a reload"
+        launch(["-GatefoldProbeJumps", "0.3@0,0.7@held", "-GatefoldSlowChapterSeconds", "3"])
+        let probe = probeDone(what)
+        XCTAssertTrue(probe.hasSuffix("by reload 909196632077550380_1342-h-11.htm.html"),
+                      "\(what): the second jump didn't go by a reload, so this isn't the path it tests: \(probe)")
+        let targets = self.targets(what, count: 2)
+        stillOn(what, targets.last ?? "?", over: 6)
+        savedOn(what, targets.last ?? "?")
+    }
+
+    /// His saved place, the one a reopen goes to, is near `target`; the running head and page number shown are printed.
+    private func savedOn(_ what: String, _ target: String) {
+        let saved = Self.place(value("reader.savedPlace"))
+        let head = el("reader.runningHead"), number = el("reader.pageNumber")
+        print("HISJUMPWINS \(what): saved \(saved.file)@\(saved.progression); head '\(head.exists ? head.label : "none")'; number '\(number.exists ? number.label : "none")'; the jump's \(target)")
+        let want = Self.place(target)
+        XCTAssertEqual(saved.file, want.file, "\(what): his saved place is \(saved), not the jump's \(target)")
+        XCTAssertLessThan(abs(saved.progression - want.progression), 0.1, "\(what): his saved place is \(saved), not near \(target): a reopen goes there")
+    }
+
     private func launch(_ arm: [String]) {
         app.launchArguments = [
             "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldReset", "YES", "-GatefoldSkipWelcome", "YES",
