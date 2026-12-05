@@ -239,7 +239,9 @@ final class ViewAnimationLedgerTests: XCTestCase {
         let held = animation("position", 0.32, on: layer, starts: 2, stops: 1)
         defer { ViewAnimationLedger.forget(held) }
         let (told, verdict) = try look(over: 0)
-        XCTAssertEqual(told, 0, "XCTest is told nothing")
+        // UIKit can host a window's layer under one of its own, so the census looks for the window all the way up.
+        let above = sequence(first: window.layer, next: \.superlayer).dropFirst().map { String(describing: type(of: $0)) }
+        XCTAssertEqual(told, 0, "XCTest is told nothing (the window's layer is under \(above))")
         XCTAssertEqual(open("position", 0.32), 1, "it stays open")
         XCTAssertFalse(verdict.passes, "it holds the test: \(verdict.report)")
         XCTAssertTrue(verdict.report.contains("held XCTest's idle wait: position 0.32 s"), "it is the hold named: \(verdict.report)")

@@ -304,10 +304,14 @@ enum ViewAnimationLedger {
     @MainActor
     private static func offScreenWithout(_ animation: CAAnimation, layer: CALayer, key: String) -> Bool {
         guard layer.animation(forKey: key) !== animation else { return false }
-        var root = layer
-        while let up = root.superlayer { root = up }
-        guard let window = root.delegate as? UIWindow else { return true }
-        return window.windowScene == nil
+        // A window's layer need not be the root: UIKit can host it under a layer of its own, so the walk looks at every
+        // layer up from this one, not only the last (gatefold#1065's first CI run held one on a window as off screen).
+        var up: CALayer? = layer
+        while let at = up {
+            if let window = at.delegate as? UIWindow { return window.windowScene == nil }
+            up = at.superlayer
+        }
+        return true
     }
 
     /// Closes a stranded animation once XCTest has been told of each stop it missed: the ledger's count drops as
