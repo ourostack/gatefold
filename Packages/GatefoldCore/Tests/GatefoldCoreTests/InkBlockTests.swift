@@ -40,6 +40,16 @@ struct InkBlockTests {
         #expect(InkBlock.ratio(gray: pixels, width: 300, height: 400) == 0.6)
     }
 
+    /// A dark theme's page (midnight's black, dusk's 0x1C paper) is darker than ink, its words lighter: the measure
+    /// can't read it, and says so (blank, which the test fails) rather than taking the paper, or a part of it, for words.
+    @Test func aDarkPageReadsBlankNeverAShape() {
+        for paper: UInt8 in [0x00, 0x1C] {
+            var pixels = [UInt8](repeating: paper, count: 300 * 400)
+            for y in 80..<380 where y % 12 < 8 { for x in 60..<240 { pixels[y * 300 + x] = 0xB8 } }
+            #expect(InkBlock.ratio(gray: pixels, width: 300, height: 400) == nil)
+        }
+    }
+
     /// The probe's screenshots: 0.600 upright, 1.381 stretched into the turned screen.
     @Test func aStretchedPageDoesNotKeepItsShape() {
         #expect(!InkBlock.keepsShape(1.381, of: 0.600))
