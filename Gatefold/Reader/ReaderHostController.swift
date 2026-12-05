@@ -3504,7 +3504,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard TurnZoneTaps.isOnScreen(web, in: navigator.view) else { return }
         moveSerial += 1
         if let heard = heardMove { heardMove = nil; heard.resume() }
-        if LaunchOptions.lateImageDecode { lateImageLeafInDecodeGap(web) }
+        if LaunchOptions.lateImageDecode, !LaunchOptions.lateImageGapLeaf { lateImageLeafInDecodeGap(web) }
+        if gapLeafHeld { gapLeafHeld = false; noteGapLeaf("dropped: page changed") }
         // And it may look different with nothing moved (a picture that arrived late): its leaf is made again once the
         // map is read again.
         readyLeaf.drop(.pageChanged)
@@ -3561,6 +3562,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var heardMove: CheckedContinuation<Void, Never>?
     /// UI tests (`lateImageDecode`): the leaf inside the large picture's load-to-paint gap was asked for.
     private var lateImageDecodeLeafAsked = false
+    /// UI tests (`lateImageGapLeaf`): the next leaf made is the one asked for at the large picture's load.
+    private var gapLeafAsked = false
+    /// UI tests (`lateImageGapLeaf`): that leaf is the ready one.
+    private var gapLeafHeld = false
+    /// UI tests (`lateImageGapLeaf`): what became of that leaf, for `reader.gapLeaf`.
+    private var gapLeafStory: [String] = []
 
     /// UI tests: the late image's next step, on a settled page whose map was just read: placed the first time, its picture
     /// the next, once that page's leaf is ready (`ReaderJS.lateImagePlace`, `lateImageArrive`).
@@ -3587,6 +3594,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 let said = result as? String ?? "nothing"
                 readerLog.notice("UI test: the late image \(stage == 0 ? "placed" : "picture arrived", privacy: .public): \(said, privacy: .public)")
                 self?.markForTest("reader.lateImage", said)
+                if stage == 1, LaunchOptions.lateImageGapLeaf { self?.lateImageLeafAtLoad(web) }
                 // Where it is, so the log shows it in view.
                 web.evaluateJavaScript(ReaderJS.lateImageWhere) { at, _ in
                     readerLog.notice("UI test: the late image is at \(at as? String ?? "?", privacy: .public) (x y w h in the view's w h, its picture complete, its width)")
@@ -4852,6 +4860,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
               let model = weakModel, model.pageTurn == .curl || model.pageTurn == .fade,
               navigator.currentSelection == nil, UIApplication.shared.applicationState == .active,
               let key = leafKey(), !readyLeaf.holds(key: key) else { return }
+        let gap = gapLeafAsked
+        gapLeafAsked = false
         leafMaking = Task { [weak self] in
             guard let self else { return }
             defer { self.leafMaking = nil }
@@ -4862,11 +4872,17 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             // Main's time for the leaf, for the counts (`TurnFrames.addLeaf`).
             self.turnFrames.addLeaf(mainMs: Int(self.pictureCost.since(before).mainMs.rounded()))
             if LaunchOptions.lateImageOrder, self.lateImageArrivesInLeaf { await self.lateImageArrivesAfterPicture() }
+            if gap, let web = Self.webViewOnScreen(in: self.navigator.view) {
+                let ago = (try? await web.evaluateJavaScript(ReaderJS.lateImageDecodedAgo)) as? Int ?? -2
+                self.noteGapLeaf(ago < 0 ? "pictured, its decode not yet resolved" : "pictured, its decode resolved \(ago) ms ago")
+            }
             guard !self.isTurning, !self.closed, self.pageSettled, self.leafKey() == key else {
                 readerLog.notice("turn: the next turn's leaf went unkept: the page changed while it was made")
+                if gap { self.noteGapLeaf("dropped: page changed") }
                 return
             }
             self.readyLeaf.keep(picture, key: key)
+            if gap { self.gapLeafHeld = true; self.noteGapLeaf("kept") } else { self.gapLeafHeld = false }
             // What a kept leaf holds in memory between turns, for the footprint it adds.
             readerLog.notice("turn: the next turn's leaf is ready, holding \(Self.pictureBytes(picture), privacy: .public)")
             self.noteLeaf()
@@ -4924,6 +4940,30 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
     }
 
+    /// UI tests (`lateImageGapLeaf`): at the large picture's load event, before its decode resolves, the ready leaf is
+    /// let go and the next one pictured at once. The page must let that leaf go once the picture paints, or the leaf
+    /// must show it: either way the turn's leaf matches its page.
+    private func lateImageLeafAtLoad(_ web: WKWebView) {
+        Task { [weak self] in
+            let since = (try? await web.callAsyncJavaScript(ReaderJS.lateImageAtLoad, contentWorld: .page)) as? Int ?? -3
+            guard let self else { return }
+            await self.leafMaking?.value
+            let ago = (try? await web.evaluateJavaScript(ReaderJS.lateImageDecodedAgo)) as? Int ?? -2
+            self.noteGapLeaf("asked \(since) ms after load, " + (ago < 0 ? "before decode" : "after decode (\(ago) ms)"))
+            self.readyLeaf.drop(.pageChanged)
+            self.gapLeafHeld = false
+            self.gapLeafAsked = true
+            self.makeLeafIfIdle()
+            if self.leafMaking == nil { self.gapLeafAsked = false; self.noteGapLeaf("not pictured: the page was not idle") }
+        }
+    }
+
+    private func noteGapLeaf(_ what: String) {
+        gapLeafStory.append(what)
+        readerLog.notice("UI test: the leaf asked for at the large picture's load: \(what, privacy: .public)")
+        markForTest("reader.gapLeaf", gapLeafStory.joined(separator: "; "))
+    }
+
     /// A picture's memory, for the log: "19.6 MB at 32 bits a pixel".
     static func pictureBytes(_ image: UIImage) -> String {
         guard let cg = image.cgImage else { return "no bitmap" }
@@ -4941,6 +4981,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let a = await PageSignature.of(leaf), b = await PageSignature.of(now)
         let same = a.flatMap { a in b.map { a.matches($0) } } ?? false
         if same { leafChecks.matched += 1 } else { leafChecks.differed += 1 }
+        if gapLeafHeld { noteGapLeaf("checked at the turn: \(same ? "matched" : "differed")") }
         readerLog.notice("UI test: the ready leaf \(same ? "matched" : "differed from", privacy: .public) the page as its turn started")
         if !same, let a, let b {
             readerLog.notice("UI test: where the ready leaf differed: \(a.differences(from: b), privacy: .public)")

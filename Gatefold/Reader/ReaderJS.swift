@@ -802,6 +802,20 @@ enum ReaderJS {
       img.src = c.toDataURL('image/jpeg', 0.92); return 'arrived'; })()
     """
 
+    /// UI tests (`lateImageGapLeaf`): a function body for `callAsyncJavaScript`. Waits for the large late picture's load
+    /// event, then asks for its decode, noting in `window.__gatefoldLate.decoded` when it resolves. Answers the ms since
+    /// its load, or -2 with no picture.
+    static let lateImageAtLoad = """
+    const L = window.__gatefoldLate, img = document.getElementById('gatefoldLateImage');
+    if (!L || !img) return -2;
+    if (!L.load) await new Promise((done) => img.addEventListener('load', done, { once: true }));
+    img.decode().then(() => { L.decoded = performance.now(); }, () => { L.decoded = performance.now(); });
+    return Math.round(performance.now() - L.load);
+    """
+
+    /// UI tests (`lateImageGapLeaf`): ms since the large late picture's decode resolved, or -1 before it has.
+    static let lateImageDecodedAgo = "window.__gatefoldLate && window.__gatefoldLate.decoded ? Math.round(performance.now() - window.__gatefoldLate.decoded) : -1"
+
     /// UI tests (`lateImageDecode`): 1 once the large late picture's load event has fired, else 0.
     static let lateImageLoaded = "window.__gatefoldLate && window.__gatefoldLate.load ? 1 : 0"
 
