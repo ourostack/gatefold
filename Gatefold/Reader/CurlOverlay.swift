@@ -129,7 +129,10 @@ struct CurlOverlay: View {
     }
 
     /// A picture over the whole page. The top kept as its web view's own picture is drawn on the paper where it sits
-    /// (`topFrame`), which is the whole page it was taken from: the strips around the web view are the paper.
+    /// (`topFrame`), which is the whole page it was taken from: the strips around the web view are the paper. Flattened
+    /// into one layer (`drawingGroup`), so the shader samples it as it samples a whole page's picture: left as a stack,
+    /// the curl's rolled part sampled it differently, 108,870 pixels up to 57 levels apart mid-curl on CI's iPad
+    /// (`TopFrameCheck`, run 47540027931); flattened, none apart in the same comparison drawn on a Mac.
     @ViewBuilder
     private func page(_ image: UIImage) -> some View {
         if image === model.top, let frame = model.topFrame {
@@ -141,6 +144,7 @@ struct CurlOverlay: View {
                     .offset(x: frame.minX, y: frame.minY)
             }
             .frame(width: model.size.width, height: model.size.height)
+            .drawingGroup()
         } else {
             Image(uiImage: image)
                 .resizable()
