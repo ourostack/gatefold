@@ -302,6 +302,9 @@ struct RootView: View {
             } else if app.hasOnboarded {
                 LibraryView(namespace: covers) { book in open(book) }
                     .environment(\.shelfInView, reader == nil && scenePhase == .active)
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                        if LaunchOptions.isUITest { app.shelfSizeProbe = "\(Int(size.width))x\(Int(size.height))" }
+                    }
                     .transition(.opacity)
             } else {
                 WelcomeView()

@@ -70,6 +70,7 @@ final class ReopenPictureTurnUITests: XCTestCase {
             print("REOPENTURN attempt \(attempt): the picture went before it was pictured upright")
             return false
         }
+        let shelfUpright = value("reader.shelfBeneath")
         // Host clock, which the app's log shares, to set each screenshot beside the app's frames of the turn.
         let clock = DateFormatter()
         clock.dateFormat = "HH-mm-ss.SSS"
@@ -106,6 +107,13 @@ final class ReopenPictureTurnUITests: XCTestCase {
         }
         print("REOPENTURN attempt \(attempt): upright words' block \(String(format: "%.3f", before)) wide to tall; after the turn, "
               + "with the picture up, \(shapes.map { String(format: "%.3f", $0) }) times that")
+        // The shelf under his book keeps the size it had upright, so the turn draws none of its covers again: each was
+        // drawn again into a new texture as the window turned, 255 ms of main in the turn's first frame (probe run
+        // 47506898969), and a held main is what shows the stretched page (gatefold#1018).
+        let shelfTurned = value("reader.shelfBeneath")
+        print("REOPENTURN attempt \(attempt): the shelf beneath laid out at \(shelfUpright) upright, \(shelfTurned) after the turn")
+        XCTAssertFalse(shelfUpright.isEmpty || shelfUpright == "-", "attempt \(attempt): the shelf beneath his book has a size")
+        XCTAssertEqual(shelfTurned, shelfUpright, "attempt \(attempt): the shelf beneath his book keeps its upright size as the iPad turns")
         guard !shapes.isEmpty else {
             print("REOPENTURN attempt \(attempt): the picture went before a screenshot after the turn")
             return false
