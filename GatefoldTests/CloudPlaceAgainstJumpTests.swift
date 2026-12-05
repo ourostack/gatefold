@@ -23,11 +23,13 @@ import Testing
     /// seeds Moby-Dick's), in another file.
     static func opening() async throws -> Opening {
         let publication = try await ReaderSyncTests.publication()
-        let mapper = try #require(await ReaderSyncTests.mapper(publication))
+        let mapped = await ReaderSyncTests.mapper(publication)
+        let mapper = try #require(mapped)
         let cloud = try await ReaderSyncTests.inkPadPlace(publication, mapper, index: 10, percent: 31,
                                                           updated: Date().addingTimeInterval(-2 * 3600))
         let goTo = 0.6
-        let target = try #require(await ReaderSyncTests.locate(publication, goTo))
+        let located = await ReaderSyncTests.locate(publication, goTo)
+        let target = try #require(located)
         let cloudHref = publication.readingOrder[10].url().string
         #expect(target.href.string != cloudHref, "the jump's place is in the Cloud place's file; the test proves nothing")
 
@@ -39,7 +41,8 @@ import Testing
         let app = AppModel(sync: sync, libraryRoot: URL.temporaryDirectory.appending(path: "cloud-against-jump-\(UUID().uuidString)"))
         await app.library.refresh()
         let book = try #require(app.library.book(ReaderSyncTests.frankenstein.fastHash))
-        let start = try #require(await ReaderSyncTests.locate(publication, 0)).copy(locations: { $0.totalProgression = 0 })
+        let first = await ReaderSyncTests.locate(publication, 0)
+        let start = try #require(first).copy(locations: { $0.totalProgression = 0 })
         let page = ScriptedPage(at: start)
         let model = ReaderModel(book: book, publication: publication, app: app, page: page, goTo: goTo)
         model.pageStore = ScreenPageStore(directory: URL.temporaryDirectory.appending(path: "screen-pages-\(UUID().uuidString)"))
