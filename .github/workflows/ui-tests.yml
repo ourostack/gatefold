@@ -319,6 +319,9 @@ jobs:
           SKIP: ${{ inputs.skip }}
           PR_TESTS: ${{ inputs.pr_tests }}
           EXTRA: ${{ inputs.pr_when == 'smoke' && inputs.extra || '' }}
+          # A probe's dispatch (app.yml's input only_tests): only these tests, in place of the lists. The caller's event
+          # is this run's, so only a dispatch has it; app.yml's verify step fails one that names no shard.
+          ONLY: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.only_tests || '' }}
           # Five rounds of the controls-then-numbers reopen (about 2 min each); 30 locally.
           TEST_RUNNER_GATEFOLD_REOPEN_ROUNDS: "5"
           # The rotation shards only: the runner draws the spread two to four times slower than a Mac (up to 50 s
@@ -330,7 +333,10 @@ jobs:
           set -o pipefail
           # A pull request runs the PR list, and in a smoke shard the UI test classes it edits; main and full-list pull
           # requests run the full list, less the skipped tests.
-          if [ "$FULL" = false ]; then
+          if [ -n "$ONLY" ]; then
+            list="$ONLY"; skip=""
+            echo "::notice::A probe's dispatch: shard ${{ inputs.shard }} runs only $ONLY (only_tests), not its lists."
+          elif [ "$FULL" = false ]; then
             list="$PR_TESTS $EXTRA"; skip=""
           else
             list="$TESTS"; skip="$SKIP"
