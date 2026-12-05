@@ -1488,7 +1488,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         holdTurnPicture()
         readScrollUnderTurn()
         // A turn that reflowed nothing (the same layout either way) leaves no picture behind.
-        coordinator.animate(alongsideTransition: nil) { [weak self] _ in self?.turnPicture = nil }
+        // Probe only: when the window's rotation animation starts and ends, against main's work in the trace.
+        readerLog.notice("probe rotation: will transition over \(coordinator.transitionDuration, privacy: .public) s")
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            readerLog.notice("probe rotation: animation ended")
+            self?.turnPicture = nil
+        }
     }
 
     /// The read of his scroll's words as the device turned (`readScrollUnderTurn`): the turn's restore waits for it.
