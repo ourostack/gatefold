@@ -89,4 +89,10 @@ final class LeafReadyUITests: XCTestCase {
         XCTAssertEqual(checks.first ?? 0, 1, "the turn's leaf was made before it, after the picture arrived, and checked: \(line)")
         XCTAssertEqual(checks.dropFirst().first ?? 0, 0, "the turn's leaf showed the late picture, not the page before it: \(line)")
     }
+
+    /// On demand, not in a shard (`scripts/ci-shards.unrun`): the late picture ten times, for how often a ready leaf
+    /// differs from its page. A probe's dispatch runs it with `only_tests`.
+    func testALatePictureTenTimes() {
+        for _ in 0..<10 { testALatePictureIsInTheNextTurnsLeaf() }
+    }
 }
