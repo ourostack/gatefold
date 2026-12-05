@@ -55,6 +55,17 @@ final class TurnPicturesUITests: XCTestCase {
         // No more after them: the count holds.
         Thread.sleep(forTimeInterval: 4)
         XCTAssertEqual(counts("reader.turnLandings").first ?? 0, quiet + 1, "the reader stopped after its \(quiet): \(line)")
+        // The first turn after the open is no more than twice as halting as the quiet turns after it: its longest frame
+        // was 499 to 1107 ms against 49 to 169 ms for theirs on CI's iPad, in four main runs in a row (47466520010,
+        // 47470522905, 47484358866, 47495340665).
+        let worst = el("reader.turnWorst").value as? String ?? ""
+        print("QUIETTURNS longest frame of each turn, ms: \(worst)")
+        let ms = worst.split(separator: " ").compactMap { Int($0) }
+        XCTAssertEqual(ms.count, quiet + 1, "each turn's longest frame was measured: \(worst)")
+        if let first = ms.first, let quietWorst = ms.dropFirst().max() {
+            XCTAssertLessThanOrEqual(first, 2 * quietWorst,
+                                     "the first turn's longest frame, \(first) ms, is at most twice the quiet turns' longest, \(quietWorst) ms")
+        }
     }
 
     func testATurnWithinAChapterPicturesItsPageOnceAndShowsItReady() {

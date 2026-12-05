@@ -178,7 +178,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             if isTurning, turnInput != nil { turnSignpost = TurnSignposts.begin() }
             if !isTurning, let id = turnSignpost { TurnSignposts.end(id); turnSignpost = nil }
             // Each turn's longest frame, for the log and the counts-only telemetry (`TurnFrames`).
-            if isTurning { frames.start() } else { noteTurnFrames(frames.stop(counting: counter != nil)) }
+            if isTurning { frames.start() } else {
+                let longest = frames.stop(counting: counter != nil)
+                // UI tests: each turn's longest frame in ms, in order, "-" for a turn with none (`reader.turnWorst`).
+                if LaunchOptions.isUITest {
+                    turnWorstForTest.append(longest.map(String.init) ?? "-")
+                    markForTest("reader.turnWorst", turnWorstForTest.joined(separator: " "))
+                }
+                noteTurnFrames(longest)
+            }
             // UI tests: the quiet method's turns, each taken by the reader itself once the last has landed.
             if !isTurning, quietTurnsLeft > 0 {
                 quietTurnsLeft -= 1
@@ -220,6 +228,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         willSet { if isTurning, !newValue { lastTurnEnded = .now } }
     }
     private var lastTurnEnded: ContinuousClock.Instant?
+    /// UI tests: each turn's longest frame so far (`reader.turnWorst`).
+    private var turnWorstForTest: [String] = []
     /// UI tests: the turns the reader still takes by itself (`LaunchOptions.quietTurns`).
     private var quietTurnsLeft = LaunchOptions.quietTurns
     /// The turn under way's MetricKit interval (`TurnSignposts`), nil for a turn that is no page turn of his.
