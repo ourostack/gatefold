@@ -89,12 +89,40 @@ final class LeafReadyUITests: XCTestCase {
         XCTAssertEqual(checks.dropFirst().first ?? 0, 0, "the turn's leaf showed the large late picture: \(line)")
     }
 
+    /// The same gap, forced: at the large picture's load event, before its decode resolves, the ready leaf is let go and
+    /// the next pictured at once. The page must let that leaf go once the picture paints, or the leaf must show it: the
+    /// turn's leaf matches its page either way. Without a move once the picture is decoded, the leaf kept lacks it.
+    func testALeafPicturedAtALargePicturesLoadIsLetGoOrShowsIt() {
+        launch(["-GatefoldLateImage", "YES", "-GatefoldLateImageDecode", "YES", "-GatefoldLateImageGapLeaf", "YES"])
+        var reads = 0
+        func story() -> String { el("reader.gapLeaf").value as? String ?? "" }
+        while !(story().contains("kept") || story().contains("dropped") || story().contains("not pictured")), reads < 150 {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            reads += 1
+        }
+        XCTAssertEqual(el("reader.lateImage").value as? String, "arrived", "the large late picture arrived")
+        Thread.sleep(forTimeInterval: 3)
+        el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+        waitForLandings(1)
+        let checks = counts("reader.leafChecks")
+        let line = "LEAFREADY gap leaf \(el("reader.leafReady").value as? String ?? "none"); checks \(el("reader.leafChecks").value as? String ?? "none"); landings \(el("reader.turnLandings").value as? String ?? "none"); gap leaf: \(story())"
+        print(line)
+        XCTContext.runActivity(named: line) { _ in }
+        XCTAssertTrue(story().contains("before decode"), "the leaf was asked for inside the gap: \(line)")
+        XCTAssertTrue(story().contains("pictured, its decode not yet resolved"), "the leaf was pictured inside the gap: \(line)")
+        XCTAssertEqual(counts("reader.turnLandings").first ?? 0, 1, "the turn landed: \(line)")
+        XCTAssertEqual(checks.dropFirst().first ?? 0, 0, "the turn's leaf showed the large late picture: \(line)")
+        XCTAssertTrue(story().contains("dropped: page changed") || story().contains("checked at the turn: matched"),
+                      "the gap's leaf was let go, or matched its page: \(line)")
+    }
+
     /// Probe (not for main): the late picture ten times and the quiet turns three, for how often a ready leaf differs.
     func testLeafChecksRepeated() {
         for _ in 0..<10 { testALatePictureIsInTheNextTurnsLeaf() }
         for _ in 0..<3 { testEachQuietTurnFindsItsLeafReady() }
         for _ in 0..<3 { testALatePictureArrivingAsItsLeafIsMadeIsInTheNextTurnsLeaf() }
         for _ in 0..<3 { testALargeLatePictureDecodedAfterItsLoadIsInTheNextTurnsLeaf() }
+        for _ in 0..<5 { testALeafPicturedAtALargePicturesLoadIsLetGoOrShowsIt() }
     }
 
     /// The quiet method: one tap, then the reader's own seven turns, each 1.5 s after the last landed. Each of those

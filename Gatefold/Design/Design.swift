@@ -566,6 +566,9 @@ enum LaunchOptions {
     /// one, which WebKit decodes after its load event, and once the page has said it moved after that load, the next
     /// leaf is pictured at once, inside that gap (`-GatefoldLateImageDecode`).
     static var lateImageDecode: Bool { lateImage && defaults.bool(forKey: "GatefoldLateImageDecode") }
+    /// UI tests, with `lateImageDecode`: the leaf is pictured at the large picture's load event, before its decode has
+    /// resolved, instead of at the page's first move after that load (`-GatefoldLateImageGapLeaf`).
+    static var lateImageGapLeaf: Bool { lateImageDecode && defaults.bool(forKey: "GatefoldLateImageGapLeaf") }
     /// UI tests: an arm of gatefold#991's A/B on one runner, `kept` or `redrawn` (`-GatefoldTurnPicturesArm`). The
     /// `redrawn` arm draws every picture of the page again on the paper, as before #991, so the two can be timed side
     /// by side on the same runner (`TurnPicturesABUITests`).
