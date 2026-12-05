@@ -2368,6 +2368,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x - scroll.bounds.width, y: scroll.contentOffset.y), animated: false)
                 readerLog.notice("UI test: the scroll view left on the spread before his after the restore's moves (GatefoldScreenLagsPlace)")
             }
+            // The moves are judged by the page's script; the screen is the scroll view's. Real unfold at 0.47 (main run
+            // 47455350788): the script answered his spread while the scroll view stayed a spread before, and the page
+            // was called placed and swung open there, his words off it until the scroll view caught up 0.75 s later.
+            if current(), let shown = await wordsOnScreen(target, stillWanted: current) { after = shown }
             if placingGeneration == generation { placingGeneration = -1 }
         }
         // One page, after a new look: the page starts with his words, as a spread's left page does.
