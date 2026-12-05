@@ -173,6 +173,25 @@ final class RefusedJumpUITests: XCTestCase {
         landed(what, onLastOf: jumps.targets)
     }
 
+    /// A jump's veil held past a second puts up the loading sign, and the sign sits on paper, never on the old page's
+    /// words: there it read as a stray glyph in the text, not a page loading (gatefold#997, after7's run 47337595533,
+    /// the sign on the word "habit").
+    func testTheSignOverAHeldVeilSitsOnPaper() {
+        let what = "the sign over a held veil"
+        launch(["-GatefoldProbeJumps", "0.28@0", "-GatefoldSlowChapterSeconds", "4"])
+        var under = ""
+        XCTAssertTrue(readsUntil(reads: 200) {
+            guard value("reader.seen") == "sign" else { return false }
+            under = value("reader.underTheSign")
+            return under != "none"
+        }, "\(what): the sign never came up over the veil; reader.seen reads \(value("reader.seen"))")
+        shoot("\(what): the sign up")
+        print("REFUSEDJUMP \(what): under the sign, the veil shows \(under)")
+        XCTAssertEqual(under, "paper", "\(what): the sign sits on the old page's words")
+        _ = probeDone(what)
+        landed(what, onLastOf: hisJumps(what, ends: 1).targets)
+    }
+
     /// One jump into a slow chapter, with nothing else under way: Readium takes it at once. Its time is printed, to
     /// compare with the same jump before the change.
     func testAJumpReadiumTakesAtOnceLands() {
