@@ -213,6 +213,20 @@ public struct StackProfile: Equatable, Sendable {
             .sorted { $0.samples != $1.samples ? $0.samples > $1.samples : $0.frames.joined() < $1.frames.joined() }
     }
 
+    /// A profile's text (`text`) read back: the ms of its listed paths through `mark` whose callers include `caller`.
+    /// Only the 5 commonest paths are listed, so a rare path is missed and the figure can read short, never long.
+    public static func ms(inText text: String, through mark: String, via caller: String) -> Int {
+        var inside = false
+        var ms = 0
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            if !line.hasPrefix("  ") { inside = line == "paths through \(mark)"; continue }
+            guard inside, let callers = line.range(of: " < "), line[callers.upperBound...].contains(caller) else { continue }
+            let fields = line.split(separator: " ")
+            if fields.count > 2, fields[2] == "ms", let n = Int(fields[1]) { ms += n }
+        }
+        return ms
+    }
+
     /// `samples N busy M every X ms`, then the top `top` rows of each list as `  <samples> <ms> ms <name>`; with
     /// `ours` (a mark in the names of our own functions, such as their image), a list of those alone by inclusive
     /// time, so the app's work isn't lost under the system's frames.

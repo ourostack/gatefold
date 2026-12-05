@@ -42,6 +42,44 @@ final class FirstTurnUITests: XCTestCase {
         XCTAssertTrue(bar.passes, "the first turn after launch is no slower than the turns after it: \(bar.summary)")
     }
 
+    /// A turn on one page uploads no picture for the leaf's back, which only a spread's leaf shows. Every turn handed the
+    /// curl's shader a page picture of its own (`.image(back)`), and RenderBox copied each into a Metal texture on
+    /// main under `CustomShader::Closure::prepare`, on the later turns as on the first: holds of 251 to 303 ms on CI's
+    /// iPad (probe run 47423492860; desk evidence jank-rank, curl-shader-prepare-is-a-picture-upload-2026-12-05). The
+    /// first turn and seven after it, each profiled (`StackProfile`'s paths through the upload), on one page: the iPad
+    /// upright and the Duo folded. A sample can land in the placeholder's own upload once, so under 10 ms passes.
+    func testATurnOnOnePageUploadsNoPictureForTheLeafsBack() {
+        app = XCUIApplication()
+        app.launchArguments = ["-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES",
+                               "-GatefoldSignedIn", "YES", "-GatefoldNoLatency", "YES", "-GatefoldReset", "YES",
+                               "-GatefoldDownloadAll", "YES", "-GatefoldTheme", "vellum",
+                               "-GatefoldOpenBook", Self.book, "-GatefoldGoTo", "0.31"]
+        app.launchEnvironment.merge(clock.environment(profiles: true)) { $1 }
+        app.launch()
+        guard ReaderReads.opened(app, "the book (profiled)", say: say) != nil else {
+            XCTFail("the book opened")
+            return
+        }
+        _ = ReaderReads.counted(app, "the book", say: say)
+        settle("opened")
+        var uploads: [Int] = []
+        for t in 1...Self.profiledTurns {
+            let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5))
+            let (times, profile) = clock.profile(tail: 2.5) { edge.tap() }
+            guard times != nil, let profile else {
+                XCTFail("turn \(t): the app's frame log and profile answered")
+                return
+            }
+            let ms = StackProfile.ms(inText: profile, through: "TextureCache15prepare_cgimage", via: "CustomShader7Closure7prepare")
+            print("FIRSTTURN \(device) | turn \(t): \(ms) ms uploading pictures for the curl's shader")
+            uploads.append(ms)
+            settle("turn \(t)")
+        }
+        XCTAssertTrue(uploads.allSatisfy { $0 < 10 },
+                      "no turn on one page uploads a picture for the curl's shader, ms a turn: \(uploads)")
+    }
+    private static let profiledTurns = 8
+
     /// A launch with the shader cache cleared, as an install leaves it: the opened page read, then the first turn and
     /// the later ones.
     private func coldLaunch(_ n: Int) -> FirstTurnBar.Launch? {
