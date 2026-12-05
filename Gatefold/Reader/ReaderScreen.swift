@@ -53,7 +53,9 @@ struct ReaderScreen: View {
     @State private var screenSafeArea = EdgeInsets()
 
     var body: some View {
+        let _ = BodyCount.tick("screen")
         GeometryReader { proxy in
+            let _ = BodyCount.tick("screen geometry")
             let input = LayoutInput(
                 containerSize: proxy.size,
                 division: FoldReader.division(in: proxy),
@@ -368,7 +370,8 @@ struct ReaderScreen: View {
 
     /// The page, the spine, the unfold leaf and the ribbon: everything that steps back together.
     private func page(_ layout: ReaderLayout, clearance: ChromeClearance) -> some View {
-        ZStack(alignment: .topLeading) {
+        BodyCount.tick("page")
+        return ZStack(alignment: .topLeading) {
             if let host = model.hostController {
                 // A single page on a wide screen is inset to a book's measure (`measured`), and a tap in the margin
                 // beside it reached nothing: taps at 3% and 97% of the iPad's portrait width did nothing at all
@@ -422,6 +425,7 @@ struct ReaderScreen: View {
     /// (gatefold build 53, where this paper hid half the page).
     @ViewBuilder
     private func scrims(proxy: GeometryProxy, layout: ReaderLayout, safeTop: CGFloat, barTop: CGFloat) -> some View {
+        let _ = BodyCount.tick("scrims")
         let fade: CGFloat = 24
         let paper = model.theme.background
         // Without the controls the page moves out of the ahead slip's way (see `push`), so it needs no paper.
@@ -798,6 +802,7 @@ struct ReaderScreen: View {
 
     @ViewBuilder
     private func runningHead(layout: ReaderLayout, proxy: GeometryProxy, clearance: ChromeClearance, hidden: Bool) -> some View {
+        let _ = BodyCount.tick("running head")
         let camera = CameraBand.camera(in: occlusions(in: proxy))
         let textTop = layout.pageFrame.minY + pageTopClearance(layout, clearance: clearance)
         // Scrolling text runs up through the top band, so nothing is drawn over it there.

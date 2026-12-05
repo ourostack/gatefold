@@ -4313,6 +4313,7 @@ final class ReaderModel {
         touchesSinceLocation = 0
         reflowTouches = 0
         readerLog.notice("controls: \(visible ? "up" : "down", privacy: .public) by a tap")
+        if BodyCount.on { readerLog.notice("CONTROLSGRAPH since the last toggle: \(BodyCount.take(), privacy: .public)"); host?.probeToggle() }
         setChrome(visible)
     }
 

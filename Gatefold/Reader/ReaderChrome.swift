@@ -26,6 +26,7 @@ struct ReaderChrome: View {
     @State private var area: CGRect = .zero
 
     var body: some View {
+        let _ = BodyCount.tick("chrome")
         let up = model.chromeVisible
         ZStack(alignment: .bottom) {
             // No dim and no paper under the controls: the page shows as it is, every line where it was (build 53).

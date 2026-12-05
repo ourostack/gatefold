@@ -1649,6 +1649,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        if BodyCount.on { probeFrames("layout") }
         let size = view.bounds.size
         guard size != lastSize, size.width > 0 else { return }
         // A new size lays the spreads out again, at the same place, which Readium reports no move for.
@@ -3531,6 +3532,36 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             self.inBookLinks = rects?.filter(\.inBook).map(\.rect) ?? []
             if LaunchOptions.isUITest { self.publishTurnZoneProbe() }
         }
+    }
+
+    /// Probe only: the page's frame, the web view's and its insets, logged when any of them changes.
+    private var probedFrames = ""
+    /// Probe only: the frames as a toggle starts, and once its animation is over.
+    func probeToggle() {
+        probeFrames("toggle")
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(700))
+            self?.probeFrames("after the toggle")
+        }
+    }
+
+    private func probeFrames(_ why: String) {
+        guard let window = view.window else { return }
+        let page = navigator.view.convert(navigator.view.bounds, to: window)
+        let web = Self.webViewOnScreen(in: navigator.view)
+        let webFrame = web.map { $0.convert($0.bounds, to: window) } ?? .null
+        let scroll = web?.scrollView
+        func r(_ c: CGRect) -> String { c.isNull ? "none" : "\(Int(c.minX)),\(Int(c.minY)) \(Int(c.width))x\(Int(c.height))" }
+        func i(_ e: UIEdgeInsets?) -> String { e.map { "\(Int($0.top)) \(Int($0.left)) \(Int($0.bottom)) \(Int($0.right))" } ?? "none" }
+        let now = "host \(r(view.convert(view.bounds, to: window))) page \(r(page)) web \(r(webFrame)) web safe \(i(web?.safeAreaInsets)) inset \(i(scroll?.contentInset)) adjusted \(i(scroll?.adjustedContentInset)) host safe \(i(view.safeAreaInsets))"
+        guard now != probedFrames else { return }
+        probedFrames = now
+        readerLog.notice("CONTROLSGRAPH frames (\(why, privacy: .public)), controls \(self.model.chromeVisible, privacy: .public): \(now, privacy: .public)")
+    }
+
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        if BodyCount.on { probeFrames("safe area") }
     }
 
     /// For UI tests: "caught <n> page <n> followed <n>", and where a link in the book sits wholly in a turn zone (the centre of
@@ -8177,7 +8208,7 @@ struct ReaderHostView: UIViewControllerRepresentable {
     let controller: ReaderHostController
 
     func makeUIViewController(context: Context) -> ReaderHostController { controller }
-    func updateUIViewController(_ controller: ReaderHostController, context: Context) {}
+    func updateUIViewController(_ controller: ReaderHostController, context: Context) { BodyCount.tick("host update") }
 }
 
 /// Readium's tap, with a memory that a fresh touch can clear. Readium's own waited for ever on a
