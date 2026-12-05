@@ -17,6 +17,10 @@ final class CurlModel {
     /// whole page. The strips around the web view are the paper either way: the running head and page number are drawn
     /// live above the overlay (`ReaderScreen`), never in a picture.
     var beneathFrame: CGRect?
+    /// Where `top` sits on the paper, when it is only the web view's own picture (a leaf made before the turn,
+    /// gatefold#1044); nil when it is the whole page. Drawn on the paper at its frame, the leaf the shader curls is the
+    /// same whole page.
+    var topFrame: CGRect?
     /// True when turning backward: everything is mirrored so the leaf lifts from the left edge.
     var mirrored = false
     var size: CGSize = .zero
@@ -63,6 +67,7 @@ final class CurlModel {
         top = nil
         beneath = nil
         beneathFrame = nil
+        topFrame = nil
         fade = 0
     }
 }
@@ -123,10 +128,28 @@ struct CurlOverlay: View {
         }
     }
 
+    /// A picture over the whole page. The top kept as its web view's own picture is drawn on the paper where it sits
+    /// (`topFrame`), which is the whole page it was taken from: the strips around the web view are the paper. Flattened
+    /// into one layer (`drawingGroup`), so the shader samples it as it samples a whole page's picture: left as a stack,
+    /// the curl's rolled part sampled it differently, 108,870 pixels up to 57 levels apart mid-curl on CI's iPad
+    /// (`TopFrameCheck`, run 47540027931); flattened, none apart in the same comparison drawn on a Mac.
+    @ViewBuilder
     private func page(_ image: UIImage) -> some View {
-        Image(uiImage: image)
-            .resizable()
+        if image === model.top, let frame = model.topFrame {
+            ZStack(alignment: .topLeading) {
+                model.paper
+                Image(uiImage: image)
+                    .resizable()
+                    .frame(width: frame.width, height: frame.height)
+                    .offset(x: frame.minX, y: frame.minY)
+            }
             .frame(width: model.size.width, height: model.size.height)
+            .drawingGroup()
+        } else {
+            Image(uiImage: image)
+                .resizable()
+                .frame(width: model.size.width, height: model.size.height)
+        }
     }
 
     @ViewBuilder
