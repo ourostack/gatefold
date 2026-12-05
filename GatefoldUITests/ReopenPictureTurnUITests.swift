@@ -12,8 +12,8 @@ import XCTest
 final class ReopenPictureTurnUITests: XCTestCase {
     private var app: XCUIApplication!
     /// Reopens judged: each must show the picture before and after the turn.
-    private static let rounds = 2
-    private static let attempts = 4
+    private static let rounds = 4
+    private static let attempts = 7
 
     override func setUp() {
         continueAfterFailure = true
