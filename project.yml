@@ -48,10 +48,11 @@ packages:
     # spread saying when it is shown and when its spinner gives up, so the loading sign follows events
     # (ourostack/swift-toolkit#35, gatefold#1000), and a tap on the page not making its web view first responder
     # (ourostack/swift-toolkit#36), and a spread saying when WebKit ends its web content process
-    # (ourostack/swift-toolkit#37, gatefold#1037). Keep
+    # (ourostack/swift-toolkit#37, gatefold#1037), and the next navigator's first spread loading in a web view made
+    # ahead, whose page process started before the book opened (ourostack/swift-toolkit#38, gatefold#1063). Keep
     # Packages/GatefoldCloud/Package.swift on the same revision: both are the package `swift-toolkit`.
     url: https://github.com/ourostack/swift-toolkit
-    revision: 4b5dd7be4f165a065907ec8923252bc41c181b65
+    revision: f41830ffa3c2c1a42d931c0933401167337725f5
   # Ouro UI for Apple: the shelf's empty states, the sync banner, Fine-Tune's rows and their buttons are its OuroHX;
   # the UI tests' Ouro Feel checks are its OuroFeel (Feel's reader checks shipped in 0.11.0,
   # ourostack/ouro-ui-apple#200).
