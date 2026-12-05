@@ -1281,6 +1281,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             view.removeFromSuperview()
         }
         navigator.removeFromParent()
+        PageMute.left(navigator)
     }
 
     /// Stops the count and hands the turn to the next book waiting to count.
@@ -2077,6 +2078,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             guard self.reflowRetries < 3 else { return }
             self.reflowRetries += 1
             readerLog.notice("reflow: no settle after 12 s; starting it again (\(self.reflowRetries, privacy: .public))")
+            PageMute.arm(self.navigator) { [weak self] in self?.markForTest("reader.pageMute", $0) }
             self.settleReflowSoon()
         }
     }
@@ -8675,6 +8677,49 @@ enum CounterStall {
     }
 }
 
+/// Tests only (`-GatefoldMutePageOnRestart`): the reader's page stops answering its scripts once the 12 s watchdog first
+/// starts a reflow again, as a page whose web content process was suspended (gatefold#1037: the restart's first script
+/// never came back, and the reader sat silent under it for 7 minutes). Its scripts wait until its navigator leaves the
+/// reader, then find no spread and run again on the page that took its place. Once per launch.
+@MainActor
+enum PageMute {
+    private static var muted: ObjectIdentifier?
+    private static var armed = false
+    private static var waiting: [CheckedContinuation<Void, Never>] = []
+    /// Says the muted page left (the test's `reader.pageMute` marker).
+    private static var onLeft: (() -> Void)?
+
+    /// Mutes `navigator`'s page, the first time the watchdog starts a reflow again. `mark` says how it stands: "muted",
+    /// then "left".
+    static func arm(_ navigator: EPUBNavigatorViewController, mark: @escaping (String) -> Void) {
+        guard LaunchOptions.mutePageOnRestart, !armed else { return }
+        armed = true
+        muted = ObjectIdentifier(navigator)
+        onLeft = { mark("left") }
+        mark("muted")
+        readerLog.notice("reflow: the page stops answering its scripts, for the test (GatefoldMutePageOnRestart)")
+    }
+
+    /// True when `navigator`'s page is the muted one, once it has left the reader; false at once for any other.
+    static func hold(_ navigator: EPUBNavigatorViewController) async -> Bool {
+        guard let muted, muted == ObjectIdentifier(navigator) else { return false }
+        await withCheckedContinuation { waiting.append($0) }
+        return true
+    }
+
+    /// `navigator` leaves the reader: if its page was the muted one, its scripts' waits end.
+    static func left(_ navigator: EPUBNavigatorViewController) {
+        guard let muted, muted == ObjectIdentifier(navigator) else { return }
+        self.muted = nil
+        readerLog.notice("reflow: the page that stopped answering left the reader (GatefoldMutePageOnRestart)")
+        onLeft?()
+        onLeft = nil
+        let all = waiting
+        waiting = []
+        all.forEach { $0.resume() }
+    }
+}
+
 /// A script found no spread to run on, or its spread was replaced while it waited (gatefold#109).
 struct SpreadChanged: Error {}
 
@@ -8683,6 +8728,7 @@ extension EPUBNavigatorViewController {
     /// when it never ran: Readium's `spreadNotLoaded`, for no spread yet or one cleared while it waited.
     func answer(_ script: String) async throws -> Any? {
         await OpenScriptStall.wait()
+        if await PageMute.hold(self) { throw SpreadChanged() }
         switch await evaluateJavaScript(script) {
         case let .success(value):
             return value
