@@ -284,7 +284,7 @@ private struct FittedPicture: UIViewRepresentable {
     let paper: UIColor
 
     func makeUIView(context: Context) -> UIImageView {
-        let view = UIImageView(image: image)
+        let view = StretchProbeImageView(image: image)
         view.contentMode = .scaleAspectFit
         view.backgroundColor = paper
         view.isUserInteractionEnabled = false
@@ -304,6 +304,48 @@ private struct FittedPicture: UIViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIImageView, context: Context) -> CGSize? {
         proposal.replacingUnspecifiedDimensions(by: image.size)
+    }
+}
+
+/// probe/reopen-stretch: each frame for 4 s after the picture's size changes, where the screen shows it.
+final class StretchProbeImageView: UIImageView {
+    private var link: CADisplayLink?
+    private var until: CFTimeInterval = 0
+    private var last: CFTimeInterval = 0
+    private var lastSize: CGSize = .zero
+    private static var serial = 0
+    private let id: Int = { StretchProbeImageView.serial += 1; return StretchProbeImageView.serial }()
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.size != lastSize else { return }
+        readerLog.notice("PROBE stretch v\(self.id, privacy: .public): layout \(Int(self.lastSize.width), privacy: .public)x\(Int(self.lastSize.height), privacy: .public) -> \(Int(self.bounds.width), privacy: .public)x\(Int(self.bounds.height), privacy: .public) image \(Int(self.image?.size.width ?? 0), privacy: .public)x\(Int(self.image?.size.height ?? 0), privacy: .public) gravity \(self.layer.contentsGravity.rawValue, privacy: .public) mode \(self.contentMode.rawValue, privacy: .public)")
+        lastSize = bounds.size
+        until = CACurrentMediaTime() + 4
+        if link == nil {
+            let l = CADisplayLink(target: self, selector: #selector(tick))
+            l.add(to: .main, forMode: .common)
+            link = l
+            last = CACurrentMediaTime()
+        }
+    }
+
+    @objc private func tick(_ l: CADisplayLink) {
+        let now = CACurrentMediaTime()
+        defer { last = now }
+        guard now < until, let window else { link?.invalidate(); link = nil; return }
+        let p = layer.presentation() ?? layer
+        let wp = window.layer.presentation() ?? window.layer
+        let inWindow = p.convert(p.bounds, to: wp)
+        let t = wp.transform
+        let fit: CGSize = {
+            guard let s = image?.size, s.width > 0, s.height > 0 else { return .zero }
+            let k = min(p.bounds.width / s.width, p.bounds.height / s.height)
+            return CGSize(width: s.width * k, height: s.height * k)
+        }()
+        let sx = (image?.size.width ?? 1) > 0 ? fit.width / (image?.size.width ?? 1) : 0
+        let sy = (image?.size.height ?? 1) > 0 ? fit.height / (image?.size.height ?? 1) : 0
+        readerLog.notice("PROBE stretch v\(self.id, privacy: .public): frame gap \(Int((now - self.last) * 1000), privacy: .public) ms, layer \(Int(p.bounds.width), privacy: .public)x\(Int(p.bounds.height), privacy: .public) transform \(String(format: "%.3f,%.3f,%.3f,%.3f", p.transform.m11, p.transform.m12, p.transform.m21, p.transform.m22), privacy: .public), in window \(Int(inWindow.width), privacy: .public)x\(Int(inWindow.height), privacy: .public), window \(Int(wp.bounds.width), privacy: .public)x\(Int(wp.bounds.height), privacy: .public) transform \(String(format: "%.3f,%.3f,%.3f,%.3f", t.m11, t.m12, t.m21, t.m22), privacy: .public), picture drawn \(String(format: "%.3f/%.3f", sx, sy), privacy: .public) alpha \(String(format: "%.2f", p.opacity), privacy: .public) hidden \(self.isHidden, privacy: .public)")
     }
 }
 
