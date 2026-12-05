@@ -139,8 +139,13 @@ struct CurlOverlay: View {
         // A spread's leaf never goes past its landing: dragged further, it lies where it lands.
         let finger = model.isSpread ? CGPoint(x: max(raw.x, model.spreadLanding), y: raw.y) : raw
         // The leaf's back in a spread shows the destination page, passed to the shader as an image
-        // (laying it beside the page in a double-width layer drew everything shifted).
-        let back = Image(uiImage: beneath ?? top)
+        // (laying it beside the page in a double-width layer drew everything shifted). Only a whole page's picture can
+        // be the leaf's back: a spread's never keeps a frame.
+        let showsBack = model.isSpread && model.beneathFrame == nil ? beneath : nil
+        // Otherwise the shader never reads it, so it gets the one picture made for that. RenderBox copies each new
+        // picture handed to a shader into a Metal texture on main, and a whole page's picture took 251 to 303 ms a
+        // turn on CI's iPad (probe run 47423492860; FirstTurnUITests).
+        let back = Image(uiImage: showsBack ?? Self.noBack)
         page(top)
             .scaleEffect(x: mirror, y: 1)
             .layerEffect(
@@ -152,8 +157,7 @@ struct CurlOverlay: View {
                     .float(model.radius),
                     .color(model.paper),
                     .color(model.ink),
-                    // Only a whole page's picture can be the leaf's back: a spread's never keeps a frame.
-                    .float(model.isSpread && beneath != nil && model.beneathFrame == nil ? 1 : 0),
+                    .float(showsBack != nil ? 1 : 0),
                     .float(model.isDark ? 1 : 0),
                     .image(back),
                     .float(model.mirrored ? 1 : 0)
@@ -164,6 +168,13 @@ struct CurlOverlay: View {
             .clipped()
             .scaleEffect(x: mirror, y: 1)
     }
+
+    /// The shader's picture when the leaf shows no page on its back: one pixel, made once, so RenderBox copies it once.
+    private static let noBack: UIImage = {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1), format: format).image { _ in }
+    }()
 }
 
 /// How a completed turn's leaf travels to rest. A spread's leaf falls onto the other page like a sheet
