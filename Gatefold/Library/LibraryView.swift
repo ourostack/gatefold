@@ -782,6 +782,9 @@ struct CoverView: View {
 /// renders of the same iPhone shelf where a caption lay over it, whether the composited cover cast it (Screenshots run
 /// 47529574699: 13 pixels under two covers) or a board of its shape did (run 47538584713: 630 pixels under one). The
 /// board is the shelf's own paper, so the cover's antialiased edge shows the same colour over it as over the shelf.
+/// Drawing it also builds RenderBox's pipelines while the shelf draws, so by day the first page turn doesn't build them
+/// on main (gatefold#1047: 582 to 775 ms without it, main run 47538802454; none with it, probe run 47554494967). Keep
+/// that in mind before removing it; the real fix is a curl drawn with Metal of its own (gatefold#1048).
 struct CoverBoard: View {
     /// Room for the halo around the board: its tail reaches 31 pt below and 23 pt to the sides.
     static let reach: CGFloat = 36
