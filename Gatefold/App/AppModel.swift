@@ -32,6 +32,8 @@ final class AppModel {
     weak var activeReader: ReaderModel?
     /// A book is on screen over the shelf (the root's reader is up), as against one only asked for.
     var readerShowing = false
+    /// UI tests: the size the shelf is laid out at, "WxH" in points, so a test with a book over it can read it.
+    var shelfSizeProbe = ""
     /// The covers the shelf shows now, most of each in view, by book: a book can show twice (Reading Now and All
     /// Books). A reader opened for one of them zooms from it; any other comes up without the zoom, which with no
     /// cover in view grew out of the middle of the shelf. Not observed: only an open reads it.
