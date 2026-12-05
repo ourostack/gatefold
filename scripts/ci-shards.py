@@ -1,6 +1,6 @@
 """Checks the UI test shards' lists in app.yml against the tests in GatefoldUITests (gatefold#39).
 
-    python3 -I scripts/ci-shards.py check [--list] [--expect]
+    python3 -I scripts/ci-shards.py check [--list] [--expect] [--only-tests "CLASS[/test] ..."]
     python3 -I scripts/ci-shards.py write [--fold]
     python3 -I scripts/ci-shards.py timeouts [--edited DEVICE "CLASS ..."]...
     python3 -I scripts/ci-shards.py lists
@@ -24,6 +24,8 @@ main and full-list pull requests) this fails when
   - a test in GatefoldUITests (subfolders too) runs on main in no shard and isn't in scripts/ci-shards.unrun, the
     tests CI doesn't run, each `Class[/test]<TAB>why`; or a line there names no test, has no why, or names a test a
     shard runs. A class a list stops naming, when the lists move, fails here by name.
+--only-tests (a probe's dispatch, app.yml's input `only_tests`, which runs only those tests in the shards verify_jobs
+names) fails on a name that is no test, and lets those tests run on main in no shard: a probe's test needs no place.
 --list prints every "tier|device|test" with its shard. --expect fails unless that set equals the one scripts/ci-shards/
 records, so a test leaves CI only by a visible edit there: after adding or removing a test, `write` rewrites those
 files from the shards, and the diff shows what changed.
@@ -146,15 +148,16 @@ def read_unrun_text(text):
     return unrun, problems
 
 
-def unrun_problems(tests, runs, unrun):
+def unrun_problems(tests, runs, unrun, probe=()):
     """Every test of every UI test class runs on main in a shard on some device (plan() holds it to one shard per
-    device), or is in the unrun file: a class no list names, or one a list stopped naming, fails here by name."""
+    device), or is in the unrun file: a class no list names, or one a list stopped naming, fails here by name. A test
+    `probe` names (a class, or Class/test: a probe's dispatch, app.yml's `only_tests`) needs neither."""
     on_main = {t for tier, _, t in runs if tier == "main"}
     out = []
     for cls in sorted(tests):
         for t in tests[cls]:
             name = f"{cls}/{t}"
-            if name not in on_main and cls not in unrun and name not in unrun:
+            if name not in on_main and cls not in unrun and name not in unrun and not covers(" ".join(probe), name):
                 out.append(f"GatefoldUITests has {name}, but no shard runs it on main: add the line "
                            f"`main|<device>|<shard>` to {STORE_NAME}/{name} (and its slowest pass there), or, if CI "
                            f"must not run it, a line `{name}<TAB><why>` (or its class) in {UNRUN_NAME}")
@@ -840,7 +843,11 @@ def check(args):
     problems += bad + case_problems({t for _, _, t in runs}, f"their {STORE_NAME}/ files would be")
     with open(UNRUN, encoding="utf-8") as f:
         unrun, bad = read_unrun_text(f.read())
-    problems += [f"{UNRUN_NAME} {p}" for p in bad] + unrun_problems(tests, runs, unrun)
+    # A probe's dispatch (app.yml's input `only_tests`) runs only the tests it names: each must exist, and needs no
+    # shard on main. Main and every other run pass no names and keep the whole rule.
+    probe = only_tests_of(args)
+    expand(" ".join(probe), tests, problems, "only_tests")
+    problems += [f"{UNRUN_NAME} {p}" for p in bad] + unrun_problems(tests, runs, unrun, probe)
     with open(SHARD, encoding="utf-8") as f:
         problems += limit_problems(lists, boot_of(f.read()), times, shard_timeouts(text))
     problems += caller_problems(text)
@@ -862,6 +869,14 @@ def check(args):
         print("Every listed test exists, each runs in exactly one shard per device and tier, and every UI test runs "
               f"on main or is in {UNRUN_NAME} with why.")
     return 1 if problems or listed else 0
+
+
+def only_tests_of(args):
+    """The names after `--only-tests` (one space-separated argument), or none."""
+    if "--only-tests" not in args:
+        return []
+    i = args.index("--only-tests")
+    return args[i + 1].split() if i + 1 < len(args) else []
 
 
 def expect_problems(want, have):
@@ -1380,6 +1395,12 @@ jobs:
     assert len(gone) == 1 and "ZUITests" in gone[0] and "names no test" in gone[0], gone
     # A class whose tests all run in shards stays quiet; one left out of the lists, whole, is named once per test.
     assert len(unrun_problems(dict(tests, CUITests=["testA", "testB"]), main_runs, {"BUITests": "x"})) == 2
+    # A probe's dispatch (only_tests) lets the tests it names, by class or by test, run on main in no shard; no others.
+    assert unrun_problems(tests, main_runs, {}, ["BUITests"]) == []
+    assert unrun_problems(tests, main_runs, {}, ["BUITests/testThree"]) == []
+    assert unrun_problems(tests, main_runs, {}, ["AUITests"]) == gap
+    assert only_tests_of(["--list", "--only-tests", "BUITests AUITests/testOne"]) == ["BUITests", "AUITests/testOne"]
+    assert only_tests_of(["--expect"]) == [] and only_tests_of(["--only-tests"]) == []
     assert read_unrun_text("# c\n\nAUITests\ta demo\nBUITests/testThree\tmeasures\n") == (
         {"AUITests": "a demo", "BUITests/testThree": "measures"}, [])
     assert any("why" in p for p in read_unrun_text("AUITests\n")[1]), read_unrun_text("AUITests\n")

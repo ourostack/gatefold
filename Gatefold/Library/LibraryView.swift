@@ -761,9 +761,12 @@ struct CoverView: View {
         }
         .animation(.easeOut(duration: 0.35), value: image == nil)
         .clipShape(Self.shape)
-        // Content and clip render as one bitmap, so a jacket that arrives while its cover is still dropping in gets
-        // the same corner curve as one that arrives after (gatefold#316).
-        .drawingGroup()
+        // Content and clip composite as one group, so a jacket that arrives while its cover is still dropping in gets
+        // the same corner curve as one that arrives after (gatefold#316). A compositing group, not a drawing group: as
+        // the iPad turned under a reopened book, SwiftUI redrew every drawing group on the shelf beneath on main, though
+        // none had changed size or place (probe run 47516247470: 11 covers, up to 440 ms), and a held main is what shows
+        // his page stretched (gatefold#1018). With a compositing group the turn draws no cover (probe run 47520437715).
+        .compositingGroup()
         // In the dark a shadow vanishes into black, so a hairline keeps the cover's edge instead.
         .overlay { if scheme == .dark { Self.shape.stroke(Color.hairline, lineWidth: 1) } }
         // By day a crisp contact line and a soft halo: a book resting on a table.

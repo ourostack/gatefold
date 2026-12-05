@@ -65,6 +65,14 @@ on:
       verify_jobs:
         description: Run only these failed jobs, one name per line (red-main's verify run); empty runs everything
         type: string
+      # A probe's dispatch: the shards verify_jobs names run only these UI tests, in place of their lists (ui-tests.yml),
+      # and the shard check lets them run on main in no shard (scripts/ci-shards.py --only-tests). It fails without a
+      # shard in verify_jobs (scripts/ci-verify-jobs.py). Pushes, pull requests and dispatches without it keep the lists
+      # and the full check. A probe of one test no longer runs its shard's other tests.
+      only_tests:
+        description: With verify_jobs, run only these UI tests (Class or Class/test, space-separated) in the shards it names; for probes
+        type: string
+        default: ""
       # red-main's verify run tests a red main commit dispatched on main, with that commit here: every job checks it out
       # (`ref:` on each checkout, here, in ui-tests.yml and in real-unfold-place.yml; scripts/ci-verify-jobs.py checks
       # them all). A branch made at an older commit whose workflow files differ from main's is refused (HTTP 403:
@@ -484,9 +492,11 @@ jobs:
       # proves nothing for a tree: the proof job skips.
       - id: verify
         name: Which failed jobs this verify run runs (red-main's verify runs only)
-        if: github.event_name == 'workflow_dispatch' && inputs.verify_jobs != ''
+        if: github.event_name == 'workflow_dispatch' && (inputs.verify_jobs != '' || inputs.only_tests != '')
         env:
           VERIFY_JOBS: ${{ inputs.verify_jobs }}
+          # A probe's tests (input only_tests): the named shards run only these, and the check lets them run in no shard.
+          ONLY_TESTS: ${{ inputs.only_tests }}
           TIMEOUTS: ${{ steps.timeouts.outputs.timeouts }}
           # A person's verify run of a branch also runs every shard whose list has a UI test class the branch changes,
           # against main, on every device main runs it on, and fails closed on one no shard lists: #921's verify run
@@ -500,7 +510,7 @@ jobs:
             CHANGED="$(git diff --name-only origin/main...HEAD -- 'GatefoldUITests/*.swift' | tr '\n' ' ')"
             # A failed check leaves no lists to read: say its own errors and stop, rather than call a changed class
             # "in no shard's list" (run 47359886984: a new test with no slowest pass).
-            if ! python3 -I scripts/ci-shards.py check --list > "$LISTED" 2> "$LISTED.err"; then
+            if ! python3 -I scripts/ci-shards.py check --list ${ONLY_TESTS:+--only-tests "$ONLY_TESTS"} > "$LISTED" 2> "$LISTED.err"; then
               grep "^::error" "$LISTED" || :
               cat "$LISTED.err"
               echo "::error title=verify_jobs::scripts/ci-shards.py check failed (its errors are above), so this verify run can't tell which shards run the UI tests this branch changes. Fix what it says, or dispatch again with verify_jobs empty to run the full suite. Nothing runs."
@@ -728,9 +738,12 @@ jobs:
       - name: TestFlight's green gate, and every required check a main push needs comes from one run (32ca994a never published)
         run: python3 -I scripts/ci-green-gate.py --selftest
       - name: UI test lists (not GatefoldCore) match scripts/ci-shards/; fix with `python3 -I scripts/ci-shards.py write` (gatefold#39)
+        env:
+          # A probe's dispatch (input only_tests): its tests need no shard. Every other run keeps the whole check.
+          ONLY_TESTS: ${{ github.event_name == 'workflow_dispatch' && inputs.only_tests || '' }}
         run: |
           python3 -I scripts/ci-shards.py --selftest
-          python3 -I scripts/ci-shards.py check --expect
+          python3 -I scripts/ci-shards.py check --expect ${ONLY_TESTS:+--only-tests "$ONLY_TESTS"}
       - name: Every pull-request macOS job waits in a lane, within the budget (gatefold#286)
         run: |
           python3 -I scripts/ci-lanes.py --selftest

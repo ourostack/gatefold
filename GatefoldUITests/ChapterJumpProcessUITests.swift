@@ -103,11 +103,12 @@ final class ChapterJumpProcessUITests: XCTestCase {
         print("CHAPTERJUMP screen through the jump: \(shown)")
         XCTAssertTrue(judged.ok, "the screen through the jump was judged: \(shown)")
         XCTAssertTrue(shown.contains("clean yes"), "a search within the chapter showed what its veil hid: \(shown)")
-        // The page's web view held the keys as the sheet opened (the tap that brought up the controls gave them to it).
-        // Handed back to it as the sheet closed, it took them in the middle of the jump, a WebKit round trip under main's
-        // hold. The reader takes them as the sheet closes and keeps them until his next touch on the page: every key
-        // the page answers is the reader's own (`ReaderKeys`), and a touch gives the page the keys itself.
-        keysKeptByTheReader("a search within the chapter", pageHeldThem: true)
+        // The page's web view held the keys as the sheet opened when the tap that brought up the controls gave them to
+        // it; a tap no longer does (ourostack/swift-toolkit#36). Handed back to it as the sheet closed, it took them in
+        // the middle of the jump, a WebKit round trip under main's hold. The reader takes them as the sheet closes and
+        // keeps them: every key the page answers is the reader's own (`ReaderKeys`), and a long press, which selects
+        // words, gives the page the keys itself.
+        keysKeptByTheReader("a search within the chapter", pageHeldThem: false)
         keyTurns(.rightArrow, "an arrow after a search within the chapter")
         keyTurns(.leftArrow, "an arrow back")
         keyTurns(.space, "space after a search within the chapter")
@@ -130,8 +131,8 @@ final class ChapterJumpProcessUITests: XCTestCase {
                       "command-C copied the selection: \(copies.value as? String ?? ""), had \(before)")
     }
 
-    /// Who held the keys through a search jump: the page as its sheet opened (`pageHeldThem`: after a search the reader
-    /// holds them until his next touch on the page), the reader as it was done, and still the reader once its page has
+    /// Who held the keys through a search jump: the page as its sheet opened (`pageHeldThem`: a tap no longer gives the page
+    /// the keys, so only a long press before the search would have), the reader as it was done, and still the reader once its page has
     /// settled.
     private func keysKeptByTheReader(_ what: String, pageHeldThem: Bool) {
         let before = el("reader.keysBeforeSearch").value as? String ?? ""
