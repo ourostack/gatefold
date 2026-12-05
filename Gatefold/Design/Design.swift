@@ -204,6 +204,10 @@ enum LaunchOptions {
     /// watchdog shows the page and starts the reflow again; the restart's script answers. As on main's starved iPad
     /// (run 46300269134), where six swipes after that restart moved nothing.
     static var stallFirstScript: Bool { isUITest && defaults.bool(forKey: "GatefoldStallFirstScript") }
+    /// Tests only: once the 12 s watchdog first starts a reflow again, the page on screen stops answering its scripts, as
+    /// if its web content process were suspended, until that page leaves the reader. Gatefold#1037: the restart's first
+    /// script never came back, and the reader sat silent under it for 7 minutes.
+    static var mutePageOnRestart: Bool { isUITest && defaults.bool(forKey: "GatefoldMutePageOnRestart") }
     /// Tests only: the first reflow after his first move waits 120 s for its page to answer its first script, as
     /// CI's landscape spread did while its chapter loaded (gatefold#94, #133); every restore of it waits.
     static var slowRestorePage: Bool { isUITest && defaults.bool(forKey: "GatefoldSlowRestorePage") }
