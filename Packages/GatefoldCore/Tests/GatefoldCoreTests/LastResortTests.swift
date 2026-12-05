@@ -68,6 +68,33 @@ import Testing
         #expect(LastResort.showsSign(veilHeld: nil, bareFor: .seconds(1), underAJump: false))
     }
 
+    /// When the sign is next due with nothing else changing: the one deadline the reader sets, in place of looking every
+    /// 100 ms (gatefold#1000). Only a veil held or a page left bare comes due by time alone.
+    @Test func theSignIsDueWhenItsBarIsReachedAndNeverWithNothingHeldOrBare() {
+        #expect(LastResort.signDue(veilHeld: .milliseconds(400), bareFor: nil) == .milliseconds(600))
+        #expect(LastResort.signDue(veilHeld: nil, bareFor: .milliseconds(250), underAJump: false) == .milliseconds(750))
+        #expect(LastResort.signDue(veilHeld: nil, bareFor: nil) == nil, "nothing held or bare: no time brings the sign")
+    }
+
+    /// Due no later than now once its bar is passed: a deadline that already came shows the sign at once, never one more wait.
+    @Test func theSignIsDueAtOnceOnceItsBarIsPassed() {
+        #expect(LastResort.signDue(veilHeld: .seconds(3), bareFor: nil) == .zero)
+        #expect(LastResort.signDue(veilHeld: nil, bareFor: .zero) == .zero, "a bare page under a jump: at once")
+    }
+
+    /// Due exactly when `showsSign` turns: the deadline and the look agree.
+    @Test func theSignIsDueExactlyWhenItShows() throws {
+        for held in [Duration.zero, .milliseconds(1), .milliseconds(999)] {
+            let due = try #require(LastResort.signDue(veilHeld: held, bareFor: nil))
+            #expect(!LastResort.showsSign(veilHeld: held, bareFor: nil))
+            #expect(LastResort.showsSign(veilHeld: held + due, bareFor: nil))
+        }
+        for (bare, underAJump) in [(Duration.zero, false), (.milliseconds(500), false)] {
+            let due = try #require(LastResort.signDue(veilHeld: nil, bareFor: bare, underAJump: underAJump))
+            #expect(LastResort.showsSign(veilHeld: nil, bareFor: bare + due, underAJump: underAJump))
+        }
+    }
+
     // MARK: The anchor
 
     /// Counted in the text he reads: tags, scripts, styles, comments and the head are no characters of his, an
