@@ -205,18 +205,67 @@ final class ViewAnimationLedgerTests: XCTestCase {
         XCTAssertTrue(verdict.report.contains("put it back: effect.keyAmount 0.38 s from nil to nil started 2 times, stopped 1"), verdict.report)
     }
 
-    /// The same on a layer still alive stays a hold: something can still stop it, and one held on a live layer is the
-    /// app's to fix, as the shelf's hidden navigation bar was (main run 46285674021).
-    func testOneStartedTwiceOnALiveLayerStaysAHold() throws {
+    /// UIKit started one of its block animations twice and stopped it once, then took its layer off every window with
+    /// the animation no longer on it: UIKit's `_UITouchPassthroughView` in a rotation, main run 47558707458 (job
+    /// 145796534811, gatefold#1060), and the shelf's hidden navigation bar in main run 46285674021, whose 27 taps each
+    /// waited 60 s. The layer lives, but nothing can stop the animation again, so the census loop puts it back, as one
+    /// whose layer is gone.
+    func testOneStrandedOnALiveLayerOffScreenAndNoLongerOnItIsPutBack() throws {
         let layer = CALayer()
-        let held = animation("position", 0.31, on: layer, starts: 2, stops: 1)
+        let one = animation("position", 0.31, on: layer, starts: 2, stops: 1)
+        defer { ViewAnimationLedger.forget(one) }
+        XCTAssertNil(layer.superlayer, "its layer is off any superlayer")
+        XCTAssertNil(layer.animation(forKey: "position"), "and the animation is no longer on it")
+        let (told, verdict) = try look(over: 0)
+        XCTAssertEqual(told, 1, "XCTest is told of the one stop it was owed")
+        XCTAssertEqual(open("position", 0.31), 0, "it is closed")
+        let held = verdict.report.split(separator: "\n").filter { $0.hasPrefix("held XCTest's idle wait: position 0.31 s") }
+        XCTAssertTrue(held.isEmpty, "a count put back is no hold: \(verdict.report)")
+        XCTAssertTrue(verdict.report.contains("put it back: position 0.31 s from nil to nil started 2 times, stopped 1"),
+                      verdict.report)
+        XCTAssertTrue(verdict.report.contains("its layer (key position) off screen, the animation no longer on it"),
+                      verdict.report)
+        withExtendedLifetime(layer) {}
+    }
+
+    /// The same with its layer on screen stays a hold: one a window shows is the app's to look at.
+    func testOneStrandedOnALayerOnScreenStaysAHold() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = try XCTUnwrap(scene.windows.first)
+        let layer = CALayer()
+        layer.frame = CGRect(x: 0, y: 0, width: 10, height: 10)
+        window.layer.addSublayer(layer)
+        defer { layer.removeFromSuperlayer() }
+        let held = animation("position", 0.32, on: layer, starts: 2, stops: 1)
         defer { ViewAnimationLedger.forget(held) }
         let (told, verdict) = try look(over: 0)
-        XCTAssertEqual(told, 0, "XCTest is told nothing")
-        XCTAssertEqual(open("position", 0.31), 1, "it stays open")
+        // UIKit can host a window's layer under one of its own, so the census looks for the window all the way up.
+        let above = sequence(first: window.layer, next: \.superlayer).dropFirst().map { String(describing: type(of: $0)) }
+        XCTAssertEqual(told, 0, "XCTest is told nothing (the window's layer is under \(above))")
+        XCTAssertEqual(open("position", 0.32), 1, "it stays open")
         XCTAssertFalse(verdict.passes, "it holds the test: \(verdict.report)")
-        XCTAssertTrue(verdict.report.contains("held XCTest's idle wait: position 0.31 s"), "it is the hold named: \(verdict.report)")
-        withExtendedLifetime(layer) {}
+        XCTAssertTrue(verdict.report.contains("held XCTest's idle wait: position 0.32 s"), "it is the hold named: \(verdict.report)")
+    }
+
+    /// One still on its layer stays a hold, even with the layer off screen: something can still stop it (its layer may
+    /// go back in a window), and if nothing does, every tap waits 60 s.
+    func testOneStillOnItsLayerOffScreenStaysAHold() throws {
+        let layer = CALayer()
+        let added = CABasicAnimation(keyPath: "position")
+        added.duration = 0.34
+        layer.add(added, forKey: "position")
+        // The layer keeps its own copy: that is the one a UIKit block's swizzles see.
+        let onIt = try XCTUnwrap(layer.animation(forKey: "position"))
+        ViewAnimationLedger.added(onIt, to: layer, key: "position")
+        ViewAnimationLedger.started(onIt)
+        ViewAnimationLedger.started(onIt)
+        ViewAnimationLedger.stopped(onIt)
+        defer { ViewAnimationLedger.forget(onIt) }
+        let (told, verdict) = try look(over: 0)
+        XCTAssertEqual(told, 0, "XCTest is told nothing")
+        XCTAssertEqual(open("position", 0.34), 1, "it stays open")
+        XCTAssertFalse(verdict.passes, "it holds the test: \(verdict.report)")
+        XCTAssertTrue(verdict.report.contains("held XCTest's idle wait: position 0.34 s"), "it is the hold named: \(verdict.report)")
     }
 
     /// One that never stopped before its layer went stays a hold: it never ran its course.
