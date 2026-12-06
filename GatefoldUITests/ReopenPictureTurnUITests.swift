@@ -72,8 +72,11 @@ final class ReopenPictureTurnUITests: XCTestCase {
             print("REOPENTURN attempt \(attempt): no picture to judge")
             return false
         }
-        // The reader is up over the picture, so its turn's frames are judged too.
-        _ = el("reader.pageReady").waitForExistence(timeout: 15)
+        // The reader is up over the picture, so its turn's frames are judged too. Up, not its page ready: the turn comes
+        // while the page may still load beneath the picture, as a person's would (gatefold#970). `reader.number` is there
+        // once the reader is, beside `reader.pageReady` in the reader's probes (ReaderScreen `probes`); `reader.pageReady`
+        // is there as soon too, reading 0 until the page is ready, so its existence never meant the page was ready.
+        _ = el("reader.number").waitForExistence(timeout: 15)
         let upright = Self.block(XCUIScreen.main.screenshot().image)
         guard picture.exists, let before = upright else {
             print("REOPENTURN attempt \(attempt): the picture went before it was pictured upright")
