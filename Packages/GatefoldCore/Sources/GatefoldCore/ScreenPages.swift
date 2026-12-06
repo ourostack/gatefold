@@ -167,6 +167,18 @@ public struct ScreenPageGeometry: Equatable, Sendable {
         return abs(progression * scrollWidth - abs(scrollLeft)) < viewportWidth / 2
     }
 
+    /// Whether a point in the chapter (its distance from the chapter's start over the chapter's width), such as where his
+    /// words start, is on the screen the web view shows.
+    public static func holds(progression: Double, scrollWidth: Double, scrollLeft: Double, viewportWidth: Double) -> Bool {
+        shows(progression: progression, scrollWidth: scrollWidth, scrollLeft: scrollLeft, viewportWidth: viewportWidth)
+    }
+
+    /// The scroll view's offset for the screen that holds a point in the chapter (`holds`).
+    public static func screenHolding(progression: Double, scrollWidth: Double, viewportWidth: Double) -> Double {
+        guard viewportWidth > 0, scrollWidth > viewportWidth else { return 0 }
+        return min(max(0, (progression * scrollWidth / viewportWidth).rounded() * viewportWidth), scrollWidth - viewportWidth)
+    }
+
     /// The place to save or remember for the screen the web view shows (gatefold#866, #867): Readium's named place
     /// stands when it is in the shown file and on the screen (`shows`), and nil is returned; otherwise the screen's own
     /// place, its left edge over the chapter's width. Nil too when the screen isn't laid out, so Readium's place stands.

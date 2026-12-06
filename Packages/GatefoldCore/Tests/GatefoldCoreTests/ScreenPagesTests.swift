@@ -268,4 +268,25 @@ struct ScreenPagesTests {
         // Right to left, Readium counts from the right: WebKit's scrollLeft is negative there.
         #expect(ScreenPageGeometry.shows(progression: 1.0 / 9, scrollWidth: 8100, scrollLeft: -900, viewportWidth: 900))
     }
+
+    /// Where his words start is a point in the chapter, not a screen's left edge: they are on the screen that holds that
+    /// point, on its left page or its right. Real unfold at 0.83 (main run 47661572439): his words at 0.329428 of 33285 pt
+    /// (10965 pt) were on the right page of the spread at 10461, 951 wide. Judged as a left edge, that spread was "off his
+    /// words", and the spread after it (11412), where they are not, was "on" them.
+    @Test func wordsAreOnTheScreenThatHoldsThem() {
+        #expect(ScreenPageGeometry.holds(progression: 0.329428, scrollWidth: 33285, scrollLeft: 10461, viewportWidth: 951))
+        #expect(!ScreenPageGeometry.holds(progression: 0.329428, scrollWidth: 33285, scrollLeft: 11412, viewportWidth: 951))
+        #expect(ScreenPageGeometry.screenHolding(progression: 0.329428, scrollWidth: 33285, viewportWidth: 951) == 10461)
+        // On the left page, a margin in: that spread.
+        #expect(ScreenPageGeometry.holds(progression: 5788.0 / 39942, scrollWidth: 39942, scrollLeft: 5706, viewportWidth: 951))
+        #expect(!ScreenPageGeometry.holds(progression: 5788.0 / 39942, scrollWidth: 39942, scrollLeft: 4755, viewportWidth: 951))
+        #expect(ScreenPageGeometry.screenHolding(progression: 5788.0 / 39942, scrollWidth: 39942, viewportWidth: 951) == 5706)
+        // Words a hair short of a screen's edge by rounding are on the screen that starts there.
+        #expect(ScreenPageGeometry.screenHolding(progression: 5705.6 / 39942, scrollWidth: 39942, viewportWidth: 951) == 5706)
+        #expect(ScreenPageGeometry.holds(progression: 5705.6 / 39942, scrollWidth: 39942, scrollLeft: 5706, viewportWidth: 951))
+        // The chapter's last screen holds its last words, never a screen past its end.
+        #expect(ScreenPageGeometry.screenHolding(progression: 1, scrollWidth: 3804, viewportWidth: 951) == 2853)
+        // Not laid out: no screen holds anything.
+        #expect(!ScreenPageGeometry.holds(progression: 0, scrollWidth: 0, scrollLeft: 0, viewportWidth: 0))
+    }
 }

@@ -2787,7 +2787,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             placingGeneration = generation
             let moved = await keepOnLeft(target, purpose: .restore, current: current)?.visible
             if let moved { after = moved }
-            if LaunchOptions.screenLagsPlace, current(), let scroll = Self.webViewOnScreen(in: navigator.view)?.scrollView,
+            if LaunchOptions.screenLagsPlace || screenLagsPlaceForTest, current(), let scroll = Self.webViewOnScreen(in: navigator.view)?.scrollView,
                scroll.contentOffset.x >= scroll.bounds.width {
                 scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x - scroll.bounds.width, y: scroll.contentOffset.y), animated: false)
                 readerLog.notice("UI test: the scroll view left on the spread before his after the restore's moves (GatefoldScreenLagsPlace)")
@@ -2815,6 +2815,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             readerLog.notice("restore: the scroll view shows his words' spread \(shows, privacy: .public) (his words at \(at, privacy: .public), the scroll view at \(Int(now.scrollLeft), privacy: .public) of \(Int(now.scrollWidth), privacy: .public) pt)")
         }
         reflowStage("placed", generation: generation)
+        restoresPlacedForTest += 1
         guard current() else { return }
         // Tests only: the page goes to its file's start just after the restore placed it, as it did in #780's reds,
         // whatever moved it there. Once a launch.
@@ -3121,7 +3122,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return visible
         }
         let started = ContinuousClock.now
+        let from = Self.webViewOnScreen(in: navigator.view)?.scrollView.contentOffset.x
         let came = await bringScreen(to: place)
+        if came, let web = Self.webViewOnScreen(in: navigator.view) { await pageTakesBackTheMoveForTest(web, to: from) }
         readerLog.notice("late look: the scroll view was off his words' spread; \(came ? "brought there" : "it never came", privacy: .public) after \(ReaderModel.ms(since: started), privacy: .public) ms")
         guard stillWanted(), came else { return visible }
         // The page's script hears the scroll view's move later; read before it had, the page answered the spread before
@@ -6155,6 +6158,27 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Tests: the page's script says it landed, but at its chapter's head, two pages short of his anchor, as Readium's
     /// `scrollToId` did on #1091's unit job (run 47644725827: "as revealed, the scroll view at 0.0, anchor left 956.0").
     var scriptLandsAtItsHeadForTest = false
+    /// Tests: the restore leaves the scroll view a spread before his once its moves are done, as
+    /// `LaunchOptions.screenLagsPlace` does in UI tests, so the late look must bring the screen to his words.
+    var screenLagsPlaceForTest = false
+    /// Tests: once the page has heard the late look's move of its scroll view onto his words' spread, the page scrolls
+    /// itself back to where it was before the move, and the scroll view follows, as the page's stale scroll did on Real
+    /// unfold (main runs 47602411844, 47661572439 and 47667449232: brought there, then back on the spread before his as
+    /// the restore called the page placed). Once.
+    var pageTakesBackTheMoveForTest = false
+    /// Tests: how many restores have placed the page.
+    private(set) var restoresPlacedForTest = 0
+    /// Once, when `pageTakesBackTheMoveForTest`: the page scrolls itself back to `from` once it agrees with its scroll
+    /// view where it is, so its scroll is a move the scroll view follows (asked before the page has heard of the
+    /// move, a scroll to where the page still is would be no move at all).
+    private func pageTakesBackTheMoveForTest(_ web: WKWebView, to from: CGFloat?) async {
+        guard pageTakesBackTheMoveForTest, let from else { return }
+        pageTakesBackTheMoveForTest = false
+        _ = await scrollsAgree(web, after: .scrollView)
+        _ = await ask(web, "(window.scrollTo(\(Double(from)), window.scrollY), true)", within: .seconds(1))
+        let back = await scrollViewReaches(web, pageScroll: Double(from))
+        readerLog.notice("test: the page took back the late look's move to \(Int(from), privacy: .public); the scroll view followed \(back, privacy: .public)")
+    }
     /// Tests: how many jumps have begun (`jumpStarts`), resends included.
     private(set) var jumpsStartedForTest = 0
     /// Tests: the anchor id of the jump whose reload was last swapped in.
