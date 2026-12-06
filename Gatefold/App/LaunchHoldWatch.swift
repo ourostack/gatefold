@@ -16,16 +16,25 @@ final class LaunchHoldWatch: NSObject {
 
     private var hold: LaunchHold
     private let kind: LaunchHold.Kind
+    private let toFirstFrameMs: Int?
+    private let prewarmed: Bool
     private var link: CADisplayLink?
     private var observers: [NSObjectProtocol] = []
 
-    private init(firstFrame: Double, kind: LaunchHold.Kind) {
+    private init(firstFrame: Double, kind: LaunchHold.Kind, toFirstFrameMs: Int?, prewarmed: Bool) {
         hold = LaunchHold(firstFrame: firstFrame)
         self.kind = kind
+        self.toFirstFrameMs = toFirstFrameMs
+        self.prewarmed = prewarmed
     }
 
-    /// The first frame is up. Once per process.
-    static func firstFrame() {
+    /// iOS started this process ahead of him (a prewarm, which it marks in the environment), so its time from the
+    /// process starting to the first frame includes the wait for his tap.
+    static let prewarmed = ProcessInfo.processInfo.environment["ActivePrewarm"] == "1"
+
+    /// The first frame is up, `toFirstFrameMs` after the process started (nil if the kernel didn't say when).
+    /// Once per process.
+    static func firstFrame(toFirstFrameMs: Int?) {
         guard !started else { return }
         started = true
         let kind = launchKind(build: build, now: Date().timeIntervalSince1970, defaults: .standard)
@@ -36,7 +45,8 @@ final class LaunchHoldWatch: NSObject {
         }
         // Launched into the background (a prewarm, a background fetch): no one sees its frames.
         guard UIApplication.shared.applicationState != .background else { return }
-        let watch = LaunchHoldWatch(firstFrame: CACurrentMediaTime(), kind: kind)
+        let watch = LaunchHoldWatch(firstFrame: CACurrentMediaTime(), kind: kind, toFirstFrameMs: toFirstFrameMs,
+                                    prewarmed: prewarmed)
         current = watch
         watch.start()
     }
@@ -96,6 +106,8 @@ final class LaunchHoldWatch: NSObject {
             return
         }
         readerLog.notice("launch: the longest gap between frames in the 5 s after the first, \(ms, privacy: .public) ms (\(LaunchHold.bucket(ms: ms), privacy: .public)), \(self.kind.rawValue, privacy: .public) launch")
-        GatefoldTelemetry.shared.capture("gatefold_launch_hold", properties: GatefoldTelemetry.launchHoldProperties(ms: ms, kind: kind))
+        let properties = GatefoldTelemetry.launchHoldProperties(ms: ms, kind: kind, toFirstFrameMs: toFirstFrameMs,
+                                                                prewarmed: prewarmed)
+        GatefoldTelemetry.shared.capture("gatefold_launch_hold", properties: properties)
     }
 }
