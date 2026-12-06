@@ -757,7 +757,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     func promote(for locator: Locator, within limit: Duration, stillWanted: () -> Bool = { true },
                  keepsUnloaded: Bool = false, beforeSwap: () -> Void = {}) async -> StandbyPromotion {
         guard let next = standby, next.locator == locator else { return .notInSlot }
+        // Tests: a reload's wait only (its limit is the reader's own); a stalled load's fresh page has its own.
+        let since = deadlines.now, isReload = limit == reloadLimit
+        if isReload { reloadWaitForTest = since }
         let loaded = await Self.finished(next.ready, within: limit, on: deadlines)
+        if isReload {
+            reloadWaitForTest = nil
+            lastReloadWaitForTest = (deadlines.now - since, loaded)
+        }
         guard loaded else {
             if keepsUnloaded {
                 readerLog.notice("standby: not loaded within \(String(describing: limit), privacy: .public); kept, for its page to be shown as it stands")
@@ -785,18 +792,26 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// when there is no such page.
     private func swapInUnloadedStandby(for locator: Locator) -> Bool {
         guard let next = standby, next.locator == locator else { return false }
-        let file = Self.fileName(locator.href.string)
-        func hasFile(_ v: UIView) -> Bool {
-            if let web = v as? WKWebView { return web.url?.lastPathComponent == file }
-            return v.subviews.contains(where: hasFile)
-        }
-        guard let page = next.navigator.viewIfLoaded, hasFile(page) else {
+        guard let page = next.navigator.viewIfLoaded, Self.hasFile(of: locator, in: page) else {
             dropStandby()
             return false
         }
         readerLog.notice("standby: swapped in unloaded, its page to be shown as it stands")
         swapIn(next)
         return true
+    }
+
+    /// Whether `view` holds a web view on `locator`'s file.
+    private static func hasFile(of locator: Locator, in view: UIView) -> Bool { web(on: locator, in: view) != nil }
+
+    /// The web view in `view` on `locator`'s file, if any.
+    private static func web(on locator: Locator, in view: UIView) -> WKWebView? {
+        let file = fileName(locator.href.string)
+        func find(_ v: UIView) -> WKWebView? {
+            if let web = v as? WKWebView { return web.url?.lastPathComponent == file ? web : nil }
+            return v.subviews.lazy.compactMap(find).first
+        }
+        return find(view)
     }
 
     private func swapIn(_ next: (navigator: EPUBNavigatorViewController, locator: Locator, ready: Task<Void, Never>)) {
@@ -5851,16 +5866,22 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Tests: a recovery holds the standby slot (as a jump's reload, a chapter that never placed, Try again or a stalled
     /// load's fresh page does), until set back.
     var recoverySlotHeldForTest = false { didSet { slotMayBeFree() } }
-    #if DEBUG
-    /// Tests: how long a reload waits on its page before the last resort, for `LastResort.reloadLimit`. Tests whose
-    /// reload's load is lost wait less for a page that never loads.
-    var reloadLimitForTest: Duration?
-    #endif
-    private var reloadLimit: Duration {
-        #if DEBUG
-        if let reloadLimitForTest { return reloadLimitForTest }
-        #endif
-        return LastResort.reloadLimit
+    /// How long a reload waits on its page before the last resort. It runs on `deadlines`, so a test whose reload never
+    /// loads skips past it rather than waiting it out (gatefold#1062).
+    private var reloadLimit: Duration { LastResort.reloadLimit }
+    /// Tests: when a reload's wait on its standby page's load (`promote`, within `reloadLimit`) began on `deadlines`,
+    /// while it waits.
+    private(set) var reloadWaitForTest: ContinuousClock.Instant?
+    /// Tests: the last reload's wait as it ended: how long it waited on `deadlines`, and whether its page loaded.
+    private(set) var lastReloadWaitForTest: (waited: Duration, loaded: Bool)?
+    /// Tests: a reload is waiting on a standby page whose web view has its file and has finished loading it (only its
+    /// load messages lost), so a skip past its limit shows that page, words and headings in, as it stands
+    /// (`swapInUnloadedStandby`). Its file alone isn't enough: a web view takes its URL as it starts the load, and a page
+    /// shown then has none of the file's headings (gatefold#1066's first CI run).
+    var reloadWaitHasItsPageForTest: Bool {
+        guard reloadWaitForTest != nil, let next = standby, let page = next.navigator.viewIfLoaded,
+              let web = Self.web(on: next.locator, in: page) else { return false }
+        return !web.isLoading
     }
     /// Tests: the last resort's page doesn't answer scripts, so it lands by the estimate.
     var scriptsDeadForTest = false
@@ -5888,6 +5909,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private(set) var lastAnchorMissChecked = false
     /// Tests: the page count's counters are made and counting.
     var countingForTest: Bool { counter != nil }
+    /// Tests: this host counts pages at all (`counterLimit` above 0): its test's `countersInTests`, a UI test's
+    /// launch setting or `counters`, as it read them when it was made.
+    var countsPagesForTest: Bool { counterLimit > 0 }
     /// Tests: the web view in view.
     var webOnScreenForTest: WKWebView? { navigator.viewIfLoaded.flatMap { Self.webViewOnScreen(in: $0) } }
     /// Tests: what the screen shows now: the page, the loading sign, a veil.
