@@ -37,10 +37,8 @@ enum QuickLookWarmup {
 
     /// The launch's: once the shelf is quiet (`WebWarmup.startUnlessABookOpens`), whether or not a book is opening, as a
     /// launch into a book needs it most. Logs how long it took.
-    static func startAtTheQuiet() {
-        Task {
-            let load = await load()
-            readerLog.notice("launch: QuickLook loaded off main in \(load.ms, privacy: .public) ms (gatefold#1070)")
-        }
+    static func loadAtTheQuiet() async {
+        let load = await load()
+        readerLog.notice("launch: QuickLook loaded off main in \(load.ms, privacy: .public) ms (gatefold#1070)")
     }
 }

@@ -192,7 +192,10 @@ enum WebWarmup {
         case .quiet: await MainQuiet.wait()
         }
         readerLog.notice("launch: web warm-up's turn (\(when.rawValue, privacy: .public)) at \(LaunchClock.sinceLaunch, privacy: .public) s after launch")
-        QuickLookWarmup.startAtTheQuiet()
+        // QuickLook first, and the web view after it: while QuickLook loads off main, dyld's lock is held, and the main
+        // thread waits on it the moment it needs dyld. Making the web view beside it (WebKit's soft links) held main
+        // 3.5 to 3.7 s on CI (gatefold#1070, run 47603226003).
+        await QuickLookWarmup.loadAtTheQuiet()
         // A unit test took the warm-up over (`forgetForTest`) before the launch's turn came: its runs are the test's.
         if run != 0 {
             readerLog.notice("launch: web warm-up skipped; a test runs it")
