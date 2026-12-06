@@ -315,7 +315,6 @@ final class ViewAnimationLedgerTests: XCTestCase {
     /// 146122607326) a 0.2 s position animation sat open 14.3 s that way and failed the test. The census loop tells
     /// XCTest of the stop it was owed, closes it, and writes it as put back, naming the views it was on: not a hold.
     func testOneThatNeverStoppedWhoseLayerIsFreedIsPutBackAndNamed() throws {
-        let before = ViewAnimationLedger.count
         var never: CAAnimation?
         autoreleasepool {
             let bar = LedgerProbeBar(frame: CGRect(x: 0, y: 0, width: 100, height: 32))
@@ -328,9 +327,11 @@ final class ViewAnimationLedgerTests: XCTestCase {
         // The implicit transaction keeps a layer whose properties were set until it commits, so let it commit.
         spin(until: { ViewAnimationLedger.layer(of: one)?.layer == nil })
         XCTAssertNil(ViewAnimationLedger.layer(of: one)?.layer, "its layer is gone")
+        // Counted after the spin: the host app's own animations may stop while it runs (run 47693060881).
+        let before = ViewAnimationLedger.count
         let (told, verdict) = try look(over: 0)
         XCTAssertEqual(told, 1, "XCTest is told of the one stop it was owed")
-        XCTAssertEqual(ViewAnimationLedger.count, before, "and the ledger's count is back where it was")
+        XCTAssertEqual(ViewAnimationLedger.count, before - 1, "and the ledger's count drops by it")
         XCTAssertEqual(open("opacity", 0.33), 0, "it is closed")
         let held = verdict.report.split(separator: "\n").filter { $0.hasPrefix("held XCTest's idle wait: opacity 0.33 s") }
         XCTAssertTrue(held.isEmpty, "a freed layer's animation is no hold: \(verdict.report)")
