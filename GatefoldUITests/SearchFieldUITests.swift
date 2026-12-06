@@ -59,7 +59,10 @@ final class SearchFieldUITests: XCTestCase {
 
         // What VoiceOver reads: the field by its prompt, Close by name.
         let field = app.searchFields.firstMatch
-        XCTAssertTrue(field.waitForExistence(timeout: 30), "the search field is up")
+        guard field.waitForExistence(timeout: 30) else {
+            XCTFail("the search field is up (text fields: \(app.textFields.count), Close: \(el("search.close").exists))")
+            return
+        }
         let close = el("search.close")
         XCTAssertTrue(readsUntil(reads: 30) { close.exists && close.isHittable }.ok, "Close is up")
         XCTAssertEqual(field.placeholderValue, "Words in this book", "the field says what it searches")
