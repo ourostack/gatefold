@@ -5690,7 +5690,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// (his anchor), words rather than nothing. The page's own scripts are asked to scroll to the anchor first, since
     /// only their messages to the app were lost; if they don't answer within `LastResort.scriptWait`, the page is
     /// scrolled natively to the anchor's share of the chapter's text. Then, before the page is revealed, the page itself
-    /// is asked where the anchor is; a miss is scrolled away once, and what is left logged in pages.
+    /// is asked where the anchor is; a miss is scrolled away until a look finds it on screen (`LastResort.checkMoves` at
+    /// most), and what is left logged in pages.
     /// Readium's navigator under it may still be `.jumping` (its go into the chapter never returned): it may refuse his
     /// turns there, and his place there isn't saved (gatefold#831). A jump from it goes by a reload (`goesByReload`).
     /// `recovered`: how its chapter's arrival reports it (`LastResort.ReloadMiss`).
@@ -5728,15 +5729,27 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // (run 46990963632) it fell short, and the miss was scrolled the wrong way.
         lastAnchorMissChecked = false
         var miss = await anchorMiss(web, id: id, after: how == "an estimate" ? .scrollView : .page)
+        lastLandingMissForTest = miss
         guard current() else { return }
-        // A miss is scrolled away once: the page is moved by the pages it measured, and looked at again. An estimate
-        // can land a page off, and scripts that answered too late to land it can still answer this.
-        if let first = miss, first != 0 {
-            scrollPages(web, by: first)
+        // A miss is scrolled away: the page is moved by the pages it measured, and looked at again once the page and its
+        // scroll view agree where it is (`anchorMiss`), and revealed only when a look finds his anchor on screen, or at
+        // `LastResort.checkMoves`. One move and a look weren't enough: a late scroll from the page's process put the page
+        // back at its head after the move, the look said 9 pages off, and the page was revealed there (run 47660625696).
+        // An estimate can land a page off, and scripts that answered too late to land it can still answer this.
+        let first = miss
+        var moves = 0
+        while let off = miss, off != 0, moves < LastResort.checkMoves {
+            scrollPages(web, by: off)
+            moves += 1
+            await pageScrollsBackForTest(web)
             miss = await anchorMiss(web, id: id, after: .scrollView)
             guard current() else { return }
-            readerLog.notice("place: the last resort's landing missed his anchor by \(first, privacy: .public) pages; scrolled by them before it was shown")
         }
+        if moves > 0, let first {
+            let held = miss == 0 ? "on screen after \(moves) moves" : "still \(miss.map(String.init) ?? "unchecked") pages off after \(moves) moves, the limit; shown as it stands"
+            readerLog.notice("place: the last resort's landing missed his anchor by \(first, privacy: .public) pages; scrolled before it was shown, his anchor \(held, privacy: .public)")
+        }
+        lastCheckMovesForTest = moves
         guard current(), web.scrollView.alpha < 0.01 else { return }
         // The reader's to see from now on: its load is no longer watched.
         if let loadID = navigator.spreadLoads.first(where: { $0.webView === web })?.id,
@@ -5802,6 +5815,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return nil
         }
         let reached = Self.pagesRunAcross(web.scrollView) ? "window.scrollX" : "window.scrollY"
+        let dir = navigator.settings.readingProgression == .rtl ? "rtl" : "ltr"
         let scroll: String
         if scriptLandsAtItsHeadForTest {
             scroll = "(window.scrollTo(0, 0), true)"
@@ -5809,21 +5823,58 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             scroll = "readium.scrollToId(\(Self.jsString(id)), false)"
         } else {
             let progression = target.locations.progression ?? 0
-            let dir = navigator.settings.readingProgression == .rtl ? "rtl" : "ltr"
             scroll = "(readium.scrollToPosition(\(progression), '\(dir)', false), true)"
         }
         // With the scroll it reached: his anchor's offsetLeft and its box's left, and the document's scrollWidth, as the
         // script ran. A landing at the chapter's head with the anchor far along says the script ran before the page's
         // columns were laid out (#950, run 47644725827).
+        // Then, in the same turn of the page's scripts, so nothing has changed since: the page's visibility and width as
+        // its scripts see them. Readium snaps every scroll to the page's width as it last heard it, and hears it only on a
+        // frame after the page's load; before that frame its width was 0, a snap by 0 is NaN, and that scrolls to 0
+        // (#950, run 47655582386, fixed in ourostack/swift-toolkit#42). Read only: a probe that scrolled the page here
+        // and put it back (run 47660625696) had the page's late scroll undo the check's move before the reveal.
         let anchor = id.map { "document.getElementById(\(Self.jsString($0)))" } ?? "null"
-        let seen = "(function(){var e=\(anchor);return [\(reached), e?e.offsetLeft:null, e?e.getBoundingClientRect().left:null, document.documentElement.scrollWidth];})()"
+        let seen = """
+            (function(){var e=\(anchor), at=\(reached);\
+            var out=[at, e?e.offsetLeft:null, e?e.getBoundingClientRect().left:null, document.documentElement.scrollWidth,\
+            document.visibilityState, window.innerWidth];\
+            return out;})()
+            """
         guard let answer = await ask(web, "(\(scroll)) === true ? \(seen) : null", within: LastResort.scriptWait),
               let data = answer.data(using: .utf8), let read = try? JSONSerialization.jsonObject(with: data) as? [Any],
               let landed = (read.first as? NSNumber)?.doubleValue else { return nil }
         func said(_ i: Int) -> String { (read.dropFirst(i).first as? NSNumber).map { String(format: "%.0f", $0.doubleValue) } ?? "none" }
-        readerLog.notice("place: the last resort's script landed at \(String(format: "%.0f", landed), privacy: .public); as it ran, his anchor's offsetLeft \(said(1), privacy: .public), its box's left \(said(2), privacy: .public), the document's scrollWidth \(said(3), privacy: .public), the page \(String(format: "%.0f", web.scrollView.bounds.width), privacy: .public) wide")
+        func number(_ i: Int) -> Double? { (read.dropFirst(i).first as? NSNumber)?.doubleValue }
+        let visibility = read.dropFirst(4).first as? String ?? "none"
+        readerLog.notice("place: the last resort's script landed at \(String(format: "%.0f", landed), privacy: .public); as it ran, his anchor's offsetLeft \(said(1), privacy: .public), its box's left \(said(2), privacy: .public), the document's scrollWidth \(said(3), privacy: .public), the page \(String(format: "%.0f", web.scrollView.bounds.width), privacy: .public) wide (\(said(5), privacy: .public) to its scripts), \(visibility, privacy: .public)")
+        var probe = ScriptProbe(landed: landed, visibility: visibility, scrollWidth: number(3), innerWidth: number(5), frameRan: nil)
+        lastScriptProbeForTest = probe
+        // Whether the page draws a frame within 200 ms, heard apart from the landing so it doesn't wait on it: Readium
+        // learns its width only on one.
+        Task { @MainActor [weak self] in
+            let ran = (try? await web.callAsyncJavaScript(Self.frameRuns, contentWorld: .page)) as? Bool
+            readerLog.notice("place: the last resort's page \(ran.map { $0 ? "drew a frame" : "drew no frame" } ?? "didn't answer", privacy: .public) within 200 ms of its script's landing")
+            probe.frameRan = ran
+            self?.lastScriptProbeForTest = probe
+        }
         return landed
     }
+
+    /// What the last resort's page showed as its script landed: where it landed, the page's visibility, the document's
+    /// width and the page's as its scripts see it, and whether the page drew a frame within 200 ms (nil until it answers).
+    struct ScriptProbe {
+        var landed: Double
+        var visibility: String
+        var scrollWidth: Double?
+        var innerWidth: Double?
+        var frameRan: Bool?
+    }
+
+    /// A function body for `callAsyncJavaScript`: true if the page runs an animation frame within 200 ms.
+    private static let frameRuns = """
+        return await Promise.race([new Promise(r => requestAnimationFrame(() => r(true))),
+                                   new Promise(r => setTimeout(() => r(false), 200))]);
+        """
 
     /// Scrolls the page natively to the anchor's share of the chapter's text (`LastResort.textPlace`), or to the
     /// target's progression when it names no id the file has. A right-to-left book's pages run from the right.
@@ -6155,6 +6206,22 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Tests: the page's script says it landed, but at its chapter's head, two pages short of his anchor, as Readium's
     /// `scrollToId` did on #1091's unit job (run 47644725827: "as revealed, the scroll view at 0.0, anchor left 956.0").
     var scriptLandsAtItsHeadForTest = false
+    /// Tests: just after the landing's check scrolls a miss away, the page scrolls itself back to its head, and the scroll
+    /// view follows it there, as a late scroll from the page's process did in run 47660625696 (a probe that scrolled the
+    /// page and put it back): the check's re-measure still said 9 pages off, and the page was revealed anyway.
+    var pageScrollsBackAfterTheCheckForTest = false
+    /// Tests: how many times the last resort's check scrolled a miss away before its page was revealed.
+    private(set) var lastCheckMovesForTest = 0
+    /// Once, when `pageScrollsBackAfterTheCheckForTest`: once the page has heard of the check's move, it scrolls itself
+    /// to its head, and the scroll view follows. Asked before the page hears of the move, its scroll to 0 is no move at
+    /// all, and nothing follows (run 47664068895: revealed at 4194, the anchor on screen, the test green without a fix).
+    private func pageScrollsBackForTest(_ web: WKWebView) async {
+        guard pageScrollsBackAfterTheCheckForTest else { return }
+        pageScrollsBackAfterTheCheckForTest = false
+        _ = await scrollsAgree(web, after: .scrollView)
+        _ = await ask(web, "(window.scrollTo(0, 0), true)", within: .seconds(1))
+        _ = await scrollViewReaches(web, pageScroll: 0)
+    }
     /// Tests: how many jumps have begun (`jumpStarts`), resends included.
     private(set) var jumpsStartedForTest = 0
     /// Tests: the anchor id of the jump whose reload was last swapped in.
@@ -6174,6 +6241,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private(set) var lastResortRevealedAtForTest: CGPoint?
     /// Tests: how many pages the last resort's landing missed his anchor by (0 on screen), nil when unchecked.
     private(set) var lastAnchorMiss: Int?
+    /// Tests: how many pages the landing itself (its script's or the estimate's) missed his anchor by, before the check
+    /// scrolled a miss away; nil when unchecked.
+    private(set) var lastLandingMissForTest: Int?
+    /// Tests: what the last resort's page showed of Readium's own scrolling as its script landed (`ScriptProbe`).
+    private(set) var lastScriptProbeForTest: ScriptProbe?
     /// Tests: the last landing's check has run (its miss may still be nil: unchecked).
     private(set) var lastAnchorMissChecked = false
     /// Tests: the page count's counters are made and counting.

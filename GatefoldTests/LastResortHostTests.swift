@@ -538,13 +538,24 @@ import WebKit
         let shown = try #require(host.lastResortShown)
         let web = try #require(host.webOnScreenForTest)
         #expect(Self.file(host.navigator.currentLocation) == file || web.url?.lastPathComponent == file)
-        // The check may move the page (a miss is scrolled away once), so the anchor is read after it.
+        // The check may move the page (a miss is scrolled away until a look agrees), so the anchor is read after it.
         _ = await waitFor(5) { host.lastAnchorMissChecked }
         let at = try await anchor(id, in: web)
         print("LASTRESORT \(why): landed by \(shown.how); anchor left \(at.left) of \(at.width); own check \(host.lastAnchorMiss.map(String.init) ?? "unchecked") pages")
         #expect(at.left >= 0 && at.left < at.width, "his anchor is \(at.left) pt from the page in view, \(at.width) wide")
         #expect(host.lastAnchorMiss == 0, "the landing's own check")
         #expect(host.screenForTest.page == .words)
+        // Readium's own scroll lands where it is asked on the hidden, just-loaded page, before the check has anything to
+        // move: its scrollToId put his anchor in view, and its scrollToPosition(0.5) landed on the middle page. In run
+        // 47655582386 scrollToId answered that it landed, at 0, his anchor 2 pages on (#950).
+        if let probe = host.lastScriptProbeForTest {
+            _ = await waitFor(2) { host.lastScriptProbeForTest?.frameRan != nil }
+            let frame = host.lastScriptProbeForTest?.frameRan.map { $0 ? "drew a frame" : "drew no frame" } ?? "didn't answer"
+            print("LASTRESORT \(why): the script landed at \(probe.landed), missing his anchor by \(host.lastLandingMissForTest.map(String.init) ?? "unchecked") pages; the page \(probe.visibility), \(probe.innerWidth ?? -1) wide to its scripts, \(probe.scrollWidth ?? -1) across, \(frame) within 200 ms")
+            if shown.how == "its scripts", !host.scriptLandsAtItsHeadForTest {
+                #expect(host.lastLandingMissForTest == 0, "Readium's scrollToId landed \(probe.landed), his anchor \(host.lastLandingMissForTest.map(String.init) ?? "unchecked") pages from it")
+            }
+        }
         // What he saw first: the page as the scroll view showed it the moment it was revealed. Landed by its scripts, the
         // scroll view only follows the script's scroll on WebKit's next update; revealed before it, the page showed its
         // file's head first, two pages short of his anchor (main runs 47534039965 and 47585383103: 956 of 466).
@@ -601,6 +612,24 @@ import WebKit
         try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
         #expect(host.lastResortShown?.how == "its scripts")
         try await Self.expectHisAnchor(host, "its script landed at its chapter's head")
+    }
+
+    /// Just after the landing's check scrolls the miss away, the page scrolls itself back to its head and the scroll view
+    /// follows, as a late scroll from the page's process did in run 47660625696: its re-measure still said 9 pages off,
+    /// and the page was revealed there anyway. The check holds the reveal until a re-measure agrees, scrolling again.
+    @Test(.timeLimit(.minutes(4)), .noPageCount) func whenThePageScrollsBackAfterTheCheckHisAnchorIsStillOnScreenAsItIsRevealed() async throws {
+        let rig = try await Self.rig("last-resort-scrolls-back")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        host.reloadFailsForTest = true
+        host.scriptLandsAtItsHeadForTest = true
+        host.pageScrollsBackAfterTheCheckForTest = true
+        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil }, skipsBlankLimit: true)
+        try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
+        #expect(!host.pageScrollsBackAfterTheCheckForTest, "the page scrolled itself back after the check's move")
+        #expect(host.lastResortShown?.how == "its scripts")
+        try await Self.expectHisAnchor(host, "the page scrolled back after the check")
+        #expect(host.lastCheckMovesForTest == 2, "the check moved the page, the page went back, and the check moved it again")
     }
 
     // MARK: A page that is only a picture

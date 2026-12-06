@@ -22,6 +22,10 @@ public enum LastResort {
     public static let bareAloneSignAfter: Duration = .seconds(1)
     /// How long the page's own scripts get to answer a landing before it is made natively.
     public static let scriptWait: Duration = .milliseconds(500)
+    /// How many times the landing's check scrolls a miss away before the page is revealed. A re-measure that still
+    /// misses is scrolled again: a late scroll from the page's process can undo the first (run 47660625696, revealed 9
+    /// pages short after one move). Past this the page is revealed as it stands, and the log says so.
+    public static let checkMoves = 3
     /// How long a chapter's reload waits on its page to load before the last resort shows the chapter instead.
     public static let reloadLimit: Duration = .seconds(30)
 
