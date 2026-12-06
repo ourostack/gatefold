@@ -26,7 +26,7 @@ final class PictureBookProbeUITests: XCTestCase {
             app.launchArguments = [
                 "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES", "-GatefoldSignedIn", "YES",
                 "-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES", "-GatefoldFakeShelf", "picture-book",
-                "-GatefoldOpenBook", "gutenberg-picture-book", "-GatefoldQuietTurns", "\(quiet)",
+                "-GatefoldOpenBook", "gutenberg-picture-book", "-GatefoldQuietTurns", "\(quiet)", "-GatefoldWatchFine", "YES",
             ]
             app.launch()
             print("PICPROBE launch \(launch)")
