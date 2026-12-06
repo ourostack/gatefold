@@ -201,10 +201,17 @@ final class ViewAnimationLedgerTests: XCTestCase {
         // The implicit transaction keeps a layer whose properties were set until it commits, so let it commit.
         spin(until: { ViewAnimationLedger.layer(of: one)?.layer == nil })
         XCTAssertNil(ViewAnimationLedger.layer(of: one)?.layer, "its layer is gone")
-        // More adds than the ledger keeps before it drops those whose layer is gone, each on a layer then freed.
+        // More adds than the ledger keeps before it drops those whose layer is gone, each on a layer then freed. The
+        // animations are kept: a freed one's address, and so its place in the ledger, would go to the next.
+        var after: [CAAnimation] = []
         for _ in 0..<4100 {
-            autoreleasepool { ViewAnimationLedger.added(CABasicAnimation(keyPath: "opacity"), to: CALayer(), key: "opacity") }
+            autoreleasepool {
+                let added = CABasicAnimation(keyPath: "opacity")
+                ViewAnimationLedger.added(added, to: CALayer(), key: "opacity")
+                after.append(added)
+            }
         }
+        defer { after.forEach(ViewAnimationLedger.forget) }
         let report = try XCTUnwrap(AnimationCensus.heldLong(over: 0), "it is held")
         let line = try XCTUnwrap(report.components(separatedBy: "; ").first { $0.contains("position 0.21 s") }, report)
         XCTAssertTrue(line.contains("UIView<LedgerProbeBar"), "it names the views it was on: \(line)")
