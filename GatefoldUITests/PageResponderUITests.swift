@@ -479,14 +479,31 @@ final class PageResponderUITests: XCTestCase {
         if el("reader.close").exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.04)).tap() }
     }
 
+    /// Turns on until a page of prose. Each landed page is judged once its words have settled, not waited on for prose
+    /// it will never have: a title or contents page cost 20 reads (60 to 90 s on CI) before the next turn, three of them
+    /// per open (main run 47575898538: about 500 of testADroppedLongPressStillSelectsItsWord's 949 s).
     private func toProse() {
-        keyTurns(.rightArrow, "on into the prose")
-        var turns = 1
-        while !readsUntil(reads: 20, { Self.isProse(app.readerVisibleText) }), turns < Self.turnsToProse {
+        var turns = 0
+        repeat {
+            let before = app.readerVisibleText
             turns += 1
-            keyTurns(.rightArrow, "on to a page of prose (turn \(turns))")
-        }
+            keyTurns(.rightArrow, turns == 1 ? "on into the prose" : "on to a page of prose (turn \(turns))")
+            if Self.isProse(settledWords(after: before)) { break }
+        } while turns < Self.turnsToProse
         XCTAssertTrue(Self.isProse(app.readerVisibleText), "a page of prose within \(Self.turnsToProse) turns")
+    }
+
+    /// The landed page's words, once they differ from the page before's and read the same twice running; after 20
+    /// reads, whatever they are then.
+    private func settledWords(after before: String) -> String {
+        var last: String?
+        var words = ""
+        _ = readsUntil(reads: 20) {
+            words = app.readerVisibleText
+            defer { last = words }
+            return !words.isEmpty && words != before && words == last
+        }
+        return words
     }
 
     /// How many Highlight items are offered: one menu offers one.
