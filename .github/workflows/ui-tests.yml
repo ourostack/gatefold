@@ -289,7 +289,7 @@ jobs:
           sh scripts/ci-warm-metal.sh "$UDID" "$(ls -d "$RUNNER_TEMP"/dd/Build/Products/*-iphonesimulator/Gatefold.app | head -1)" \
             "$RUNNER_TEMP/warm.log" "$((left < 180 ? left : 180))"
       - name: "Probe only (gatefold#1063 stage 2): three opens in one launch, no live log stream, three launches"
-        timeout-minutes: 12
+        timeout-minutes: 16
         continue-on-error: true
         run: |
           mkdir -p "$RUNNER_TEMP/hangs/tour"

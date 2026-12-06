@@ -701,7 +701,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             view.addSubview(picture)
             closePicture = picture
         }
+        navigator.handsOnWebViewWhenRemoved = LaunchOptions.probeHandoff
+        readerLog.notice("probe: close hands on its web view \(LaunchOptions.probeHandoff, privacy: .public); one kept before \(EPUBNavigatorViewController.hasWarmWebView, privacy: .public)")
         Self.retire(navigator)
+        readerLog.notice("probe: closed; a web view kept for the next book \(EPUBNavigatorViewController.hasWarmWebView, privacy: .public)")
         resumeIfUncovered(all: true)
     }
 
