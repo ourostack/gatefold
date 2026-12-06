@@ -130,6 +130,121 @@ final class QuickLeaveUITests: XCTestCase {
         XCTAssertTrue(past, "the reopen is on \(shown), not past the opened page (\(opened)): the leave kept the page he turned from")
     }
 
+    /// He leaves the app with his book open and comes straight back: leaving reflows none of his book. In the background
+    /// iOS lays the app out for the app switcher's pictures, in dark appearance and, on a phone or a Duo, at the other
+    /// orientation too. The folded Duo's reader followed it into a spread and back: two posture reflows and two resizes
+    /// on main while he left, and main held 1.1 to 2 s (probe run 47620339567). A picture of the page as he left it is
+    /// all the switcher needs. Judged by the reader's count of reflows before he left and once he is back.
+    func testLeavingTheAppReflowsNothing() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "the iPad's switcher pictures keep its size (probe run 47620339567)")
+        app.launchArguments = base + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
+                                      "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31"]
+        app.relaunch()
+        XCTAssertTrue(el("reader.page").waitForExistence(timeout: 120), "the book opened")
+        XCTAssertTrue(reads(1200) { probe("reader.pageReady") == "1" }, "the page never showed")
+        XCTAssertFalse(settle(120).isEmpty, "the page never came up")
+        let before = reflows
+        XCUIDevice.shared.press(.home)
+        // A Duo simulator up for a day can miss the Home press (ReopenLandingUITests).
+        if !app.wait(for: .runningBackground, timeout: 3) {
+            XCUIApplication(bundleIdentifier: "com.apple.springboard").activate()
+        }
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10), "the app never left")
+        // iOS takes the switcher's pictures within 2 s of the leave (probe run 47620339567); 5 s, in reads.
+        _ = reads(25) { false }
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60), "the app never came back")
+        XCTAssertTrue(reads(600) { probe("reader.pageReady") == "1" }, "the page never showed again")
+        // A reflow the return began would show within 2 s.
+        _ = reads(10) { false }
+        let after = reflows
+        print("QUICKLEAVE reflows before leaving \(before), once back \(after)")
+        XCTAssertEqual(after, before, "leaving the app and coming back reflowed his book \(after - before) times")
+    }
+
+    /// The system turns dark while he is away (Automatic appearance at sunset), and his page matches the system, as it
+    /// does unless he turns that off: back in the app, the page is dark in the first screenshot, never light for a
+    /// moment first. Holding the book still for the switcher's pictures (`testLeavingTheAppReflowsNothing`) mustn't
+    /// leave it in the appearance he left in. Judged by the screen's median brightness.
+    func testBackAfterTheSystemTurnedDarkThePageIsDarkAtOnce() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "the appearance is the scene's alike on both; the Duo's run checks it")
+        // The page matches the system, as it does until he picks a theme: back after the system turned dark it's dark.
+        let (before, shots) = backAfterTheSystemTurnedDark(extra: [])
+        print("QUICKLEAVE brightness before leaving \(before), back after the system turned dark \(shots)")
+        XCTAssertLessThan(shots[0], 0.4, "the first screenshot back shows the page light (\(shots)) though the system turned dark")
+        XCTAssertTrue(shots.allSatisfy { $0 < 0.4 }, "the page went light again after coming back dark (\(shots))")
+    }
+
+    func testBackAfterTheSystemTurnedDarkAThemeHePickedStaysPut() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "the appearance is the scene's alike on both; the Duo's run checks it")
+        // Linen, picked by him (which turns matching the system off): the system turning dark leaves it as it is.
+        let (before, shots) = backAfterTheSystemTurnedDark(extra: ["-GatefoldTheme", "vellum"])
+        print("QUICKLEAVE picked Linen: brightness before leaving \(before), back after the system turned dark \(shots)")
+        XCTAssertTrue(shots.allSatisfy { $0 > 0.6 }, "the page he picked Linen for went dark with the system (\(shots))")
+    }
+
+    /// Opens the book with the system light, leaves, turns the system dark while away and comes back: the page's
+    /// brightness before leaving, then eight screenshots a quarter of a second apart from the moment it's back.
+    private func backAfterTheSystemTurnedDark(extra: [String]) -> (Double, [Double]) {
+        XCUIDevice.shared.appearance = .light
+        addTeardownBlock { @MainActor in XCUIDevice.shared.appearance = .light }
+        app.launchArguments = base + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
+                                      "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31"] + extra
+        app.relaunch()
+        XCTAssertTrue(el("reader.page").waitForExistence(timeout: 120), "the book opened")
+        XCTAssertTrue(reads(1200) { probe("reader.pageReady") == "1" }, "the page never showed")
+        XCTAssertFalse(settle(120).isEmpty, "the page never came up")
+        let leaving = XCUIScreen.main.screenshot()
+        keep(leaving, "before leaving")
+        let before = Self.brightness(leaving.image)
+        XCTAssertGreaterThan(before, 0.6, "the page wasn't light before he left (\(before))")
+        XCUIDevice.shared.press(.home)
+        if !app.wait(for: .runningBackground, timeout: 3) {
+            XCUIApplication(bundleIdentifier: "com.apple.springboard").activate()
+        }
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10), "the app never left")
+        // The switcher's pictures are taken within 2 s of the leave (probe run 47620339567); then the system turns dark.
+        _ = reads(15) { false }
+        XCUIDevice.shared.appearance = .dark
+        _ = reads(5) { false }
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60), "the app never came back")
+        var shots: [Double] = []
+        for i in 0..<8 {
+            let shot = XCUIScreen.main.screenshot()
+            if i == 0 { keep(shot, "first screenshot back") }
+            shots.append(Self.brightness(shot.image))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        return (before, shots)
+    }
+
+    /// The screenshot, kept in the run's results, for the pull request's proof.
+    private func keep(_ shot: XCUIScreenshot, _ name: String) {
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    /// The screen's median brightness, 0 black to 1 white, over a 32 by 32 grid of its pixels.
+    private static func brightness(_ image: UIImage) -> Double {
+        guard let cg = image.cgImage else { return -1 }
+        let w = 32, h = 32
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return -1 }
+        ctx.interpolationQuality = .none
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let lumas = stride(from: 0, to: px.count, by: 4).map {
+            (0.2126 * Double(px[$0]) + 0.7152 * Double(px[$0 + 1]) + 0.0722 * Double(px[$0 + 2])) / 255
+        }.sorted()
+        return lumas[lumas.count / 2]
+    }
+
+    /// The reader's reflows so far: the number its reflow probe begins with, 0 before the first.
+    private var reflows: Int { Int((probe("reader.reflow") ?? "").prefix { $0.isNumber }) ?? 0 }
+
     /// "file@progression" as its file and progression, ("", -1) when it isn't one.
     private func place(_ tag: String) -> (String, Double) {
         let parts = tag.split(separator: "@")
