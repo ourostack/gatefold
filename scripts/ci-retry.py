@@ -741,7 +741,9 @@ def gh_jobs(run_id):
 LOG_WAITS = (GH_WAIT, 20)
 # Every run reads one of its own job logs, whether or not a failure needs one (`main("logs")`, its own step in "Which
 # ipad-place shards to retry"), and fails that job if it can't. A read that fails only when a fault needs it went
-# unnoticed: from (FIRST_REFUSAL) the runners' gh refused every job log, and only a place left red said so, as a warning.
+# unnoticed: gh 2.97.0 (2026-07-31) and later refuse a job log without the flag, every runner image since these scripts
+# first read a log (11-16) has carried one (2.103.3 to 2.106.0), so no read in CI ever worked, and only a place left red
+# said so, as a warning.
 LOGS_UNREAD = "this run's job logs can't be read"
 STAMPED = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", re.M)
 

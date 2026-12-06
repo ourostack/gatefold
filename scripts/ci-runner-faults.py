@@ -136,7 +136,8 @@ def fault(text, signatures=FAULTS):
 # is told to: "the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway",
 # exit 1. So every job log CI read failed: main run 47623888326's "Which places were cancelled" (job 146009350768) read
 # "Unfold at 0.12"'s log (job 146002708030) three times, got that answer each time, and the place's SimLaunchHost crash
-# was never retried. An older gh (2.86) has no such flag and says "unknown flag", so it is asked again without it.
+# was never retried. gh 2.97.0 (2026-07-31) began refusing; 2.96.0 printed the same log. An older gh (2.86) has no
+# such flag and says "unknown flag", so it is asked again without it.
 ESCAPES = "--allow-escape-sequences"
 
 
