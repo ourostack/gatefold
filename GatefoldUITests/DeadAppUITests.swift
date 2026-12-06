@@ -35,4 +35,31 @@ final class DeadAppUITests: XCTestCase {
         // 5 s to the app's end, a read, and the 10 s the failure waits for a crash report, with room for a slow runner.
         XCTAssertLessThan(took, 45, "the wait stopped within seconds of the app dying")
     }
+
+    /// The crash report the failure names is the newest Gatefold report written since the app's launch: never an
+    /// earlier launch's, another app's or a file that isn't a report. Synthetic files in a folder of the test's own.
+    func testTheCrashReportNamedIsTheNewestGatefoldReportSinceTheLaunch() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("app-gone-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let launched = Date(timeIntervalSince1970: 2_000_000_000)
+        func write(_ name: String, _ after: TimeInterval) throws {
+            let url = folder.appendingPathComponent(name)
+            try Data("{}".utf8).write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: launched.addingTimeInterval(after)], ofItemAtPath: url.path)
+        }
+        try write("Gatefold-2033-05-18-033300.ips", -60)
+        XCTAssertEqual(AppGone.newestReport(in: folder, since: launched), .none(others: 1), "an earlier launch's report")
+        try write("Gatefold-2033-05-18-033405.ips", 5)
+        try write("Gatefold-2033-05-18-033409.ips", 9)
+        try write("Other-2033-05-18-033412.ips", 12)
+        try write("Gatefold-notes.txt", 15)
+        guard case .found(let name, _) = AppGone.newestReport(in: folder, since: launched) else {
+            return XCTFail("no report found: \(AppGone.newestReport(in: folder, since: launched))")
+        }
+        XCTAssertEqual(name, "Gatefold-2033-05-18-033409.ips")
+        guard case .unreadable = AppGone.newestReport(in: folder.appendingPathComponent("none"), since: launched) else {
+            return XCTFail("a folder that isn't there reads as unreadable")
+        }
+    }
 }

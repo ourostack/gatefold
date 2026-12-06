@@ -73,6 +73,7 @@ final class NavigationPlaceUITests: XCTestCase {
         let savedProbe = app.descendants(matching: .any)["reader.savedWords"]
         let flat = { (t: String) in t.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased() }
         for _ in 1...150 {
+            if AppGone.ended(app, "the saved words") { return }
             let saved = flat(String(((savedProbe.value as? String) ?? "").prefix(24)))
             if !saved.isEmpty, flat(settled).contains(saved) { break }
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
@@ -369,7 +370,8 @@ final class NavigationPlaceUITests: XCTestCase {
         let beneath = app.descendants(matching: .any)["reader.wordsBeneath"]
         XCTAssertNotNil(ReaderReads.opened(app, "the jump's open", say: { print("PLACEHOLDER \($0)") }), "the reader's page is up")
         var coveredReads = 0, wordsUnderCover = 0, beneathReads = 0
-        for _ in 1...ReaderReads.coverReads {
+        for read in 1...ReaderReads.coverReads {
+            if AppGone.ended(app, "the opening cover's reads", read: read) { return }
             // The words first: read after the cover, they could be the uncovered page's.
             let words = visibleText
             guard cover.exists else { break }
@@ -460,6 +462,7 @@ final class NavigationPlaceUITests: XCTestCase {
         let veil = app.descendants(matching: .any)["reader.veil"]
         let guardEnds = Date().addingTimeInterval(HangGuard.seconds(reads: ReaderReads.coverReads))
         for read in 1...ReaderReads.coverReads {
+            if AppGone.ended(app, "the jump's landing", read: read) { return (false, read, true) }
             let now = visibleText
             if !now.isEmpty, opening(now) != opening(first), !veil.exists { return (true, read, false) }
             if Date() > guardEnds { return (false, read, true) }
@@ -685,6 +688,7 @@ final class NavigationPlaceUITests: XCTestCase {
     private func readsUntil(_ reads: Int, file: StaticString = #filePath, line: UInt = #line, _ done: () -> Bool) -> Bool {
         let hung = Date().addingTimeInterval(HangGuard.seconds(reads: reads))
         for read in 0..<reads {
+            if AppGone.ended(app, "readsUntil", read: read) { return false }
             if done() { return true }
             if Date() > hung { XCTFail("hang guard: stuck at read \(read) of \(reads)", file: file, line: line); return false }
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
@@ -897,6 +901,7 @@ final class NavigationPlaceUITests: XCTestCase {
     /// which 1200 reads a quarter second apart cover.
     private func spreadCounted(after old: String, reads limit: Int = 1200) -> Bool {
         for read in 0..<limit {
+            if AppGone.ended(app, "the spread's count", read: read) { return false }
             let before = pageCountLayout, total = pageCount, after = pageCountLayout
             if before.contains("-c2-"), before != old, before == after, !total.isEmpty {
                 print("ROTATION spread counted after \(read) reads")

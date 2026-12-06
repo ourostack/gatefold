@@ -24,6 +24,7 @@ final class RotationMidTransitionUITests: XCTestCase {
         if hung { return (false, 0, true) }
         let guardEnds = Date().addingTimeInterval(HangGuard.seconds(reads: reads))
         for read in 1...reads {
+            if AppGone.ended(app, "readsUntil", read: read) { hung = true; return (false, read, true) }
             if done() { return (true, read, false) }
             if Date() > guardEnds { hung = true; return (false, read, true) }
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))

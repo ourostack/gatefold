@@ -2,7 +2,8 @@ import XCTest
 
 /// Waits on the reader judged in reads of the app and the reader's own reports, never seconds (gatefold#94, #214,
 /// #122). Each read is a round trip to the app, so a starved runner makes reads slower instead of failing what landed
-/// late; a fast runner gets at least the gap between reads times the reads. `HangGuard` ends a wait only on a hang.
+/// late; a fast runner gets at least the gap between reads times the reads. `HangGuard` ends a wait only on a hang, and
+/// `AppGone` at the first read that finds the app no longer running.
 ///
 /// CI's starved runners stall a cold launch or a cold page for minutes: one launch in four or five waits 30 s or more
 /// for WebKit's page process (#94), and on main 91ca6ca (run 43301488929) a fresh launch with every book downloading
@@ -66,6 +67,7 @@ enum ReaderReads {
         let page = el(app, "reader.page")
         let guardEnds = Date().addingTimeInterval(HangGuard.seconds(reads: coverReads))
         for read in 1...coverReads {
+            if AppGone.ended(app, what, read: read, file: file, line: line) { return nil }
             if page.exists {
                 say("\(what) opened at read \(read)")
                 return read
@@ -96,6 +98,7 @@ enum ReaderReads {
         // A settle that fails never sets it: a count left by an earlier test must not read as this one's.
         lastLoadingReads = 0
         for read in 1...coverReads {
+            if AppGone.ended(app, what, read: read, file: file, line: line) { return ("", read) }
             let now = app.readerVisibleText
             if readyAt == nil, ready(app) { readyAt = read }
             // A ready page with no words whose chapter is still loading is a slow chapter, not a blank page: it waits
@@ -146,6 +149,7 @@ enum ReaderReads {
         let guardEnds = Date().addingTimeInterval(HangGuard.seconds(reads: coverReads + countReads))
         var readyAt: Int?
         for read in 1...(coverReads + countReads) {
+            if AppGone.ended(app, what, read: read, file: file, line: line) { return nil }
             if let v = count.value as? String, let n = Int(v) {
                 say("\(what) counted \(n) at read \(read), ready at read \(readyAt.map(String.init) ?? "never")")
                 return n
@@ -185,6 +189,7 @@ enum ReaderReads {
         let guardEnds = Date().addingTimeInterval(HangGuard.seconds(reads: coverReads))
         var now = ""
         for read in 1...coverReads {
+            if AppGone.ended(app, what, read: read, file: file, line: line) { return nil }
             now = (reflow.value as? String) ?? ""
             if (Int(now.split(separator: " ").first ?? "") ?? 0) > before, now.hasSuffix("settled") {
                 say("\(what): reflow \(now) at read \(read)")

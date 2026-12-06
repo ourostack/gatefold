@@ -223,6 +223,7 @@ final class FeelReaderUITests: XCTestCase {
         var last = "", same = 0
         let guardUntil = Date().addingTimeInterval(HangGuard.seconds(reads: 240))
         for read in 0..<240 {
+            if AppGone.ended(app, "the page's settle", read: read) { return nil }
             guard Date() < guardUntil else {
                 XCTFail("the page never settled: \(read) reads, ready \(ready)")
                 return nil

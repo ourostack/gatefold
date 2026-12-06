@@ -32,6 +32,7 @@ final class WindowFitUITests: XCTestCase {
     /// Reads `e` until it exists, at most `limit` times.
     private func appears(_ e: XCUIElement, within limit: Int) -> Bool {
         for _ in 0..<limit {
+            if AppGone.ended(app, "a wait for \(e.identifier)") { return false }
             if e.exists { return true }
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         }
