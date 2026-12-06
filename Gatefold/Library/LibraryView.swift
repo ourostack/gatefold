@@ -71,6 +71,9 @@ struct LibraryView: View {
         GeometryReader { outer in
         // Scrolls the shelf back to its top when a note comes, so it's seen.
         ScrollViewReader { proxy in
+        #if DEBUG
+        let _ = ShelfBuilds.note()
+        #endif
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 header
@@ -1240,6 +1243,22 @@ struct FinishedColophon: View {
                                    here: UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "phone")
     }
 }
+
+#if DEBUG
+/// UI tests only: how many times the shelf's scrolling content has been built, so a test can see that turning the iPad
+/// under a book builds none of it again (`ReopenPictureTurnUITests`). Counted on the next turn of the run loop, so the
+/// count never changes state while a view is being updated.
+@MainActor @Observable
+final class ShelfBuilds {
+    static let shared = ShelfBuilds()
+    private(set) var count = 0
+
+    static func note() {
+        guard LaunchOptions.isUITest else { return }
+        DispatchQueue.main.async { shared.count += 1 }
+    }
+}
+#endif
 
 extension EnvironmentValues {
     /// The shelf is what he sees: no reader over it, and the app in the foreground. Its repeating animations (a
