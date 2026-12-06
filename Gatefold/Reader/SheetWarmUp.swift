@@ -9,7 +9,7 @@ import UIKit.UIGestureRecognizerSubclass
 /// thrown away, and his first open costs what a repeat does.
 ///
 /// The build holds main, so it waits for quiet: the reader's page up, no finger down and none for `quiet` seconds, the
-/// window's size unchanged as long, and nothing presented over the reader. Nothing on screen moves while it runs; a
+/// window's size unchanged as long, the app in front, and nothing presented over the reader. Nothing on screen moves while it runs; a
 /// touch that lands in it waits for it, which is the one cost it can have (it logs how long it took).
 @MainActor
 enum SheetWarmUp {
@@ -34,7 +34,8 @@ enum SheetWarmUp {
                 sizeSince = now
             }
             let still = min(quietWatch.quietFor, now - sizeSince)
-            guard model.pageReady, still >= quiet, readerOnTop(host, in: window) else { continue }
+            guard model.pageReady, still >= quiet, UIApplication.shared.applicationState == .active,
+                  readerOnTop(host, in: window) else { continue }
             searchBuilt = true
             let started = CACurrentMediaTime()
             let built = UIHostingController(rootView: SearchSheet(model: model))
