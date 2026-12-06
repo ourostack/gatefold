@@ -288,6 +288,15 @@ jobs:
           left=$((JOB_START + 30 * 60 - 60 - $(date +%s)))
           sh scripts/ci-warm-metal.sh "$UDID" "$(ls -d "$RUNNER_TEMP"/dd/Build/Products/*-iphonesimulator/Gatefold.app | head -1)" \
             "$RUNNER_TEMP/warm.log" "$((left < 180 ? left : 180))"
+      - name: "Probe only (gatefold#1063 stage 2): three opens in one launch, no live log stream, three launches"
+        timeout-minutes: 8
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/hangs/tour"
+          sh scripts/probe-tour.sh "$UDID" "$RUNNER_TEMP/hangs/tour" 3
+          cat "$RUNNER_TEMP/hangs/tour/probe.log"
+          # The probe is the job: the shard's tests don't run.
+          echo "PROBE_ONLY=1" >> "$GITHUB_ENV"
       - name: Keep the app's place log as it runs (file and progression only, never the book's words)
         run: |
           sh scripts/ci-crashes.sh mark
@@ -303,6 +312,7 @@ jobs:
           limit: ${{ inputs.timeout }}
           boot: "30" # the simulator wait step's timeout-minutes, above
       - name: This shard's tests
+        if: env.PROBE_ONLY != '1'
         # Gets its tests' whole budget whenever setup ended within `boot` minutes (gatefold#198, #353), then 2 min for
         # ci-within to stop them, and ends at least 10 min before the job's limit: a job cut off at its limit skips
         # every later step and uploads nothing.
