@@ -14,4 +14,12 @@ enum TurnGate {
     static func waitsForReadium(holdingHisJump: Bool, readiumBusy: Bool, turning: Bool, veiled: Bool, jumpStarting: Bool) -> Bool {
         holdingHisJump || readiumBusy && starts(turning: turning, veiled: veiled, jumpStarting: jumpStarting)
     }
+
+    /// Whether the turn of a drag he lets go of waits for Readium. A drag begun while a turn would wait (`panWaits`:
+    /// his jump held, or Readium busy) lifted no leaf and promised a turn once Readium is idle.
+    static func liftedDragWaits(begunWaiting: Bool, holdingHisJump: Bool, readiumBusy: Bool, turning: Bool, veiled: Bool,
+                                jumpStarting: Bool) -> Bool {
+        waitsForReadium(holdingHisJump: holdingHisJump, readiumBusy: readiumBusy, turning: turning, veiled: veiled,
+                        jumpStarting: jumpStarting)
+    }
 }
