@@ -2920,6 +2920,7 @@ final class ReaderModel {
         reflowTouches = 0
         landingChecks = 0
         restoredMove = nil
+        reflowLostHisWords = nil
         anchorCheck = "settling \(reflowCount)"
         if LaunchOptions.isUITest { reflowProbe = "\(reflowCount) reflowing" }
     }
@@ -2933,6 +2934,16 @@ final class ReaderModel {
     /// The move whose reflow's restore last put his words on screen. A report with no move, jump or touch of
     /// his since then is the layout's (`isLayoutAfterRestore`).
     @ObservationIgnored private var restoredMove: Int?
+
+    /// The move at which the last reflow's check found his words off the screen ("anchor-lost"); nil once a check
+    /// finds them. A report with no move, jump or touch of his since then is the layout's, and the page it names is
+    /// not his place: gatefold#1079 (main run 47602411844, "Unfold at 0.31 / Place") read his anchor again from the
+    /// spread a restore had wrongly left on screen, and his place became the spread after his words.
+    @ObservationIgnored private var reflowLostHisWords: Int?
+
+    private func isLayoutAfterLostReflow(hisMove: Bool, duringTurn: Bool) -> Bool {
+        reflowLostHisWords == moves && !hisMove && !duringTurn && !touchedSinceLocation && keeper.reflowing == nil
+    }
 
     /// A report after a reflow's restore put his words on screen, with no move, jump or touch of his since: only
     /// the layout can have moved the page. Readium lays the page out again once the new column count reaches it,
@@ -3043,7 +3054,9 @@ final class ReaderModel {
     /// numbers only (no book text), so a real unfold can be judged from the log: where his words start in the text
     /// on screen, in characters, and Readium's own report, which is not the page's range and never the verdict.
     private func judgeReflow(_ visible: VisibleRange, anchor: ReadingAnchor, when: String, probe: Bool = true) {
-        let verdict = "\(visible.verdict(for: anchor).rawValue) \(reflowCount)"
+        let found = visible.verdict(for: anchor)
+        let verdict = "\(found.rawValue) \(reflowCount)"
+        if found == .lost { reflowLostHisWords = moves } else if visible.contains(anchor) { reflowLostHisWords = nil }
         if probe {
             anchorCheck = verdict
             anchorDetail = "anchor \(anchor.href)@\(anchor.progression) [\(anchor.text?.prefix(40) ?? "-")] visible \(visible.href) \(visible.start)..\(visible.end) [\(visible.text?.prefix(60) ?? "nil")]"
@@ -3662,9 +3675,14 @@ final class ReaderModel {
             // reading them again from the page took the layout's page as his (gatefold#482).
             // His anchor is never read again from a page laid out differently from the one his words were read on: the
             // layout moved the page off them, and they are put back the way a restore places them.
-            let relaid = !afterRestore && laidOutSinceWordsRead
+            // A reflow whose check lost his words left the page where it is: his words stay his and are put back the
+            // way a restore places them (gatefold#1079).
+            let afterLostReflow = !afterRestore && isLayoutAfterLostReflow(hisMove: hisMove, duringTurn: duringTurn)
+            let relaid = !afterRestore && !afterLostReflow && laidOutSinceWordsRead
             if afterRestore {
                 readerLog.notice("location without a move, after a restore put his words on screen; anchor kept, his words looked for again (reported \(Self.placeTag(locator), privacy: .public))")
+            } else if afterLostReflow {
+                readerLog.notice("location without a move, after a reflow's check lost his words; anchor kept, his words put back (reported \(Self.placeTag(locator), privacy: .public))")
             } else if relaid {
                 // Where his words are in the new layout, for a jump of his before they are put back (Back lands by
                 // progression, and theirs from the old layout names another spread in this one).
@@ -3679,7 +3697,7 @@ final class ReaderModel {
             } else {
                 readerLog.notice("location without a move; anchor and place kept, anchor at \(self.anchorLocator.map(Self.placeTag) ?? "none", privacy: .public) (reported \(Self.placeTag(locator), privacy: .public))")
             }
-            recheckLanding(afterRestore: afterRestore || relaid, counts: landingCheckCounts)
+            recheckLanding(afterRestore: afterRestore || afterLostReflow || relaid, counts: landingCheckCounts)
         } else {
             let held = keeper.anchor, heldLocator = anchorLocator
             await captureAnchor()
