@@ -5819,14 +5819,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if scriptsSlowForTest {
             try? await Task.sleep(for: LastResort.scriptWait)
         } else {
-            miss = await anchorMiss(web, id: id)
+            miss = await anchorMiss(web, id: id, chapter: file)
         }
         guard current() else { return }
         if miss == nil {
             how = "an estimate"
             guard await landByEstimate(web, target: target, id: id, stillCurrent: current) else { return }
             // Scripts that answered too late to land it can still answer this.
-            miss = await anchorMiss(web, id: id)
+            miss = await anchorMiss(web, id: id, chapter: file)
             guard current() else { return }
         }
         lastLandingMissForTest = miss
@@ -5836,12 +5836,22 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // the move, the look said 9 pages off, and the page was revealed there (run 47660625696).
         let first = miss
         var moves = 0
-        while let off = miss, off != 0, moves < LastResort.checkMoves {
-            scrollPages(web, by: off)
-            moves += 1
-            await pageScrollsBackForTest(web)
-            miss = await anchorMiss(web, id: id)
+        while true {
+            while let off = miss, off != 0, moves < LastResort.checkMoves {
+                scrollPages(web, by: off)
+                moves += 1
+                await pageScrollsBackForTest(web)
+                miss = await anchorMiss(web, id: id, chapter: file)
+                guard current() else { return }
+            }
+            // A fresh look just before the reveal, so the page is never shown on a look taken before something else
+            // ran in it (run 47715240032: one look found him on screen, and 4 ms on he was 9 pages away).
+            guard miss == 0, moves < LastResort.checkMoves else { break }
+            let fresh = await anchorMiss(web, id: id, chapter: file)
             guard current() else { return }
+            guard let fresh, fresh != 0 else { break }
+            readerLog.notice("place: the last resort's look before the reveal found his anchor \(fresh, privacy: .public) pages off")
+            miss = fresh
         }
         if moves > 0, let first {
             let held = miss == 0 ? "on screen after \(moves) moves" : "still \(miss.map(String.init) ?? "unchecked") pages off after \(moves) moves, the limit; shown as it stands"
@@ -5901,7 +5911,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return seen;
           }
           window.__gatefoldLoadLook = function(when) { look(when); return seen.join(' | '); };
-          look('asked (' + document.readyState + ')');
+          look('asked (' + document.readyState + ', ' + (document.URL.split('/').pop()) + ' from ' + performance.timeOrigin.toFixed(1) + ')');
           if (document.readyState !== 'complete') {
             window.addEventListener('load', function() {
               look('load, after Readium');
@@ -5992,9 +6002,30 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// found him on screen. While they disagree, the page is looked at again once it has heard where its scroll view is
     /// (`scrollsAgree`), at most `LastResort.checkMoves` times; still apart then, it is measured as it stands, and the log
     /// says so.
-    private func anchorMiss(_ web: WKWebView, id: String?) async -> Int? {
+    /// A look counts only when the next look, a script call later, finds the same box, scroll and width. All three
+    /// scrolls agreed in run 47715240032 and the look read his anchor's box at 279, while the load probe read 4218 on the
+    /// same element a task before and 4 ms after, with no scroll or resize between: the page was laid out otherwise for a
+    /// moment, and the one look took that as where he was. A look that doesn't hold is looked at again, within the same
+    /// limit, and logged with both looks' page time so it can be placed among the load probe's.
+    private func anchorMiss(_ web: WKWebView, id: String?, chapter: String) async -> Int? {
         guard let id else { return nil }
-        let rect = "(function(){var e=document.getElementById(\(Self.jsString(id)));if(!e)return null;var r=e.getBoundingClientRect();var se=document.scrollingElement||document.documentElement, vv=window.visualViewport;return [r.left, window.scrollX, r.top, window.scrollY, se.scrollLeft, se.scrollTop, vv?vv.pageLeft:-1];})()"
+        let rect = "(function(){var e=document.getElementById(\(Self.jsString(id)));if(!e)return null;var r=e.getBoundingClientRect();var se=document.scrollingElement||document.documentElement, vv=window.visualViewport;return {n:[r.left, window.scrollX, r.top, window.scrollY, se.scrollLeft, se.scrollTop, vv?vv.pageLeft:-1, se.scrollWidth, se.scrollHeight, performance.now()], doc:document.URL, origin:performance.timeOrigin};})()"
+        // Which document each look read: its URL and `performance.timeOrigin`, which each document gets as its
+        // navigation starts, so two looks with the same origin read the same document (the load probe logs its own).
+        var docs: [String] = []
+        func look() async -> [Double]? {
+            guard let json = await ask(web, rect, within: .seconds(1)), let data = json.data(using: .utf8),
+                  let got = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let at = got["n"] as? [Double], at.count == 10 else { return nil }
+            let doc = "\((got["doc"] as? String).map { ($0 as NSString).lastPathComponent } ?? "?") from \(String(format: "%.1f", (got["origin"] as? Double) ?? -1))"
+            if docs.last != doc { docs.append(doc) }
+            return at
+        }
+        // The web view's committed document, against the chapter's.
+        let committed = web.url?.lastPathComponent ?? "none"
+        defer {
+            readerLog.notice("place: the last resort's looks read \(docs.joined(separator: ", then "), privacy: .public); the web view's committed document \(committed, privacy: .public)\(committed == chapter ? ", the chapter's" : ", not the chapter's \(chapter)", privacy: .public)")
+        }
         let scroll = web.scrollView
         let across = Self.pagesRunAcross(scroll), rtl = navigator.settings.readingProgression == .rtl
         var looks = 0
@@ -6002,8 +6033,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             if await scrollsAgree(web, after: .scrollView) == false {
                 readerLog.notice("place: the page's script and its scroll view didn't agree where the page is within 1 s of a move by the scroll view")
             }
-            guard let json = await ask(web, rect, within: .seconds(1)), let data = json.data(using: .utf8),
-                  let at = try? JSONSerialization.jsonObject(with: data) as? [Double], at.count == 7 else { return nil }
+            guard let first = await look(), let at = await look() else { return nil }
+            let held = zip(first.prefix(9), at.prefix(9)).allSatisfy { abs($0 - $1) <= 0.5 }
+            if !held {
+                readerLog.notice("place: the last resort's look didn't hold: his anchor's box \(String(format: "%.0f", first[0]), privacy: .public) then \(String(format: "%.0f", at[0]), privacy: .public), the page's scroll \(String(format: "%.0f", first[1]), privacy: .public) then \(String(format: "%.0f", at[1]), privacy: .public), \(String(format: "%.0f", first[7]), privacy: .public) then \(String(format: "%.0f", at[7]), privacy: .public) across, at \(String(format: "%.0f", first[9]), privacy: .public) and \(String(format: "%.0f", at[9]), privacy: .public) ms")
+                if looks >= LastResort.checkMoves { return nil }
+                looks += 1
+                continue
+            }
             let box: Double, pageScroll: Double, elementScroll: Double, shown: Double, size: Double
             if across {
                 size = Double(scroll.bounds.width)
@@ -6021,7 +6058,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             }
             let miss = LastResort.miss(box: box, pageScroll: pageScroll, shownFrom: shown, pageWidth: size)
             let agree = abs(pageScroll - elementScroll) <= 0.5 && abs(pageScroll - shown) <= 0.5
-            readerLog.notice("place: the last resort's check measured his anchor's box at \(String(format: "%.0f", box), privacy: .public), the page's scroll \(String(format: "%.0f", pageScroll), privacy: .public), its scrolling element's \(String(format: "%.0f", elementScroll), privacy: .public), pageLeft \(String(format: "%.0f", at[6]), privacy: .public), the scroll view at \(String(format: "%.0f", shown), privacy: .public): \(miss, privacy: .public) pages off, \(agree ? "the three agreeing" : "the three apart", privacy: .public)")
+            readerLog.notice("place: the last resort's check measured his anchor's box at \(String(format: "%.0f", box), privacy: .public), the page's scroll \(String(format: "%.0f", pageScroll), privacy: .public), its scrolling element's \(String(format: "%.0f", elementScroll), privacy: .public), pageLeft \(String(format: "%.0f", at[6]), privacy: .public), the scroll view at \(String(format: "%.0f", shown), privacy: .public), \(String(format: "%.0f", at[7]), privacy: .public) across, at \(String(format: "%.0f", at[9]), privacy: .public) ms: \(miss, privacy: .public) pages off, \(agree ? "the three agreeing" : "the three apart", privacy: .public)")
             if agree { return miss }
             if looks >= LastResort.checkMoves {
                 readerLog.notice("place: the last resort's check: the page's scroll, its scrolling element's and the scroll view still apart after \(looks, privacy: .public) looks, the limit; measured as it stands")
