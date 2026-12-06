@@ -6196,10 +6196,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// view follows it there, as a late scroll from the page's process did in run 47660625696 (a probe that scrolled the
     /// page and put it back): the check's re-measure still said 9 pages off, and the page was revealed anyway.
     var pageScrollsBackAfterTheCheckForTest = false
-    /// Once, when `pageScrollsBackAfterTheCheckForTest`: the page scrolls itself to its head, and the scroll view follows.
+    /// Once, when `pageScrollsBackAfterTheCheckForTest`: once the page has heard of the check's move, it scrolls itself
+    /// to its head, and the scroll view follows. Asked before the page hears of the move, its scroll to 0 is no move at
+    /// all, and nothing follows (run 47664068895: revealed at 4194, the anchor on screen, the test green without a fix).
     private func pageScrollsBackForTest(_ web: WKWebView) async {
         guard pageScrollsBackAfterTheCheckForTest else { return }
         pageScrollsBackAfterTheCheckForTest = false
+        _ = await scrollsAgree(web, after: .scrollView)
         _ = await ask(web, "(window.scrollTo(0, 0), true)", within: .seconds(1))
         _ = await scrollViewReaches(web, pageScroll: 0)
     }
