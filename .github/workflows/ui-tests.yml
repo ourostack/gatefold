@@ -289,11 +289,13 @@ jobs:
           sh scripts/ci-warm-metal.sh "$UDID" "$(ls -d "$RUNNER_TEMP"/dd/Build/Products/*-iphonesimulator/Gatefold.app | head -1)" \
             "$RUNNER_TEMP/warm.log" "$((left < 180 ? left : 180))"
       - name: "Probe only (gatefold#1063 stage 2): three opens in one launch, no live log stream, three launches"
-        timeout-minutes: 16
+        timeout-minutes: 25
         continue-on-error: true
         run: |
+          # The probe is the job: the shard's tests don't run, even when the probe runs out of time.
+          echo "PROBE_ONLY=1" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/hangs/tour"
-          sh scripts/probe-tour.sh "$UDID" "$RUNNER_TEMP/hangs/tour" 3
+          sh scripts/probe-tour.sh "$UDID" "$RUNNER_TEMP/hangs/tour" 0
           cat "$RUNNER_TEMP/hangs/tour/probe.log"
           # The probe is the job: the shard's tests don't run.
           echo "PROBE_ONLY=1" >> "$GITHUB_ENV"

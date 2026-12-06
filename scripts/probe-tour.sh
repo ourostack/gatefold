@@ -26,6 +26,17 @@ launch() {
   mkdir -p "$dir"
   xcrun simctl terminate "$udid" "$id" > /dev/null 2>&1
   sleep 3
+  if [ "${3:-}" = profile ]; then
+    # Recording first: xctrace took 27 to 46 s to start recording on CI (run 47625631418), so the app launches once
+    # it says it is recording, and the trace covers the whole tour.
+    xcrun xctrace record --template 'Time Profiler' --all-processes --time-limit 100s --no-prompt \
+      --output "$dir/open.trace" > "$dir/xctrace.out" 2>&1 &
+    xp=$!
+    for _ in $(seq 1 120); do grep -q "Ctrl-C to stop" "$dir/xctrace.out" 2>/dev/null && break; sleep 1; done
+    # The trace's start-date (toc.xml) says which. Whether the recording starts at that line or up to 46 s later, 100 s from either covers a tour launched now + 40 s.
+    sleep 40
+    note "$dir: xctrace says: $(head -2 "$dir/xctrace.out" | tr '\n' ' ')"
+  fi
   since=$(date '+%Y-%m-%d %H:%M:%S')
   note "$dir: launching, handoff $2, load $(sysctl -n vm.loadavg)"
   xcrun simctl launch "$udid" "$id" -GatefoldUITest YES -GatefoldFakeCloud YES -GatefoldSkipWelcome YES \
@@ -33,14 +44,9 @@ launch() {
     -GatefoldTourDelay 12 -GatefoldTourRest 3 -GatefoldProbeHandoff "$2" \
     -GatefoldOpenTour "$tour" > /dev/null 2>&1 \
     || note "$dir: launch failed"
+  sleep 60
   if [ "${3:-}" = profile ]; then
-    # The first tap comes about 13 s after launch, the second about 6 s later, its page 4 to 5 s after that.
-    sleep 12
-    xcrun xctrace record --template 'Time Profiler' --all-processes --time-limit 20s --no-prompt \
-      --output "$dir/open.trace" > "$dir/xctrace.out" 2>&1 || note "$dir: xctrace record failed: $(tail -3 "$dir/xctrace.out")"
-    sleep 20
-  else
-    sleep 60
+    wait "$xp" || note "$dir: xctrace record failed: $(tail -3 "$dir/xctrace.out")"
   fi
   xcrun simctl terminate "$udid" "$id" > /dev/null 2>&1
   sleep 2
@@ -49,6 +55,7 @@ launch() {
   note "$dir: $(wc -l < "$dir/reader.log") lines; tour lines $(grep -c 'tour: ' "$dir/reader.log")"
 }
 
+# Paired arms measured in run 47625631418; this run only profiles.
 for i in $(seq 1 "$n"); do
   launch "$out/off/launch-$i" NO
   launch "$out/handoff/launch-$i" YES
