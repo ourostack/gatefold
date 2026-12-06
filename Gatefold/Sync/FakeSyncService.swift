@@ -32,6 +32,8 @@ public actor FakeSyncService: SyncService {
         Seed(resource: "dracula", title: "Dracula", authors: ["Bram Stoker"], remoteProgression: 0.07, remoteAge: 9 * 86400),
         Seed(resource: "sherlock-holmes", title: "The Adventures of Sherlock Holmes", authors: ["Arthur Conan Doyle"], remoteProgression: nil, remoteAge: 0),
         Seed(resource: "emma", title: "Emma", authors: ["Jane Austen"], remoteProgression: nil, remoteAge: 0),
+        // Probe only (gatefold#1093): a synthetic chapter of 40 pictures of 3000 x 4000.
+        Seed(resource: "picture-book", title: "A Book of Pictures", authors: ["Synthetic"], remoteProgression: nil, remoteAge: 0),
     ]
 
     public static let stores = [
