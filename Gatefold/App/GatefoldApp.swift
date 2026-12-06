@@ -19,6 +19,7 @@ struct GatefoldApp: App {
         #if DEBUG
         if LaunchOptions.clearMetalCache { ShaderCache.clearForUITest() }
         MainThreadWatch.startIfUITest()
+        LeaveProbe.start()
         if LaunchOptions.launchProfile { MainThreadWatch.profileStart() }
         ViewAnimationLedger.startIfUITest()
         TouchCount.startIfUITest()
@@ -354,6 +355,7 @@ struct RootView: View {
     }
 
     var body: some View {
+        let _ = LeaveProbe.away ? LeaveProbe.note("root body: scene \(scenePhase) scheme \(colorScheme)") : ()
         ZStack {
             if app.hasOnboarded, let id = app.reopenBookID, !shelfShown {
                 // The book's paper until the shelf is built (under the picture, or alone if it has none).

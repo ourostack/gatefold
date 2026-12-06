@@ -413,6 +413,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     override func viewDidLoad() {
         super.viewDidLoad()
         ReaderKeys.watchTyping()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitHorizontalSizeClass.self, UITraitVerticalSizeClass.self,
+                                 UITraitDisplayScale.self, UITraitActiveAppearance.self]) { (host: ReaderHostController, previous: UITraitCollection) in
+            LeaveProbe.note("reader traits \(LeaveProbe.traits(previous)) -> \(LeaveProbe.traits(host.traitCollection)) at \(host.view.bounds.size)")
+        }
         if let model = weakModel { readerLog.notice("open: host loads after \(Date().timeIntervalSince(model.openedAt), privacy: .public) s") }
         if let arm = LaunchOptions.turnPicturesArm { readerLog.notice("pictures: this reader is the A/B's \(arm, privacy: .public) arm (gatefold#991)") }
         if LaunchOptions.isUITest || LaunchOptions.openTour != nil { traceWebViews() }
@@ -1787,6 +1791,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let size = view.bounds.size
+        if LeaveProbe.away { LeaveProbe.note("reader host laid out at \(size) (was \(lastSize)) \(LeaveProbe.traits(traitCollection))") }
         guard size != lastSize, size.width > 0 else { return }
         // A new size lays the spreads out again, at the same place, which Readium reports no move for.
         lookSoon()
@@ -1873,6 +1878,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     private func beginReflow(_ reason: ReflowReason) {
         readerLog.notice("reflow begins: \(LogText.reason(reason), privacy: .public)")
+        if LeaveProbe.away { LeaveProbe.note("a reflow begins away from the app") }
         reflowBeganAt = .now
         if reason == .typography { newLookUnsettled = true }
         if LaunchOptions.stallReflow == false, LaunchOptions.slowRestorePage, slowRestoreDeadline == nil, model.hisMoves > 0 {

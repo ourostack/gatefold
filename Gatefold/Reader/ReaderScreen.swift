@@ -283,6 +283,7 @@ struct ReaderScreen: View {
                 readerLog.notice("layout input \(new.containerSize.width, privacy: .public)x\(new.containerSize.height, privacy: .public) fold \(new.division.map { "\(LogText.rect($0.frame)) active \($0.isActive)" } ?? "none", privacy: .public) hinge \(LogText.hinge(new.hinge), privacy: .public)")
             }
             .onChange(of: layout, initial: true) { old, new in
+                if LeaveProbe.away { LeaveProbe.note("reader layout \(old.posture.rawValue) \(old.pageFrame.size) -> \(new.posture.rawValue) \(new.pageFrame.size)") }
                 // Set from the input this very layout came from, before anything reads it (gatefold#537).
                 model.hasFold = input.hasFold
                 // A pass that measured nothing (the zoom from the shelf gives one on some opens, gatefold#742) places

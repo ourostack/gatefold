@@ -62,6 +62,7 @@ struct LibraryView: View {
     }
 
     var body: some View {
+        let _ = LeaveProbe.away ? LeaveProbe.note("shelf body") : ()
         let library = app.library
         // No NavigationStack: the shelf pushes nothing (Catalogs and sign-in bring their own), and a stack's hidden
         // bar stayed laid out under the reader, where a slide UIKit gave it held XCTest's count open (ShelfStackTests).
