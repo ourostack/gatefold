@@ -8,6 +8,7 @@ struct ReaderScreen: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(AppModel.self) private var app
     /// "Later" on the sign-in slip: it stays down until the book is opened again.
     @State private var signInLater = false
@@ -51,8 +52,30 @@ struct ReaderScreen: View {
     @State private var lineFrames = ""
     /// The screen's safe area, read beside the reader, which ignores it (see `.ignoresSafeArea()` below).
     @State private var screenSafeArea = EdgeInsets()
+    /// The window's size, as the reader last measured it.
+    @State private var room = CGSize.zero
+    /// The size the reader keeps while the app is in the background: the window's as he left (`body`).
+    @State private var heldAway: CGSize?
 
+    /// In the background iOS lays the app out again for the app switcher's pictures: in dark appearance and, on a phone
+    /// or a Duo, at the other orientation. The folded Duo's reader followed it into a spread and back, two posture
+    /// reflows and two resizes on main as he left, and main held 1.1 to 2 s (probe run 47620339567). Away from the app
+    /// the book keeps the size it had as he left, so the pictures show his page at that size and nothing reflows. Back
+    /// in the foreground it takes the window's size again, and a turn of the device made while he was away reflows
+    /// then. The appearance is left as it was: the page takes it from `colorScheme` below, away or not.
     var body: some View {
+        Color.clear
+            .overlay(alignment: .topLeading) {
+                screen.frame(width: heldAway?.width, height: heldAway?.height, alignment: .topLeading)
+            }
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { room = $0 }
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                heldAway = phase == .background && room != .zero ? room : nil
+            }
+            .ignoresSafeArea()
+    }
+
+    private var screen: some View {
         GeometryReader { proxy in
             let input = LayoutInput(
                 containerSize: proxy.size,
