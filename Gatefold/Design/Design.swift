@@ -399,6 +399,14 @@ enum LaunchOptions {
         guard isUITest, defaults.object(forKey: "GatefoldHoldOpeningCover") != nil else { return nil }
         return defaults.double(forKey: "GatefoldHoldOpeningCover")
     }
+    /// UI tests only: the book's contents grow to this many entries, each chapter followed by sections of its own
+    /// ("Section 2" ...), at the chapter's place, so a test can open the Contents of a long book from a short one
+    /// (`ContentsOpenUITests`). Nil: the book's own contents.
+    static var syntheticContents: Int? {
+        guard isUITest else { return nil }
+        let n = defaults.integer(forKey: "GatefoldSyntheticContents")
+        return n > 0 ? n : nil
+    }
     /// UI tests only: a reopen's picture of his page stays at least this many seconds after the page is ready, so a test
     /// that turns the iPad under it judges the picture through the turn. On main run 47626103402 (attempts 2 to 4) the
     /// turn came as the chapter finished loading: the page was ready 629 ms after the turn was asked and the live page

@@ -787,6 +787,7 @@ final class ReaderModel {
             return TOCEntry(id: i, title: k.title, level: e.level, link: e.link, progression: e.progression, placedInFile: e.placedInFile)
         }
         if toc.isEmpty { toc = entries }
+        if let count = LaunchOptions.syntheticContents { toc = Self.synthetic(toc, count: count) }
         readerLog.notice("open: cleaned after \(Date().timeIntervalSince(self.openedAt), privacy: .public) s")
         storyEnd = BookEnd.backMatter(in: raw)
         readingOrderHrefs = publication.readingOrder.map { $0.url().removingFragment().string }
@@ -1316,6 +1317,24 @@ final class ReaderModel {
                 webView: webView))
             showPage(forced: true)
         }
+    }
+
+    /// UI tests only (`LaunchOptions.syntheticContents`): `toc` grown to `count` entries, each chapter followed by
+    /// sections a level below it, at its place.
+    static func synthetic(_ toc: [TOCEntry], count: Int) -> [TOCEntry] {
+        guard !toc.isEmpty, count > toc.count else { return toc }
+        let extra = count - toc.count
+        var grown: [TOCEntry] = []
+        for (i, entry) in toc.enumerated() {
+            grown.append(TOCEntry(id: grown.count, title: entry.title, level: entry.level, link: entry.link,
+                                  progression: entry.progression, placedInFile: entry.placedInFile))
+            let sections = extra / toc.count + (i < extra % toc.count ? 1 : 0)
+            for k in 0..<sections {
+                grown.append(TOCEntry(id: grown.count, title: "Section \(k + 2)", level: entry.level + 1, link: entry.link,
+                                      progression: entry.progression, placedInFile: entry.placedInFile))
+            }
+        }
+        return grown
     }
 
     /// Moves each contents entry that names a place inside its file (`ch.xhtml#ch8`) from the file's first
