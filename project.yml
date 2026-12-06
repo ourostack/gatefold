@@ -54,7 +54,7 @@ packages:
     # for WebKit's preview check before the first chapter arrives (ourostack/swift-toolkit#39, gatefold#1070). Keep
     # Packages/GatefoldCloud/Package.swift on the same revision: both are the package `swift-toolkit`.
     url: https://github.com/ourostack/swift-toolkit
-    revision: 2723a2d1b699149a67476d3277a25d5e45664a05
+    revision: 98b0622d0bddb2cbb6d90f65c4e43bd9f66a3245
   # Ouro UI for Apple: the shelf's empty states, the sync banner, Fine-Tune's rows and their buttons are its OuroHX;
   # the UI tests' Ouro Feel checks are its OuroFeel (Feel's reader checks shipped in 0.11.0,
   # ourostack/ouro-ui-apple#200).

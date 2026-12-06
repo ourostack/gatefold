@@ -1438,7 +1438,24 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 let t = Date().timeIntervalSince(start)
                 if !seen { seen = true; readerLog.notice("open: web view made after \(t, privacy: .public) s") }
                 if web.isLoading, !loading { loading = true; readerLog.notice("open: web view loading after \(t, privacy: .public) s") }
-                if loading, !web.isLoading { readerLog.notice("open: web view loaded after \(t, privacy: .public) s"); return }
+                if loading, !web.isLoading {
+                    readerLog.notice("open: web view loaded after \(t, privacy: .public) s")
+                    // Probe only (gatefold#1063 stage 3): the page's own timing of its load and of each resource it
+                    // pulled, in ms from its navigation's start, and its fonts. Names are trimmed to the file's name.
+                    let js = """
+                    (function(){var n=performance.getEntriesByType('navigation')[0]||{};var r=function(x){return Math.round(x||0)};
+                    var t='nav fetch '+r(n.fetchStart)+' reqStart '+r(n.requestStart)+' respStart '+r(n.responseStart)+' respEnd '+r(n.responseEnd)+' domInteractive '+r(n.domInteractive)+' dcl '+r(n.domContentLoadedEventStart)+'-'+r(n.domContentLoadedEventEnd)+' domComplete '+r(n.domComplete)+' load '+r(n.loadEventStart)+'-'+r(n.loadEventEnd)+' now '+r(performance.now())+' timeOrigin '+r(performance.timeOrigin);
+                    performance.getEntriesByType('resource').forEach(function(e){t+=' | '+e.initiatorType+' '+e.name.split('/').pop().slice(-40)+' '+r(e.startTime)+'-'+r(e.responseEnd)+' size '+(e.decodedBodySize||0)});
+                    performance.getEntriesByType('paint').forEach(function(e){t+=' | paint '+e.name+' '+r(e.startTime)});
+                    var f=[];document.fonts.forEach(function(x){f.push(x.family+':'+x.status)});t+=' | fonts '+f.join(',');
+                    return t})()
+                    """
+                    let loadedAt = Date().timeIntervalSince1970 * 1000
+                    web.evaluateJavaScript(js) { result, error in
+                        readerLog.notice("probe: page timing (wall \(Int(loadedAt), privacy: .public)) \(String(describing: result ?? error), privacy: .public)")
+                    }
+                    return
+                }
                 try? await Task.sleep(for: .milliseconds(20))
             }
         }
