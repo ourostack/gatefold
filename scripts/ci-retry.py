@@ -6,6 +6,7 @@
                                              # GROUP=<job id> plans only that group's shards
     python3 -I scripts/ci-retry.py verdict   # writes <job id>=ok|bad for each UI shard job to $GITHUB_OUTPUT
     python3 -I scripts/ci-retry.py proof     # RESULTS = toJSON(needs) of App's proof job; fails unless each passed
+    python3 -I scripts/ci-retry.py logs      # GH_TOKEN, GH_REPO, RUN_ID set; fails unless one of the run's job logs reads
 
 GROUP=unfold judges Real unfold's places instead (App's job `unfold`, which calls real-unfold-place.yml once per place;
 the one job is judged as a group).
@@ -735,8 +736,34 @@ def gh_jobs(run_id):
 # 47534039965's "Which places were cancelled" (job 145738426010) read "Unfold at 0.12"'s log once at 16:14Z, 16 minutes
 # after the place ended, and couldn't, so the place's SimLaunchHost crash (job 145730260448) was never retried. Read
 # later, that log gives `fell_over` and `host_crashed` both true. A short wait, since a plan may read several logs inside
-# its job's timeout.
+# its job's timeout. That read printed no reason; main run 47623888326's three did: the runners' gh refused the log's
+# colour codes, every time, until it was told to allow them (ci-runner-faults.py `job_log`).
 LOG_WAITS = (GH_WAIT, 20)
+# Every run reads one of its own job logs, whether or not a failure needs one (`main("logs")`, its own step in "Which
+# ipad-place shards to retry"), and fails that job if it can't. A read that fails only when a fault needs it went
+# unnoticed: gh 2.97.0 (2026-07-31) and later refuse a job log without the flag, every runner image since these scripts
+# first read a log (11-16) has carried one (2.103.3 to 2.106.0), so no read in CI ever worked, and only a place left red
+# said so, as a warning.
+LOGS_UNREAD = "this run's job logs can't be read"
+STAMPED = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", re.M)
+
+
+def logs_readable(jobs, read):
+    """`jobs` of this run ({id, name, conclusion}). Reads one finished job's log with `read` (gh_log): "What this change
+    touches" if it ran, or else any job that succeeded or failed. (True, what it read) when the log has the runner's
+    timestamped lines; (False, why) when it is unread or has none."""
+    done = [j for j in jobs if j.get("conclusion") in ("success", "failure")]
+    job = next((j for j in done if j["name"] == "What this change touches"), done[0] if done else None)
+    if job is None:
+        return True, "no finished job to read"
+    log = read(job["id"], LOGS_UNREAD)
+    if log is None or not STAMPED.search(log):
+        return False, (f"job {job['id']} ({job['name']})'s log can't be read, so every retry that needs a job's log is "
+                       "lost: a place whose simulator's launch host crashed, a lost runner's failed test, a cancel's "
+                       "(scripts/ci-runner-faults.py `job_log`)")
+    return True, f"job {job['id']} ({job['name']})'s log read, {len(log.splitlines())} lines"
+
+
 # What an unread log means, for the warning.
 HOST_LOG_UNREAD = "its place stays red: whether only the simulator's host crashed is in that log"
 LOST_LOG_UNREAD = "it is retried as one that ran no test"
@@ -748,7 +775,7 @@ def gh_log(job_id, unread):
     None when GitHub still doesn't give it, with a warning that says what that means for the caller (`unread`)."""
     tries = len(LOG_WAITS) + 1
     for attempt in range(1, tries + 1):
-        run = subprocess.run(["gh", "api", f"repos/{{owner}}/{{repo}}/actions/jobs/{job_id}/logs"], capture_output=True, text=True)
+        run = FAULTS.job_log(job_id)
         if run.returncode == 0:
             return run.stdout
         print(f"gh api .../jobs/{job_id}/logs failed (try {attempt} of {tries}, exit {run.returncode}): {run.stderr.strip()}",
@@ -769,6 +796,11 @@ def emit(**kv):
 
 
 def main(mode):
+    if mode == "logs":
+        ok, said = logs_readable(gh_lines(f"repos/{{owner}}/{{repo}}/actions/runs/{os.environ['RUN_ID']}/jobs?filter=latest",
+                                          ".jobs[]|{id, name, conclusion}|tojson"), gh_log)
+        print(said if ok else f"::error::{said}")
+        sys.exit(0 if ok else 1)
     if mode == "proof":
         results = {k: (v or {}).get("result") for k, v in json.loads(os.environ.get("RESULTS") or "{}").items()}
         ok, lines = proof_ok(results)
@@ -1659,6 +1691,39 @@ def selftest():
             got = gh_log(1, "its place stays red")
         check(got is None and "couldn't be read in 3 tries, so its place stays red" in out.getvalue(),
               f"a log never read says what that means for its caller: {got!r}, {out.getvalue()!r}")
+        # The hosted runners' gh refuses a log with the runner's colour codes unless told to allow them: main run
+        # 47623888326's plan read "Unfold at 0.12"'s log three times, got that refusal each time, and left its
+        # SimLaunchHost crash red. Its crash list, read, retries the place.
+        refusing = os.path.join(d, "refusing")
+        os.makedirs(refusing)
+        with open(os.path.join(refusing, "gh"), "w") as f:
+            f.write('#!/bin/sh\ncase " $* " in *" --allow-escape-sequences "*) ;; *) echo "the response contains terminal '
+                    'escape sequences; pass --allow-escape-sequences to output it anyway" >&2; exit 1 ;; esac\n'
+                    'printf \'\\033[36;1mecho\\033[0m\\n13 crash reports since the job started\\n\'\n')
+        os.chmod(os.path.join(refusing, "gh"), 0o755)
+        os.environ["PATH"] = refusing + os.pathsep + saved[0]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            got = gh_log(146002708030, HOST_LOG_UNREAD)
+        check(got is not None and "13 crash reports since the job started" in got and "\x1b[36;1m" in got,
+              f"a log with the runner's colour codes is read from a gh that refuses them unless told: {got!r}, {out.getvalue()!r}")
+        # Every run reads one of its own logs, and fails loudly when it can't: an empty or unread log is never taken
+        # for one with nothing in it.
+        ran = [{"id": 7, "name": "Build", "conclusion": "skipped"}, {"id": 8, "name": "Unit tests", "conclusion": "failure"},
+               {"id": 9, "name": "What this change touches", "conclusion": "success"}]
+        asked = []
+        stamped = "\ufeff2026-12-06T07:52:01.1234567Z Current runner version: '2.338.2'\n2026-12-06T07:52:02Z done\n"
+        ok, said = logs_readable(ran, lambda i, _: asked.append(i) or stamped)
+        check(ok and asked == [9] and "2 lines" in said, f"a run's own log, read: {ok}, {asked}, {said}")
+        ok, said = logs_readable(ran, lambda i, _: None)
+        check(not ok and "can't be read" in said and "launch host crashed" in said, f"an unread log fails the check: {said}")
+        ok, said = logs_readable(ran, lambda i, _: "<html>not a log</html>")
+        check(not ok, f"an answer with none of the runner's lines fails the check: {said}")
+        ok, said = logs_readable(ran[:2], lambda i, _: asked.append(i) or stamped)
+        check(ok and asked[-1] == 8, f"with no changes job, another finished job's log is read: {asked}")
+        check(logs_readable([ran[0]], lambda i, _: None)[0], "with no finished job there is nothing to read yet")
+        check("run: python3 -I scripts/ci-retry.py logs" in text, "a job of every run reads one of its logs (`logs_readable`)")
+        os.environ["PATH"] = d + os.pathsep + saved[0]
         LOG_WAITS = log_waits
         os.remove(fake + ".n")
         os.environ["FAILS"] = "3"
@@ -1703,7 +1768,7 @@ def selftest():
 if __name__ == "__main__":
     if sys.argv[1:] == ["--selftest"]:
         sys.exit(selftest())
-    elif sys.argv[1:] in (["plan"], ["verdict"], ["proof"]):
+    elif sys.argv[1:] in (["plan"], ["verdict"], ["proof"], ["logs"]):
         main(sys.argv[1])
     else:
         sys.exit(__doc__)

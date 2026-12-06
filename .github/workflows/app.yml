@@ -1590,6 +1590,14 @@ jobs:
         run: |
           python3 -I scripts/ci-retry.py --selftest
           python3 -I scripts/ci-retry.py plan
+      # Every run reads one of its own job logs and fails here if it can't, so a log read that fails can't go unnoticed
+      # until a fault needs it (scripts/ci-retry.py `logs_readable`). After the plan, so its retries go either way.
+      - name: This run's job logs can be read
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: python3 -I scripts/ci-retry.py logs
 
   retry-ipad-place:
     name: Retry (${{ matrix.shard }})
