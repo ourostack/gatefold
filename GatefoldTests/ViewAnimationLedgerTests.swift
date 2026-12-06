@@ -49,7 +49,15 @@ final class ViewAnimationLedgerTests: XCTestCase {
         let view = UIScrollView(frame: CGRect(x: 1, y: 2, width: 3, height: 4))
         holder.addSubview(view)
         window.addSubview(holder)
-        defer { holder.removeFromSuperview() }
+        // Its layer back where its view is before it leaves: a view taken out with its layer elsewhere stayed in the
+        // window's subview cache, and freeing it there on the window's next subview crashed the test host in
+        // UIScrollView's dealloc (WebWarmupTests, run 47589392970; "freed pointer was not the last allocation" in run
+        // 47586686415).
+        defer {
+            view.layer.removeAllAnimations()
+            window.layer.addSublayer(holder.layer)
+            holder.removeFromSuperview()
+        }
 
         UIView.animate(withDuration: 0.7, animations: { view.alpha = 0.3 })
         spin(until: { open("opacity", 0.7) > 0 })
