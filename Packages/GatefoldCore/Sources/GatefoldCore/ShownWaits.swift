@@ -26,22 +26,25 @@ public struct ShownWaits: Sendable, Equatable {
     }
 
     private var counts = Counts()
-    /// Loads begun and not yet shown or ended: when each began.
-    private var begun: [Int: Int] = [:]
+    /// Loads begun and not yet shown or ended: when each began, and its kind.
+    private var begun: [Int: Start] = [:]
+    private struct Start: Sendable, Equatable {
+        var ms: Int
+        var kind: ServerWaits.Kind
+    }
 
     public init() {}
 
-    /// Load `id` began `ms` into the reader's clock.
-    public mutating func began(_ id: Int, ms: Int) {
-        begun[id] = ms
+    /// Load `id` began `ms` into the reader's clock, in a web view that had no document yet (`first`) or had one.
+    public mutating func began(_ id: Int, kind: ServerWaits.Kind, ms: Int) {
+        begun[id] = Start(ms: ms, kind: kind)
     }
 
-    /// Load `id` was shown at `ms`: its wait counts once, as `kind`. Returns the summary to send once it holds `batch`
-    /// loads.
+    /// Load `id` was shown at `ms`: its wait counts once. Returns the summary to send once it holds `batch` loads.
     @discardableResult
-    public mutating func shown(_ id: Int, kind: ServerWaits.Kind, ms: Int) -> Counts? {
+    public mutating func shown(_ id: Int, ms: Int) -> Counts? {
         guard let start = begun.removeValue(forKey: id) else { return nil }
-        counts.add(kind, ServerWaits.bucket(ms: max(0, ms - start)))
+        counts.add(start.kind, ServerWaits.bucket(ms: max(0, ms - start.ms)))
         guard counts.loads >= Self.batch else { return nil }
         return take()
     }
