@@ -13,9 +13,12 @@ import GatefoldCore
 /// as still held at 1 s and every 5 s after, so a hold the app doesn't outlive (a test relaunching it)
 /// still shows. Pings go out on the 250 ms tick, so lengths read up to 250 ms short.
 ///
-/// While a ping is out, main's stack is sampled at 1 s and every 2 s after (up to 6 a hold) and logged
-/// as `main: sample` lines, so a hold names its work. A tick of the watch's own timer that comes a second
-/// or more late is logged too: then the whole process wasn't run (a loaded machine), not just main.
+/// While a ping is out, main's stack is sampled at the first tick 700 ms or more after it went (about 750 ms), and
+/// every 2 s after 1 s (up to 6 a hold), and logged as `main: sample` lines, so a hold names its work. The first
+/// sample is kept back until the hold reaches 1 s, and dropped if it doesn't, so only logged holds log samples. It
+/// used to wait for the tick that read 1 s, which often read 999 ms: a hold that ended before the next tick, 1.0 to
+/// 1.25 s, was logged with no sample. A tick of the watch's own timer that comes a second or more late is logged too:
+/// then the whole process wasn't run (a loaded machine), not just main.
 /// Debug builds only (UI tests run the Debug configuration, `project.yml`), and only in a UI-test launch.
 final class MainThreadWatch: @unchecked Sendable {
     // Everything below is touched only on `queue`, after `startIfUITest` hands it over.
@@ -23,8 +26,10 @@ final class MainThreadWatch: @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     private var outstanding: DispatchTime?
     private var nextStillHeldMark = MainThreadWatch.logAtMs
-    private var nextSampleMark = MainThreadWatch.logAtMs
+    private var nextSampleMark = MainThreadWatch.firstSampleMs
     private var samplesThisHold = 0
+    /// The hold's first sample, in `frames`, until the hold reaches `logAtMs`.
+    private var firstSample: Sample?
     private var samples = 0
     private var lastTick: DispatchTime?
     private var lastGapWasLate = false
@@ -42,27 +47,55 @@ final class MainThreadWatch: @unchecked Sendable {
         return raw
     }()
 
+    /// Where the watch's lines go: reader.log in the app, a test's own list in a unit test.
+    private let note: @Sendable (String) -> Void
+
     private static let shared = MainThreadWatch()
     private static let logAtMs = 1_000
+    /// Below the tick at about 750 ms by more than its jitter, so that tick takes the first sample: a hold that
+    /// reaches `logAtMs` is always still on then, and the tick at about 1 s may read 999 ms.
+    private static let firstSampleMs = 700
     private static let maxFrames = 64
     private static let framesPerLine = 3
     private static let stateBytes = 272
     private static let stateCount = mach_msg_type_number_t(272 / 4)
 
+    init(note: @escaping @Sendable (String) -> Void = { readerLog.notice("\($0, privacy: .public)") }) {
+        self.note = note
+    }
+
+    deinit {
+        frames.deallocate()
+        registers.deallocate()
+        profileFrames?.deallocate()
+        profileSample?.deallocate()
+    }
+
     /// Starts the watch in a UI-test launch; does nothing otherwise.
     @MainActor
     static func startIfUITest() {
         guard LaunchOptions.isUITest else { return }
+        shared.watchMain()
+    }
+
+    /// Starts watching main, from main: the thread it samples is the one this is called on.
+    @MainActor
+    func watchMain() {
         let main = mach_thread_self()
         let thread = pthread_self()
         let top = UInt(bitPattern: pthread_get_stackaddr_np(thread))
         let size = UInt(pthread_get_stacksize_np(thread))
-        shared.queue.async {
-            shared.mainThread = main
-            shared.stackHigh = top
-            shared.stackLow = top - size
-            shared.start()
+        queue.async { [self] in
+            mainThread = main
+            stackHigh = top
+            stackLow = top - size
+            start()
         }
+    }
+
+    /// Unit tests: stops the watch's timer, so the watch can go once the test is done with it.
+    func stop() {
+        queue.sync { timer?.cancel(); timer = nil }
     }
 
     private func start() {
@@ -82,7 +115,7 @@ final class MainThreadWatch: @unchecked Sendable {
         timer.setEventHandler { [unowned self] in tick() }
         self.timer = timer
         timer.resume()
-        readerLog.notice("main: watch started")
+        note("main: watch started")
     }
 
     private func tick() {
@@ -92,30 +125,32 @@ final class MainThreadWatch: @unchecked Sendable {
             let gap = Self.ms(from: last, to: now)
             if gap >= Self.logAtMs {
                 lastGapWasLate = true
-                readerLog.notice("main: watch tick late \(gap, privacy: .public) ms (the process wasn't run)")
+                note("main: watch tick late \(gap) ms (the process wasn't run)")
             }
         }
         lastTick = now
         let late = lastGapWasLate
         if let sent = outstanding {
             let waited = Self.ms(from: sent, to: now)
+            if waited >= Self.logAtMs { logFirstSample() }
             if waited >= nextStillHeldMark {
-                readerLog.notice("main: still held after \(waited, privacy: .public) ms")
+                note("main: still held after \(waited) ms")
                 nextStillHeldMark = waited + 5_000
             }
             // Not on a late tick: the process itself wasn't being run, and main's stack says nothing then.
             if waited >= nextSampleMark, samplesThisHold < 6, !late {
                 samplesThisHold += 1
-                samples += 1
-                logSample(number: samples, after: waited)
-                nextSampleMark = waited + 2_000
+                let sample = takeSample(after: waited)
+                if waited < Self.logAtMs { firstSample = sample } else { log(sample) }
+                nextSampleMark = max(waited, Self.logAtMs) + 2_000
             }
             return
         }
         outstanding = now
         nextStillHeldMark = Self.logAtMs
-        nextSampleMark = Self.logAtMs
+        nextSampleMark = Self.firstSampleMs
         samplesThisHold = 0
+        firstSample = nil
         DispatchQueue.main.async { [self] in
             let answered = DispatchTime.now()
             queue.async { self.answered(sent: now, at: answered) }
@@ -125,24 +160,49 @@ final class MainThreadWatch: @unchecked Sendable {
     private func answered(sent: DispatchTime, at answered: DispatchTime) {
         outstanding = nil
         let held = Self.ms(from: sent, to: answered)
-        if held >= Self.logAtMs { readerLog.notice("main: held \(held, privacy: .public) ms") }
+        if held >= Self.logAtMs {
+            logFirstSample()
+            note("main: held \(held) ms")
+        }
+        firstSample = nil
+    }
+
+    private struct Sample {
+        let waited: Int
+        let frames: Int
+        let suspendedUs: UInt64
+        let resumed: Bool
+    }
+
+    /// Main's stack now, in `frames`, for `log`.
+    private func takeSample(after waited: Int) -> Sample {
+        let began = DispatchTime.now()
+        let (count, resumed) = sampleMain()
+        let suspendedUs = (DispatchTime.now().uptimeNanoseconds &- began.uptimeNanoseconds) / 1_000
+        return Sample(waited: waited, frames: count, suspendedUs: suspendedUs, resumed: resumed)
+    }
+
+    /// Logs the hold's first sample, kept back until the hold reached `logAtMs`, once.
+    private func logFirstSample() {
+        guard let sample = firstSample else { return }
+        firstSample = nil
+        log(sample)
     }
 
     /// Logs main's stack, innermost frame first, a few frames a line: each `image+0xoffset` (for `atos`
     /// against the build's products), then the nearest exported symbol and its offset when there is one.
     /// The suspend time is an upper bound: it includes the suspend and resume calls themselves.
-    private func logSample(number: Int, after waited: Int) {
-        let began = DispatchTime.now()
-        let (count, resumed) = sampleMain()
-        let suspendedUs = (DispatchTime.now().uptimeNanoseconds &- began.uptimeNanoseconds) / 1_000
-        readerLog.notice("main: sample \(number, privacy: .public) at \(waited, privacy: .public) ms: \(count, privacy: .public) frames, main suspended at most \(suspendedUs, privacy: .public) us\(resumed ? "" : "; resume failed", privacy: .public)")
+    private func log(_ sample: Sample) {
+        samples += 1
+        let number = samples, waited = sample.waited, count = sample.frames
+        note("main: sample \(number) at \(waited) ms: \(count) frames, main suspended at most \(sample.suspendedUs) us\(sample.resumed ? "" : "; resume failed")")
         guard count > 0 else { return }
         let described = (0..<count).map { Self.describe(frames[$0], isReturn: $0 > 0) }
         var line = 0
         for start in stride(from: 0, to: described.count, by: Self.framesPerLine) {
             line += 1
             let part = described[start..<min(start + Self.framesPerLine, described.count)].joined(separator: " < ")
-            readerLog.notice("main: sample \(number, privacy: .public).\(line, privacy: .public) at \(waited, privacy: .public) ms: \(part, privacy: .public)")
+            note("main: sample \(number).\(line) at \(waited) ms: \(part)")
         }
     }
 

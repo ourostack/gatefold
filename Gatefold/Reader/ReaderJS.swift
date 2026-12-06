@@ -652,6 +652,27 @@ enum ReaderJS {
     });
     """
 
+    /// The scripts the reader adds to each of its pages, run at the page's start (`ReaderHostController`'s
+    /// `setupUserScripts`).
+    static let pageStartScripts: [String] = [picturesPaintWhole]
+
+    /// Every picture on the page is painted from a decode made as it paints (`decoding = 'sync'`), set as the parser
+    /// adds it, before its first paint. Left to itself, WebKit paints a big picture drawn small (a book's cover) from a
+    /// decode of its own, made later off the page's thread, and paints nothing there until it is done: the page said it
+    /// was ready with the cover still missing, and the opening cover lifted onto a bare cover page (gatefold#1092). Set
+    /// later, on a picture already painted, it changes nothing until something paints it again. An SVG's pictures too.
+    static let picturesPaintWhole = """
+    (() => {
+      const whole = (el) => {
+        if ((el.localName === 'img' || el.localName === 'image') && 'decoding' in el) el.decoding = 'sync';
+        if (el.querySelectorAll) el.querySelectorAll('img, image').forEach((i) => { if ('decoding' in i) i.decoding = 'sync'; });
+      };
+      new MutationObserver((records) => {
+        for (const r of records) r.addedNodes.forEach((n) => { if (n.nodeType === 1) whole(n); });
+      }).observe(document, { childList: true, subtree: true });
+    })();
+    """
+
     /// Answers once the page is ready to be shown (`PageReady`, gatefold#850): its fonts are ready, the images in view
     /// (an SVG's pictures too) are decoded, and two frames have passed with no resize of the scrolling element or the body, counted once the
     /// observer's first report is in. Resizes are heard from a ResizeObserver, nothing reads sizes each frame; at 20
