@@ -25,6 +25,9 @@ final class FrameLog: NSObject {
     static let stopNotification = FrameLogNames.stopNotification
     static let startedFile = FrameLogNames.startedFile
     static let framesFile = FrameLogNames.framesFile
+    /// Posted on main with the sheet's name as its object when the test asks the reader to open a sheet
+    /// (`FrameLogNames.openNotification`); the reader opens it as its button would.
+    static let openSheet = Notification.Name("FrameLog.openSheet")
     /// The longest a log runs, so a test that never says stop cannot keep a display link going for good.
     static let cap: CFTimeInterval = 120
 
@@ -48,6 +51,10 @@ final class FrameLog: NSObject {
         let center = CFNotificationCenterGetDarwinNotifyCenter()
         CFNotificationCenterAddObserver(center, nil, frameLogStarted, startNotification as CFString, nil, .deliverImmediately)
         CFNotificationCenterAddObserver(center, nil, frameLogStopped, stopNotification as CFString, nil, .deliverImmediately)
+        for sheet in FrameLogNames.sheets {
+            CFNotificationCenterAddObserver(center, nil, frameLogOpenSheet, FrameLogNames.openNotification(sheet) as CFString,
+                                            nil, .deliverImmediately)
+        }
         readerLog.notice("frame log: listening, writing to \(path, privacy: .public)")
     }
 
@@ -95,5 +102,10 @@ private let frameLogStarted: CFNotificationCallback = { _, _, _, _, _ in
 }
 private let frameLogStopped: CFNotificationCallback = { _, _, _, _, _ in
     DispatchQueue.main.async { MainActor.assumeIsolated { FrameLog.end() } }
+}
+private let frameLogOpenSheet: CFNotificationCallback = { _, _, name, _, _ in
+    guard let name = name?.rawValue as String?,
+          let sheet = FrameLogNames.sheets.first(where: { FrameLogNames.openNotification($0) == name }) else { return }
+    DispatchQueue.main.async { NotificationCenter.default.post(name: FrameLog.openSheet, object: sheet) }
 }
 #endif

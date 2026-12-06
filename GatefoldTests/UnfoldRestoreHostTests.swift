@@ -37,8 +37,8 @@ import WebKit
         return try #require(anchor.text?.trimmingCharacters(in: .whitespacesAndNewlines), "his anchor has words")
     }
 
-    /// Unfolded to a spread: the restore's moves leave the scroll view a spread before his, and once the late look has
-    /// brought it to his words' spread, the page takes the move back.
+    /// Unfolded to a spread: the scroll view is a spread before his as the late look looks at the screen, and once the
+    /// late look has brought it to his words' spread, the page takes the move back.
     private static func unfold(_ rig: LastResortHostTests.Rig, to spread: CGSize) {
         rig.host.screenLagsPlaceForTest = true
         rig.host.pageTakesBackTheMoveForTest = true
@@ -55,12 +55,13 @@ import WebKit
         let model = rig.model, host = rig.host
         let words = try await Self.halfWayIn(rig)
 
-        let placed = host.restoresPlacedForTest
+        let placed = host.restoresPlacedForTest, moves = host.lateLookMovesForTest
         let spread = CGSize(width: 951, height: 607)
         Self.unfold(rig, to: spread)
 
         let done = await Self.waitFor(90) { host.restoresPlacedForTest > placed && model.keeper.reflowing == nil }
         try #require(done, "the unfold's restore placed the page within 90 s")
+        try #require(host.lateLookMovesForTest > moves, "setup: the late look found the scroll view off his spread and moved it")
         #expect(!host.pageTakesBackTheMoveForTest, "the page took back the late look's move")
         // The screen as he sees it: the scroll view's spread, judged by where his words are in the page now.
         let progression = await host.progression(of: words)
@@ -95,6 +96,7 @@ import WebKit
 
         let looked = await Self.waitFor(90) { host.lateLooksEndedForTest > ended }
         try #require(looked, "the unfold's late look ended within 90 s")
+        try #require(host.lateLookMovesForTest > before, "setup: the late look found the scroll view off his spread and moved it")
         try #require(dragging, "his drag lifted a leaf")
         #expect(!host.pageTakesBackTheMoveForTest, "the page took back the late look's move")
         #expect(host.lateLookMovesForTest - before == 1, "the late look moved the scroll view \(host.lateLookMovesForTest - before) times, his drag begun after the first")

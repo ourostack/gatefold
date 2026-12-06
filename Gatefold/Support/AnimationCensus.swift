@@ -19,9 +19,9 @@ enum ViewAnimationLedger {
     /// XCTest's own count: one for each start, less one for each stop, never below none.
     nonisolated(unsafe) private static var counted = 0
     nonisolated(unsafe) private static var installed = false
-    /// The layer each UIKit block's animation was added to, and under which key, so one held on a layer that has left
-    /// every window can still say which it is.
-    nonisolated(unsafe) private static var addedTo: [ObjectIdentifier: (layer: WeakLayer, key: String)] = [:]
+    /// The layer each UIKit block's animation was added to, under which key, and the views it was on then (`views`),
+    /// so one held on a layer that has left every window, or is gone, can still say which it is.
+    nonisolated(unsafe) private static var addedTo: [ObjectIdentifier: (layer: WeakLayer, key: String, views: [AnyClass])] = [:]
 
     private final class WeakLayer {
         weak var layer: CALayer?
@@ -83,8 +83,9 @@ enum ViewAnimationLedger {
     /// and the ledger closes it. UIKit started one of its block animations twice, stopped it once and freed its layer in
     /// the Search sheet in main runs 46643836298 and 46676547102, and every tap after waited 60 s (gatefold#856); no
     /// wait in a test could end that, as nothing was left to stop it. The same with its layer alive but off screen and
-    /// the animation no longer on it is put back too (gatefold#1060). A hold on a layer a window shows, one still on its
-    /// layer, or one that never stopped, stays a hold. One line for each put back, saying what it was; none if XCTest
+    /// the animation no longer on it is put back too (gatefold#1060), and so is one that never stopped whose layer is
+    /// freed, as a freed layer draws nothing and sends no stop (main run 47661572439). A hold on a layer a window shows,
+    /// one still on its layer, or one on a live layer that never stopped, stays a hold. One line for each put back, saying what it was; none if XCTest
     /// couldn't be told.
     @MainActor
     static func balanceStranded(over seconds: CFTimeInterval) -> [String] {
@@ -92,8 +93,10 @@ enum ViewAnimationLedger {
             let before = XCTestIdleCount.inProgress
             var told = 0
             while told < stranded.extra, tellXCTestOneStopped() { told += 1 }
-            let what = "\(AnimationCensus.describe(stranded.animation)) started \(stranded.starts) times, stopped "
-                + "\(stranded.stops), open \(String(format: "%.1f", stranded.age)) s, its layer (key \(stranded.key)) "
+            let runs = stranded.starts == 1 && stranded.stops == 0 ? "started once, never stopped"
+                : "started \(stranded.starts) times, stopped \(stranded.stops)"
+            let what = "\(AnimationCensus.describe(stranded.animation)) \(runs), open \(String(format: "%.1f", stranded.age)) s, "
+                + "its layer (key \(stranded.key)\(stranded.views.map { ", on \($0)" } ?? "")) "
                 + (stranded.layerGone ? "gone" : "off screen, the animation no longer on it")
             guard told == stranded.extra else {
                 readerLog.notice("xctest hold: couldn't tell XCTest of \(stranded.extra - told, privacy: .public) stop(s) it is owed: \(what, privacy: .public)")
@@ -224,9 +227,30 @@ enum ViewAnimationLedger {
     private static func noteAdded(_ animation: CAAnimation, to layer: CALayer, key: String) {
         lock.lock()
         defer { lock.unlock() }
-        // One replaced before it starts never stops; drop those whose layer is gone, now and then.
-        if addedTo.count > 4000 { addedTo = addedTo.filter { $0.value.layer.layer != nil } }
-        addedTo[ObjectIdentifier(animation)] = (WeakLayer(layer), key)
+        // One replaced before it starts never stops; drop those whose layer is gone, now and then, but never one still
+        // open: that is the one a hold must name (main run 47661572439 could say only "on no layer").
+        if addedTo.count > 4000 { addedTo = addedTo.filter { $0.value.layer.layer != nil || open[$0.key] != nil } }
+        addedTo[ObjectIdentifier(animation)] = (WeakLayer(layer), key, views(of: layer))
+    }
+
+    /// The classes of the view whose layer this is and two above it, kept as classes: names are made only for a hold.
+    private static func views(of layer: CALayer) -> [AnyClass] {
+        var classes: [AnyClass] = []
+        var view = layer.delegate as? UIView
+        while let v = view, classes.count < 3 {
+            classes.append(type(of: v))
+            view = v.superview
+        }
+        return classes
+    }
+
+    /// The views an animation was added on, as `AnimationCensus` names a layer's owner ("UIView<UINavigationBar"),
+    /// or nil if the ledger has no add for it or it was on no view.
+    static func views(of animation: CAAnimation) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let classes = addedTo[ObjectIdentifier(animation)]?.views, !classes.isEmpty else { return nil }
+        return classes.map { String(describing: $0).components(separatedBy: "<").first ?? "?" }.joined(separator: "<")
     }
 
     /// The layer an open animation was added to (nil once it is gone) and its key, if a UIKit block added it.
@@ -263,12 +287,12 @@ enum ViewAnimationLedger {
     /// Records the layer and key an animation was added to, as the add swizzle does; a unit test calls it itself.
     static func added(_ animation: CAAnimation, to layer: CALayer, key: String) { noteAdded(animation, to: layer, key: key) }
 
-    /// An open animation UIKit stranded in XCTest's count: it started more times than it stopped, it stopped at least
-    /// once (it ran its course), nothing can stop it again, and it has been open `seconds` or more. Nothing can stop it
-    /// when its layer is gone, or when its layer lives but is in no scene's window and the animation is no longer on it
-    /// (UIKit's `_UITouchPassthroughView` in a rotation, main run 47558707458, gatefold#1060). `extra` is how far it
-    /// holds the count above none. One still on its layer, one on a layer a window shows, or one that never stopped, is
-    /// not. UI tests only: the census loop that puts these back runs only there (`startIfUITest`).
+    /// An open animation UIKit stranded in XCTest's count: it started more times than it stopped, nothing can stop it
+    /// again, and it has been open `seconds` or more. Nothing can stop it when its layer is gone, whether or not it ever
+    /// stopped (a freed layer draws nothing and sends no stop: main run 47661572439), or when it ran its course and its
+    /// layer lives but is in no scene's window with the animation no longer on it (UIKit's `_UITouchPassthroughView` in
+    /// a rotation, main run 47558707458, gatefold#1060). `extra` is how far it holds the count above none. One still on
+    /// its layer, one on a layer a window shows, or one on a live layer that never stopped, is not. UI tests only: the census loop that puts these back runs only there (`startIfUITest`).
     struct Stranded {
         let animation: CAAnimation
         let starts: Int
@@ -277,6 +301,8 @@ enum ViewAnimationLedger {
         let age: CFTimeInterval
         /// Its layer is gone; else it lives off screen, without the animation.
         let layerGone: Bool
+        /// The views it was added on ("UIView<UINavigationBar"), if any.
+        let views: String?
         var extra: Int { starts - stops }
     }
 
@@ -288,15 +314,15 @@ enum ViewAnimationLedger {
             lock.lock()
             defer { lock.unlock() }
             return open.compactMap { id, entry in
-                guard entry.starts > entry.stops, entry.stops >= 1, now - entry.since >= seconds,
-                      let added = addedTo[id] else { return nil }
+                guard entry.starts > entry.stops, now - entry.since >= seconds, let added = addedTo[id] else { return nil }
                 return (entry, added.layer.layer, added.key)
             }
         }()
         return candidates.compactMap { entry, layer, key in
-            if let layer, !offScreenWithout(entry.animation, layer: layer, key: key) { return nil }
+            // A live layer's only if it ran its course; a freed one's whatever its stops, as nothing can be moving.
+            if let layer, entry.stops < 1 || !offScreenWithout(entry.animation, layer: layer, key: key) { return nil }
             return Stranded(animation: entry.animation, starts: entry.starts, stops: entry.stops, key: key,
-                            age: now - entry.since, layerGone: layer == nil)
+                            age: now - entry.since, layerGone: layer == nil, views: views(of: entry.animation))
         }.sorted { $0.age > $1.age }
     }
 
@@ -465,8 +491,11 @@ enum AnimationCensus {
     /// Where an open animation is that no window shows: the layer it was added to, and how that layer left the
     /// windows (taken off its superlayer, or in a tree no scene window holds), else "on no layer".
     private static func outside(_ animation: CAAnimation) -> String {
-        guard let (layer, key) = ViewAnimationLedger.layer(of: animation) else { return "on no layer" }
-        guard let layer else { return "on no layer (its layer, key \(key), is gone)" }
+        // Open ones keep their add, so none means the add swizzle never saw it (not a layer since freed).
+        guard let (layer, key) = ViewAnimationLedger.layer(of: animation) else { return "on no layer (the ledger saw no add for it)" }
+        guard let layer else {
+            return "on no layer (its layer, key \(key)\(ViewAnimationLedger.views(of: animation).map { ", on \($0)," } ?? ""), is gone)"
+        }
         var root = layer
         var depth = 0
         while let up = root.superlayer { root = up; depth += 1 }

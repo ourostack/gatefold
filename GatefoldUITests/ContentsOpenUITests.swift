@@ -2,7 +2,7 @@ import GatefoldCore
 import UIKit
 import XCTest
 
-/// Contents opens as fast in a long book as in a short one, and never holds the screen 1.5 s. On main the list built
+/// Contents opens as fast in a long book as in a short one, and never holds the screen 1 s. On main the list built
 /// every row twice as the sheet came up: 122 rows for Pride and Prejudice's 61 entries and 800 for a 400-entry contents,
 /// and the 400-entry book's first open held the screen 1320 ms (run 47662117402). A list that builds only the rows it
 /// shows builds the same 84 in both books (run 47663289841).
@@ -15,17 +15,19 @@ final class ContentsOpenUITests: XCTestCase {
     private var app: XCUIApplication!
     private let clock = FrameClock()
 
-    /// The longest frame gap an open may take, in either book. Main's opens: 578 to 808 ms in Pride and Prejudice and
-    /// 366 to 1320 ms in the 400-entry book (run 47662117402). Building only the rows on screen: 349 to 881 ms in
-    /// either book on two runs (47663289841, 47666652048), and up to 1236 ms on a slower runner (47668431828), where an
-    /// empty sheet with the same detents took 77 to 236 ms. So this bound is a ceiling for now: the rest of the open is
-    /// the list laying out the rows it shows, and the bound comes down as that does. Rows built tell the books apart.
-    static let holdLimitMs = 1500.0
+    /// The longest frame gap an open may take, in either book. Main's opens, tapped: 578 to 808 ms in Pride and
+    /// Prejudice and 366 to 1320 ms in the 400-entry book (run 47662117402). Building only the rows on screen, tapped:
+    /// 349 to 1236 ms, but each tap had XCTest describe the app's screen on main inside the timed window, 343 to 457 ms
+    /// of each open (probe run 47674427561). Opened by notification, so nothing of XCTest's is timed: 317 to 566 ms in
+    /// either book (run 47685072290), and 362 to 649 ms over four more launches (probe run 47688605866), where an
+    /// empty sheet with the same detents took 68 to 174 ms. The bound allows a runner half again as slow; it comes down
+    /// as the list's layout does.
+    static let holdLimitMs = 1000.0
     /// At most this many rows built in an open, in any book: building only the rows on screen built 84 in both books
     /// (the top of the list, then his chapter's, each twice), where main built 122 and 800.
     static let rowsLimit = 100
     private static let opens = 3
-    /// Seconds of frames after the tap: the sheet's rise takes about half a second.
+    /// Seconds of frames after the open: the sheet's rise takes about half a second.
     private static let tail: TimeInterval = 2.5
 
     override func setUp() {
@@ -83,14 +85,14 @@ final class ContentsOpenUITests: XCTestCase {
                 shown = readsUntil(reads: 10) { app.buttons["reader.contents"].exists }
                 if shown.hung { break }
             }
-            let button = app.buttons["reader.contents"]
-            guard button.exists else {
+            guard app.buttons["reader.contents"].exists else {
                 XCTFail("open \(open) of \(book): the controls came up\(shown.hung ? " (hang guard)" : "")")
                 return
             }
-            // Nothing reads the app between the tap and the frames' end: a read has the app describe its screen on
-            // main, which would be counted as the open's.
-            let times = clock.frames(tail: Self.tail) { button.tap() }
+            // Nothing reads the app between the open and the frames' end: a read, a tap's included, has the app
+            // describe its screen on main, which would be counted as the open's. So Contents opens by notification,
+            // as its button would (`FrameClock.open`), with the controls up as when he taps it.
+            let times = clock.frames(tail: Self.tail) { clock.open("contents") }
             let up = readsUntil(reads: 60) { contentsRows.firstMatch.exists }
             XCTAssertTrue(up.ok, "open \(open) of \(book): Contents came up within \(up.reads) reads\(up.hung ? " (hang guard)" : "")")
             let rows = Int(el("contents.rowsBuilt").value as? String ?? "") ?? -1
