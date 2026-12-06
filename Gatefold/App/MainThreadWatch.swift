@@ -43,7 +43,9 @@ final class MainThreadWatch: @unchecked Sendable {
     }()
 
     private static let shared = MainThreadWatch()
-    private static let logAtMs = 1_000
+    /// Probe only: `-GatefoldWatchFine` logs and samples holds from 300 ms, on a 50 ms tick, every 150 ms.
+    private static let fine = UserDefaults.standard.bool(forKey: "GatefoldWatchFine")
+    private static let logAtMs = fine ? 300 : 1_000
     private static let maxFrames = 64
     private static let framesPerLine = 3
     private static let stateBytes = 272
@@ -78,7 +80,7 @@ final class MainThreadWatch: @unchecked Sendable {
         }
         #endif
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(250), leeway: .milliseconds(20))
+        timer.schedule(deadline: .now() + .milliseconds(Self.fine ? 50 : 250), repeating: .milliseconds(Self.fine ? 50 : 250), leeway: .milliseconds(Self.fine ? 5 : 20))
         timer.setEventHandler { [unowned self] in tick() }
         self.timer = timer
         timer.resume()
@@ -104,11 +106,11 @@ final class MainThreadWatch: @unchecked Sendable {
                 nextStillHeldMark = waited + 5_000
             }
             // Not on a late tick: the process itself wasn't being run, and main's stack says nothing then.
-            if waited >= nextSampleMark, samplesThisHold < 6, !late {
+            if waited >= nextSampleMark, samplesThisHold < (Self.fine ? 10 : 6), !late {
                 samplesThisHold += 1
                 samples += 1
                 logSample(number: samples, after: waited)
-                nextSampleMark = waited + 2_000
+                nextSampleMark = waited + (Self.fine ? 150 : 2_000)
             }
             return
         }
