@@ -223,10 +223,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     readerLog.notice("UI test: the didn't-load message was under the turn \(ms, privacy: .public) ms; the curl's finish [frames:late:worst ms] \(finish, privacy: .public)")
                 }
             }
-            // A chapter still loading behind the page shares its web process with the turn: stop the count
-            // for the turn (what's counted is kept) and take it up again once turns go quiet.
+            // The count starts no chapter during a turn: it pauses (what's counted is kept) and takes up again once
+            // turns go quiet, with the same counters (`pauseCounting`).
             if isTurning, counter != nil {
-                stopCounting()
+                pauseCounting()
                 countPausedForTurns = true
             } else if !isTurning, countPausedForTurns {
                 Task { [weak self] in
@@ -235,6 +235,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                           self.lastTurnEnded.map({ ContinuousClock.now - $0 >= .milliseconds(1400) }) ?? true else { return }
                     self.countPausedForTurns = false
                     await self.weakModel?.refreshScreenNumbers(recount: true)
+                    // No count took them up (none left to count, or another book's turn to count): they go.
+                    if self.counter == nil { self.dropPausedCounters() }
                 }
             }
         }
@@ -864,6 +866,20 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// The pages laying chapters out out of sight to count their pages (`countPages`).
     private var counter: (counters: Counters, task: Task<Void, Never>)?
+    /// The counters a turn paused, and the layout they lay chapters out in, for the count to take up again
+    /// (`pauseCounting`).
+    private var pausedCounters: (navigators: [EPUBNavigatorViewController], layout: CounterLayout)?
+
+    /// What a counter's figures depend on: the page's settings, its size and its columns.
+    private struct CounterLayout: Equatable {
+        let preferences: EPUBPreferences
+        let size: CGSize
+        let columns: Int
+    }
+
+    private var counterLayout: CounterLayout {
+        CounterLayout(preferences: preferences, size: navigator.view.bounds.size, columns: columns)
+    }
 
     /// A count's counters. One that stops answering is swapped for a fresh one, so the set changes while it counts.
     @MainActor private final class Counters {
@@ -1044,6 +1060,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             readerLog.notice("pages: \(self?.weakModel?.bookID ?? "?", privacy: .public) gives way to the book on screen")
             counted.waited = true
             self?.stopCounters()
+            self?.dropPausedCounters()
         })
         if !counted.started {
             counted.waited = true
@@ -1070,6 +1087,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         stopCounters()
         // Every way out says so, or the slot keeps promising a number.
         guard !closed, isViewLoaded, preferences.scroll != true, !hrefs.isEmpty else {
+            dropPausedCounters()
             Self.countingTurns.done(self)
             finished()
             return
@@ -1078,10 +1096,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         CounterStall.arm(publication)
         // A chapter's cost is its web view loading (about 3 s each, one after another, in build 17), not
         // its measuring: several counters behind the page take chapters from one queue at once.
-        let made = (0..<min(counterLimit, links.count)).compactMap { _ in
+        // The counters a turn paused, on this same layout, count on: a new one is a web content process launched, which
+        // took the app's cores from it for up to 4 s on CI just as he tapped again (main runs 47424842351, 47585383103).
+        let wanted = min(counterLimit, links.count)
+        let kept = takePausedCounters(upTo: wanted)
+        let made = kept + (kept.count..<wanted).compactMap { _ in
             try? Self.makeNavigator(publication: publication, at: nil, preferences: preferences)
         }
-        countersMadeForTest += made.count
+        countersMadeForTest += made.count - kept.count
         guard !made.isEmpty else { Self.countingTurns.done(self); finished(); return }
         let workers = Counters(made)
         // The page's own bands (`navigatorContentInset`): without them a tablet counter laid its words out
@@ -1091,7 +1113,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return self.navigatorContentInset(self.navigator)
         }
         countingInsets = insets
-        for counting in made { place(counting, insets) }
+        for counting in made {
+            if kept.contains(where: { $0 === counting }) { counting.delegate = insets } else { place(counting, insets) }
+        }
+        if !kept.isEmpty { readerLog.notice("pages: the count takes up again with the \(kept.count, privacy: .public) counters its turn paused") }
         let columns = columns
         let started = ContinuousClock.now
         let queue = CountQueue(links)
@@ -1334,7 +1359,38 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Stops the count and hands the turn to the next book waiting to count.
     func stopCounting() {
         stopCounters()
+        dropPausedCounters()
         Self.countingTurns.done(self)
+    }
+
+    /// Pauses the count for a turn, keeping its counters for the count to take up again on this layout. Retired, each
+    /// count's resume made new ones: three web content processes launched 1.5 s after every turn. A chapter a counter
+    /// was loading goes on loading in the counter's own process; no new chapter starts until turns go quiet.
+    private func pauseCounting() {
+        guard let old = counter else { return }
+        counter = nil
+        old.task.cancel()
+        dropPausedCounters()
+        pausedCounters = (old.counters.navigators, counterLayout)
+        Self.countingTurns.done(self)
+    }
+
+    /// Up to `count` of the counters a turn paused, if the layout is still the one they lay out; the rest go.
+    private func takePausedCounters(upTo count: Int) -> [EPUBNavigatorViewController] {
+        guard let paused = pausedCounters else { return [] }
+        pausedCounters = nil
+        let fits = paused.layout == counterLayout
+        let kept = fits ? Array(paused.navigators.prefix(count)) : []
+        for counting in paused.navigators where !kept.contains(where: { $0 === counting }) {
+            Self.stopLoading(counting.view)
+            Self.retire(counting)
+        }
+        return kept
+    }
+
+    /// The counters a turn paused go: the count ended, or its layout did.
+    private func dropPausedCounters() {
+        _ = takePausedCounters(upTo: 0)
     }
 
     /// Stops the count, keeping its turn (a new count starting, or one giving way).
@@ -5917,7 +5973,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private(set) var countersMadeForTest = 0
     /// Tests: the web content processes of the counters this host holds now.
     var counterProcessesForTest: Set<Int32> {
-        Set((counter?.counters.navigators ?? []).flatMap { Self.webViews(in: $0.view) }.compactMap(Self.webProcess))
+        Set(((counter?.counters.navigators ?? []) + (pausedCounters?.navigators ?? []))
+            .flatMap { Self.webViews(in: $0.view) }.compactMap(Self.webProcess))
     }
 
     private static func webViews(in view: UIView) -> [WKWebView] {
