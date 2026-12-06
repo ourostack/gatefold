@@ -80,9 +80,16 @@ enum MetalCurl {
         preparing = true
         await MainQuiet.wait()
         let began = ContinuousClock.now
-        // The screen's gamut, from a window scene's screen. With none yet this makes an 8-bit sRGB pipeline, and the
-        // first turn on a P3 screen has it made again (`draws`).
-        let screens = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen }
+        // The screen's gamut, from a window scene's screen, so the first compile is already in the screen's format: one
+        // made before it would be 8-bit, and a P3 screen would have it made again at its first turn, two cold compiles
+        // and twice the turns drawn by SwiftUI. It is called from the window's first frame, so a scene is there; if one
+        // ever isn't, the compile waits for a scene to come to the front.
+        var screens = windowScreens()
+        if screens.isEmpty {
+            readerLog.notice("metal curl: no window scene yet at the pipeline's start; it waits for one to come to the front")
+            await sceneActivates()
+            screens = windowScreens()
+        }
         let wide = screens.contains { $0.traitCollection.displayGamut == .P3 }
         let format = MetalCurlRenderer.screenFormat(wideGamut: wide), checks = LaunchOptions.checksMetalCurl
         var made = await Task.detached(priority: .utility) { await MetalCurlRenderer.make(format: format, checks: checks) }.value
@@ -94,11 +101,45 @@ enum MetalCurl {
         let ms = ReaderModel.ms(since: began), at = LaunchClock.sinceLaunch
         if turnsLanded < LaunchOptions.metalCurlHeldTurns { await withCheckedContinuation { heldUntilLanded = $0 } }
         renderer = made
-        readerLog.notice("metal curl: pipeline \(made == nil ? "not made" : "made", privacy: .public) off main in \(ms, privacy: .public) ms, at \(at, privacy: .public) s after launch, for \(wide ? "a P3 screen, in extended sRGB (bgr10_xr)" : screens.isEmpty ? "no screen yet (no window scene), in 8-bit sRGB" : "an sRGB screen, in 8-bit sRGB", privacy: .public)")
+        let screen = screens.isEmpty ? "no screen (no window scene)" : wide ? "a P3 screen" : "an sRGB screen"
+        let into = made.map { $0.format == MetalCurlRenderer.wideFormat ? "extended sRGB (bgr10_xr)" : "8-bit sRGB (bgra8Unorm)" } ?? "nothing"
+        readerLog.notice("metal curl: pipeline \(made == nil ? "not made" : "made", privacy: .public) off main in \(ms, privacy: .public) ms, at \(at, privacy: .public) s after launch, into \(into, privacy: .public) for \(screen, privacy: .public)")
         guard LaunchOptions.isUITest else { return }
         let said = "\(made == nil ? "not made" : "\(ms) ms") at \(at) s after launch"
         madeForTest = said
         onMadeForTest?(said)
+    }
+}
+
+extension MetalCurl {
+    /// The screens of the app's window scenes.
+    fileprivate static func windowScreens() -> [UIScreen] {
+        UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen }
+    }
+
+    /// Returns once a scene has come to the front (`UIScene.didActivateNotification`), or at once if one has a screen.
+    fileprivate static func sceneActivates() async {
+        guard windowScreens().isEmpty else { return }
+        await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
+            sceneWaiters.append(waiter)
+            guard sceneObserver == nil else { return }
+            sceneObserver = NotificationCenter.default.addObserver(
+                forName: UIScene.didActivateNotification, object: nil, queue: .main
+            ) { _ in
+                MainActor.assumeIsolated { sceneActivated() }
+            }
+        }
+    }
+
+    private static var sceneObserver: NSObjectProtocol?
+    private static var sceneWaiters: [CheckedContinuation<Void, Never>] = []
+
+    private static func sceneActivated() {
+        if let observer = sceneObserver { NotificationCenter.default.removeObserver(observer) }
+        sceneObserver = nil
+        let waiting = sceneWaiters
+        sceneWaiters = []
+        waiting.forEach { $0.resume() }
     }
 }
 
