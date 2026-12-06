@@ -104,17 +104,18 @@ final class MainThreadWatch: @unchecked Sendable {
                 nextStillHeldMark = waited + 5_000
             }
             // Not on a late tick: the process itself wasn't being run, and main's stack says nothing then.
-            if waited >= nextSampleMark, samplesThisHold < 6, !late {
+            // PROBE (contents holds): from 500 ms, every tick, up to 10 a hold, so a 1.0-1.25 s hold is sampled.
+            if waited >= nextSampleMark, samplesThisHold < 10, !late {
                 samplesThisHold += 1
                 samples += 1
                 logSample(number: samples, after: waited)
-                nextSampleMark = waited + 2_000
+                nextSampleMark = waited + 200
             }
             return
         }
         outstanding = now
         nextStillHeldMark = Self.logAtMs
-        nextSampleMark = Self.logAtMs
+        nextSampleMark = 480
         samplesThisHold = 0
         DispatchQueue.main.async { [self] in
             let answered = DispatchTime.now()
