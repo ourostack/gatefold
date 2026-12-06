@@ -1734,9 +1734,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let newColumns = self.columns != columns
         self.columns = columns
         self.preferences = preferences
-        // A page laid out in the old type would be the wrong page, and its counts the wrong counts.
+        // A page laid out in the old type would be the wrong page, and its counts the wrong counts. A setting that moves
+        // no word (the turn's style, the theme's colours) leaves the count's pages as they were: it counts on. Stopped,
+        // only a reflow asked for it again, and the page number said it was counting until the next one.
         dropStandby()
-        stopCounting()
+        if reflow || newColumns { stopCounting() }
         if reflow { beginReflow(model.consumeReflowReason() ?? .typography) }
         if LaunchOptions.lateColumns, reflow, newColumns {
             lateColumns = preferences
