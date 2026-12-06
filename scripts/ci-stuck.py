@@ -53,6 +53,10 @@ CHANGES = "What this change touches"  # that job's name
 APP_PATH = ".github/workflows/app.yml"
 SHARD_JOB = re.compile(r"^(?:.+ shard|Retry) \((?P<shard>[^)]+)\) / ")
 ORDER = {"merge_group": 0, "pull_request": 1}
+# No App shard's limit is shorter: 30 of setup, 5 for ci-within to stop the tests, 12 for the logs, plus twice its tests'
+# time (scripts/ci-shards.py `timeouts`; the selftest checks every shard's against it). An App run younger than this
+# plus GRACE has no shard past its own limit, so its jobs aren't read.
+SHARD_FLOOR = 47
 WORKFLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
 
 
@@ -106,24 +110,27 @@ def minutes(since, now):
 def stuck(runs, limits, jobs_of, now, recorded=lambda run, jobs: None):
     """[(run, job, minutes in progress, limit)] for each in-progress run with a job past its limit + GRACE, merge
     groups first. `limits` maps a workflow path to its limit; `jobs_of(run id)` reads a run's jobs. An App UI shard
-    past it runs to its own limit instead when that is longer, the one its run recorded (`recorded(run, jobs)`, {shard: minutes} or None;
-    a pull request's smoke shard counts the UI test classes it edits, which can run past App's usual longest)."""
+    runs to its own limit, the one its run recorded (`recorded(run, jobs)`, {shard: minutes} or None), shorter or
+    longer than App's longest (#1076): a 58-min shard's lost runner is caught near its 58, not App's 254. So an App
+    run's jobs are read once it is SHARD_FLOOR + GRACE old, and its record only once a shard is that far in."""
     found = []
     for run in sorted(runs, key=lambda r: (ORDER.get(r.get("event"), 2), r["id"])):
         if run.get("status") != "in_progress":
             continue
         path = run.get("path", "").split("@")[0]
         lim = limits.get(path, DEFAULT)
-        if minutes(run.get("run_started_at") or run["created_at"], now) < lim + GRACE:
+        soonest = min(lim, SHARD_FLOOR) if path == APP_PATH else lim
+        if minutes(run.get("run_started_at") or run["created_at"], now) < soonest + GRACE:
             continue  # no job of it can be over yet: don't read its jobs
         jobs = jobs_of(run["id"])
-        late = [(j, minutes(j["started_at"], now), lim) for j in jobs
-                if j.get("status") == "in_progress" and j.get("started_at")]
-        late = [(j, m, own) for j, m, own in late if m >= own + GRACE]
-        if late and path == APP_PATH and any(SHARD_JOB.match(j.get("name", "")) for j, _, _ in late):
+        going = [(j, minutes(j["started_at"], now)) for j in jobs
+                 if j.get("status") == "in_progress" and j.get("started_at")]
+        shard = lambda j: path == APP_PATH and SHARD_JOB.match(j.get("name", ""))
+        own = None
+        if any(shard(j) and m >= SHARD_FLOOR + GRACE for j, m in going):
             own = recorded(run, jobs)
-            late = [(j, m, shard_limit(j, own, run, lim)) for j, m, _ in late]
-            late = [(j, m, o) for j, m, o in late if m >= o + GRACE]
+        late = [(j, m, shard_limit(j, own, run, lim) if shard(j) else lim) for j, m in going]
+        late = [(j, m, o) for j, m, o in late if m >= o + GRACE]
         if late:
             j, m, own = max(late, key=lambda x: x[1])
             found.append((run, j, m, own))
@@ -131,16 +138,16 @@ def stuck(runs, limits, jobs_of, now, recorded=lambda run, jobs: None):
 
 
 def shard_limit(job, own, run, lim):
-    """An App job's limit: its shard's as its run recorded it, when that is longer than the workflow's (a job is only
-    read once past the workflow's); the workflow's for a job that's no shard or that the record doesn't name. With no
-    record, a pull request's shard counts DEFAULT (its smoke shard may run past `lim`,
-    and a lost runner is still caught then), and any other run's `lim` (nothing there sizes a shard past it)."""
+    """An App shard job's limit: its shard's as its run recorded it, shorter or longer than the workflow's (#1076); the
+    workflow's for a job that's no shard or that the record doesn't name. With no record, a pull request's shard counts
+    DEFAULT (its smoke shard may run past `lim`, and a lost runner is still caught then), and any other run's `lim`
+    (nothing there sizes a shard past it)."""
     m = SHARD_JOB.match(job.get("name", ""))
     if not m:
         return lim
     if own is None:
         return DEFAULT if run.get("event") == "pull_request" else lim
-    return max(own.get(m.group("shard"), lim), lim)
+    return own.get(m.group("shard"), lim)
 
 
 def ran(run):
@@ -382,8 +389,17 @@ def selftest():
              [job(140, name=smoke)], recorded, []),
             ("past its own recorded limit plus the grace, that smoke shard is stuck", "pull_request",
              [job(277, name=smoke)], recorded, [(21, 271)]),
-            ("another shard of that run gets no more than the workflow's limit, not the smoke shard's", "pull_request",
-             [job(140, name=smoke), job(125, name=other)], recorded, [(21, 118)]),
+            ("another shard of that run runs to its own 77, not the smoke shard's or the workflow's (#1076)",
+             "pull_request", [job(140, name=smoke), job(125, name=other)], recorded, [(21, 77)]),
+            ("#1076: a 77-min shard whose runner was lost is stuck at 83 min, not App's 118 + 5", "push",
+             [job(83, name=other)], recorded, [(21, 77)]),
+            ("#1076: that shard at 81 min is within its 77 + 5", "push", [job(81, name=other)], recorded, []),
+            ("run 47587909332: a 254-min shard 123 min in is within its own limit, past App's 118", "push",
+             [job(123, name="iPad taps shard (ipad-taps-rest) / Tests")], {"ipad-taps-rest": 254}, []),
+            ("#1076: a retry of a shard runs to that shard's limit", "push",
+             [job(83, name="Retry (ipad-place-late) / Tests")], recorded, [(21, 77)]),
+            ("#1076: a job that's no shard keeps App's limit, however short its own", "push",
+             [job(100, name="Build for testing")], recorded, []),
             ("a shard the record doesn't name, or a job that's no shard, keeps the workflow's limit", "pull_request",
              [job(125, name="Build for testing")], recorded, [(21, 118)]),
             ("a pull request's run whose record can't be read: a shard counts GitHub's 360, never a guess shorter",
@@ -394,6 +410,18 @@ def selftest():
         api = Fake(runs, {21: jobs}, {21: notes})
         got = [(r["id"], lim) for r, _j, _m, lim in stuck(runs, limits, api.jobs, now, api.recorded)]
         assert got == want, f"{name}: got {got}, want {want}"
+    for name, age, jobs, read, noted in (
+            ("an App run younger than SHARD_FLOOR + GRACE: its jobs aren't read", SHARD_FLOOR + GRACE - 1,
+             [job(SHARD_FLOOR + GRACE - 1, name=other)], [], False),
+            ("past it with no shard that far in: its jobs are read, its record isn't", 60,
+             [job(30, name=other), job(60, name="Build for testing")], [23], False),
+            ("a shard past SHARD_FLOOR + GRACE: its record is read", 60, [job(SHARD_FLOOR + GRACE, name=other)],
+             [23], True)):
+        runs = [run(23, APP, event="push", age=age)]
+        api = Fake(runs, {23: jobs}, {23: recorded})
+        asked_for = []
+        stuck(runs, limits, api.jobs, now, lambda r, j: asked_for.append(r["id"]) or api.recorded(r, j))
+        assert api.read == read and bool(asked_for) == noted, f"{name}: read {api.read}, record read {asked_for}"
     assert recorded_limits([{"title": LIMITS_TITLE, "message": '{"a":271}'}]) == {"a": 271}
     assert recorded_limits([{"title": "Lanes picked", "message": '{"a":3}'}]) is None
     assert recorded_limits([{"title": LIMITS_TITLE, "message": "not json"}]) is None
@@ -430,6 +458,8 @@ def selftest():
         got = {s: v[0] for s, v in shards.timeouts(edited={ipad: edited}).items()}
         if got["ipad-reviewer-smoke"] > here[APP] + GRACE + 10:
             break
+    floor = {s: v[0] for s, v in shards.timeouts().items()}
+    assert min(floor.values()) >= SHARD_FLOOR, f"a shard's limit under SHARD_FLOOR ({SHARD_FLOOR}): {floor}"
     big = got["ipad-reviewer-smoke"]
     assert big > here[APP] + GRACE + 10, f"editing {edited} sizes the smoke shard at {big}, not past {here[APP]}"
     runs = [run(22, APP, event="pull_request", age=big)]
@@ -524,7 +554,7 @@ def selftest():
     assert live.posts == [] and "would cancel (dry run)" in out.getvalue(), f"a dry run cancels nothing: {live.posts}"
     if step_summary is not None:
         os.environ["GITHUB_STEP_SUMMARY"] = step_summary
-    print(f"ci-stuck selftest: {len(cases) + len(ghost_cases) + 23} cases pass")
+    print(f"ci-stuck selftest: {len(cases) + len(ghost_cases) + 31} cases pass")
 
 
 def main(argv):
