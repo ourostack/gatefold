@@ -56,7 +56,7 @@ import WebKit
         let at = try #require(await host.progression(of: words), "his words are in the page on screen")
         let screen = try #require(host.screenNow())
         print("UNFOLD: his words at \(at) of \(screen.scrollWidth) pt, the scroll view at \(screen.scrollLeft), \(screen.viewportWidth) wide")
-        #expect(screen.viewportWidth == spread.width, "the page is a spread")
+        #expect(abs(screen.viewportWidth - Double(spread.width)) < 1, "the page is a spread, \(screen.viewportWidth) wide")
         #expect(ScreenPageGeometry.holds(progression: at, scrollWidth: screen.scrollWidth, scrollLeft: screen.scrollLeft,
                                          viewportWidth: screen.viewportWidth),
                 "his words at \(Int(at * screen.scrollWidth)) pt, the scroll view at \(Int(screen.scrollLeft)) pt")

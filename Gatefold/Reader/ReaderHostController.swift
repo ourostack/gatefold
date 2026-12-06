@@ -970,15 +970,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard let progression = place.locations.progression, let screen = screenNow(),
               let scroll = Self.webViewOnScreen(in: navigator.view)?.scrollView else { return true }
         guard ScreenPageGeometry.document(screen.path, isChapter: place.href.string) else { return false }
+        // His words' spread is the one that holds them, on its left page or its right (`ScreenPageGeometry.holds`).
         let shows: @MainActor () -> Bool = { [weak self] in
             guard let self, let now = self.screenNow() else { return false }
-            return ScreenPageGeometry.shows(progression: progression, scrollWidth: now.scrollWidth,
+            return ScreenPageGeometry.holds(progression: progression, scrollWidth: now.scrollWidth,
                                             scrollLeft: now.scrollLeft, viewportWidth: now.viewportWidth)
         }
         if shows() { return true }
         let width = scroll.bounds.width, content = scroll.contentSize.width
         guard width > 0, content > width else { return false }
-        let x = min(max(0, (progression * content / width).rounded() * width), content - width)
+        let x = ScreenPageGeometry.screenHolding(progression: progression, scrollWidth: Double(content), viewportWidth: Double(width))
         var picture: UIView?
         let seen = !pageCovered && settlePicture == nil
         if seen, holdSettlePicture() { picture = settlePicture }
@@ -2810,7 +2811,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if LaunchOptions.isUITest, columns == 2, current(),
            let text = target?.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
            let at = await progression(of: text), current(), let now = screenNow() {
-            let shows = ScreenPageGeometry.shows(progression: at, scrollWidth: now.scrollWidth, scrollLeft: now.scrollLeft,
+            let shows = ScreenPageGeometry.holds(progression: at, scrollWidth: now.scrollWidth, scrollLeft: now.scrollLeft,
                                                  viewportWidth: now.viewportWidth)
             readerLog.notice("restore: the scroll view shows his words' spread \(shows, privacy: .public) (his words at \(at, privacy: .public), the scroll view at \(Int(now.scrollLeft), privacy: .public) of \(Int(now.scrollWidth), privacy: .public) pt)")
         }
@@ -3117,25 +3118,47 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         await screenTakesThePagesWidth()
         guard stillWanted() else { return visible }
         if let now = screenNow(), ScreenPageGeometry.document(now.path, isChapter: place.href.string),
-           ScreenPageGeometry.shows(progression: at, scrollWidth: now.scrollWidth, scrollLeft: now.scrollLeft, viewportWidth: now.viewportWidth) {
+           ScreenPageGeometry.holds(progression: at, scrollWidth: now.scrollWidth, scrollLeft: now.scrollLeft, viewportWidth: now.viewportWidth) {
             readerLog.notice("late look: the scroll view shows his words' spread at once")
             return visible
         }
+        // The page's script hears the scroll view's move later; read before it had, the page answered the spread before
+        // his (Real unfold probe 47484995670: brought there in 3 ms, then 659 characters of the spread before). And it can
+        // take the move back: on an unfold it put its own scroll from before the move back, and the scroll view followed it
+        // to the spread before his as the restore called the page placed (Real unfold at 0.12, 0.31 and 0.83, main runs
+        // 47602411844, 47661572439 and 47667449232). So once the page and its scroll view agree where the page is, as the
+        // last resort's check waits (`scrollsAgree`), the screen is looked at again, and brought back to his words'
+        // spread until it holds them, `screenMoves` times at most.
         let started = ContinuousClock.now
         let from = Self.webViewOnScreen(in: navigator.view)?.scrollView.contentOffset.x
-        let came = await bringScreen(to: place)
-        if came, let web = Self.webViewOnScreen(in: navigator.view) { await pageTakesBackTheMoveForTest(web, to: from) }
-        readerLog.notice("late look: the scroll view was off his words' spread; \(came ? "brought there" : "it never came", privacy: .public) after \(ReaderModel.ms(since: started), privacy: .public) ms")
-        guard stillWanted(), came else { return visible }
-        // The page's script hears the scroll view's move later; read before it had, the page answered the spread before
-        // his (Real unfold probe 47484995670: brought there in 3 ms, then 659 characters of the spread before).
-        if let x = Self.webViewOnScreen(in: navigator.view)?.scrollView.contentOffset.x,
-           !(await pageComesBack(to: x, within: .seconds(1))) {
-            readerLog.notice("late look: the page's script never heard the scroll view's move")
+        var came = false, holds = false, moves = 0
+        while moves < Self.screenMoves {
+            came = await bringScreen(to: place)
+            moves += 1
+            guard stillWanted() else { return visible }
+            guard came, let web = Self.webViewOnScreen(in: navigator.view) else { break }
+            if await scrollsAgree(web, after: .scrollView) != true {
+                readerLog.notice("late look: the page's script never heard the scroll view's move")
+            }
+            await pageTakesBackTheMoveForTest(web, to: from)
+            guard stillWanted() else { return visible }
+            if let now = screenNow() {
+                holds = ScreenPageGeometry.holds(progression: at, scrollWidth: now.scrollWidth, scrollLeft: now.scrollLeft,
+                                                 viewportWidth: now.viewportWidth)
+                if !holds {
+                    readerLog.notice("late look: the scroll view left his words' spread once the page agreed where it is, for \(Int(now.scrollLeft), privacy: .public) of \(Int(now.scrollWidth), privacy: .public) pt")
+                }
+            }
+            if holds { break }
         }
+        let how = holds ? "brought there" : came ? "it wouldn't stay there" : "it never came"
+        readerLog.notice("late look: the scroll view was off his words' spread; \(how, privacy: .public) after \(moves, privacy: .public) moves in \(ReaderModel.ms(since: started), privacy: .public) ms")
         guard stillWanted() else { return visible }
         return await liveVisibleRange() ?? visible
     }
+
+    /// How many times the late look brings the scroll view to his words' spread before it lets it stand as it is.
+    private static let screenMoves = 3
 
     /// A jump to a place with words (the Cloud's, his own offered back) lands where Readium puts its
     /// progression, which can leave the words mid-column or on the right page; a reopen of the place it

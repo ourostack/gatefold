@@ -168,15 +168,21 @@ public struct ScreenPageGeometry: Equatable, Sendable {
     }
 
     /// Whether a point in the chapter (its distance from the chapter's start over the chapter's width), such as where his
-    /// words start, is on the screen the web view shows.
+    /// words start, is on the screen the web view shows: from its left edge to its right, on a spread's left page or its
+    /// right. Unlike a place (`shows`), a point is not a screen's left edge: his words on a spread's right page were judged
+    /// off it, and the spread after it, where they are not, on them (Real unfold at 0.83, main run 47661572439). A point
+    /// a point short of an edge by rounding is on the screen that starts there. Left to right only.
     public static func holds(progression: Double, scrollWidth: Double, scrollLeft: Double, viewportWidth: Double) -> Bool {
-        shows(progression: progression, scrollWidth: scrollWidth, scrollLeft: scrollLeft, viewportWidth: viewportWidth)
+        guard scrollWidth > 0, viewportWidth > 0 else { return false }
+        let x = progression * scrollWidth
+        return x >= scrollLeft - 1 && x < scrollLeft + viewportWidth - 1
     }
 
-    /// The scroll view's offset for the screen that holds a point in the chapter (`holds`).
+    /// The scroll view's offset for the screen that holds a point in the chapter (`holds`), never past the last screen.
     public static func screenHolding(progression: Double, scrollWidth: Double, viewportWidth: Double) -> Double {
         guard viewportWidth > 0, scrollWidth > viewportWidth else { return 0 }
-        return min(max(0, (progression * scrollWidth / viewportWidth).rounded() * viewportWidth), scrollWidth - viewportWidth)
+        let screen = ((progression * scrollWidth + 1) / viewportWidth).rounded(.down) * viewportWidth
+        return min(max(0, screen), scrollWidth - viewportWidth)
     }
 
     /// The place to save or remember for the screen the web view shows (gatefold#866, #867): Readium's named place
