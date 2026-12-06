@@ -588,6 +588,21 @@ import WebKit
         try await Self.expectHisAnchor(host, "its scripts answered too late to land it")
     }
 
+    /// The page's script says it landed, but at its chapter's head, short of his anchor (#950, run 47644725827: scrollToId
+    /// answered with the page at 0, and the page was revealed there, two pages short; only then was the miss scrolled
+    /// away). The landing's check moves the page before it is revealed, so the first page he sees has his anchor on it.
+    @Test(.timeLimit(.minutes(4)), .noPageCount) func whenItsScriptLandsAtTheChaptersHeadHisAnchorIsOnScreenAsItIsRevealed() async throws {
+        let rig = try await Self.rig("last-resort-short")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        host.reloadFailsForTest = true
+        host.scriptLandsAtItsHeadForTest = true
+        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil }, skipsBlankLimit: true)
+        try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
+        #expect(host.lastResortShown?.how == "its scripts")
+        try await Self.expectHisAnchor(host, "its script landed at its chapter's head")
+    }
+
     // MARK: A page that is only a picture
 
     /// A page that is only a picture (the book's cover, wrap0000: an image and no text) is a page, not a blank: it shows
