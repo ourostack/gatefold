@@ -29,6 +29,8 @@ struct ReaderScreen: View {
     @State private var hinge: HingeState = .none
     @State private var showAppearance = LaunchOptions.sheet == "appearance" || LaunchOptions.sheet == "customize"
     @State private var showContents = LaunchOptions.sheet == "contents"
+    /// Probe only: an empty sheet with Contents' detents, the platform's own cost of a sheet.
+    @State private var showEmptyProbe = false
     @State private var showSearch = LaunchOptions.sheet == "search"
     /// A posture forced for screenshots and UI tests; nil follows the device.
     @State private var forced: Posture? = LaunchOptions.forcedPosture
@@ -364,6 +366,21 @@ struct ReaderScreen: View {
         .onChange(of: showContents) { _, shown in if shown { model.contentsOpened() } }
         .sheet(isPresented: $showContents) {
             ContentsSheet(model: model)
+        }
+        .sheet(isPresented: $showEmptyProbe) {
+            Button("Close") { showEmptyProbe = false }
+                .accessibilityIdentifier("empty.close")
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .padding(20)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+        }
+        .overlay(alignment: .bottomLeading) {
+            if LaunchOptions.isUITest {
+                Button("Empty") { showEmptyProbe = true }
+                    .accessibilityIdentifier("probe.emptySheet")
+                    .padding(.leading, 30).padding(.bottom, 200)
+            }
         }
         .highlightLayer(model)
         .onChange(of: colorScheme, initial: true) { _, scheme in

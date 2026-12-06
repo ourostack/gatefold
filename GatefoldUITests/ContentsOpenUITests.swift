@@ -70,11 +70,13 @@ final class ContentsOpenUITests: XCTestCase {
         app.launchEnvironment = clock.environment()
         app.launch()
         _ = ReaderReads.settle(app, "the opened page") { print("CONTENTSOPEN \($0)") }
-        for (sheet, closeID) in [("reader.search", "search.close"), ("reader.appearance", "appearance.close"), ("reader.contents", "contents.close")] {
+        for (sheet, closeID) in [("probe.emptySheet", "empty.close"), ("reader.search", "search.close"), ("reader.appearance", "appearance.close"),
+                                 ("reader.contents", "contents.close"), ("probe.emptySheet", "empty.close")] {
             for open in 1...Self.opens {
-                for _ in 0..<4 where !app.buttons[sheet].exists {
+                // The controls up for every sheet, the empty one's button included, so each open starts alike.
+                for _ in 0..<4 where !app.buttons["reader.contents"].exists {
                     el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-                    _ = readsUntil(reads: 10) { app.buttons[sheet].exists }
+                    _ = readsUntil(reads: 10) { app.buttons["reader.contents"].exists }
                 }
                 let button = app.buttons[sheet]
                 guard button.exists else { print("CONTENTSOPEN \(sheet) no button"); continue }
