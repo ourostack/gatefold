@@ -63,6 +63,14 @@ final class ContentsOpenUITests: XCTestCase {
         opensWithoutHolding(entries: 400, "a 400-entry contents")
     }
 
+    /// A tap on `element` where it is now, by its point on the screen: tapping the element itself has XCTest resolve it
+    /// first, describing the app's screen on main, which would be counted as the open's.
+    private func tapper(_ element: XCUIElement) -> () -> Void {
+        let f = element.frame
+        let at = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: f.midX, dy: f.midY))
+        return { at.tap() }
+    }
+
     /// Probe: the same opens of the other two sheets, unprofiled, to see what any sheet costs.
     func testOtherSheetsOpen() {
         app.launchArguments = common + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
@@ -80,7 +88,8 @@ final class ContentsOpenUITests: XCTestCase {
                 }
                 let button = app.buttons[sheet]
                 guard button.exists else { print("CONTENTSOPEN \(sheet) no button"); continue }
-                let times = clock.frames(tail: Self.tail) { button.tap() }
+                let tap = tapper(button)
+                let times = clock.frames(tail: Self.tail) { tap() }
                 let h = FrameHitches.analyze(times: times ?? [])
                 print(String(format: "CONTENTSOPEN at %.2f s | sheet %@ | open %d | longest %.0f ms | hitch %.0f ms in %.1f s | frames %d",
                              h.longestAt, sheet, open, h.longestMs, h.hitchMs, h.seconds, h.frames))
@@ -114,7 +123,8 @@ final class ContentsOpenUITests: XCTestCase {
             }
             // Nothing reads the app between the tap and the frames' end: a read has the app describe its screen on
             // main, which would be counted as the open's.
-            let (times, profile) = clock.profile(tail: Self.tail) { button.tap() }
+            let tap = tapper(button)
+            let (times, profile) = clock.profile(tail: Self.tail) { tap() }
             for line in (profile ?? "no profile").split(separator: "\n") { print("CONTENTSPROFILE \(book) | open \(open) | \(line)") }
             let up = readsUntil(reads: 60) { contentsRows.firstMatch.exists }
             XCTAssertTrue(up.ok, "open \(open) of \(book): Contents came up within \(up.reads) reads\(up.hung ? " (hang guard)" : "")")
