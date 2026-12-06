@@ -62,7 +62,10 @@ import WebKit
                 $0.window != nil && !$0.isHidden && !$0.isLoading && $0.url?.lastPathComponent == Self.file(chapter.href)
                     && $0.convert($0.bounds, to: host.navigator.view).intersects(host.navigator.view.bounds)
             }
-            if let shown, await host.currentAnchor()?.0.text != nil,
+            // The screen readable off its scroll view (`screenNow`: no chapter loading, no Readium spinner), as it is
+            // when a late look puts it on his spread; before that, `bringScreen` has nothing to move (red run 47619108964).
+            if let shown, let now = host.screenNow(), ScreenPageGeometry.document(now.path, isChapter: chapter.href),
+               await host.currentAnchor()?.0.text != nil,
                let width = (try? await shown.evaluateJavaScript("document.scrollingElement.scrollWidth")) as? NSNumber,
                abs(shown.scrollView.contentSize.width - CGFloat(width.doubleValue)) < 1 {
                 web = shown
@@ -84,9 +87,12 @@ import WebKit
             try? await Task.sleep(for: .milliseconds(300))
             scroll.contentSize.width = CGFloat(pageWidth)
         }
-        _ = await host.bringScreen(to: place)
+        let came = await host.bringScreen(to: place)
+        let moved = Double(scroll.contentOffset.x)
         await catchUp.value
         let left = Double(scroll.contentOffset.x)
+        print("SCREENWIDTH bringScreen \(came), the scroll view at \(Int(moved)) as it returned and \(Int(left)) once it took the page's \(Int(pageWidth)) pt (screen \(Int(viewport)) pt)")
+        try #require(moved > 0, "bringScreen never moved the scroll view (\(came)); this test no longer sets up the failure")
         #expect(ScreenPageGeometry.shows(progression: progression, scrollWidth: pageWidth, scrollLeft: left, viewportWidth: viewport),
                 "the scroll view was put at \(Int(left)) of \(Int(pageWidth)) pt, screen \(Int((left / viewport).rounded())), not on his words' screen 6 (at \(Int(progression * pageWidth)) pt)")
     }
