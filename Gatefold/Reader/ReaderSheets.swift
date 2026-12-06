@@ -95,9 +95,9 @@ struct ContentsSheet: View {
                         .accessibilityAddTraits(current ? .isSelected : [])
                         .accessibilityIdentifier(current ? "contents.current" : "contents.entry.\(entry.id)")
                         // No `.id(entry.id)`: `ForEach` already names each row by its entry, which is what `scrollTo`
-                        // finds. An explicit id had the list build every row as the sheet came up, twice (122 rows for
-                        // Pride and Prejudice's 61, run 47655869626), and hold main 0.5 to 0.9 s on the iPad; without
-                        // it the list builds the rows it shows (run 47659258976).
+                        // finds. An explicit id had the list build every row as the sheet came up, twice: 122 for
+                        // Pride and Prejudice's 61 entries, 800 for 400, and a 1.3 s hold in the long book (run
+                        // 47662117402). Without it the list builds the rows it shows, 84 in either (run 47663289841).
                     }
                 } else if tab == 2 {
                     HighlightRows(model: model) { dismiss() }
