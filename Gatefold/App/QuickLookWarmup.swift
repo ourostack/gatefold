@@ -1,4 +1,5 @@
 import Foundation
+import QuartzCore
 
 /// QuickLook, loaded off the main thread once the shelf is quiet, before a book's first chapter needs it.
 ///
@@ -18,10 +19,28 @@ enum QuickLookWarmup {
     }
 
     /// Whether QuickLook is loaded in this process.
-    static var isLoaded: Bool { false }
+    static var isLoaded: Bool {
+        guard let handle = dlopen(framework, RTLD_NOW | RTLD_NOLOAD) else { return false }
+        dlclose(handle)
+        return true
+    }
 
-    /// Loads QuickLook off the main thread and says how long it took.
+    /// Loads QuickLook off the main thread and says how long it took. It stays loaded: WebKit's own load of it, on main,
+    /// then finds it there. Loaded already, it returns at once.
     static func load() async -> Load {
-        Load(ms: 0, onMain: true)
+        await Task.detached(priority: .utility) {
+            let began = CACurrentMediaTime()
+            _ = dlopen(framework, RTLD_NOW)
+            return Load(ms: Int(((CACurrentMediaTime() - began) * 1_000).rounded()), onMain: pthread_main_np() != 0)
+        }.value
+    }
+
+    /// The launch's: once the shelf is quiet (`WebWarmup.startUnlessABookOpens`), whether or not a book is opening, as a
+    /// launch into a book needs it most. Logs how long it took.
+    static func startAtTheQuiet() {
+        Task {
+            let load = await load()
+            readerLog.notice("launch: QuickLook loaded off main in \(load.ms, privacy: .public) ms (gatefold#1070)")
+        }
     }
 }

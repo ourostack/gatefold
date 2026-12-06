@@ -187,6 +187,7 @@ enum WebWarmup {
         case .quiet: await MainQuiet.wait()
         }
         readerLog.notice("launch: web warm-up's turn (\(when.rawValue, privacy: .public)) at \(LaunchClock.sinceLaunch, privacy: .public) s after launch")
+        QuickLookWarmup.startAtTheQuiet()
         // A unit test took the warm-up over (`forgetForTest`) before the launch's turn came: its runs are the test's.
         if run != 0 {
             readerLog.notice("launch: web warm-up skipped; a test runs it")
