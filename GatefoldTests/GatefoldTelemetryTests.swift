@@ -705,6 +705,19 @@ struct GatefoldPlaceTelemetryTests {
         }
     }
 
+    /// The summary holding the install's first curl says, as a boolean, whether SwiftUI drew it before the Metal
+    /// pipeline was made (gatefold#1048). It's the only key added; the next summary doesn't carry it.
+    @Test func theInstallsFirstCurlSaysWhetherItFellBack() {
+        var frames = TurnFrames()
+        frames.add(.tap, longestMs: 900, drawn: .swiftui, firstCurlOfInstall: true)
+        let first = GatefoldTelemetry.turnFramesProperties(frames.take(), sent: .closed)
+        #expect(first["first_curl_fallback"] == .bool(true))
+        frames.add(.tap, longestMs: 30, drawn: .metal)
+        let next = GatefoldTelemetry.turnFramesProperties(frames.take(), sent: .closed)
+        #expect(next["first_curl_fallback"] == nil)
+        #expect(Set(first.keys) == Set(next.keys).union(["first_curl_fallback"]))
+    }
+
     /// A day's turn hitches from MetricKit: the turns, their hitch and animation time in whole ms (hitch ms per second is
     /// one over the other), and its bucket. Counts only, nothing about the book or the time.
     @Test func aDaysTurnHitchesSendOnlyCounts() throws {

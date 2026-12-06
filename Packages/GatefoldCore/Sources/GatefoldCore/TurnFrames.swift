@@ -43,15 +43,20 @@ public struct TurnFrames: Sendable, Equatable {
         public private(set) var leafTimes: [LeafBucket: Int] = [:]
         /// Turns by what drew them; a turn that neither curled nor faded isn't counted here.
         public private(set) var drawers: [Drawn: Int] = [:]
+        /// Set only in the summary that holds the install's first curl: true when SwiftUI drew it, before the Metal
+        /// pipeline was made. On a fresh install that curl can hold main for 500 to 944 ms while RenderBox prepares
+        /// SwiftUI's curl shader (gatefold#1048), so this counts how often a reader's first curl pays it. Nil otherwise.
+        public private(set) var firstCurlFellBack: Bool?
         public init() {}
         public func count(_ kind: Kind, _ bucket: Bucket) -> Int { counts[kind]?[bucket] ?? 0 }
         public func count(_ leaf: Leaf) -> Int { leaves[leaf] ?? 0 }
         public func count(_ bucket: LeafBucket) -> Int { leafTimes[bucket] ?? 0 }
         public func count(_ drawn: Drawn) -> Int { drawers[drawn] ?? 0 }
-        mutating func add(_ kind: Kind, _ bucket: Bucket, _ leaf: Leaf, _ drawn: Drawn?) {
+        mutating func add(_ kind: Kind, _ bucket: Bucket, _ leaf: Leaf, _ drawn: Drawn?, firstCurlOfInstall: Bool) {
             counts[kind, default: [:]][bucket, default: 0] += 1
             leaves[leaf, default: 0] += 1
             if let drawn { drawers[drawn, default: 0] += 1 }
+            if firstCurlOfInstall, drawn == .metal || drawn == .swiftui { firstCurlFellBack = drawn == .swiftui }
             turns += 1
         }
         mutating func addLeaf(_ bucket: LeafBucket) { leafTimes[bucket, default: 0] += 1 }
@@ -96,13 +101,16 @@ public struct TurnFrames: Sendable, Equatable {
     public init() {}
 
     /// A turn ended, begun by `input` (`tap` or `swipe`), its longest frame `longestMs`, its leaf `leaf` as it began,
-    /// drawn by `drawn` (nil: it neither curled nor faded). The first since the open counts as `first`. Returns the
-    /// summary to send once it holds `batch` turns.
+    /// drawn by `drawn` (nil: it neither curled nor faded). The first since the open counts as `first`.
+    /// `firstCurlOfInstall`: the app has never curled a page on this install before this turn; when the turn curled,
+    /// its summary says whether SwiftUI drew it (`Counts.firstCurlFellBack`). Returns the summary to send once it holds
+    /// `batch` turns.
     @discardableResult
-    public mutating func add(_ input: Kind, longestMs: Int, leaf: Leaf = .absent, drawn: Drawn? = nil) -> Counts? {
+    public mutating func add(_ input: Kind, longestMs: Int, leaf: Leaf = .absent, drawn: Drawn? = nil,
+                             firstCurlOfInstall: Bool = false) -> Counts? {
         let kind: Kind = hadFirst ? input : .first
         hadFirst = true
-        counts.add(kind, Self.bucket(ms: longestMs), leaf, drawn)
+        counts.add(kind, Self.bucket(ms: longestMs), leaf, drawn, firstCurlOfInstall: firstCurlOfInstall)
         guard counts.turns >= Self.batch else { return nil }
         return take()
     }

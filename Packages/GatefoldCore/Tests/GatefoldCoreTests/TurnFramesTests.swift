@@ -78,4 +78,21 @@ struct TurnFramesTests {
         #expect(f["drawn_fade"] == 1)
         #expect(f["turns"] == 5)
     }
+
+    /// The install's first curl says whether SwiftUI drew it, before the Metal pipeline (gatefold#1048), in its summary
+    /// alone. A fade or a turn that didn't curl says nothing, and no other summary carries it.
+    @Test func theInstallsFirstCurlSaysWhetherSwiftUIDrewIt() {
+        var frames = TurnFrames()
+        frames.add(.tap, longestMs: 30, drawn: .swiftui)
+        #expect(frames.take().firstCurlFellBack == nil, "not the install's first curl")
+        frames.add(.tap, longestMs: 30, drawn: .fade, firstCurlOfInstall: true)
+        frames.add(.tap, longestMs: 30, firstCurlOfInstall: true)
+        #expect(frames.take().firstCurlFellBack == nil, "neither curled")
+        frames.add(.tap, longestMs: 900, drawn: .swiftui, firstCurlOfInstall: true)
+        frames.add(.tap, longestMs: 30, drawn: .metal)
+        #expect(frames.take().firstCurlFellBack == true)
+        #expect(frames.take().firstCurlFellBack == nil, "sent once")
+        frames.add(.swipe, longestMs: 60, drawn: .metal, firstCurlOfInstall: true)
+        #expect(frames.take().firstCurlFellBack == false)
+    }
 }

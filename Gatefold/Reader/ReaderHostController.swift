@@ -421,10 +421,19 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         markForTest("reader.turnsJudged", turnsJudged.joined(separator: " | "))
     }
 
+    /// Set once this install has curled a page, so the counts mark its first curl alone
+    /// (`TurnFrames.Counts.firstCurlFellBack`). A reader updating from a build before this key counts his first curl
+    /// after the update too.
+    static let curledOnThisInstallKey = "GatefoldCurledOnThisInstall"
+
     private func noteTurnFrames(_ longestMs: Int?) {
         defer { turnInput = nil; turnLeaf = .absent; turnDrawn = nil }
         guard let input = turnInput, let longestMs else { return }
-        if let batch = turnFrames.add(input, longestMs: longestMs, leaf: turnLeaf, drawn: turnDrawn) {
+        let curled = turnDrawn == .metal || turnDrawn == .swiftui
+        let firstCurl = curled && !UserDefaults.standard.bool(forKey: Self.curledOnThisInstallKey)
+        if firstCurl { UserDefaults.standard.set(true, forKey: Self.curledOnThisInstallKey) }
+        if let batch = turnFrames.add(input, longestMs: longestMs, leaf: turnLeaf, drawn: turnDrawn,
+                                      firstCurlOfInstall: firstCurl) {
             GatefoldTelemetry.shared.capture(batch, sent: .batch)
         }
     }
