@@ -60,6 +60,11 @@ on:
       rounds:
         description: Real unfold's unfolds at each place in the book
         default: "3"
+      # A person's check of a fix at some places only: the others' jobs skip, so the dispatch holds only their Macs.
+      places:
+        description: Real unfold's places to unfold at, space-separated (0.12 0.31 0.83); empty unfolds at all five
+        type: string
+        default: ""
       # red-main's verify run (ourostack/.github tools/red-main, gatefold's `verifyInput`): the jobs that failed on main,
       # one per line. Only those run (scripts/ci-verify-jobs.py); empty, by hand, runs the full suite.
       verify_jobs:
@@ -2043,6 +2048,7 @@ jobs:
       timeout: ${{ matrix.timeout }}
       lane: ${{ matrix.lane }}
       main_lane: ${{ matrix.main_lane }}
+      skip: ${{ github.event_name == 'workflow_dispatch' && inputs.places != '' && !contains(format(' {0} ', inputs.places), format(' {0} ', matrix.place)) }}
 
   # A place GitHub cancelled from outside (during the simulator's first boot; gatefold#404, as the shards) unfolds again
   # in this run, on a fresh runner, as soon as every place has ended. The gate reads `retry-verdict-unfold`: green when
@@ -2092,6 +2098,7 @@ jobs:
       timeout: ${{ matrix.timeout }}
       lane: ${{ matrix.lane }}
       main_lane: ${{ matrix.main_lane }}
+      skip: ${{ github.event_name == 'workflow_dispatch' && inputs.places != '' && !contains(format(' {0} ', inputs.places), format(' {0} ', matrix.place)) }}
       try: "-retry"
 
   retry-verdict-unfold:

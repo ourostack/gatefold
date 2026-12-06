@@ -28,6 +28,10 @@ on:
         description: The main lane, 1 to 3, that this place waits in on a main push (see "macOS lanes" in app.yml)
         type: number
         required: true
+      skip:
+        description: True when a person's dispatch names other places (app.yml's `places`); this place doesn't unfold
+        type: boolean
+        default: false
       try:
         description: >-
           "-retry" when app.yml's `retry-unfold` job runs this place again after GitHub cancelled it (gatefold#404): its
@@ -47,6 +51,7 @@ on:
 jobs:
   place:
     name: Place
+    if: ${{ !inputs.skip }}
     runs-on: xcode-27
     # Lane (gatefold#286): on a pull request the 1 lane every open pull request shares (`lane`), and on a main push
     # one of main's 3 (`main_lane`); see "macOS lanes" in app.yml. Never cancel-in-progress.
