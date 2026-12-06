@@ -25,7 +25,7 @@ final class ContentsOpenUITests: XCTestCase {
     /// (the top of the list, then his chapter's, each twice), where main built 122 and 800.
     static let rowsLimit = 100
     private static let opens = 3
-    /// Seconds of frames after the tap: the sheet's rise takes about half a second.
+    /// Seconds of frames after the open: the sheet's rise takes about half a second.
     private static let tail: TimeInterval = 2.5
 
     override func setUp() {
@@ -83,14 +83,14 @@ final class ContentsOpenUITests: XCTestCase {
                 shown = readsUntil(reads: 10) { app.buttons["reader.contents"].exists }
                 if shown.hung { break }
             }
-            let button = app.buttons["reader.contents"]
-            guard button.exists else {
+            guard app.buttons["reader.contents"].exists else {
                 XCTFail("open \(open) of \(book): the controls came up\(shown.hung ? " (hang guard)" : "")")
                 return
             }
-            // Nothing reads the app between the tap and the frames' end: a read has the app describe its screen on
-            // main, which would be counted as the open's.
-            let times = clock.frames(tail: Self.tail) { button.tap() }
+            // Nothing reads the app between the open and the frames' end: a read, a tap's included, has the app
+            // describe its screen on main, which would be counted as the open's. So Contents opens by notification,
+            // as its button would (`FrameClock.open`), with the controls up as when he taps it.
+            let times = clock.frames(tail: Self.tail) { clock.open("contents") }
             let up = readsUntil(reads: 60) { contentsRows.firstMatch.exists }
             XCTAssertTrue(up.ok, "open \(open) of \(book): Contents came up within \(up.reads) reads\(up.hung ? " (hang guard)" : "")")
             let rows = Int(el("contents.rowsBuilt").value as? String ?? "") ?? -1

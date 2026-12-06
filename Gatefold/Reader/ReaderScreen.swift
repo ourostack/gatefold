@@ -380,6 +380,17 @@ struct ReaderScreen: View {
         .task { await flipForFilming() }
         #if DEBUG
         .onReceive(NotificationCenter.default.publisher(for: PostureBell.rang)) { _ in turnPosture() }
+        // UI tests only: a sheet opened as its button would, without XCTest reading the app (`FrameLogNames.sheets`).
+        .onReceive(NotificationCenter.default.publisher(for: FrameLog.openSheet)) { note in
+            switch note.object as? String {
+            case "contents": showContents = true
+            case "search":
+                model.host?.panelOpening()
+                showSearch = true
+            case "appearance": showAppearance = true
+            default: break
+            }
+        }
         .task { await turnPostureOnTimer() }
         #endif
         .alert("Something went wrong", isPresented: .constant(model.errorMessage != nil)) {

@@ -434,6 +434,10 @@ struct FrameClock {
         return (times, try? String(contentsOf: profile, encoding: .utf8))
     }
 
+    /// Has the reader open `sheet` (one of `FrameLogNames.sheets`) as its button would, without XCTest reading the
+    /// app: a tap, even by its point, has XCTest describe the app's screen on main first.
+    func open(_ sheet: String) { post(FrameLogNames.openNotification(sheet)) }
+
     private func post(_ name: String) {
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(name as CFString),
                                              nil, nil, true)
