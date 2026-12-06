@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Offline test of scripts/ci-settle.sh against load.log files written as the sampler writes them: no runner.
+#   bash scripts/test-ci-settle.sh
+set -uo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+work="$(mktemp -d)"
+fails=0
+export CI_SETTLE_CPUS=3 CI_SETTLE_POLL=0.1
+
+sample() { # sample <log> <HH:MM:SS> <1-minute load> <runnable>: one whole sample, as ci-load-sample.sh writes it
+  printf '== %s { %s 300.00 200.00 }\nmemory: free 40%%\n 53.1 148752 DeviceHub\ncpu: host 126%%, simulator 31%% of 300%%; threads 2429, runnable %s (simulator 78), blocked 4\n' \
+    "$2" "$3" "$4" >> "$1"
+}
+expect() { # expect <name> <output> <pattern>
+  if printf '%s\n' "$2" | grep -qE "$3"; then echo "ok: $1"; else echo "FAIL: $1: wanted /$3/, got: $2"; fails=$((fails + 1)); fi
+}
+
+# 1. Samples taken before it began never count: two old quiet samples, then a busy one and two quiet ones.
+log="$work/settles.log"
+sample "$log" 01:40:00 10.00 2; sample "$log" 01:40:20 10.00 2
+( sleep 0.3; sample "$log" 01:41:00 742.00 829; sleep 0.3; sample "$log" 01:41:20 300.00 5; sleep 0.3; sample "$log" 01:41:40 85.44 4 ) &
+out="$(sh "$here/ci-settle.sh" "$log" 20)"; wait
+expect "settles on two new samples under 2 x CPUs" "$out" "^settled after [0-9]+ s: 4 runnable threads, under 6 \(2 x 3 CPUs\) twice in a row; last sample 01:41:40 4 85.44"
+
+# 2. A busy sample between quiet ones starts the count again.
+log="$work/again.log"; : > "$log"
+( sleep 0.3; sample "$log" 01:41:00 50.00 5; sleep 0.3; sample "$log" 01:41:20 60.00 40; sleep 0.3; sample "$log" 01:41:40 50.00 3
+  sleep 0.3; sample "$log" 01:42:00 40.00 2 ) &
+out="$(sh "$here/ci-settle.sh" "$log" 20)"; wait
+expect "a busy sample restarts the count" "$out" "last sample 01:42:00 2 40.00"
+
+# 3. A sample whose cpu line isn't written yet is read again, not taken as 0 runnable or an error.
+log="$work/partial.log"; : > "$log"
+( sleep 0.3; sample "$log" 01:41:00 50.00 4; sleep 0.3; printf '== 01:41:20 { 50.00 40.00 30.00 }\nmemory: free 40%%\n' >> "$log"
+  sleep 0.5; printf 'cpu: host 1%%, simulator 1%% of 300%%; threads 9, runnable 3 (simulator 1), blocked 0\n' >> "$log" ) &
+out="$(sh "$here/ci-settle.sh" "$log" 20 2>&1)"; wait
+expect "a half-written sample waits for its cpu line" "$out" "^settled after [0-9]+ s: 3 runnable threads.*last sample 01:41:20 3 50.00"
+if printf '%s\n' "$out" | grep -q "expression"; then echo "FAIL: a half-written sample made a shell error: $out"; fails=$((fails + 1)); else echo "ok: a half-written sample makes no shell error"; fi
+
+# 4. A runner that never settles ends at the cap, with a warning annotation and exit 0.
+log="$work/never.log"; : > "$log"
+( for t in 01 02 03 04 05 06; do sleep 0.3; sample "$log" "01:41:$t" 400.00 300; done ) &
+out="$(sh "$here/ci-settle.sh" "$log" 1)"; code=$?; wait
+expect "the cap ends it" "$out" "^not settled by the cap, 1 s: last sample 01:41:0[0-9] 300 400.00"
+expect "the cap writes a warning annotation" "$out" "^::warning title=Setup load never settled::"
+[ "$code" = 0 ] && echo "ok: the cap never fails the job" || { echo "FAIL: exit $code at the cap"; fails=$((fails + 1)); }
+
+# 5. No load.log at all (the sampler never started) ends at the cap too, never an error.
+out="$(sh "$here/ci-settle.sh" "$work/missing.log" 1 2>&1)"; code=$?
+expect "no log ends at the cap" "$out" "^not settled by the cap, 1 s: last sample none"
+[ "$code" = 0 ] && echo "ok: no log never fails the job" || { echo "FAIL: exit $code with no log"; fails=$((fails + 1)); }
+
+[ "$fails" = 0 ] && echo "ci-settle: all passed" || { echo "ci-settle: $fails failed"; exit 1; }

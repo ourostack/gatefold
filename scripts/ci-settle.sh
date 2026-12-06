@@ -1,0 +1,51 @@
+#!/bin/sh
+# Holds a UI-test shard's first test until the runner's setup load has settled, read from the load sampler's log:
+#   ci-settle.sh <load.log> <cap seconds>
+#   bash scripts/test-ci-settle.sh     (its offline test)
+# Setup leaves a 3-CPU runner far past its CPUs while the simulator's first-boot daemons run. In probe run 47462841499
+# (ipad-taps-rest) the 1-minute load reached 742 at 01:49:51, with up to 829 runnable threads; in the log-stream A/B
+# (run 47434591531) it was 300 to 446, and still 171 when the first test started. Tests that start in that storm are
+# starved, and starved runners caused most of main's reds on 2026-12-04.
+# This waits for two load.log samples in a row, taken after it began, with fewer runnable threads than twice the CPUs
+# (the sample's `runnable N`: what waits for a CPU now; the 1-minute load trails it by minutes, so it is only logged
+# beside it), and ends by <cap> whatever the count, so it never fails the job. In probe run 47462841499 it settled
+# after 92 s. It says how long it waited and the sample it ended on, so each wait is measured; at the cap it writes a
+# warning annotation. It reads each sample as ci-load-sample.sh writes it (every 20 s), looking every 5 s.
+# CI_SETTLE_CPUS and CI_SETTLE_POLL stand in for the CPU count and the 5 s in its test.
+set -u
+log="$1"
+cap="$2"
+cpus="${CI_SETTLE_CPUS:-$(sysctl -n hw.ncpu)}"
+poll="${CI_SETTLE_POLL:-5}"
+bar=$((cpus * 2))
+start="$(date +%s)"
+seen="$(grep -c '^== [0-9]' "$log" 2>/dev/null)" || seen=0
+under=0
+last="none"
+while :; do
+  now="$(date +%s)"
+  waited=$((now - start))
+  count="$(grep -c '^== [0-9]' "$log" 2>/dev/null)" || count=0
+  if [ "$count" -gt "$seen" ]; then
+    # `== HH:MM:SS { 1m 5m 15m }`, then its `cpu: ... runnable N (simulator M) ...` line. A sample counts once its
+    # cpu line is written; until then it is read again on the next look.
+    last="$(awk '/^== [0-9]/ { at = $2; load = $4; run = "" } /^cpu: / { run = $0; sub(/.*runnable /, "", run); sub(/ .*/, "", run) } END { print at, (run == "" ? "-" : run), load }' "$log")"
+    run="$(echo "$last" | awk '{ print $2 }')"
+    if [ "$run" = "-" ]; then
+      seen=$((count - 1))
+    else
+      seen="$count"
+      if [ "$run" -lt "$bar" ]; then under=$((under + 1)); else under=0; fi
+      if [ "$under" -ge 2 ]; then
+        echo "settled after ${waited} s: ${run} runnable threads, under ${bar} (2 x ${cpus} CPUs) twice in a row; last sample ${last} (at, runnable, 1-minute load)"
+        exit 0
+      fi
+    fi
+  fi
+  if [ "$waited" -ge "$cap" ]; then
+    echo "not settled by the cap, ${cap} s: last sample ${last} (at, runnable threads, 1-minute load); bar ${bar} runnable"
+    echo "::warning title=Setup load never settled::The first test started at the settle cap (${cap} s) with the runner still past ${bar} runnable threads; last sample ${last} (at, runnable, 1-minute load). Its tests ran on a starved runner."
+    exit 0
+  fi
+  sleep "$poll"
+done
