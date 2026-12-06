@@ -42,6 +42,8 @@ split() {
       if (!/delaysWebProcessLaunchUntilFirstLoad/) { print >> reader; fflush(reader) }
       next
     }
+    # Probe only (probe/rotate-frames-why): why each probed view re-evaluated, into reader.log.
+    $5 == "[com.apple.SwiftUI:Changed" { print >> reader; fflush(reader); next }
     $5 !~ /^\[bot\.ouro\.gatefold(:|\])/ || /text:/ { next }
     $5 == "[bot.ouro.gatefold:reader]" { print >> reader; fflush(reader) }
     /place (read|write)|place:|location |reflow|landing|landed|reopen|tapped|warm:|open:|first page|pages:|turn:|spread:|veil:|settle [0-9]|REPRO|snapshot:|back:/ \
@@ -81,7 +83,8 @@ EOF
 }
 
 PREDICATE='subsystem == "bot.ouro.gatefold" OR (process == "runningboardd" AND eventMessage CONTAINS "bot.ouro.gatefold")
-        OR (process == "Gatefold" AND subsystem == "com.apple.WebKit" AND category == "Process" AND eventMessage CONTAINS[c] "launch")'
+        OR (process == "Gatefold" AND subsystem == "com.apple.WebKit" AND category == "Process" AND eventMessage CONTAINS[c] "launch")
+        OR (process == "Gatefold" AND subsystem == "com.apple.SwiftUI" AND category == "Changed Body Properties")'
 APP_LOG_RESTARTS="${APP_LOG_RESTARTS:-3}"
 APP_LOG_FIRST_LINE_WITHIN="${APP_LOG_FIRST_LINE_WITHIN:-180}"
 

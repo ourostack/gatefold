@@ -62,6 +62,7 @@ struct LibraryView: View {
     }
 
     var body: some View {
+        let _ = Self._logChanges()
         let library = app.library
         // No NavigationStack: the shelf pushes nothing (Catalogs and sign-in bring their own), and a stack's hidden
         // bar stayed laid out under the reader, where a slide UIKit gave it held XCTest's count open (ShelfStackTests).
@@ -69,6 +70,7 @@ struct LibraryView: View {
         // The screen's safe area, measured outside the scroll view: its size is the safe size and its
         // insets the system's own, however the hardware reports them.
         GeometryReader { outer in
+        let _ = readerLog.notice("probe shelf: outer \(outer.size.width, privacy: .public)x\(outer.size.height, privacy: .public) insets \(outer.safeAreaInsets.top, privacy: .public) \(outer.safeAreaInsets.leading, privacy: .public) \(outer.safeAreaInsets.bottom, privacy: .public) \(outer.safeAreaInsets.trailing, privacy: .public) at media \(CACurrentMediaTime(), privacy: .public)")
         // Scrolls the shelf back to its top when a note comes, so it's seen.
         ScrollViewReader { proxy in
         ScrollView {
@@ -592,6 +594,7 @@ struct BookTile: View {
     var onOpen: (LibraryBook) -> Void
 
     var body: some View {
+        let _ = Self._logChanges()
         let state = app.library.state(of: book)
         Button {
             switch state {
