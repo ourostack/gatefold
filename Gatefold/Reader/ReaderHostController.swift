@@ -701,7 +701,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             view.addSubview(picture)
             closePicture = picture
         }
+        // Its web view goes to the next book's first spread, its page process already through its first page: a later
+        // open waited 3 to 6 s on CI for a new one (gatefold#1084). Only the page's own navigator: not its counters'
+        // or standby's.
+        navigator.handsOnWebViewWhenRemoved = true
         Self.retire(navigator)
+        readerLog.notice("close: a web view kept for the next book \(EPUBNavigatorViewController.hasWarmWebView, privacy: .public)")
         resumeIfUncovered(all: true)
     }
 
