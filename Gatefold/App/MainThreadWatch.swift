@@ -42,6 +42,9 @@ final class MainThreadWatch: @unchecked Sendable {
         return raw
     }()
 
+    /// Where the watch's lines go: reader.log in the app, a test's own list in a unit test.
+    private let note: @Sendable (String) -> Void
+
     private static let shared = MainThreadWatch()
     private static let logAtMs = 1_000
     private static let maxFrames = 64
@@ -49,20 +52,42 @@ final class MainThreadWatch: @unchecked Sendable {
     private static let stateBytes = 272
     private static let stateCount = mach_msg_type_number_t(272 / 4)
 
+    init(note: @escaping @Sendable (String) -> Void = { readerLog.notice("\($0, privacy: .public)") }) {
+        self.note = note
+    }
+
+    deinit {
+        frames.deallocate()
+        registers.deallocate()
+        profileFrames?.deallocate()
+        profileSample?.deallocate()
+    }
+
     /// Starts the watch in a UI-test launch; does nothing otherwise.
     @MainActor
     static func startIfUITest() {
         guard LaunchOptions.isUITest else { return }
+        shared.watchMain()
+    }
+
+    /// Starts watching main, from main: the thread it samples is the one this is called on.
+    @MainActor
+    func watchMain() {
         let main = mach_thread_self()
         let thread = pthread_self()
         let top = UInt(bitPattern: pthread_get_stackaddr_np(thread))
         let size = UInt(pthread_get_stacksize_np(thread))
-        shared.queue.async {
-            shared.mainThread = main
-            shared.stackHigh = top
-            shared.stackLow = top - size
-            shared.start()
+        queue.async { [self] in
+            mainThread = main
+            stackHigh = top
+            stackLow = top - size
+            start()
         }
+    }
+
+    /// Unit tests: stops the watch's timer, so the watch can go once the test is done with it.
+    func stop() {
+        queue.sync { timer?.cancel(); timer = nil }
     }
 
     private func start() {
@@ -82,7 +107,7 @@ final class MainThreadWatch: @unchecked Sendable {
         timer.setEventHandler { [unowned self] in tick() }
         self.timer = timer
         timer.resume()
-        readerLog.notice("main: watch started")
+        note("main: watch started")
     }
 
     private func tick() {
@@ -92,7 +117,7 @@ final class MainThreadWatch: @unchecked Sendable {
             let gap = Self.ms(from: last, to: now)
             if gap >= Self.logAtMs {
                 lastGapWasLate = true
-                readerLog.notice("main: watch tick late \(gap, privacy: .public) ms (the process wasn't run)")
+                note("main: watch tick late \(gap) ms (the process wasn't run)")
             }
         }
         lastTick = now
@@ -100,7 +125,7 @@ final class MainThreadWatch: @unchecked Sendable {
         if let sent = outstanding {
             let waited = Self.ms(from: sent, to: now)
             if waited >= nextStillHeldMark {
-                readerLog.notice("main: still held after \(waited, privacy: .public) ms")
+                note("main: still held after \(waited) ms")
                 nextStillHeldMark = waited + 5_000
             }
             // Not on a late tick: the process itself wasn't being run, and main's stack says nothing then.
@@ -125,7 +150,7 @@ final class MainThreadWatch: @unchecked Sendable {
     private func answered(sent: DispatchTime, at answered: DispatchTime) {
         outstanding = nil
         let held = Self.ms(from: sent, to: answered)
-        if held >= Self.logAtMs { readerLog.notice("main: held \(held, privacy: .public) ms") }
+        if held >= Self.logAtMs { note("main: held \(held) ms") }
     }
 
     /// Logs main's stack, innermost frame first, a few frames a line: each `image+0xoffset` (for `atos`
@@ -135,14 +160,14 @@ final class MainThreadWatch: @unchecked Sendable {
         let began = DispatchTime.now()
         let (count, resumed) = sampleMain()
         let suspendedUs = (DispatchTime.now().uptimeNanoseconds &- began.uptimeNanoseconds) / 1_000
-        readerLog.notice("main: sample \(number, privacy: .public) at \(waited, privacy: .public) ms: \(count, privacy: .public) frames, main suspended at most \(suspendedUs, privacy: .public) us\(resumed ? "" : "; resume failed", privacy: .public)")
+        note("main: sample \(number) at \(waited) ms: \(count) frames, main suspended at most \(suspendedUs) us\(resumed ? "" : "; resume failed")")
         guard count > 0 else { return }
         let described = (0..<count).map { Self.describe(frames[$0], isReturn: $0 > 0) }
         var line = 0
         for start in stride(from: 0, to: described.count, by: Self.framesPerLine) {
             line += 1
             let part = described[start..<min(start + Self.framesPerLine, described.count)].joined(separator: " < ")
-            readerLog.notice("main: sample \(number, privacy: .public).\(line, privacy: .public) at \(waited, privacy: .public) ms: \(part, privacy: .public)")
+            note("main: sample \(number).\(line) at \(waited) ms: \(part)")
         }
     }
 
