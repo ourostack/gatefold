@@ -313,6 +313,9 @@ struct RootView: View {
                         shelfShown = true
                         readerLog.notice("launch: shelf built behind the reopen picture at \(LaunchClock.sinceLaunch, privacy: .public) s")
                     }
+            } else if app.hasOnboarded, reader != nil, ProcessInfo.processInfo.environment["GATEFOLD_PROBE_NO_SHELF"] == "1" {
+                // Probe only (probe/rotate-frames-noshelf): nothing under the reader, the most holding the shelf could save.
+                Color.clear
             } else if app.hasOnboarded {
                 // The shelf in the window's room, or at the size it had in view while a book covers it (`shelfSize`).
                 Color.clear
