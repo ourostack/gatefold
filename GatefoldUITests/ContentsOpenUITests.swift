@@ -2,7 +2,7 @@ import GatefoldCore
 import UIKit
 import XCTest
 
-/// Contents opens as fast in a long book as in a short one, and never holds the screen 1.5 s. On main the list built
+/// Contents opens as fast in a long book as in a short one, and never holds the screen 1 s. On main the list built
 /// every row twice as the sheet came up: 122 rows for Pride and Prejudice's 61 entries and 800 for a 400-entry contents,
 /// and the 400-entry book's first open held the screen 1320 ms (run 47662117402). A list that builds only the rows it
 /// shows builds the same 84 in both books (run 47663289841).
@@ -15,12 +15,14 @@ final class ContentsOpenUITests: XCTestCase {
     private var app: XCUIApplication!
     private let clock = FrameClock()
 
-    /// The longest frame gap an open may take, in either book. Main's opens: 578 to 808 ms in Pride and Prejudice and
-    /// 366 to 1320 ms in the 400-entry book (run 47662117402). Building only the rows on screen: 349 to 881 ms in
-    /// either book on two runs (47663289841, 47666652048), and up to 1236 ms on a slower runner (47668431828), where an
-    /// empty sheet with the same detents took 77 to 236 ms. So this bound is a ceiling for now: the rest of the open is
-    /// the list laying out the rows it shows, and the bound comes down as that does. Rows built tell the books apart.
-    static let holdLimitMs = 1500.0
+    /// The longest frame gap an open may take, in either book. Main's opens, tapped: 578 to 808 ms in Pride and
+    /// Prejudice and 366 to 1320 ms in the 400-entry book (run 47662117402). Building only the rows on screen, tapped:
+    /// 349 to 1236 ms, but each tap had XCTest describe the app's screen on main inside the timed window, 343 to 457 ms
+    /// of each open (probe run 47674427561). Opened by notification, so nothing of XCTest's is timed: 317 to 566 ms in
+    /// either book (run 47685072290), and 362 to 649 ms over four more launches (probe run 47688605866), where an
+    /// empty sheet with the same detents took 68 to 174 ms. The bound allows a runner half again as slow; it comes down
+    /// as the list's layout does.
+    static let holdLimitMs = 1000.0
     /// At most this many rows built in an open, in any book: building only the rows on screen built 84 in both books
     /// (the top of the list, then his chapter's, each twice), where main built 122 and 800.
     static let rowsLimit = 100
