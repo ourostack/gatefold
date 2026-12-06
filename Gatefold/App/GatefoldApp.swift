@@ -49,6 +49,9 @@ struct GatefoldApp: App {
                     app.handOver(url)
                 }
                 .task { await app.start() }
+                #if DEBUG
+                .task { ShelfWatch.start(app) }
+                #endif
                 .task {
                     LaunchClock.firstFrame(); OwnLaunchWork.firstFrame()
                     // UI tests (`-GatefoldMetalCurl`, gatefold#1048): the Metal curl's pipeline, made once launch is quiet.

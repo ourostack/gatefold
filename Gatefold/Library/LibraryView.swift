@@ -98,6 +98,9 @@ struct LibraryView: View, Equatable {
     }
 
     var body: some View {
+        #if DEBUG
+        let _ = Self._logChanges()
+        #endif
         let library = app.library
         // No NavigationStack: the shelf pushes nothing (Catalogs and sign-in bring their own), and a stack's hidden
         // bar stayed laid out under the reader, where a slide UIKit gave it held XCTest's count open (ShelfStackTests).
@@ -1278,7 +1281,10 @@ final class ShelfBuilds {
 
     static func note() {
         guard LaunchOptions.isUITest else { return }
-        DispatchQueue.main.async { shared.count += 1 }
+        DispatchQueue.main.async {
+            shared.count += 1
+            readerLog.notice("shelf watch: shelf content build \(shared.count, privacy: .public)")
+        }
     }
 }
 #endif
