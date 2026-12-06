@@ -184,6 +184,30 @@ final class ViewAnimationLedgerTests: XCTestCase {
         return animation
     }
 
+    /// UIKit held a 0.2 s position animation open 14.3 s as a book opened at launch in main run 47661572439
+    /// (ContentsCloseUITests, job 146122607326), and 10.9 s in run 47642802987, and the census could say only "on no
+    /// layer": nothing named the view it had been on. One open whose layer is freed still names the views it was added
+    /// on, however many adds come after it.
+    func testAnOpenOneWhoseLayerIsFreedStillNamesItsViews() throws {
+        var held: CAAnimation?
+        autoreleasepool {
+            let bar = LedgerProbeBar(frame: CGRect(x: 0, y: 0, width: 100, height: 32))
+            let inner = UIView(frame: bar.bounds)
+            bar.addSubview(inner)
+            held = animation("position", 0.21, on: inner.layer, starts: 1, stops: 0)
+        }
+        let one = try XCTUnwrap(held)
+        defer { ViewAnimationLedger.forget(one) }
+        // More adds than the ledger keeps before it drops those whose layer is gone, each on a layer then freed.
+        for _ in 0..<4100 {
+            autoreleasepool { ViewAnimationLedger.added(CABasicAnimation(keyPath: "opacity"), to: CALayer(), key: "opacity") }
+        }
+        let report = try XCTUnwrap(AnimationCensus.heldLong(over: 0), "it is held")
+        let line = try XCTUnwrap(report.components(separatedBy: "; ").first { $0.contains("position 0.21 s") }, report)
+        XCTAssertTrue(line.contains("UIView<LedgerProbeBar"), "it names the views it was on: \(line)")
+        XCTAssertTrue(line.contains("is gone"), "and says its layer is gone: \(line)")
+    }
+
     /// UIKit started one of its block animations twice, stopped it once and freed its layer, in the Search sheet in main
     /// runs 46643836298 and 46676547102 (gatefold#856): XCTest's count stayed one above none, and every tap after waited
     /// 60 s. The census loop tells XCTest of the stop it was owed, closes it, and writes it as put back, not held.
@@ -313,3 +337,6 @@ final class ViewAnimationLedgerTests: XCTestCase {
         XCTAssertTrue(verdict.passes, "nothing was held: \(verdict.report)")
     }
 }
+
+/// A view with a name of its own, for the ledger to name.
+private final class LedgerProbeBar: UIView {}
