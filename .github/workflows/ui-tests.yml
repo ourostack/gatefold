@@ -349,7 +349,9 @@ jobs:
           # (run 42393941976's reviewer leg printed nothing, since this read the log only at the end).
           # --launch-watch: a "Launch bot.ouro.gatefold" that makes no app process in 90 s is stopped then, not at
           # this step's limit (exit 125; scripts/ci-within.py), and so is a step whose test runner hasn't started
-          # 6 min in. ci-retry.py runs the shard once more, as a new job on a fresh runner and simulator.
+          # 6 min in. So is a shard whose SpringBoard never goes idle: 3 of XCUITest's waits for it running out at
+          # 60 s (exit 122; main's run 47641022752 lost a minute on each of 119 in ipad-taps-rest). ci-retry.py runs
+          # the shard once more, as a new job on a fresh runner and simulator.
           run_tests() {
             python3 -I scripts/ci-within.py --until "$STEP_UNTIL" --launch-watch "$RUNNER_TEMP/ui.log" "$UDID" -- xcodebuild test-without-building -xctestrun "$XCTESTRUN" \
               -destination "$DESTINATION" "${only[@]}" \

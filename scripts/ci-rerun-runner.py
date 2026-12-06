@@ -12,6 +12,7 @@ reruns the failed jobs, once (the run's first attempt only), when every failed o
 - says no app code ran (ui-tests.yml's "rerun it on a fresh runner" line, or ci-simulator.py's "No app code ran"),
 - lost its runner ("The hosted runner lost communication with the server"),
 - crashed in Apple's accessibility code, not the app (ci-crashes.sh's line; gatefold#695),
+- had a SpringBoard that never went idle (ci-within.py's line; main's run 47641022752, ipad-taps-rest),
 - was cancelled (none of our workflows cancels a job of a run that goes on, so it was stopped from outside), or
 - is a summary check that fails only because a shard did (SUMMARIES).
 

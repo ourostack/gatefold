@@ -2,6 +2,7 @@
 """CI only: run a test command so that a hang ends it gently before its step's limit (gatefold#126).
 
     python3 -I scripts/ci-within.py --until <epoch seconds> [--launch-watch <ui.log> <udid>] -- xcodebuild test-without-building ...
+                                    # --launch-watch also runs the SpringBoard watch on the same ui.log
     python3 -I scripts/ci-within.py left <job start> <limit> <boot> <setup> <reserve> <cap>   # the time-left action
     python3 -I scripts/ci-within.py --selftest
 
@@ -22,6 +23,16 @@ alone. A process that came up and went is not this: XCUITest reports that itself
 title, when the test step has run START_LIMIT seconds and the test runner has written no line and neither it nor the app
 has a process on the device: the step stalled before any test could launch anything, so no "Launch" line ever comes.
 The retry is a new job on a fresh runner and simulator; a simulator whose launch hung can't launch anything after it.
+
+It also stops a shard whose SpringBoard never goes idle (SpringBoardWatch). XCUITest waits for SpringBoard to idle
+before each tap, and gives up after 60 s with "App animations complete notification not received". Main's App run
+47641022752 at f592d7c4 had ipad-taps-rest (job 146064119226) give up on 119 of its 436 waits, each a minute lost, its
+tests passing at 1.7 to 30 min each, until it was cancelled 3 h 7 min into its tests. In the 1,075 other shard logs of the 20 main
+runs from 47470522905 to 47661572439 (12-05 to 12-06), SpringBoard ran out on 1 of 132,910 idle waits (the app's and
+SpringBoard's), in 47587909332's ipad-place-shelf. So SPRINGBOARD_LIMIT such misses stop the command as above, with
+SPRINGBOARD_TITLE's line, exiting SPRINGBOARD_SICK: the runner, not the app, and scripts/ci-retry.py runs the shard once
+more on a fresh runner (`springboard_sick`). Only a miss straight after a wait for com.apple.springboard counts; one
+after a wait for the app is the app's.
 
 `left` is the time-left action's sum (gatefold#198): the step's `until` is the end of the tests' whole budget plus
 GRACE, so the stop comes when the budget ends, not GRACE before it. It came out of the budget before, and a minute
@@ -54,6 +65,13 @@ LAUNCH_TITLE = "The app never launched"
 # the step's "running:" line to its first test case took a median 48 s, 70 s at the 99th percentile, and 266 s at most
 # (ipad-undo-chapter, job 142534597958, whose runner wrote its first line 249 s in). 360 s clears that by 111 s.
 START_LIMIT = 360
+# A shard whose SpringBoard misses this many idle waits is stopped. No healthy shard had more than 1 (the doc above), so
+# 3 lets a passing blip by, and the stop costs 3 min, not the hour the sick one took.
+SPRINGBOARD_LIMIT = 3
+SPRINGBOARD_SICK = 122
+SPRINGBOARD_TITLE = "SpringBoard never went idle"
+IDLE_WAIT = re.compile(r"^\s+t = +[\d.]+s +Wait for (\S+) to idle$")
+IDLE_MISS = re.compile(r"^\s+t = +[\d.]+s +App animations complete notification not received, will attempt to continue\.?$")
 ACTIVITY = re.compile(r"^\s+t = +(?:[\d.]+|nan)s ")
 # A line only the test runner writes: its suites and cases, or an XCUITest step.
 RUNNER_LINE = re.compile(r"^Test (?:Suite|Case) '|^\s+t = +(?:[\d.]+|nan)s |^\S+ \S+ \S+-Runner\[\d+:")
@@ -77,24 +95,13 @@ def pgrep(udid, pattern=app_pattern):
     return [int(p) for p in found.split()]
 
 
-class LaunchWatch:
-    """Reads the ui.log at `path` as it grows. poll(now) returns the error line once the latest XCUITest step has been
-    "Launch bot.ouro.gatefold" for `limit` seconds and `pids()` has shown no app process since, else None. A pid that
-    XCUITest terminated before the launch is the old app's, not the launch's. It also returns one when `start` seconds
-    have passed since its first poll (the test step's start) and the test runner has neither written a line nor had a
-    process (`runners()`), nor the app a process: the step stalled before any test could run."""
+class LogLines:
+    """Reads the ui.log at `path` as it grows: new() gives the whole lines written since it last did."""
 
-    def __init__(self, path, udid, pids=None, limit=LAUNCH_LIMIT, runners=None, start=START_LIMIT):
-        self.path, self.limit, self.start = path, limit, start
-        self.pids = pids or (lambda: pgrep(udid))
-        self.runners = runners or (lambda: pgrep(udid, runner_pattern))
-        self.offset, self.partial = 0, ""
-        self.since, self.came_up, self.gone = None, False, set()
-        self.began, self.runner_up = None, False
+    def __init__(self, path):
+        self.path, self.offset, self.partial = path, 0, ""
 
-    def poll(self, now):
-        if self.began is None:
-            self.began = now
+    def new(self):
         try:
             with open(self.path, errors="replace") as log:
                 log.seek(self.offset)
@@ -103,7 +110,29 @@ class LaunchWatch:
         except FileNotFoundError:
             text = ""
         *lines, self.partial = (self.partial + text).split("\n")
-        for line in lines:
+        return lines
+
+
+class LaunchWatch:
+    """Reads the ui.log at `path` as it grows. poll(now) returns the error line once the latest XCUITest step has been
+    "Launch bot.ouro.gatefold" for `limit` seconds and `pids()` has shown no app process since, else None. A pid that
+    XCUITest terminated before the launch is the old app's, not the launch's. It also returns one when `start` seconds
+    have passed since its first poll (the test step's start) and the test runner has neither written a line nor had a
+    process (`runners()`), nor the app a process: the step stalled before any test could run."""
+
+    title, status = LAUNCH_TITLE, LAUNCH_HUNG
+
+    def __init__(self, path, udid, pids=None, limit=LAUNCH_LIMIT, runners=None, start=START_LIMIT):
+        self.log, self.limit, self.start = LogLines(path), limit, start
+        self.pids = pids or (lambda: pgrep(udid))
+        self.runners = runners or (lambda: pgrep(udid, runner_pattern))
+        self.since, self.came_up, self.gone = None, False, set()
+        self.began, self.runner_up = None, False
+
+    def poll(self, now):
+        if self.began is None:
+            self.began = now
+        for line in self.log.new():
             if RUNNER_LINE.match(line):
                 self.runner_up = True
             if TERMINATE.match(line):
@@ -138,6 +167,35 @@ class LaunchWatch:
                 "runner (scripts/ci-within.py)")
 
 
+class SpringBoardWatch:
+    """Reads the ui.log at `path` as it grows. poll(now) returns the error line once `limit` of XCUITest's waits for
+    SpringBoard to idle have run out ("App animations complete notification not received" straight after "Wait for
+    com.apple.springboard to idle"), else None."""
+
+    title, status = SPRINGBOARD_TITLE, SPRINGBOARD_SICK
+
+    def __init__(self, path, limit=SPRINGBOARD_LIMIT):
+        self.log, self.limit = LogLines(path), limit
+        self.waits = self.misses = 0
+        self.after_springboard = False
+
+    def poll(self, now):
+        for line in self.log.new():
+            if IDLE_MISS.match(line):
+                self.misses += self.after_springboard
+                self.after_springboard = False
+            elif ACTIVITY.match(line):
+                wait = IDLE_WAIT.match(line)
+                self.after_springboard = bool(wait) and wait[1] == "com.apple.springboard"
+                self.waits += self.after_springboard
+        if self.misses < self.limit:
+            return None
+        return (f"SpringBoard on this runner never went idle: {self.misses} of XCUITest's {self.waits} waits for it ran "
+                "out at 60 s (\"App animations complete notification not received\"), so each of its steps lost a "
+                "minute. The runner, not the app: SpringBoard is the simulator's, and the app's own waits are not "
+                "counted. Stopped; the shard runs once more, on a fresh runner (scripts/ci-within.py)")
+
+
 def stop(child, settle):
     """SIGINT, so xcodebuild closes its result bundle; its process group killed if it hasn't ended `settle` s later."""
     child.send_signal(signal.SIGINT)
@@ -159,17 +217,19 @@ def run(seconds, argv, settle=SETTLE, watch=None, poll=POLL):
     forward = lambda sig, _: child.send_signal(sig)  # the runner's own cancel reaches the command
     signal.signal(signal.SIGINT, forward)
     signal.signal(signal.SIGTERM, forward)
+    watches = [] if watch is None else watch if isinstance(watch, list) else [watch]
     deadline = time.monotonic() + seconds
     while True:
         try:
-            return child.wait(timeout=max(0, min(poll if watch else seconds, deadline - time.monotonic())))
+            return child.wait(timeout=max(0, min(poll if watches else seconds, deadline - time.monotonic())))
         except subprocess.TimeoutExpired:
             pass
-        line = watch.poll(time.monotonic()) if watch else None
-        if line:
-            print(f"::error title={LAUNCH_TITLE}::{line}", flush=True)
-            stop(child, settle)
-            return LAUNCH_HUNG
+        for w in watches:
+            line = w.poll(time.monotonic())
+            if line:
+                print(f"::error title={w.title}::{line}", flush=True)
+                stop(child, settle)
+                return w.status
         if time.monotonic() >= deadline:
             break
     print(f"::error::Still running {seconds // 60} min {seconds % 60} s in: stopping it so its results can be written and uploaded (gatefold#126)", flush=True)
@@ -345,6 +405,79 @@ def launch_selftest():
     assert f"::error title={LAUNCH_TITLE}::" in said.getvalue(), said.getvalue()
 
 
+# ipad-taps-rest's ui.log in main's App run 47641022752 (job 146064119226), as xcodebuild wrote it, 3 of its taps in
+# FineTuneTapUITests' second test: each "Check for interrupting elements" waits for SpringBoard to idle, and each wait
+# ran out a minute later.
+SICK = """\
+    t =    36.00s Tap "reader.page" Any[0.50, 0.50]
+    t =    36.00s     Wait for bot.ouro.gatefold to idle
+    t =    36.01s     Find the "reader.page" Any
+    t =    39.11s     Check for interrupting elements affecting "reader.page" Other
+    t =    39.37s         Wait for com.apple.springboard to idle
+    t =    99.40s App animations complete notification not received, will attempt to continue.
+    t =    99.48s     Synthesize event
+    t =   102.12s     Wait for bot.ouro.gatefold to idle
+    t =   106.37s Tap "reader.appearance" Button
+    t =   106.37s     Wait for bot.ouro.gatefold to idle
+    t =   106.37s     Find the "reader.appearance" Button
+    t =   106.70s     Check for interrupting elements affecting "reader.appearance" Button
+    t =   106.89s         Wait for com.apple.springboard to idle
+    t =   166.91s App animations complete notification not received, will attempt to continue.
+    t =   166.98s     Synthesize event
+    t =   167.37s     Wait for bot.ouro.gatefold to idle
+    t =   170.35s Tap "appearance.customize" Button
+    t =   170.35s     Wait for bot.ouro.gatefold to idle
+    t =   170.35s     Find the "appearance.customize" Button
+    t =   170.68s     Check for interrupting elements affecting "appearance.customize" Button
+    t =   170.84s         Wait for com.apple.springboard to idle
+    t =   230.87s App animations complete notification not received, will attempt to continue.
+    t =   230.93s     Synthesize event
+    t =   231.36s     Wait for bot.ouro.gatefold to idle
+"""
+
+
+def springboard_selftest():
+    def feed(text, limit=SPRINGBOARD_LIMIT):
+        """The line number SpringBoardWatch fired at, fed `text` a line per poll, and its line; or (None, None)."""
+        with tempfile.TemporaryDirectory() as scratch:
+            path = os.path.join(scratch, "ui.log")
+            watch = SpringBoardWatch(path, limit)
+            assert watch.poll(0) is None, "a log not yet written: no stop"
+            with open(path, "w") as log:
+                for n, line in enumerate(text.splitlines(keepends=True), 1):
+                    log.write(line)
+                    log.flush()
+                    said = watch.poll(n)
+                    if said:
+                        return n, said
+        return None, None
+
+    at, line = feed(SICK)
+    assert at == SICK.splitlines().index(SICK.splitlines()[21]) + 1, f"stopped at the third miss, line {at}"
+    assert "3 of XCUITest's 3 waits" in line and "The runner, not the app" in line, line
+    two = SICK[:SICK.index("    t =   170.35s")]
+    assert feed(two) == (None, None), "two misses (main run 47587909332's ipad-place-shelf had one): no stop"
+    # A miss after a wait for the app is the app's: not counted, however many.
+    apps = SICK.replace("Wait for com.apple.springboard to idle", "Wait for bot.ouro.gatefold to idle")
+    assert feed(apps) == (None, None), "the app's own idle misses are never the runner's"
+    # SpringBoard waits that end in time: no stop.
+    healthy = "".join(l for l in SICK.splitlines(keepends=True) if "notification not received" not in l)
+    assert feed(healthy) == (None, None), "waits that end are not misses"
+    # The miss's line written in two parts is still one miss.
+    chunks = SICK.replace("App animations complete", "App animations\n").splitlines(keepends=True)
+    assert feed("".join(chunks)) == (None, None), "half a line is no miss"
+    # Through run(), beside the launch watch as main() runs them: stopped with SPRINGBOARD_SICK and its title.
+    with tempfile.TemporaryDirectory() as scratch, redirect_stdout(io.StringIO()) as said:
+        log = os.path.join(scratch, "ui.log")
+        sick = f"import sys, time; open(sys.argv[1], 'w').write({SICK!r}); time.sleep(60)"
+        began = time.monotonic()
+        status = run(30, [sys.executable, "-c", sick, log], settle=5, poll=0.2,
+                     watch=[LaunchWatch(log, "UDID", pids=lambda: [], runners=lambda: []), SpringBoardWatch(log)])
+        assert status == SPRINGBOARD_SICK and time.monotonic() - began < 15, (status, time.monotonic() - began)
+    assert f"::error title={SPRINGBOARD_TITLE}::SpringBoard on this runner never went idle" in said.getvalue(), said.getvalue()
+    assert SPRINGBOARD_SICK not in (0, 124, LAUNCH_HUNG)
+
+
 def selftest():
     start = time.monotonic()
     assert run(30, [sys.executable, "-c", "pass"]) == 0
@@ -370,6 +503,7 @@ def selftest():
     assert main(["--until", str(int(time.time())), "--", sys.executable, "-c", "pass"]) == 0
     assert time.monotonic() - start < 20, "a stop waited out the command"
     launch_selftest()
+    springboard_selftest()
     # left: job_start 0; a 48 min limit, 30 for setup, 12 for logs: 6 min of tests.
     m, u, _ = left(0, 48, 30, 12, 12, 600, now=11 * 60)  # gatefold#353's ipad-place-counting: setup 11 min
     assert u - GRACE == 18 * 60, "the tests end their whole budget after the 12 min setup allowance"
@@ -423,7 +557,7 @@ def main(argv):
         return 0
     watch = None
     if argv[2:3] == ["--launch-watch"] and len(argv) >= 5:
-        watch = LaunchWatch(argv[3], argv[4])
+        watch = [LaunchWatch(argv[3], argv[4]), SpringBoardWatch(argv[3])]
         argv = argv[:2] + argv[5:]
     if len(argv) < 4 or argv[0] != "--until" or argv[2] != "--" or not argv[1].isdigit():
         print(__doc__, file=sys.stderr)
