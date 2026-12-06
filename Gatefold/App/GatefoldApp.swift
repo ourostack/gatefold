@@ -192,6 +192,7 @@ enum WebWarmup {
         case .launch: try? await Task.sleep(for: .milliseconds(600))
         case .quiet: await MainQuiet.wait()
         }
+        launchHadItsTurn = true
         readerLog.notice("launch: web warm-up's turn (\(when.rawValue, privacy: .public)) at \(LaunchClock.sinceLaunch, privacy: .public) s after launch")
         // A unit test took the warm-up over (`forgetForTest`) before the launch's turn came: its runs are the test's.
         if run != 0 {
@@ -212,7 +213,32 @@ enum WebWarmup {
     /// on a runner short of CPUs there.
     static func start() async {
         guard view == nil else { return }
-        await startPieces()
+        await startPieces(kind: .launch) { !bookIsOpening }
+    }
+
+    /// Keeps another spare web view once the last is gone: a book's first spread took it (a tap on a book not open
+    /// behind the shelf, or a book opening behind it), or a memory warning or the background let it go. Each new
+    /// navigator's first spread waits for a page process of its own to start, 5.6 to 6.2 s from the tap to the first
+    /// request on CI's Duo when it starts at the tap (gatefold#1063); the spare's starts before. The shelf calls it once
+    /// it is quiet with no book open or opening (`RootView.spareWanted`). In the same pieces as the launch's, each
+    /// only while `stillWanted`. Makes none while a spare is kept: each holds a page process. True if it made one.
+    @discardableResult
+    static func refill(stillWanted: @escaping @MainActor () -> Bool) async -> Bool {
+        guard !EPUBNavigatorViewController.hasWarmWebView, stillWanted() else { return false }
+        // A new run: the last run's trip out, if it still waits, is for a web view a book took or that was let go.
+        run += 1
+        tripOut?.cancel()
+        tripOut = nil
+        pageIsUp = false
+        endPageWaits()
+        await startPieces(kind: .refill, stillWanted: stillWanted)
+        return true
+    }
+
+    /// Which warm-up a run is, for the log.
+    private enum Kind: String {
+        case launch = "launch: web warm-up"
+        case refill = "shelf: spare web view"
     }
 
     /// Tests: the warm-up forgets its web view, so it can run again. The run on its way ends there: its pieces still to
@@ -220,6 +246,7 @@ enum WebWarmup {
     /// web view out of the window inside a test's run, 500 ms after its trip in, and the test read that piece as its
     /// own (main run 46868503190, LaunchHoldHostTests:99).
     static func forgetForTest() {
+        testOwnsIt = true
         run += 1
         tripOut?.cancel()
         tripOut = nil
@@ -229,32 +256,38 @@ enum WebWarmup {
         view = nil
     }
 
+    /// The launch's warm-up has had its turn: until then the launch keeps the spare, and the shelf refills none.
+    private(set) static var launchHadItsTurn = false
+
+    /// A unit test has taken the warm-up over (`forgetForTest`): the shelf refills no spare beside its runs.
+    private(set) static var testOwnsIt = false
+
     /// Each run of the warm-up: one forgotten (`forgetForTest`) makes no piece after it.
     private static var run = 0
 
-    private static func startPieces() async {
+    private static func startPieces(kind: Kind, stillWanted: @escaping @MainActor () -> Bool) async {
         let mine = run
         let began = Date()
-        defer { readerLog.notice("launch: web warm-up took \(Date().timeIntervalSince(began), privacy: .public) s, a frame between its pieces") }
+        defer { readerLog.notice("\(kind.rawValue, privacy: .public) took \(Date().timeIntervalSince(began), privacy: .public) s, a frame between its pieces") }
         let before = MemoryFootprint.appBytes()
         let made = Date()
         let web = OwnLaunchWork.measure("web warm-up: web view") {
-            EPUBNavigatorViewController.prewarmWebView { pageUp(mine, made: made) }
+            EPUBNavigatorViewController.prewarmWebView { pageUp(mine, made: made, kind: kind) }
         }
         view = web
         // Its page process is its own and isn't counted here (CI reads it from the host); this is the app's side.
-        readerLog.notice("launch: web warm-up kept a web view for the next book; the app's footprint \(MemoryFootprint.text(MemoryFootprint.appBytes()), privacy: .public), \(MemoryFootprint.text(MemoryFootprint.appBytes() - before), privacy: .public) of it since the web view")
+        readerLog.notice("\(kind.rawValue, privacy: .public) kept a web view for the next book; the app's footprint \(MemoryFootprint.text(MemoryFootprint.appBytes()), privacy: .public), \(MemoryFootprint.text(MemoryFootprint.appBytes() - before), privacy: .public) of it since the web view")
         // A book that began to open meanwhile starts WebKit itself; the rest would only hold main and share the CPU
         // with its first chapter.
         await nextFrame()
-        if bookIsOpening || run != mine { return }
+        if !stillWanted() || run != mine { return }
         // WebKit's network process, shared by every web view of the default store, the books' too: asked for its
         // records, it starts, off the main thread.
         OwnLaunchWork.measure("web warm-up: network") {
             WKWebsiteDataStore.default().fetchDataRecords(ofTypes: [WKWebsiteDataTypeCookies]) { _ in }
         }
         await nextFrame()
-        if bookIsOpening || run != mine { return }
+        if !stillWanted() || run != mine { return }
         // A web view's first trip into a window loads WebKit's window-side services (Screen Time's page
         // controller among them) on the main thread; pay that here, not on the first open.
         let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
@@ -285,10 +318,10 @@ enum WebWarmup {
     private static var pageWaiters: [CheckedContinuation<Void, Never>] = []
 
     /// The page of the run `mine` is up: its trip out may go.
-    private static func pageUp(_ mine: Int, made: Date) {
+    private static func pageUp(_ mine: Int, made: Date, kind: Kind) {
         guard run == mine, !pageIsUp else { return }
         pageIsUp = true
-        readerLog.notice("launch: web warm-up's page is up, or a book took its web view, \(Date().timeIntervalSince(made), privacy: .public) s after it was made")
+        readerLog.notice("\(kind.rawValue, privacy: .public)'s page is up, or a book took its web view, \(Date().timeIntervalSince(made), privacy: .public) s after it was made")
         endPageWaits()
     }
 
@@ -446,6 +479,7 @@ struct RootView: View {
         .overlay(alignment: .topLeading) { if LaunchOptions.animationCensus { AnimationCensusProbe().frame(width: 1, height: 1) } }
         #endif
         .task(id: warmKeys) { await warmUp() }
+        .task(id: spareWanted) { await refillSpare() }
         .task {
             if let tour = LaunchOptions.openTour { await openTour(tour) }
         }
@@ -576,6 +610,25 @@ struct RootView: View {
             try? await Task.sleep(for: .seconds(LaunchOptions.tourRest))
         }
         readerLog.notice("tour: done")
+    }
+
+    /// Whether the shelf wants a spare web view for the next book (`WebWarmup.refill`): the app is on screen with the
+    /// shelf up, no book open, opening or asked for, and every book open behind the shelf has its page, so the spare's
+    /// start never shares the CPU with an open. Not while a unit test owns the warm-up, nor when launch options turn
+    /// the warm-up off.
+    private var spareWanted: Bool {
+        scenePhase == .active && reader == nil && !opening && app.openBookID == nil && app.hasOnboarded
+            && warm.allSatisfy { $0.pageReady || $0.isClosed }
+            && !LaunchOptions.noWarm && WebWarmup.when != .none && !WebWarmup.testOwnsIt
+    }
+
+    /// Once the shelf wants a spare and has gone quiet, keeps one if none is kept (`WebWarmup.refill`). Called off
+    /// when the shelf no longer wants it (its task is cancelled), and each piece checks again.
+    private func refillSpare() async {
+        guard spareWanted, WebWarmup.launchHadItsTurn else { return }
+        await MainQuiet.wait(label: "shelf: quiet for a spare web view")
+        guard !Task.isCancelled else { return }
+        await WebWarmup.refill { !Task.isCancelled && spareWanted }
     }
 
     /// What to open ahead of a tap: the first book on Reading Now, at its current place.
