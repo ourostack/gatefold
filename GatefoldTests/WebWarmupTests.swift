@@ -66,6 +66,31 @@ final class WebWarmupTests: XCTestCase {
         XCTAssertFalse(WebWarmup.pageIsUp, "a forgotten run's page counts as up")
     }
 
+    /// A memory warning lets the warm-up's web view go, and its page process with it: Readium drops the one it keeps,
+    /// and the warm-up holds it only weakly. Going to the background does the same in Readium
+    /// (`WarmWebViewTests.goingToTheBackgroundLetsItGo`); it isn't posted here, where the app's own background work
+    /// (the index's writes, the launch watch) would run inside other tests.
+    func testAMemoryWarningLetsTheWarmWebViewGo() async throws {
+        try await letsTheWarmWebViewGo(on: UIApplication.didReceiveMemoryWarningNotification)
+    }
+
+    private func letsTheWarmWebViewGo(on name: Notification.Name) async throws {
+        WebWarmup.forgetForTest()
+        let opening = WebWarmup.bookIsOpening
+        WebWarmup.bookIsOpening = false
+        defer { WebWarmup.bookIsOpening = opening }
+        await WebWarmup.start()
+        await WebWarmup.tripOutForTest?.value
+        XCTAssertNotNil(WebWarmup.view, "the warm-up made its web view")
+        XCTAssertTrue(EPUBNavigatorViewController.hasWarmWebView)
+        NotificationCenter.default.post(name: name, object: nil)
+        XCTAssertFalse(EPUBNavigatorViewController.hasWarmWebView, "Readium still keeps the web view after \(name.rawValue)")
+        // Freed once the current autorelease pool drains.
+        let end = Date().addingTimeInterval(5)
+        while WebWarmup.view != nil, Date() < end { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertNil(WebWarmup.view, "something still holds the warm-up's web view after \(name.rawValue)")
+    }
+
     /// A book opened inside the warm-up's 500 ms in the window takes its web view into the page: the trip out leaves it
     /// there.
     func testTheTripOutLeavesAWebViewABookTook() async throws {
