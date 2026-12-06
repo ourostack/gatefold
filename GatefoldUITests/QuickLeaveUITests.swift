@@ -183,6 +183,25 @@ final class QuickLeaveUITests: XCTestCase {
         XCTAssertTrue(shots.allSatisfy { $0 > 0.6 }, "the page he picked Linen for went dark with the system (\(shots))")
     }
 
+    func testTheSystemTurningDarkWhileHeReadsDarkensThePage() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "the appearance is the scene's alike on both; the Duo's run checks it")
+        // Dark Mode turned on from Control Center with his book open: a page matching the system follows it.
+        XCUIDevice.shared.appearance = .light
+        addTeardownBlock { @MainActor in XCUIDevice.shared.appearance = .light }
+        app.launchArguments = base + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
+                                      "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31"]
+        app.relaunch()
+        XCTAssertTrue(el("reader.page").waitForExistence(timeout: 120), "the book opened")
+        XCTAssertTrue(reads(1200) { probe("reader.pageReady") == "1" }, "the page never showed")
+        XCTAssertFalse(settle(120).isEmpty, "the page never came up")
+        let before = Self.brightness(XCUIScreen.main.screenshot().image)
+        XCUIDevice.shared.appearance = .dark
+        var after = before
+        let dark = reads(15) { after = Self.brightness(XCUIScreen.main.screenshot().image); return after < 0.4 }
+        print("QUICKLEAVE reading when the system turned dark: brightness \(before), then \(after)")
+        XCTAssertTrue(dark, "the page stayed light (\(before), then \(after)) for 3 s after the system turned dark")
+    }
+
     /// Opens the book with the system light, leaves, turns the system dark while away and comes back: the page's
     /// brightness before leaving, then eight screenshots a quarter of a second apart from the moment it's back.
     private func backAfterTheSystemTurnedDark(extra: [String]) -> (Double, [Double]) {
@@ -207,6 +226,9 @@ final class QuickLeaveUITests: XCTestCase {
         _ = reads(15) { false }
         XCUIDevice.shared.appearance = .dark
         _ = reads(5) { false }
+        let home = XCUIScreen.main.screenshot()
+        keep(home, "home after the system turned dark")
+        print("QUICKLEAVE the system's appearance now \(XCUIDevice.shared.appearance.rawValue), the home screen's brightness \(Self.brightness(home.image))")
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60), "the app never came back")
         var shots: [Double] = []
@@ -227,9 +249,12 @@ final class QuickLeaveUITests: XCTestCase {
         add(attachment)
     }
 
-    /// The screen's median brightness, 0 black to 1 white, over a 32 by 32 grid of its pixels.
+    /// The median brightness of the screen's middle (half its width and height), 0 black to 1 white, over a
+    /// 32 by 32 grid of its pixels: the page there, and the page's own picture while the system zooms the app back.
     private static func brightness(_ image: UIImage) -> Double {
-        guard let cg = image.cgImage else { return -1 }
+        guard let whole = image.cgImage,
+              let cg = whole.cropping(to: CGRect(x: whole.width / 4, y: whole.height / 4, width: whole.width / 2, height: whole.height / 2))
+        else { return -1 }
         let w = 32, h = 32
         var px = [UInt8](repeating: 0, count: w * h * 4)
         guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
