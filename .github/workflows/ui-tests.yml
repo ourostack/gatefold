@@ -300,7 +300,7 @@ jobs:
       - name: Record each turn with Instruments (probe only)
         run: |
           mkdir -p "$RUNNER_TEMP/duo/shots/trace"
-          nohup sh scripts/probe-xctrace-watch.sh "$RUNNER_TEMP/duo/shots/trace" "$RUNNER_TEMP/xtrace" "$UDID" > "$RUNNER_TEMP/duo/shots/trace/watch.out" 2>&1 &
+          CAST_CENSUS=1 nohup sh scripts/probe-xctrace-watch.sh "$RUNNER_TEMP/duo/shots/trace" "$RUNNER_TEMP/xtrace" "$UDID" > "$RUNNER_TEMP/duo/shots/trace/watch.out" 2>&1 &
           xcrun xctrace version || true
           xcrun xctrace list devices || true
           xcrun xctrace list templates || true
@@ -430,6 +430,7 @@ jobs:
               gzip -f "$RUNNER_TEMP/duo/shots/trace/$n.$schema.xml" || true
             done
           done
+          cp "$RUNNER_TEMP"/xtrace/*.casts.txt "$RUNNER_TEMP/duo/shots/trace/" 2>/dev/null || true
           cp "$RUNNER_TEMP"/xtrace/*.mp4 "$RUNNER_TEMP/duo/shots/trace/" 2>/dev/null || true
           ls -la "$RUNNER_TEMP/duo/shots/trace" || true
           pkill -f "ouro-devicehub serve" || true
