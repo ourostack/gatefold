@@ -99,8 +99,8 @@ TELEMETRY_EVENTS = {
     # since launch (#813), for a chapter that never placed whether its reload or the last resort brought it, and whether
     # its words showed, it was still waiting when sent as slow, or he left first (#821).
     "gatefold_chapter_arrival": {"NSPrivacyCollectedDataTypePerformanceData"},
-    # The launch's longest gap between frames in the 5 s after the first (in buckets), and whether it was cold or warm
-    # (#813).
+    # The launch's longest gap between frames in the 5 s after the first (in buckets), whether it was cold or warm
+    # (#813), its time from the process starting to the first frame (in buckets) and whether iOS prewarmed it (#1070).
     "gatefold_launch_hold": {"NSPrivacyCollectedDataTypePerformanceData"},
     # A page built again because it stopped answering a reflow's script, or because WebKit ended its web content process:
     # which of the two, whether the new page was swapped in, how many misses were refused a second rebuild at a place
@@ -125,7 +125,8 @@ TELEMETRY_EVENTS = {
     # often it drops a press: product interaction and diagnostic data.
     "gatefold_long_presses": {"NSPrivacyCollectedDataTypeProductInteraction", "NSPrivacyCollectedDataTypeOtherDiagnosticData"},
     # An open's holds in the 30 s after he asked for the book: how many gaps between frames of 100 ms or more fell in
-    # each bucket, the longest's bucket, and whether it was the first open since launch (#832). Performance data.
+    # each bucket, the longest's bucket (also in millisecond buckets, #1070), and whether it was the first open since
+    # launch (#832). Performance data.
     "gatefold_open_holds": {"NSPrivacyCollectedDataTypePerformanceData"},
     # How long chapter requests took to reach the reader's server after their load began, counted by bucket for a web
     # view's first document and a later one, sent every 50 loads, on closing the book and on leaving the app (#832).

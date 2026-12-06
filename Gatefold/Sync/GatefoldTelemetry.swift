@@ -276,9 +276,15 @@ final class GatefoldTelemetry: @unchecked Sendable {
     }
 
     /// The launch's hold as he saw it: the longest gap between the frames the app drew in the 5 s after the first,
-    /// in the buckets `LaunchHold.bucket(ms:)` names, and whether the launch was cold or warm. Nothing about the shelf.
-    static func launchHoldProperties(ms: Int, kind: LaunchHold.Kind) -> [String: Value] {
-        ["longest_hold": .string(LaunchHold.bucket(ms: ms)), "launch": .string(kind.rawValue)]
+    /// in the buckets `LaunchHold.bucket(ms:)` names, and whether the launch was cold or warm. With it, how long from the
+    /// process starting to that first frame in `msBucket`'s steps, left out when the kernel didn't give the start, and
+    /// whether iOS started the process ahead of him (a prewarm), whose time to the first frame includes the wait for
+    /// his tap. A hold moved from after the first frame to before it (gatefold#1070) shows here. Nothing about the shelf.
+    static func launchHoldProperties(ms: Int, kind: LaunchHold.Kind, toFirstFrameMs: Int?, prewarmed: Bool) -> [String: Value] {
+        var p: [String: Value] = ["longest_hold": .string(LaunchHold.bucket(ms: ms)), "launch": .string(kind.rawValue),
+                                  "prewarmed": .bool(prewarmed)]
+        if let toFirstFrameMs { p["to_first_frame"] = .int(msBucket(toFirstFrameMs)) }
+        return p
     }
 
     /// The reopen picture as he left (`ReopenSnapshot`): how long its drawing held main, bucketed, and whether a
@@ -294,12 +300,14 @@ final class GatefoldTelemetry: @unchecked Sendable {
     }
 
     /// An open's holds (`OpenHolds`): in the 30 s after he asked for the book, how many gaps between frames fell in each
-    /// bucket from 100 ms, the longest gap's bucket, and whether it was the first open since launch. Counts only,
-    /// nothing about the book.
+    /// bucket from 100 ms, the longest gap's bucket, and whether it was the first open since launch. The longest also
+    /// goes in `msBucket`'s steps (`longest_ms`), which part the 2 to 8 s holds `ge2000` lumps together: the first open's
+    /// QuickLook load held main 1.7 to 4.1 s on CI (gatefold#1070). Counts only, nothing about the book.
     static func openHoldsProperties(_ report: OpenHolds.Report, firstSinceLaunch: Bool) -> [String: Value] {
         var p: [String: Value] = [
             "holds": .int(report.holds),
             "longest_hold": .string(OpenHolds.bucket(ms: report.longestMs)?.rawValue ?? "lt100"),
+            "longest_ms": .int(msBucket(report.longestMs)),
             "first_since_launch": .bool(firstSinceLaunch),
         ]
         for bucket in OpenHolds.Bucket.allCases { p["holds_\(bucket.rawValue)"] = .int(report.count(bucket)) }

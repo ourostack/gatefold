@@ -453,12 +453,22 @@ struct GatefoldPlaceTelemetryTests {
         #expect(LaunchHoldWatch.launchKind(build: "121", now: 8_000, defaults: defaults) == .warm, "ran until 5,000")
     }
 
-    /// The launch's hold: only its bucket and whether the launch was cold or warm.
-    @Test func aLaunchHoldSendsOnlyItsBucketAndItsKind() {
-        let p = GatefoldTelemetry.launchHoldProperties(ms: 640, kind: .cold)
-        #expect(Set(p.keys) == ["longest_hold", "launch"])
+    /// The launch's hold: only its bucket, whether the launch was cold or warm, how long from the process starting to
+    /// the first frame in `msBucket`'s steps (gatefold#1070), and whether iOS started the process ahead of him.
+    @Test func aLaunchHoldSendsOnlyItsBucketItsKindAndItsTimeToTheFirstFrame() {
+        let p = GatefoldTelemetry.launchHoldProperties(ms: 640, kind: .cold, toFirstFrameMs: 2_310, prewarmed: false)
+        #expect(Set(p.keys) == ["longest_hold", "launch", "to_first_frame", "prewarmed"])
         #expect(p["longest_hold"] == .string("<1s"))
         #expect(p["launch"] == .string("cold"))
+        #expect(p["to_first_frame"] == .int(4000))
+        #expect(p["prewarmed"] == .bool(false))
+    }
+
+    /// A launch whose process start the kernel didn't give sends no time to its first frame.
+    @Test func aLaunchWithoutItsStartSendsNoTimeToTheFirstFrame() {
+        let p = GatefoldTelemetry.launchHoldProperties(ms: 90, kind: .warm, toFirstFrameMs: nil, prewarmed: true)
+        #expect(Set(p.keys) == ["longest_hold", "launch", "prewarmed"])
+        #expect(p["prewarmed"] == .bool(true))
     }
 
     /// The reopen picture as he left (gatefold#850): how long its drawing held main, bucketed, and whether one was kept.
@@ -479,14 +489,26 @@ struct GatefoldPlaceTelemetryTests {
         for twentieth in 1...560 { holds.frame(at: 2.73 + Double(twentieth) / 20) }
         let report = try! #require(holds.report)
         let p = GatefoldTelemetry.openHoldsProperties(report, firstSinceLaunch: true)
-        #expect(Set(p.keys) == ["holds", "longest_hold", "first_since_launch", "holds_100_250", "holds_250_500",
-                                "holds_500_1000", "holds_1000_2000", "holds_ge2000"])
+        #expect(Set(p.keys) == ["holds", "longest_hold", "longest_ms", "first_since_launch", "holds_100_250",
+                                "holds_250_500", "holds_500_1000", "holds_1000_2000", "holds_ge2000"])
         #expect(p["holds"] == .int(2))
         #expect(p["holds_ge2000"] == .int(1))
         #expect(p["holds_500_1000"] == .int(1))
         #expect(p["holds_100_250"] == .int(0))
         #expect(p["longest_hold"] == .string("ge2000"))
         #expect(p["first_since_launch"] == .bool(true))
+    }
+
+    /// An open's longest hold also goes in `msBucket`'s steps, which part a 2 s hold from a 4 s one: the first open's
+    /// QuickLook load held main 1.7 to 4.1 s on CI (gatefold#1070), all of it `ge2000` above.
+    @Test func anOpensLongestHoldAlsoGoesInMillisecondSteps() {
+        var holds = OpenHolds(asked: 0)
+        holds.frame(at: 1)
+        holds.frame(at: 4.6)
+        for twentieth in 1...560 { holds.frame(at: 4.6 + Double(twentieth) / 20) }
+        let p = GatefoldTelemetry.openHoldsProperties(try! #require(holds.report), firstSinceLaunch: true)
+        #expect(p["longest_hold"] == .string("ge2000"))
+        #expect(p["longest_ms"] == .int(4000))
     }
 
     /// An open with no hold says so: its longest gap is under 100 ms.
