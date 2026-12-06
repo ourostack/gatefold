@@ -673,6 +673,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// a still picture of the page takes its place, so the reader stays drawn as it leaves.
     func close() {
         closed = true
+        // Its calls to its page end now, with no answer: a task waiting on one holds this reader, and a page handed on
+        // or out of every window may never answer (`PageCalls`).
+        pageCalls.cancelAll()
         readyLeaf.drop(.closed)
         // A turn under way as the book closes isn't counted, and its watch stops here.
         turnInput = nil

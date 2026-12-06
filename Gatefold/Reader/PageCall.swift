@@ -46,7 +46,12 @@ final class PageCalls {
 
     /// Ends every call under way with no answer, at once, and every later call before it is asked: the reader closed,
     /// or its page was handed on.
-    func cancelAll() {}
+    func cancelAll() {
+        closed = true
+        let ending = waits.values
+        waits.removeAll()
+        ending.forEach { $0(nil) }
+    }
 }
 
 /// One answer, the page's, the deadline's or the close's, whichever comes first.
