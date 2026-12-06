@@ -59,6 +59,34 @@ struct LibraryView: View, Equatable {
     /// Whether the shelf saved from last time was empty at launch (set by the app before the first frame).
     @MainActor static var startedEmpty = true
 
+    /// The header's measurements, `[drop, width, trailing inset, occlusions]` (`HeldUnderCover`).
+    private func headerValues(_ outer: GeometryProxy) -> [CGFloat]? {
+        guard outer.size.width > 0 else { return nil }
+        let occlusions = FoldReader.occlusions(in: outer)
+        return [ChromeClearance.headerDrop(occlusions: occlusions, band: 60, width: outer.size.width),
+                outer.size.width, outer.safeAreaInsets.trailing, CGFloat(occlusions.count)]
+    }
+
+    private func applyHeader(_ values: [CGFloat]) {
+        // Measurements arrive after the first layout (the camera band later still): apply them
+        // without animation, and until the system has reported its regions, start from the band
+        // this screen width had last time. (Versioned: build 13 measured some bands too low.)
+        let key = "GatefoldHeaderDrop2-\(Int(values[1]))"
+        var drop = values[0]
+        if values[3] > 0 { UserDefaults.standard.set(Double(drop), forKey: key) }
+        else { drop = CGFloat(UserDefaults.standard.double(forKey: key)) }
+        #if DEBUG
+        readerLog.notice("shelf header: drop \(drop, privacy: .public) from \(Int(values[3]), privacy: .public) occlusions")
+        #endif
+        var quiet = Transaction()
+        quiet.disablesAnimations = true
+        withTransaction(quiet) {
+            headerDrop = drop
+            width = values[1]
+            trailingReserved = values[2] > 0
+        }
+    }
+
     private var metrics: ShelfMetrics { ShelfMetrics.forWidth(width == 0 ? 400 : width) }
 
     init(namespace: Namespace.ID, onOpen: @escaping (LibraryBook) -> Void) {
@@ -80,7 +108,15 @@ struct LibraryView: View, Equatable {
         // 47599530094), so the shelf takes them from `room`, which changes only when they do.
         ZStack {
         GeometryReader { outer in
-            Color.clear.onChange(of: ShelfRoom(outer), initial: true) { _, now in room = now }
+            Color.clear
+                .onChange(of: ShelfRoom(outer), initial: true) { _, now in room = now }
+                // The header's band: the camera at the cover screen's top corner, in the safe area's own space, where
+                // the header row runs from 0 to the safe width. A status column beside the safe area isn't in the row
+                // and doesn't move it. Here, not on the shelf, so a region that moves as the iPad turns (its camera's,
+                // run 47613310878) changes nothing but this while a book covers the shelf.
+                .modifier(HeldUnderCover(width: width, values: headerValues(outer)) { values in
+                    applyHeader(values)
+                })
         }
         // Scrolls the shelf back to its top when a note comes, so it's seen.
         ScrollViewReader { proxy in
@@ -174,31 +210,6 @@ struct LibraryView: View, Equatable {
             }
         }
         #endif
-        // The header's band: the camera at the cover screen's top corner, in the safe area's own space, where the
-        // header row runs from 0 to the safe width. A status column beside the safe area isn't in the row and doesn't
-        // move it. Nothing until the shelf has been measured.
-        .modifier(HeldUnderCover(width: width, values: room.width > 0
-            ? [ChromeClearance.headerDrop(occlusions: room.occlusions, band: 60, width: room.width),
-               room.width, room.trailing, CGFloat(room.occlusions.count)]
-            : nil) { values in
-            // Measurements arrive after the first layout (the camera band later still): apply them
-            // without animation, and until the system has reported its regions, start from the band
-            // this screen width had last time. (Versioned: build 13 measured some bands too low.)
-            let key = "GatefoldHeaderDrop2-\(Int(values[1]))"
-            var drop = values[0]
-            if values[3] > 0 { UserDefaults.standard.set(Double(drop), forKey: key) }
-            else { drop = CGFloat(UserDefaults.standard.double(forKey: key)) }
-            #if DEBUG
-            readerLog.notice("shelf header: drop \(drop, privacy: .public) from \(Int(values[3]), privacy: .public) occlusions")
-            #endif
-            var quiet = Transaction()
-            quiet.disablesAnimations = true
-            withTransaction(quiet) {
-                headerDrop = drop
-                width = values[1]
-                trailingReserved = values[2] > 0
-            }
-        })
         .sensoryFeedback(.impact(weight: .light, intensity: 0.4), trigger: arrivalTaps)
         .onChange(of: library.books.count, initial: true) { _, _ in dropIn() }
         .onChange(of: library.isRefreshing) { _, _ in dropIn() }
@@ -1322,13 +1333,12 @@ private struct CoverInView: ViewModifier {
     }
 }
 
-/// The shelf's room, measured outside its scroll view: the safe width, the side insets and the regions the hardware
-/// occludes. Equatable, so a turn of the window that leaves them as they were changes nothing (`LibraryView.room`).
+/// The shelf's room, measured outside its scroll view: the safe width and the side insets. Equatable, so a turn of the
+/// window that leaves them as they were changes nothing (`LibraryView.room`).
 private struct ShelfRoom: Equatable {
     var width: CGFloat = 0
     var leading: CGFloat = 0
     var trailing: CGFloat = 0
-    var occlusions: [CGRect] = []
 
     init() {}
 
@@ -1336,7 +1346,6 @@ private struct ShelfRoom: Equatable {
         width = proxy.size.width
         leading = proxy.safeAreaInsets.leading
         trailing = proxy.safeAreaInsets.trailing
-        occlusions = FoldReader.occlusions(in: proxy)
     }
 }
 
