@@ -48,14 +48,6 @@ struct ContentsSheet: View {
     let model: ReaderModel
     @Environment(\.dismiss) private var dismiss
     @State private var tab = 0
-    /// Probe: the list opens at his chapter in its first layout, rather than laying out its top and then scrolling.
-    @State private var position: ScrollPosition
-
-    init(model: ReaderModel) {
-        self.model = model
-        _position = State(initialValue: model.currentTOCEntryID.map { ScrollPosition(id: $0, anchor: .center) }
-                          ?? ScrollPosition(idType: Int.self))
-    }
 
     var body: some View {
         // The model keeps the current entry (`CurrentContentsEntry`); each row asking it to work the entry out again
@@ -138,7 +130,9 @@ struct ContentsSheet: View {
                     }
                 }
             }
-            .scrollPosition($position, anchor: .center)
+            .onAppear {
+                if let id = model.currentTOCEntryID { scroller.scrollTo(id, anchor: .center) }
+            }
             .onScrollPhaseChange { old, new, context in
                 let lifted = old == .interacting && new != .interacting
                 let g = context.geometry
