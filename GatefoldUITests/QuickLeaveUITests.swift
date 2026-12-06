@@ -194,7 +194,9 @@ final class QuickLeaveUITests: XCTestCase {
         XCTAssertTrue(el("reader.page").waitForExistence(timeout: 120), "the book opened")
         XCTAssertTrue(reads(1200) { probe("reader.pageReady") == "1" }, "the page never showed")
         XCTAssertFalse(settle(120).isEmpty, "the page never came up")
-        let before = Self.brightness(XCUIScreen.main.screenshot().image)
+        let leaving = XCUIScreen.main.screenshot()
+        keep(leaving, "before leaving")
+        let before = Self.brightness(leaving.image)
         XCTAssertGreaterThan(before, 0.6, "the page wasn't light before he left (\(before))")
         XCUIDevice.shared.press(.home)
         if !app.wait(for: .runningBackground, timeout: 3) {
@@ -208,11 +210,21 @@ final class QuickLeaveUITests: XCTestCase {
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60), "the app never came back")
         var shots: [Double] = []
-        for _ in 0..<8 {
-            shots.append(Self.brightness(XCUIScreen.main.screenshot().image))
+        for i in 0..<8 {
+            let shot = XCUIScreen.main.screenshot()
+            if i == 0 { keep(shot, "first screenshot back") }
+            shots.append(Self.brightness(shot.image))
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
         return (before, shots)
+    }
+
+    /// The screenshot, kept in the run's results, for the pull request's proof.
+    private func keep(_ shot: XCUIScreenshot, _ name: String) {
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     /// The screen's median brightness, 0 black to 1 white, over a 32 by 32 grid of its pixels.
