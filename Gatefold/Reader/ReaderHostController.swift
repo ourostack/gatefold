@@ -681,6 +681,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         loadingSign.stopAnimating()
         loadingSign.removeFromSuperview()
         dropStandby()
+        if let trace = marginTrace { trace.view?.removeGestureRecognizer(trace); marginTrace = nil }
         if let view = viewIfLoaded, view.window != nil, let page = navigator.viewIfLoaded,
            let picture = closeSnapshot(of: page) {
             picture.frame = page.frame
@@ -1443,6 +1444,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         super.viewDidAppear(animated)
         keepKeys()
         signMayChange()
+        traceMarginTouches()
         // Tests only: a standby page comes up under this one this long after the open, on this very page.
         if LaunchOptions.isUITest, let seconds = LaunchOptions.standbyAfter, !standbyScheduled {
             standbyScheduled = true
@@ -1453,6 +1455,17 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 self.prepareStandby(at: here)
             }
         }
+    }
+
+    /// Tests only: the margins' touches, watched from the window this page is in (`MarginTouchTrace`).
+    private var marginTrace: MarginTouchTrace?
+
+    private func traceMarginTouches() {
+        guard LaunchOptions.isUITest, let window = view.window, marginTrace?.view !== window else { return }
+        if let old = marginTrace { old.view?.removeGestureRecognizer(old) }
+        let trace = MarginTouchTrace(page: navigator.view)
+        window.addGestureRecognizer(trace)
+        marginTrace = trace
     }
 
     /// Tests only: how often a standby page has come up under this one, and whether the open's test standby is due.
