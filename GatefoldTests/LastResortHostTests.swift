@@ -551,13 +551,9 @@ import WebKit
         if let probe = host.lastScriptProbeForTest {
             _ = await waitFor(2) { host.lastScriptProbeForTest?.frameRan != nil }
             let frame = host.lastScriptProbeForTest?.frameRan.map { $0 ? "drew a frame" : "drew no frame" } ?? "didn't answer"
-            print("LASTRESORT \(why): the script landed at \(probe.landed), missing his anchor by \(host.lastLandingMissForTest.map(String.init) ?? "unchecked") pages; the page \(probe.visibility), \(probe.innerWidth ?? -1) wide to its scripts, \(probe.scrollWidth ?? -1) across, \(frame) within 200 ms; scrollToPosition(0.5) landed at \(probe.halfLandedAt ?? -1)")
+            print("LASTRESORT \(why): the script landed at \(probe.landed), missing his anchor by \(host.lastLandingMissForTest.map(String.init) ?? "unchecked") pages; the page \(probe.visibility), \(probe.innerWidth ?? -1) wide to its scripts, \(probe.scrollWidth ?? -1) across, \(frame) within 200 ms")
             if shown.how == "its scripts", !host.scriptLandsAtItsHeadForTest {
                 #expect(host.lastLandingMissForTest == 0, "Readium's scrollToId landed \(probe.landed), his anchor \(host.lastLandingMissForTest.map(String.init) ?? "unchecked") pages from it")
-            }
-            if let half = probe.halfLandedAt, let across = probe.scrollWidth, let width = probe.innerWidth, width > 0 {
-                let middle = min(((across * 0.5 + 1) / width).rounded(.down) * width, max(0, across - width))
-                #expect(abs(half - middle) < 1, "Readium's scrollToPosition(0.5) landed at \(half), not at the middle page's \(middle)")
             }
         }
         // What he saw first: the page as the scroll view showed it the moment it was revealed. Landed by its scripts, the
@@ -616,6 +612,23 @@ import WebKit
         try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
         #expect(host.lastResortShown?.how == "its scripts")
         try await Self.expectHisAnchor(host, "its script landed at its chapter's head")
+    }
+
+    /// Just after the landing's check scrolls the miss away, the page scrolls itself back to its head and the scroll view
+    /// follows, as a late scroll from the page's process did in run 47660625696: its re-measure still said 9 pages off,
+    /// and the page was revealed there anyway. The check holds the reveal until a re-measure agrees, scrolling again.
+    @Test(.timeLimit(.minutes(4)), .noPageCount) func whenThePageScrollsBackAfterTheCheckHisAnchorIsStillOnScreenAsItIsRevealed() async throws {
+        let rig = try await Self.rig("last-resort-scrolls-back")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        host.reloadFailsForTest = true
+        host.scriptLandsAtItsHeadForTest = true
+        host.pageScrollsBackAfterTheCheckForTest = true
+        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil }, skipsBlankLimit: true)
+        try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
+        #expect(!host.pageScrollsBackAfterTheCheckForTest, "the page scrolled itself back after the check's move")
+        #expect(host.lastResortShown?.how == "its scripts")
+        try await Self.expectHisAnchor(host, "the page scrolled back after the check")
     }
 
     // MARK: A page that is only a picture
