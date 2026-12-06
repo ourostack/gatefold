@@ -694,7 +694,8 @@ struct GatefoldPlaceTelemetryTests {
         frames.add(.tap, longestMs: 80)
         let p = GatefoldTelemetry.turnFramesProperties(frames.take(), sent: .left)
         var keys: Set<String> = ["turns", "sent", "leaf_ready", "leaf_making", "leaf_absent",
-                                 "leaf_ms_lt25", "leaf_ms_25_50", "leaf_ms_50_100", "leaf_ms_ge100"]
+                                 "leaf_ms_lt25", "leaf_ms_25_50", "leaf_ms_50_100", "leaf_ms_ge100",
+                                 "drawn_metal", "drawn_swiftui", "drawn_fade"]
         for kind in ["first", "tap", "swipe"] {
             for bucket in ["lt50", "50_100", "100_200", "200_400", "ge400"] { keys.insert("\(kind)_\(bucket)") }
         }

@@ -562,10 +562,16 @@ enum LaunchOptions {
     /// both ways, at its frame and as the whole page drawn on the paper, and compares their pixels (`reader.topFrameChecks`,
     /// gatefold#1044).
     static var checksTopFrame: Bool { isUITest && defaults.bool(forKey: "GatefoldCheckTopFrame") }
-    /// UI tests, until its A/B passes (gatefold#1048): the page curl is drawn on a Metal layer (`MetalCurl`), not by
-    /// SwiftUI's shader (`-GatefoldMetalCurl`). Read once, at launch: without it, a turn checks this constant and
-    /// nothing else of the Metal curl's (`CurlOverlay.metalMayDraw`).
-    static let metalCurl: Bool = { isUITest && defaults.bool(forKey: "GatefoldMetalCurl") }()
+    /// The page curl is drawn on a Metal layer (`MetalCurl`, gatefold#1048), and by SwiftUI's shader only before the
+    /// layer's pipeline is made. Tests draw every curl with SwiftUI's, as main did before, unless a UI test asks for
+    /// Metal (`-GatefoldMetalCurl YES`, which then waits for the pipeline): whether a turn came before a 30 to 40 s cold
+    /// compile finished would otherwise pick its renderer, and a test judging its frames could flip between runs. Unit
+    /// tests run hosted in the app (`XCTestConfigurationFilePath`). Read once, at launch: off, a turn checks this constant
+    /// and nothing else of the Metal curl's (`CurlOverlay.metalMayDraw`).
+    static let metalCurl: Bool = {
+        if isUITest { return defaults.bool(forKey: "GatefoldMetalCurl") }
+        return ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+    }()
     /// UI tests: each Metal curl's first frame and a frame mid-curl, drawn off screen, against `CurlOverlay`'s drawing of
     /// the same curl (`MetalCurlCheck`, `reader.metalCurlChecks`; `-GatefoldCheckMetalCurl`).
     static let checksMetalCurl: Bool = { isUITest && defaults.bool(forKey: "GatefoldCheckMetalCurl") }()

@@ -359,10 +359,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         markForTest("reader.footprintMB", "\(footprintsMB.last) \(footprintsMB.most)")
     }
 
+    /// What drew this turn, set as it curls or fades, for the counts (`TurnFrames.Drawn`); nil for a turn that did neither.
+    private var turnDrawn: TurnFrames.Drawn?
+
     private func noteTurnFrames(_ longestMs: Int?) {
-        defer { turnInput = nil; turnLeaf = .absent }
+        defer { turnInput = nil; turnLeaf = .absent; turnDrawn = nil }
         guard let input = turnInput, let longestMs else { return }
-        if let batch = turnFrames.add(input, longestMs: longestMs, leaf: turnLeaf) { GatefoldTelemetry.shared.capture(batch, sent: .batch) }
+        if let batch = turnFrames.add(input, longestMs: longestMs, leaf: turnLeaf, drawn: turnDrawn) {
+            GatefoldTelemetry.shared.capture(batch, sent: .batch)
+        }
     }
     private var panStart: CGPoint = .zero
     /// Where the swipe's finger went down (`shouldReceive`): the pan begins only after the finger has already
@@ -4203,6 +4208,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         curl.finger = curl.corner
         if LaunchOptions.checksTopFrame { checkTopFrame() }
         if LaunchOptions.metalCurl { turnDrawnByMetal = await drawsOnMetal(top) }
+        turnDrawn = turnDrawnByMetal ? .metal : curl.style == .fade ? .fade : .swiftui
         curl.isActive = true
         if turnDrawnByMetal { metalCurlView.begin() }
         if LaunchOptions.rbTurnProbe { RBTurnProbe.curlShows() }

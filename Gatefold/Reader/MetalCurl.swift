@@ -3,14 +3,15 @@ import QuartzCore
 import SwiftUI
 import UIKit
 
-/// The page curl on a Metal layer (gatefold#1048, behind `-GatefoldMetalCurl` until its A/B passes). The SwiftUI curl
+/// The page curl on a Metal layer (gatefold#1048). The SwiftUI curl
 /// (`CurlOverlay`'s `layerEffect`) is drawn again on main about once a frame for the whole of every turn, 124 to 198 ms
 /// a turn on CI's iPad, though only the shader's arguments change. Here the turn's pictures go up as textures once, and
 /// a display link that runs only while a curl shows has the GPU draw each frame from them: main only sets the finger.
 ///
 /// The pipeline is made off main once launch has gone quiet (`prepareWhenQuiet`), never at the first turn: #1047
 /// measured 490 to 1040 ms of RenderBox pipeline compiles on main in the first SwiftUI curl. A turn that comes before
-/// it is made is drawn by SwiftUI, as every turn is without the option.
+/// it is made is drawn by SwiftUI, and the turn counts say so (`TurnFrames.Drawn`): once none is, SwiftUI's curl goes.
+/// On CI's fresh simulator the pipeline took 27 to 40 s (#1059's verify, PR 2's probe run 47644157215).
 @MainActor
 enum MetalCurl {
     /// The made pipeline, once it is; nil until then, or without the option.

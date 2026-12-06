@@ -61,4 +61,20 @@ struct TurnFramesTests {
         #expect(batch?.fields["leaf_ms_25_50"] == TurnFrames.batch * 2)
         #expect(frames.take().fields["leaf_ms_25_50"] == 0, "sent with the batch: nothing left")
     }
+
+    /// Turns are counted by what drew them (gatefold#1048): a curl drawn by SwiftUI is one that came before the Metal
+    /// layer's pipeline. A turn that neither curled nor faded is a turn, and no drawer's.
+    @Test func turnsAreCountedByWhatDrewThem() {
+        var frames = TurnFrames()
+        frames.add(.tap, longestMs: 30, drawn: .swiftui)
+        frames.add(.tap, longestMs: 30, drawn: .metal)
+        frames.add(.swipe, longestMs: 30, drawn: .metal)
+        frames.add(.tap, longestMs: 30, drawn: .fade)
+        frames.add(.tap, longestMs: 30)
+        let f = frames.take().fields
+        #expect(f["drawn_metal"] == 2)
+        #expect(f["drawn_swiftui"] == 1)
+        #expect(f["drawn_fade"] == 1)
+        #expect(f["turns"] == 5)
+    }
 }

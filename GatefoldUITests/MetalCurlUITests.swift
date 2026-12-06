@@ -1,6 +1,6 @@
 import XCTest
 
-/// The page curl on a Metal layer (gatefold#1048, `-GatefoldMetalCurl`). SwiftUI's curl displays its layer on main about
+/// The page curl on a Metal layer (gatefold#1048). SwiftUI's curl displays its layer on main about
 /// once a frame for the whole of every turn, 190 ms a tap's turn and 615 ms a swipe's on CI's iPad (#1048 step 0, run
 /// 47566085465). The Metal curl must draw every turn, the first included, with no RenderBox display on main while it
 /// shows (`-GatefoldRBTurnProbe`), and draw the same pixels as SwiftUI's (`-GatefoldCheckMetalCurl`).
@@ -22,7 +22,12 @@ final class MetalCurlUITests: XCTestCase {
         return ((mark.value as? String) ?? "").split(separator: " ").compactMap { Int($0) }
     }
 
-    private func value(_ id: String) -> String { el(id).value as? String ?? "none" }
+    /// A mark's text; "none" before the app first marks it (a SwiftUI launch never marks the Metal curl's). Read only once
+    /// it exists: reading a missing element's value fails the test (the A/B's first run, 47651445745).
+    private func value(_ id: String) -> String {
+        let mark = el(id)
+        return mark.exists ? mark.value as? String ?? "none" : "none"
+    }
 
     private func launch(_ extra: [String], theme: String = "daylight", metal: Bool = true) {
         app.launchArguments = [
@@ -34,6 +39,9 @@ final class MetalCurlUITests: XCTestCase {
         XCTAssertNotNil(ReaderReads.opened(app, "the book") { print("METALCURL \($0)") }, "the book opened")
         XCTAssertFalse(ReaderReads.settle(app, "the opened page") { print("METALCURL \($0)") }.words.isEmpty,
                        "the opened page showed words")
+        // Every turn of a Metal launch is Metal's: the first turn waits for the pipeline. Cold, a simulator's first
+        // compile took 27 to 40 s; the system keeps it, and later launches took 2.2 to 2.8 s (#1059's verify).
+        if metal { XCTAssertNotEqual(pipeline(), "none", "the curl's pipeline was made") }
     }
 
     /// Waits, in reads and never seconds, for `n` landings (a starved runner's turns take longer, gatefold#166).
@@ -112,7 +120,6 @@ final class MetalCurlUITests: XCTestCase {
         for (i, metal) in [false, true, true, false].enumerated() {
             if i > 0 { app.terminate() }
             launch(["-GatefoldQuietTurns", "3"], metal: metal)
-            if metal { XCTAssertNotEqual(pipeline(), "none", "launch \(i + 1)'s pipeline was made") }
             el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
             Thread.sleep(forTimeInterval: 4 * 3)
             waitForLandings(4)

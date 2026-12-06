@@ -361,7 +361,8 @@ final class GatefoldTelemetry: @unchecked Sendable {
 
     /// Turns' longest frames, counted (`TurnFrames`): for each kind (the first after the open, a tap's, a swipe's) and
     /// bucket of longest frame, how many turns; how many began with their leaf ready, being made, or neither; the leaves
-    /// pictured by main's time for each; the turns in all; and why it was sent. Counts only, nothing about the book.
+    /// pictured by main's time for each; how many turns the Metal layer drew, SwiftUI drew (before the Metal pipeline was
+    /// made) or faded; the turns in all; and why it was sent. Counts only, nothing about the book.
     static func turnFramesProperties(_ counts: TurnFrames.Counts, sent: TurnFrames.Sent) -> [String: Value] {
         // Each turn's longest frame by kind, whether his turns began while their leaf was being pictured, and main's
         // time for each leaf (`TurnFrames.Counts.fields`).

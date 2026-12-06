@@ -26,6 +26,10 @@ public struct TurnFrames: Sendable, Equatable {
         case under25 = "lt25", to50 = "25_50", to100 = "50_100", over100 = "ge100"
     }
 
+    /// What drew a turn that curled or faded: the curl's Metal layer (gatefold#1048), SwiftUI's curl, which draws a curl
+    /// that comes before the Metal layer's pipeline is made, or the fade. Until no curl is SwiftUI's, its curl stays.
+    public enum Drawn: String, CaseIterable, Sendable { case metal, swiftui, fade }
+
     /// Why a summary was sent: `batch` turns were in it, the book closed, or he left the app.
     public enum Sent: String, Sendable { case batch, closed, left }
 
@@ -37,19 +41,24 @@ public struct TurnFrames: Sendable, Equatable {
         public private(set) var leaves: [Leaf: Int] = [:]
         /// Leaves pictured, by main's time for each: kept or not, with a turn or without.
         public private(set) var leafTimes: [LeafBucket: Int] = [:]
+        /// Turns by what drew them; a turn that neither curled nor faded isn't counted here.
+        public private(set) var drawers: [Drawn: Int] = [:]
         public init() {}
         public func count(_ kind: Kind, _ bucket: Bucket) -> Int { counts[kind]?[bucket] ?? 0 }
         public func count(_ leaf: Leaf) -> Int { leaves[leaf] ?? 0 }
         public func count(_ bucket: LeafBucket) -> Int { leafTimes[bucket] ?? 0 }
-        mutating func add(_ kind: Kind, _ bucket: Bucket, _ leaf: Leaf) {
+        public func count(_ drawn: Drawn) -> Int { drawers[drawn] ?? 0 }
+        mutating func add(_ kind: Kind, _ bucket: Bucket, _ leaf: Leaf, _ drawn: Drawn?) {
             counts[kind, default: [:]][bucket, default: 0] += 1
             leaves[leaf, default: 0] += 1
+            if let drawn { drawers[drawn, default: 0] += 1 }
             turns += 1
         }
         mutating func addLeaf(_ bucket: LeafBucket) { leafTimes[bucket, default: 0] += 1 }
 
         /// The summary's counts by the names the event sends them under, every one present (0 when none): `turns`,
-        /// `<kind>_<bucket>` for each turn's longest frame, `leaf_<leaf>` and `leaf_ms_<bucket>`. Counts only.
+        /// `<kind>_<bucket>` for each turn's longest frame, `leaf_<leaf>`, `leaf_ms_<bucket>` and `drawn_<drawn>`. Counts
+        /// only.
         public var fields: [String: Int] {
             var f = ["turns": turns]
             for kind in Kind.allCases {
@@ -57,6 +66,7 @@ public struct TurnFrames: Sendable, Equatable {
             }
             for leaf in Leaf.allCases { f["leaf_\(leaf.rawValue)"] = count(leaf) }
             for bucket in LeafBucket.allCases { f["leaf_ms_\(bucket.rawValue)"] = count(bucket) }
+            for drawn in Drawn.allCases { f["drawn_\(drawn.rawValue)"] = count(drawn) }
             return f
         }
     }
@@ -85,13 +95,14 @@ public struct TurnFrames: Sendable, Equatable {
 
     public init() {}
 
-    /// A turn ended, begun by `input` (`tap` or `swipe`), its longest frame `longestMs`, its leaf `leaf` as it began.
-    /// The first since the open counts as `first`. Returns the summary to send once it holds `batch` turns.
+    /// A turn ended, begun by `input` (`tap` or `swipe`), its longest frame `longestMs`, its leaf `leaf` as it began,
+    /// drawn by `drawn` (nil: it neither curled nor faded). The first since the open counts as `first`. Returns the
+    /// summary to send once it holds `batch` turns.
     @discardableResult
-    public mutating func add(_ input: Kind, longestMs: Int, leaf: Leaf = .absent) -> Counts? {
+    public mutating func add(_ input: Kind, longestMs: Int, leaf: Leaf = .absent, drawn: Drawn? = nil) -> Counts? {
         let kind: Kind = hadFirst ? input : .first
         hadFirst = true
-        counts.add(kind, Self.bucket(ms: longestMs), leaf)
+        counts.add(kind, Self.bucket(ms: longestMs), leaf, drawn)
         guard counts.turns >= Self.batch else { return nil }
         return take()
     }

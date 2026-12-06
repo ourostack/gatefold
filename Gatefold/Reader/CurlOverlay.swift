@@ -104,7 +104,7 @@ final class CurlModel {
     }
 
     func reset() {
-        // A SwiftUI curl (every curl without `-GatefoldMetalCurl`) never sets these, and skips them.
+        // A SwiftUI curl (one before the Metal pipeline is made, or with `-GatefoldMetalCurl NO`) never sets these.
         if drawnByMetal {
             let landed = flight?.landed
             flight = nil
@@ -148,8 +148,8 @@ nonisolated private struct LeafEdgeProbe: ViewModifier, Animatable {
 struct CurlOverlay: View {
     let model: CurlModel
 
-    /// Whether a curl here may be drawn on the Metal layer instead (`-GatefoldMetalCurl`, read once). False, as it is
-    /// without the option, the body reads nothing of the Metal curl's. Tests set it.
+    /// Whether a curl here may be drawn on the Metal layer instead (`LaunchOptions.metalCurl`, read once). False, as
+    /// with `-GatefoldMetalCurl NO`, the body reads nothing of the Metal curl's. Tests set it.
     static var metalMayDraw = LaunchOptions.metalCurl
 
     var body: some View {
