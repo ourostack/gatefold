@@ -19,6 +19,7 @@ struct GatefoldApp: App {
         #if DEBUG
         if LaunchOptions.clearMetalCache { ShaderCache.clearForUITest() }
         MainThreadWatch.startIfUITest()
+        LeaveWatch.start()
         if LaunchOptions.launchProfile { MainThreadWatch.profileStart() }
         ViewAnimationLedger.startIfUITest()
         TouchCount.startIfUITest()
@@ -375,6 +376,7 @@ struct RootView: View {
                                 if LaunchOptions.isUITest { app.shelfSizeProbe = "\(Int(size.width))x\(Int(size.height))" }
                             }
                             .frame(width: shelfSize.held?.width, height: shelfSize.held?.height, alignment: .topLeading)
+                            .opacity(LaunchOptions.leaveArm == "hide" && reader != nil && scenePhase == .background ? 0 : 1)
                     }
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { shelfSize.room($0, covered: shelfCovered) }
                     .onChange(of: shelfCovered, initial: true) { _, covered in shelfSize.covered(covered) }

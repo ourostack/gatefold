@@ -581,6 +581,8 @@ enum LaunchOptions {
     /// by side on the same runner (`TurnPicturesABUITests`).
     static var turnPicturesArm: String? { isUITest ? defaults.string(forKey: "GatefoldTurnPicturesArm") : nil }
     static var redrawsPictures: Bool { turnPicturesArm == "redrawn" }
+    /// Probe: the leave A/B's arm, `keep` (the shelf stays drawn beneath the book while away) or `hide`.
+    static var leaveArm: String { isUITest ? (defaults.string(forKey: "GatefoldLeaveArm") ?? "keep") : "keep" }
     /// Tests: every book turns its pages this way.
     static var pageTurn: PageTurnStyle? { defaults.string(forKey: "GatefoldPageTurn").flatMap(PageTurnStyle.init(rawValue:)) }
     static var showChrome: Bool { defaults.bool(forKey: "GatefoldShowChrome") }
