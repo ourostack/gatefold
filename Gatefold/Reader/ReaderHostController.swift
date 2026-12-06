@@ -4036,9 +4036,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
     }
 
-    /// Readium made a spread: its test scripts.
+    /// Readium made a spread: the reader's page-start scripts (`ReaderJS.pageStartScripts`), then its test scripts.
     func navigator(_ navigator: EPUBNavigatorViewController, setupUserScripts userContentController: WKUserContentController) {
         guard navigator === self.navigator else { return }
+        for source in ReaderJS.pageStartScripts {
+            userContentController.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         if let lose = LaunchOptions.loseMoveReport {
             let stale = Double(lose)
             userContentController.addUserScript(WKUserScript(source: ReaderJS.loseMoveReport(stale: stale, held: LaunchOptions.forceRevealDuringStaleWait), injectionTime: .atDocumentStart, forMainFrameOnly: true))
