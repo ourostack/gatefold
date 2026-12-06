@@ -703,7 +703,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         // Its web view goes to the next book's first spread, its page process already through its first page: a later
         // open waited 3 to 6 s on CI for a new one (gatefold#1084). Only the page's own navigator: not its counters'
-        // or standby's.
+        // or standby's. Its recognizers go with it, so they stop telling this reader first: a drag or press on the
+        // next book's page is the next reader's, and the kept web view holds nothing of this one.
+        for scroll in pulledPages.allObjects {
+            scroll.panGestureRecognizer.removeTarget(self, action: #selector(pagePanned(_:)))
+        }
+        pulledPages.removeAllObjects()
+        for recognizer in heardSelectionPresses.allObjects {
+            recognizer.removeTarget(self, action: #selector(webKitSelectionPress(_:)))
+        }
+        heardSelectionPresses.removeAllObjects()
         navigator.handsOnWebViewWhenRemoved = true
         Self.retire(navigator)
         readerLog.notice("close: a web view kept for the next book \(EPUBNavigatorViewController.hasWarmWebView, privacy: .public)")
