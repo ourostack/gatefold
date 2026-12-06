@@ -198,6 +198,9 @@ final class ViewAnimationLedgerTests: XCTestCase {
         }
         let one = try XCTUnwrap(held)
         defer { ViewAnimationLedger.forget(one) }
+        // The implicit transaction keeps a layer whose properties were set until it commits, so let it commit.
+        spin(until: { ViewAnimationLedger.layer(of: one)?.layer == nil })
+        XCTAssertNil(ViewAnimationLedger.layer(of: one)?.layer, "its layer is gone")
         // More adds than the ledger keeps before it drops those whose layer is gone, each on a layer then freed.
         for _ in 0..<4100 {
             autoreleasepool { ViewAnimationLedger.added(CABasicAnimation(keyPath: "opacity"), to: CALayer(), key: "opacity") }
@@ -315,6 +318,8 @@ final class ViewAnimationLedgerTests: XCTestCase {
         }
         let one = try XCTUnwrap(never)
         defer { ViewAnimationLedger.forget(one) }
+        // The implicit transaction keeps a layer whose properties were set until it commits, so let it commit.
+        spin(until: { ViewAnimationLedger.layer(of: one)?.layer == nil })
         XCTAssertNil(ViewAnimationLedger.layer(of: one)?.layer, "its layer is gone")
         let (told, verdict) = try look(over: 0)
         XCTAssertEqual(told, 1, "XCTest is told of the one stop it was owed")
