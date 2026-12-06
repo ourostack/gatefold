@@ -1108,11 +1108,25 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // The counters a turn paused, on this same layout, count on: a new one is a web content process launched, which
         // took the app's cores from it for up to 4 s on CI just as he tapped again (main runs 47424842351, 47585383103).
         let wanted = min(counterLimit, links.count)
+        let queue = CountQueue(links)
         let kept = takePausedCounters(upTo: wanted)
-        let made = kept + (kept.count..<wanted).compactMap { _ in
-            try? Self.makeNavigator(publication: publication, at: nil, preferences: preferences)
+        // A new counter opens at the chapter it counts first. Opened at the book's start, it loaded the book's first
+        // file in a web view of its own, and so a web content process of its own, before its first chapter's: 6
+        // process launches for a count's 3 counters, where 3 do.
+        var opening: [ObjectIdentifier: ReadiumShared.Link] = [:]
+        var fresh: [EPUBNavigatorViewController] = []
+        for _ in kept.count..<wanted {
+            guard let link = queue.next() else { break }
+            guard let counting = try? Self.makeNavigator(publication: publication, at: Self.start(of: link), preferences: preferences) else {
+                queue.putBack(link)
+                continue
+            }
+            opening[ObjectIdentifier(counting)] = link
+            fresh.append(counting)
         }
-        countersMadeForTest += made.count - kept.count
+        let firstChapters = opening
+        let made = kept + fresh
+        countersMadeForTest += fresh.count
         guard !made.isEmpty else { Self.countingTurns.done(self); finished(); return }
         let workers = Counters(made)
         // The page's own bands (`navigatorContentInset`): without them a tablet counter laid its words out
@@ -1128,15 +1142,17 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if !kept.isEmpty { readerLog.notice("pages: the count takes up again with the \(kept.count, privacy: .public) counters its turn paused") }
         let columns = columns
         let started = ContinuousClock.now
-        let queue = CountQueue(links)
         let pulse = CountPulse()
         let task = Task { @MainActor [weak self] in
             let running = made.map { first in
                 Task { @MainActor [weak self] in
                     var counting = first
+                    // The chapter it was opened at, then the queue's.
+                    var opened = firstChapters[ObjectIdentifier(first)]
                     pulse.working += 1
                     defer { pulse.working -= 1 }
-                    while !Task.isCancelled, let link = queue.next() {
+                    while !Task.isCancelled, let link = opened ?? queue.next() {
+                        opened = nil
                         // A chapter laid out mid-burst costs the next turn frames: wait for 1.5 s without a turn.
                         while let host = self, host.isTurning || host.lastTurnEnded.map({ ContinuousClock.now - $0 < .milliseconds(1500) }) == true, !Task.isCancelled {
                             queue.waitedForTurns = true
@@ -1195,6 +1211,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         readerLog.notice("pages: counting \(links.count, privacy: .public) chapters behind the page with \(made.count, privacy: .public) counters")
     }
 
+    /// The start of `link`'s chapter, for a counter opened there.
+    private static func start(of link: ReadiumShared.Link) -> Locator {
+        Locator(href: link.url().removingFragment(), mediaType: link.mediaType ?? .xhtml, locations: .init(progression: 0))
+    }
+
     /// Puts a counter in the reader, out of sight beside the page.
     private func place(_ counting: EPUBNavigatorViewController, _ insets: CountingInsets) {
         counting.delegate = insets
@@ -1224,6 +1245,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         private var tries: [String: Int] = [:]
         private var unanswered: [String: Int] = [:]
         func next() -> ReadiumShared.Link? { links.popFirst() }
+        /// A chapter taken for a counter that couldn't be made goes back to the front.
+        func putBack(_ link: ReadiumShared.Link) { links.insert(link, at: links.startIndex) }
         /// A chapter that never settled gets two more tries; one whose counter stopped answering gets two more on
         /// fresh counters, apart from those, so a starved runner's slow answers never cost a settled chapter's tries.
         func retry(_ link: ReadiumShared.Link, unanswered stopped: Bool = false) {
