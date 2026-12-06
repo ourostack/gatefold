@@ -715,8 +715,34 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         heardSelectionPresses.removeAllObjects()
         navigator.handsOnWebViewWhenRemoved = true
         Self.retire(navigator)
-        readerLog.notice("close: a web view kept for the next book \(EPUBNavigatorViewController.hasWarmWebView, privacy: .public)")
+        let kept = EPUBNavigatorViewController.hasWarmWebView
+        readerLog.notice("close: a web view kept for the next book \(kept, privacy: .public)")
+        if kept { Self.parkHandedOn(in: view.window?.windowScene?.keyWindow ?? view.window) }
         resumeIfUncovered(all: true)
+    }
+
+    /// The web view handed on to the next book stays in `window`, faint and untouchable, until its warm page is up, as
+    /// the launch's warm-up's does (`WebWarmup`). Out of every window WebKit suspends its page process, and with it the
+    /// answers to scripts this reader sent the page before it closed: a task waiting on one kept the closed reader, and
+    /// the web view it waited on, for good, past the memory warning that lets the kept web view go (gatefold#1084).
+    /// Once its page is up those answers have come, and it leaves the window; a book that takes it first keeps it.
+    private static func parkHandedOn(in window: UIWindow?) {
+        guard let window else { return }
+        final class Parked { weak var web: UIView?; var up = false }
+        let parked = Parked()
+        let web = EPUBNavigatorViewController.prewarmWebView { [weak window] in
+            parked.up = true
+            guard let web = parked.web, let window, web.superview === window else { return }
+            web.removeFromSuperview()
+            readerLog.notice("close: the web view kept for the next book is up, and out of the window")
+        }
+        guard !parked.up, web.superview == nil else { return }
+        parked.web = web
+        web.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+        web.alpha = 0.01
+        web.isUserInteractionEnabled = false
+        sealed(web, true)
+        window.insertSubview(web, at: 0)
     }
 
     /// The page as it is on screen. A page not yet drawn even once has no picture to take from what is on screen,
