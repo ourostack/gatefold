@@ -1452,7 +1452,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     """
                     let loadedAt = Date().timeIntervalSince1970 * 1000
                     web.evaluateJavaScript(js) { result, error in
-                        readerLog.notice("probe: page timing (wall \(Int(loadedAt), privacy: .public)) \(String(describing: result ?? error), privacy: .public)")
+                        readerLog.notice("probe: page timing (wall \(Int(loadedAt), privacy: .public), page process \(String(describing: web.value(forKey: "_webProcessIdentifier")), privacy: .public)) \(String(describing: result ?? error), privacy: .public)")
                     }
                     return
                 }
