@@ -70,6 +70,7 @@ START_LIMIT = 360
 SPRINGBOARD_LIMIT = 3
 SPRINGBOARD_SICK = 122
 SPRINGBOARD_TITLE = "SpringBoard never went idle"
+MISSED_TITLE = "SpringBoard missed idle waits"
 IDLE_WAIT = re.compile(r"^\s+t = +[\d.]+s +Wait for (\S+) to idle$")
 IDLE_MISS = re.compile(r"^\s+t = +[\d.]+s +App animations complete notification not received, will attempt to continue\.?$")
 ACTIVITY = re.compile(r"^\s+t = +(?:[\d.]+|nan)s ")
@@ -195,6 +196,16 @@ class SpringBoardWatch:
                 "minute. The runner, not the app: SpringBoard is the simulator's, and the app's own waits are not "
                 "counted. Stopped; the shard runs once more, on a fresh runner (scripts/ci-within.py)")
 
+    def told(self):
+        """For a shard that ended without the stop: a warning when SpringBoard missed any of its waits, read once more
+        for lines written since the last poll. scripts/ci-retry.py reads it beside a test that ran out of its time
+        allowance: a test out of time on a runner whose SpringBoard missed waits is the runner's (`slow_springboard`)."""
+        self.poll(None)
+        if not self.misses:
+            return None
+        return (f"::warning title={MISSED_TITLE}::SpringBoard missed {self.misses} of its {self.waits} idle waits in "
+                "this shard, each a minute lost (scripts/ci-within.py)")
+
 
 def stop(child, settle):
     """SIGINT, so xcodebuild closes its result bundle; its process group killed if it hasn't ended `settle` s later."""
@@ -210,6 +221,14 @@ def stop(child, settle):
         child.wait()
 
 
+def tell(watches):
+    """Each watch's last word on a command that ended on its own or at the step's limit: SpringBoard's misses, if any."""
+    for w in watches:
+        line = getattr(w, "told", lambda: None)()
+        if line:
+            print(line, flush=True)
+
+
 def run(seconds, argv, settle=SETTLE, watch=None, poll=POLL):
     seconds = max(1, int(seconds))
     # Its own process group, so the kill below also ends whatever it started that still holds the pipe open.
@@ -221,7 +240,9 @@ def run(seconds, argv, settle=SETTLE, watch=None, poll=POLL):
     deadline = time.monotonic() + seconds
     while True:
         try:
-            return child.wait(timeout=max(0, min(poll if watches else seconds, deadline - time.monotonic())))
+            status = child.wait(timeout=max(0, min(poll if watches else seconds, deadline - time.monotonic())))
+            tell(watches)
+            return status
         except subprocess.TimeoutExpired:
             pass
         for w in watches:
@@ -237,6 +258,7 @@ def run(seconds, argv, settle=SETTLE, watch=None, poll=POLL):
             break
     print(f"::error::Still running {seconds // 60} min {seconds % 60} s in: stopping it so its results can be written and uploaded (gatefold#126)", flush=True)
     stop(child, settle)
+    tell(watches)
     return 124
 
 
@@ -482,6 +504,18 @@ def springboard_selftest():
         assert status == SPRINGBOARD_SICK and time.monotonic() - began < 15, (status, time.monotonic() - began)
     assert f"::error::{SPRINGBOARD_TITLE}: 3 of XCUITest's 3 waits for SpringBoard on this runner" in said.getvalue(), said.getvalue()
     assert SPRINGBOARD_SICK not in (0, 124, LAUNCH_HUNG)
+    # A shard that ended with misses short of the stop says so, as a titled warning ui-tests.yml's grep keeps, for
+    # scripts/ci-retry.py to read beside a test out of time (`slow_springboard`).
+    with tempfile.TemporaryDirectory() as scratch, redirect_stdout(io.StringIO()) as said:
+        log = os.path.join(scratch, "ui.log")
+        some = f"import sys; open(sys.argv[1], 'w').write({two!r})"
+        assert run(30, [sys.executable, "-c", some, log], poll=0.2, watch=[SpringBoardWatch(log)]) == 0
+        quiet = f"import sys; open(sys.argv[1], 'w').write({healthy!r})"
+        assert run(30, [sys.executable, "-c", quiet, log], poll=0.2, watch=[SpringBoardWatch(log)]) == 0
+    told = said.getvalue().splitlines()
+    assert told == [f"::warning title={MISSED_TITLE}::SpringBoard missed 2 of its 2 idle waits in this shard, each a "
+                    "minute lost (scripts/ci-within.py)"], told
+    assert re.search(r"^::(error|warning)( [^:]*)?::", told[0]), "ui-tests.yml's grep keeps it"
 
 
 def selftest():

@@ -347,14 +347,21 @@ jobs:
           echo "$(date -u +%T) running: ${only[*]}"
           # Each test's result prints as it finishes: a job cut off at its limit still names the slow test
           # (run 42393941976's reviewer leg printed nothing, since this read the log only at the end).
+          # Each test has 13 min (-default-test-execution-time-allowance 780; XCTest rounds to whole minutes): the
+          # slowest pass of the 233 other UI tests on 8 main runs (12-05 to 12-06) took 517 s, and 780 s is half again
+          # on top. Two tests that take longer set their own executionTimeAllowance. A test out of time fails at its
+          # limit, not at the step's; scripts/ci-retry.py calls it the runner's when SpringBoard missed idle waits in
+          # the shard (`slow_springboard`). The grep keeps `::error::` and titled `::error ...::`/`::warning ...::`
+          # lines: ci-within.py's lines were dropped before, so they never became annotations.
           # --launch-watch: a "Launch bot.ouro.gatefold" that makes no app process in 90 s is stopped then, not at
           # this step's limit (exit 125; scripts/ci-within.py), and so is a step whose test runner hasn't started
           # 6 min in. ci-retry.py runs the shard once more, as a new job on a fresh runner and simulator.
           run_tests() {
             python3 -I scripts/ci-within.py --until "$STEP_UNTIL" --launch-watch "$RUNNER_TEMP/ui.log" "$UDID" -- xcodebuild test-without-building -xctestrun "$XCTESTRUN" \
               -destination "$DESTINATION" "${only[@]}" \
+              -test-timeouts-enabled YES -default-test-execution-time-allowance 780 \
               -resultBundlePath "$RUNNER_TEMP/ui.xcresult" 2>&1 | tee "$RUNNER_TEMP/ui.log" \
-              | grep --line-buffered -E "Test Case .*(started|passed|failed|skipped)|FEEL:|TEST (SUCCEEDED|FAILED)|REPRO (setup|jump|round|SUMMARY|visibleSettleMove)|MIDTURN|BRUSH|TURNZONE|TAPRATE|PLACEHOLDER|REVIEWER|OLDPAGEHELD|TURNWAIT|RESPONDER|FIRSTLAYOUT|WINDOWFIT|REOPEN round [0-9]+:|probe says|probe timing|\.swift:[0-9]+: error|::error::" \
+              | grep --line-buffered -E "Test Case .*(started|passed|failed|skipped)|FEEL:|TEST (SUCCEEDED|FAILED)|REPRO (setup|jump|round|SUMMARY|visibleSettleMove)|MIDTURN|BRUSH|TURNZONE|TAPRATE|PLACEHOLDER|REVIEWER|OLDPAGEHELD|TURNWAIT|RESPONDER|FIRSTLAYOUT|WINDOWFIT|REOPEN round [0-9]+:|probe says|probe timing|\.swift:[0-9]+: error|::error::|^::(error|warning)( [^:]*)?::" \
               | awk '{ if (match($0, /XCTAssert[A-Za-z]* failed/)) $0 = substr($0, 1, RSTART + RLENGTH - 1) " (text withheld)"; print; fflush() }'
             return "${PIPESTATUS[0]}"
           }

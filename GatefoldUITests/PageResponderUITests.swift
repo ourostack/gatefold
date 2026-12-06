@@ -384,6 +384,9 @@ final class PageResponderUITests: XCTestCase {
     /// those recognizers (`unheard`), as on an iOS that renamed them. Then, on a launch with no seam, a press offers one
     /// menu.
     func testADroppedLongPressStillSelectsItsWord() {
+        // Its own time limit (UI tests get 13 min, ui-tests.yml): its slowest pass on 8 main runs was 1,175 s (run
+        // 47585383103), so 30 min, about half again on top.
+        executionTimeAllowance = 30 * 60
         openBook(["-GatefoldDropLongPress", "YES"])
         toProse()
         XCTAssertTrue(select("a press WebKit dropped"), "a long press WebKit dropped still offers Highlight")

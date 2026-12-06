@@ -286,6 +286,9 @@ final class ReviewerChecksUITests: XCTestCase {
     /// From three places, two turns on, then leave and come back three times with turns between: every
     /// reopen shows exactly the page he left (by hash). On the iPad it runs on a spread.
     func testEveryReopenReturnsTheSameWords() {
+        // Its own time limit (UI tests get 13 min, ui-tests.yml): its slowest pass on 8 main runs was 1,093 s (run
+        // 47567369869), so 30 min, about half again on top.
+        executionTimeAllowance = 30 * 60
         if pad { XCUIDevice.shared.orientation = .landscapeLeft; sleep(1) }
         var same = 0, total = 0
         for spot in ["0.31", "0.12", "0.47"] {

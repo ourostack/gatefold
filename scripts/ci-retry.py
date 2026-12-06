@@ -63,7 +63,9 @@ shard is retried once too when its SpringBoard never went idle (`springboard_sic
 of XCUITest's waits for SpringBoard to run out, with "SpringBoard never went idle", where main's App run 47641022752 lost
 a minute on each of 119 waits in ipad-taps-rest until it was cancelled 3 h 7 min into its tests. Its other errors must be exit codes,
 the result bundle's "Testing was canceled", or a starved runner's words (a query that timed out, #363's "Failed to
-terminate"): an assertion beside it keeps it red. A shard or
+terminate"): an assertion beside it keeps it red. So is one whose test ran out of its time
+allowance while SpringBoard missed any idle wait (`slow_springboard`, from ci-within.py's warning): each miss is a minute
+lost on the runner. A test out of time with no miss stays red. A shard or
 place whose runner was lost ("The hosted runner lost
 communication with the server", with no other error but exit codes) is retried like a cancelled one, once: main's
 Real unfold run 46419964540 failed 0.12 that way and nothing retried it. So is one whose runner couldn't reach GitHub
@@ -180,6 +182,26 @@ def springboard_sick(annotations):
     sick = lambda a: SPRINGBOARD_LINE.search(a.get("message", ""))
     beside = lambda m: FAULTS.EXIT_CODE.search(m) or CANCELED.search(m) or FAULTS.fault(m, FAULTS.STARVED)
     return any(sick(a) for a in errors) and all(sick(a) or beside(a.get("message", "")) for a in errors)
+
+
+# XCTest's words for a test past its execution time allowance (ui-tests.yml turns the limits on), and ci-within.py's
+# warning for a shard whose SpringBoard missed idle waits without reaching its stop (its MISSED_TITLE).
+OUT_OF_TIME = re.compile(r"[Ee]xceeded (?:the |its )?execution time allowance")
+MISSED_TITLE = "SpringBoard missed idle waits"
+MISSED_LINE = re.compile(r"^SpringBoard missed ([1-9]\d*) of its \d+ idle waits in this shard")
+
+
+def slow_springboard(annotations):
+    """`annotations` of one failed job. True when a test ran out of its time allowance in a shard whose SpringBoard
+    missed any idle wait (ci-within.py's warning), and every other error is a test out of time, a step's exit code or
+    the result bundle's "Testing was canceled": each miss is a minute XCUITest spent waiting on SpringBoard, so the test
+    ran out of time on the runner, not in the app. Retried once, as a new job on a fresh runner; a test out of time
+    again there is red. With no miss, a test out of time is the test's or the app's, and stays red."""
+    errors = [a.get("message", "") for a in annotations if a.get("annotation_level") == "failure"]
+    missed = any(a.get("title") == MISSED_TITLE and MISSED_LINE.search(a.get("message", "")) for a in annotations
+                 if a.get("annotation_level") == "warning")
+    return (missed and any(OUT_OF_TIME.search(m) for m in errors)
+            and all(OUT_OF_TIME.search(m) or FAULTS.EXIT_CODE.search(m) or CANCELED.search(m) for m in errors))
 
 
 # A Real unfold place whose first launch found the simulator shut down, before any unfold began: no app code ran, so it
@@ -421,12 +443,12 @@ def real_places(text):
 
 
 def classify(jobs, prefixes, group=None):
-    """`jobs`: [{name, conclusion, starved?, no_app_code?, launch_hung?, springboard_sick?, log_empty?, sim_lost?, ax_crashed?, shut_down?, log_lost?, hub_lost?, host_crashed?,
+    """`jobs`: [{name, conclusion, starved?, no_app_code?, launch_hung?, springboard_sick?, slow_springboard?, log_empty?, sim_lost?, ax_crashed?, shut_down?, log_lost?, hub_lost?, host_crashed?,
     lost_runner?, failed_test?}] of one run (`starved`, `no_app_code`, `launch_hung`, `log_empty`, `sim_lost`, `shut_down`, `log_lost`,
     `lost_runner`: a failed job's annotations pass that test; `failed_test`: a cancelled job's or a lost one's log passes
     `failed_test`, and such a shard counts as failed). Returns ({job id: "ok" | "bad"}, [shards to retry]): a cancelled
     shard or place, one whose runner was lost, a failed shard that is starved, ran no app code, whose launch hung, whose
-    SpringBoard never went idle or whose app log stream gave nothing while its tests ran, or a failed place whose
+    SpringBoard never went idle, one with a test out of time while SpringBoard missed idle waits, or whose app log stream gave nothing while its tests ran, or a failed place whose
     simulator had shut down before any unfold, whose log stream died for good, whose DeviceHub lost a control it had
     pressed (`hub_lost`), or whose simulator's launch host
     crashed under it after unfolds began (`host_crashed`, from its annotations and its log); with
@@ -445,6 +467,7 @@ def classify(jobs, prefixes, group=None):
             again = cancelled or lost or (j["conclusion"] == "failure" and (j.get("starved") is True or j.get("no_app_code") is True
                                                                           or j.get("launch_hung") is True
                                                                           or j.get("springboard_sick") is True
+                                                                          or j.get("slow_springboard") is True
                                                                           or (m["inner"] == "Tests" and (j.get("log_empty") is True
                                                                                                          or j.get("sim_lost") is True
                                                                                                          or j.get("ax_crashed") is True))
@@ -726,7 +749,7 @@ def gh_lines(path, jq):
 
 def gh_jobs(run_id):
     """The run's latest jobs; every failed job gets `lost_runner`, and a shard's first try that failed also gets
-    `starved`, `no_app_code`, `launch_hung`, `springboard_sick`, `log_empty`, `sim_lost` and `ax_crashed`, from its annotations (needs checks: read). A lost shard or place gets `failed_test`
+    `starved`, `no_app_code`, `launch_hung`, `springboard_sick`, `slow_springboard`, `log_empty`, `sim_lost` and `ax_crashed`, from its annotations (needs checks: read). A lost shard or place gets `failed_test`
     from its log."""
     jobs = gh_lines(f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/jobs?filter=latest", ".jobs[]|{id, name, conclusion}|tojson")
     for j in jobs:
@@ -742,6 +765,7 @@ def gh_jobs(run_id):
                 j["no_app_code"] = no_app_code(annotations)
                 j["launch_hung"] = launch_hung(annotations)
                 j["springboard_sick"] = springboard_sick(annotations)
+                j["slow_springboard"] = slow_springboard(annotations)
                 j["log_empty"] = log_empty(annotations)
                 j["sim_lost"] = sim_lost(annotations)
                 j["ax_crashed"] = ax_crashed(annotations)
@@ -851,6 +875,7 @@ def main(mode):
                                    else "no app code ran" if j.get("no_app_code")
                                    else "its launch made no app process" if j.get("launch_hung")
                                    else "SpringBoard never went idle: the runner, not the app" if j.get("springboard_sick")
+                                   else "a test ran out of time while SpringBoard missed idle waits: the runner, not the app" if j.get("slow_springboard")
                                    else "the simulator had shut down before any unfold" if j.get("shut_down")
                                    else "its app log stream died for good" if j.get("log_lost")
                                    else "DeviceHub lost a control it had pressed" if j.get("hub_lost")
@@ -1157,6 +1182,33 @@ def selftest():
     check(r == ({k: "ok" for k in prefixes}, ["duo-justify"]), f"one that passed its retry is ok, never an app red: {r}")
     r = classify([b("Duo", "duo-justify", True), j("Retry (duo-justify) / Tests", "failure")], prefixes)
     check(r[0]["duo"] == "bad", "one whose retry failed too is bad")
+    # A test out of its time allowance (ui-tests.yml's 13 min) in a shard whose SpringBoard missed idle waits, but
+    # fewer than the stop's 3: the runner's, retried once. With no miss, the test's or the app's: red.
+    out = {"annotation_level": "failure", "title": "PageResponderUITests/testALongPressIsNeverATap()",
+           "message": "Test exceeded execution time allowance of 13 minutes"}
+    missed = {"annotation_level": "warning", "title": "SpringBoard missed idle waits", "message": "SpringBoard missed 2 of "
+              "its 140 idle waits in this shard, each a minute lost (scripts/ci-within.py)"}
+    code = {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 65."}
+    check(slow_springboard([out, code, missed]), "a test out of time while SpringBoard missed waits: retried")
+    check(slow_springboard([out, sick[1], code, missed]), "...with the result bundle's \"Testing was canceled\": retried")
+    check(not slow_springboard([out, code]), "a test out of time with SpringBoard healthy: the test's, not retried")
+    check(not slow_springboard([out, code, missed, assertion]), "...an assertion beside it: not retried")
+    check(not slow_springboard([out, code, missed, crash]), "...an app crash beside it: not retried")
+    check(not slow_springboard([code, missed]), "SpringBoard's misses alone fail nothing: not this")
+    check(not slow_springboard([out, code, {**missed, "annotation_level": "failure"}]), "the warning only as a warning")
+    check(not slow_springboard([out, code, {**missed, "title": ""}]), "its words without ci-within.py's title: not this")
+    answers["annotations"] = [out, code, missed]
+    globals()["gh_lines"] = lambda path, jq: answers["jobs" if "/jobs?" in path else "annotations"]
+    try:
+        got = gh_jobs(1)
+    finally:
+        globals()["gh_lines"] = real
+    check(got[0].get("slow_springboard") is True, f"gh_jobs reads a test out of time on a slow SpringBoard: {got}")
+    o = lambda p, name, v: {**t(p, name, "failure"), "slow_springboard": v}
+    r = classify([o("Duo", "duo-justify", True), j("Retry (duo-justify) / Tests", "success")], prefixes)
+    check(r == ({k: "ok" for k in prefixes}, ["duo-justify"]), f"one that passed its retry is ok, never an app red: {r}")
+    r = classify([o("Duo", "duo-justify", False), t("Duo", "b", "success")], prefixes, "duo")
+    check(r[0]["duo"] == "bad" and r[1] == [], f"a test out of time with no SpringBoard miss is red and not retried: {r}")
     # A shard cancelled after a test had failed (main's run 46354781409 at 30d4fa79, ipad-rotate-midturn, job
     # 141637903358): RotationMidTransitionUITests.swift:462 failed at 05:16, then GitHub cancelled the job from outside
     # at 05:23:54, 18 min into its 97-min step. Its annotations kept only "The operation was canceled.", and it was
