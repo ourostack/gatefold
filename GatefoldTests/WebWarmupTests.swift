@@ -13,7 +13,8 @@ final class WebWarmupTests: XCTestCase {
     func testTheWarmUpLeavesTheWindowOnceWebKitIsWarm() async throws {
         await WebWarmup.start()
         let web = try XCTUnwrap(WebWarmup.view, "the warm-up made its web view")
-        let end = Date().addingTimeInterval(5)
+        // It waits for its page process's start-up as well (`testTheTripOutWaitsForTheWarmPage`).
+        let end = Date().addingTimeInterval(120)
         while web.window != nil, Date() < end { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertNil(web.window, "the warm-up's web view left the window")
         XCTAssertNotNil(WebWarmup.view, "and is kept, so WebKit stays started")
@@ -33,6 +34,38 @@ final class WebWarmupTests: XCTestCase {
         XCTAssertTrue(EPUBNavigatorViewController.hasWarmWebView, "Readium keeps a web view for the next navigator")
         XCTAssertTrue(web === EPUBNavigatorViewController.prewarmWebView(), "the warm-up's web view is Readium's kept one")
         await WebWarmup.tripOutForTest?.value
+    }
+
+    /// The web view leaves the window only once its page is up (`prewarmWebView(up:)`): out of every window, its page
+    /// process is suspended, and on CI one was suspended 0.9 s into its 3.4 to 4.2 s start-up, which the book then
+    /// waited for (gatefold#1063, run 47582360936).
+    func testTheTripOutWaitsForTheWarmPage() async throws {
+        WebWarmup.forgetForTest()
+        let opening = WebWarmup.bookIsOpening
+        WebWarmup.bookIsOpening = false
+        defer { WebWarmup.bookIsOpening = opening }
+        await WebWarmup.start()
+        let web = try XCTUnwrap(WebWarmup.view, "the warm-up made its web view")
+        await WebWarmup.tripOutForTest?.value
+        XCTAssertTrue(WebWarmup.pageIsUp, "the web view left the window before its page was up")
+        XCTAssertNil(web.window, "the web view stayed in the window")
+    }
+
+    /// A warm-up forgotten while its trip out waits for the page ends that wait: no waiter outlives its run.
+    func testAForgottenWarmUpsTripOutEnds() async throws {
+        WebWarmup.forgetForTest()
+        let opening = WebWarmup.bookIsOpening
+        WebWarmup.bookIsOpening = false
+        defer { WebWarmup.bookIsOpening = opening }
+        await WebWarmup.start()
+        let trip = try XCTUnwrap(WebWarmup.tripOutForTest, "the warm-up began its trip out")
+        WebWarmup.forgetForTest()
+        let ended = expectation(description: "the trip out ended")
+        Task { @MainActor in
+            await trip.value
+            ended.fulfill()
+        }
+        await fulfillment(of: [ended], timeout: 10)
     }
 
     /// A book opened inside the warm-up's 500 ms in the window takes its web view into the page: the trip out leaves it

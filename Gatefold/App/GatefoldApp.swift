@@ -265,6 +265,9 @@ enum WebWarmup {
         }
     }
 
+    /// Whether the warm-up's web view has said its page is up.
+    static var pageIsUp: Bool { false }
+
     /// The web view's trip out of the window, `tripOutAfter` after its trip in: its run's, called off when that run is
     /// forgotten (`forgetForTest`).
     private static var tripOut: Task<Void, Never>?
