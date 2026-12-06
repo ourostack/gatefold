@@ -5727,7 +5727,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         let reached = Self.pagesRunAcross(web.scrollView) ? "window.scrollX" : "window.scrollY"
         let scroll: String
-        if let id {
+        if scriptLandsAtItsHeadForTest {
+            scroll = "(window.scrollTo(0, 0), true)"
+        } else if let id {
             scroll = "readium.scrollToId(\(Self.jsString(id)), false)"
         } else {
             let progression = target.locations.progression ?? 0
@@ -6065,6 +6067,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Tests: the page's scripts answer too late to land it (after `LastResort.scriptWait`), so it lands by the
     /// estimate, but answer the check after it.
     var scriptsSlowForTest = false
+    /// Tests: the page's script says it landed, but at its chapter's head, two pages short of his anchor, as Readium's
+    /// `scrollToId` did on #1091's unit job (run 47644725827: "as revealed, the scroll view at 0.0, anchor left 956.0").
+    var scriptLandsAtItsHeadForTest = false
     /// Tests: how many jumps have begun (`jumpStarts`), resends included.
     private(set) var jumpsStartedForTest = 0
     /// Tests: the anchor id of the jump whose reload was last swapped in.
