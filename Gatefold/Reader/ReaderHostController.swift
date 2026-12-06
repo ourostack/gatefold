@@ -5502,6 +5502,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
            let shown = chapterLoads.shownAsItStands(loadID, ms: ReaderModel.ms(since: loadsClock)) {
             logLoads([shown])
         }
+        lastResortRevealedAtForTest = web.scrollView.contentOffset
         web.scrollView.alpha = 1
         if let spread = web.superview { Self.stopSpinners(in: spread) }
         signMayChange()
@@ -5903,6 +5904,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private(set) var jumpedByReloadForTest: String?
     /// Tests: when the last resort showed a chapter, and how it landed.
     private(set) var lastResortShown: (at: ContinuousClock.Instant, how: String)?
+    /// Tests: where the last resort's page was scrolled, as its scroll view stood the moment it was revealed.
+    private(set) var lastResortRevealedAtForTest: CGPoint?
     /// Tests: how many pages the last resort's landing missed his anchor by (0 on screen), nil when unchecked.
     private(set) var lastAnchorMiss: Int?
     /// Tests: the last landing's check has run (its miss may still be nil: unchecked).
