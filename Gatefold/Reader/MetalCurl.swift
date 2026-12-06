@@ -34,8 +34,45 @@ enum MetalCurl {
     }
 
     /// Whether a turn in this style is drawn here: the option is on, the pipeline is made and the turn curls (the fade
-    /// stays SwiftUI's, which only changes an opacity).
-    static func draws(_ style: CurlModel.Style) -> Bool { LaunchOptions.metalCurl && renderer != nil && style == .curl }
+    /// stays SwiftUI's, which only changes an opacity), and the pipeline suits the screen the turn is on (`wideScreen`:
+    /// its window's gamut is P3). One that doesn't is made again, and the turns until it is are SwiftUI's, as before
+    /// the first one is made, and counted the same way.
+    static func draws(_ style: CurlModel.Style, wideScreen: Bool) -> Bool {
+        guard LaunchOptions.metalCurl, style == .curl, let renderer else { return false }
+        guard !wideFailed, remakes(renderer.format, forWideScreen: wideScreen) else { return true }
+        remakeWide()
+        return false
+    }
+
+    /// Whether a pipeline into `format` is made again for a screen: only for a P3 screen under an 8-bit sRGB one, which
+    /// would clamp a wide-colour page on it. An extended-range drawable on an sRGB screen shows sRGB, and the layer
+    /// always takes the pipeline's format (`MetalCurlView.adopt`), so the two never disagree.
+    nonisolated static func remakes(_ format: MTLPixelFormat, forWideScreen wide: Bool) -> Bool {
+        wide && format != MetalCurlRenderer.wideFormat
+    }
+
+    /// The pipeline is being made again for a P3 screen (`remakeWide`).
+    private(set) static var remaking = false
+    /// An extended-range pipeline wasn't made on this device: the 8-bit one draws on a P3 screen too, clamping a
+    /// wide-colour page during the curl, rather than every turn going to SwiftUI.
+    private static var wideFailed = false
+
+    /// Makes the pipeline again into extended range, off main at utility priority, as the first one is made; the
+    /// renderer is swapped once it is. A launch with no window yet made an 8-bit one (`prepareWhenQuiet`).
+    private static func remakeWide() {
+        guard !remaking else { return }
+        remaking = true
+        let checks = LaunchOptions.checksMetalCurl, began = ContinuousClock.now
+        readerLog.notice("metal curl: the turn is on a P3 screen and the pipeline is 8-bit sRGB; it is made again in extended sRGB, and turns are SwiftUI's until it is")
+        Task {
+            let made = await Task.detached(priority: .utility) {
+                await MetalCurlRenderer.make(format: MetalCurlRenderer.wideFormat, checks: checks)
+            }.value
+            if let made { renderer = made } else { wideFailed = true }
+            remaking = false
+            readerLog.notice("metal curl: the extended sRGB pipeline \(made == nil ? "was not made; the 8-bit one stays" : "made", privacy: .public) in \(ReaderModel.ms(since: began), privacy: .public) ms")
+        }
+    }
 
     /// Makes the device, its library and the curl's pipeline off main, once launch has gone quiet (`MainQuiet`).
     static func prepareWhenQuiet() async {
@@ -43,13 +80,21 @@ enum MetalCurl {
         preparing = true
         await MainQuiet.wait()
         let began = ContinuousClock.now
-        let wide = UIApplication.shared.connectedScenes.contains { ($0 as? UIWindowScene)?.screen.traitCollection.displayGamut == .P3 }
+        // The screen's gamut, from a window scene's screen. With none yet this makes an 8-bit sRGB pipeline, and the
+        // first turn on a P3 screen has it made again (`draws`).
+        let screens = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen }
+        let wide = screens.contains { $0.traitCollection.displayGamut == .P3 }
         let format = MetalCurlRenderer.screenFormat(wideGamut: wide), checks = LaunchOptions.checksMetalCurl
-        let made = await Task.detached(priority: .utility) { await MetalCurlRenderer.make(format: format, checks: checks) }.value
+        var made = await Task.detached(priority: .utility) { await MetalCurlRenderer.make(format: format, checks: checks) }.value
+        if made == nil, format != MetalCurlRenderer.pixelFormat {
+            wideFailed = true
+            readerLog.notice("metal curl: the extended sRGB pipeline was not made; making the 8-bit one")
+            made = await Task.detached(priority: .utility) { await MetalCurlRenderer.make(checks: checks) }.value
+        }
         let ms = ReaderModel.ms(since: began), at = LaunchClock.sinceLaunch
         if turnsLanded < LaunchOptions.metalCurlHeldTurns { await withCheckedContinuation { heldUntilLanded = $0 } }
         renderer = made
-        readerLog.notice("metal curl: pipeline \(made == nil ? "not made" : "made", privacy: .public) off main in \(ms, privacy: .public) ms, at \(at, privacy: .public) s after launch, for \(wide ? "a P3 screen, in extended sRGB (bgr10_xr)" : "an sRGB screen, in 8-bit sRGB", privacy: .public)")
+        readerLog.notice("metal curl: pipeline \(made == nil ? "not made" : "made", privacy: .public) off main in \(ms, privacy: .public) ms, at \(at, privacy: .public) s after launch, for \(wide ? "a P3 screen, in extended sRGB (bgr10_xr)" : screens.isEmpty ? "no screen yet (no window scene), in 8-bit sRGB" : "an sRGB screen, in 8-bit sRGB", privacy: .public)")
         guard LaunchOptions.isUITest else { return }
         let said = "\(made == nil ? "not made" : "\(ms) ms") at \(at) s after launch"
         madeForTest = said
@@ -302,11 +347,7 @@ final class MetalCurlView: UIView {
     func begin() {
         guard top != nil, let renderer = MetalCurl.renderer else { return }
         frame = superview?.bounds ?? frame
-        metalLayer.device = renderer.device
-        if metalLayer.pixelFormat != renderer.format {
-            metalLayer.pixelFormat = renderer.format
-            metalLayer.colorspace = MetalCurlRenderer.colorspace(for: renderer.format)
-        }
+        adopt(renderer)
         metalLayer.contentsScale = window?.screen.scale ?? traitCollection.displayScale
         metalLayer.drawableSize = CGSize(width: bounds.width * metalLayer.contentsScale, height: bounds.height * metalLayer.contentsScale)
         framesDrawn = 0
@@ -319,6 +360,19 @@ final class MetalCurlView: UIView {
         link.add(to: .main, forMode: .common)
         self.link = link
     }
+
+    /// The layer takes the device and the drawable format of the pipeline that will draw into it, never the screen's
+    /// format at the moment: a drawable in another format than the pipeline's is a Metal validation failure, or a curl
+    /// that never draws (a window moved to an external sRGB display under a P3 pipeline, for one).
+    func adopt(_ renderer: MetalCurlRenderer) {
+        metalLayer.device = renderer.device
+        guard metalLayer.pixelFormat != renderer.format else { return }
+        metalLayer.pixelFormat = renderer.format
+        metalLayer.colorspace = MetalCurlRenderer.colorspace(for: renderer.format)
+    }
+
+    /// The drawable format the layer has now, for the tests.
+    var drawableFormat: MTLPixelFormat { metalLayer.pixelFormat }
 
     /// Stops the display link and lets the turn's textures go, at the landing.
     func end() {
@@ -340,6 +394,8 @@ final class MetalCurlView: UIView {
         uploadBeneathIfNew(renderer)
         let finger = model.drawnFinger(at: time)
         if CurlDrawn.probing { CurlDrawn.edge = Double(finger.x / max(1, model.size.width)) }
+        // A renderer made again mid-curl (`MetalCurl.remakeWide`) draws into its own format.
+        if metalLayer.pixelFormat != renderer.format { adopt(renderer) }
         guard let drawable = metalLayer.nextDrawable(), let commands = renderer.queue.makeCommandBuffer() else { return }
         let ready = beneath != nil && beneathImage === model.beneath
         let u = model.uniforms(finger: finger, scale: metalLayer.contentsScale, beneathReady: ready)

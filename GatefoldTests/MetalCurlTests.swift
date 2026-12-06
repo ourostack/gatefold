@@ -146,6 +146,29 @@ import UIKit
                 "an sRGB blue reads back as itself: \(blue)")
     }
 
+    /// The layer takes the format of the pipeline that draws into it, never the screen's: a pipeline made for a P3
+    /// screen, then a curl in a window on an sRGB screen (an external display, say), draws into the pipeline's
+    /// extended-range format, with no mismatch, and keeps that pipeline. Only a P3 screen under an 8-bit pipeline has
+    /// it made again, with SwiftUI drawing until it is.
+    @Test func aP3PipelineDrawsInItsOwnFormatOnAnSRGBScreen() async throws {
+        #expect(!MetalCurl.remakes(.bgr10_xr, forWideScreen: false), "an sRGB screen keeps a P3 pipeline")
+        #expect(!MetalCurl.remakes(.bgr10_xr, forWideScreen: true))
+        #expect(!MetalCurl.remakes(.bgra8Unorm, forWideScreen: false))
+        #expect(MetalCurl.remakes(.bgra8Unorm, forWideScreen: true), "a P3 screen has an 8-bit pipeline made again")
+        let made = await MetalCurlRenderer.make(format: .bgr10_xr)
+        let renderer = try #require(made, "the simulator's Metal made the curl's pipeline into bgr10_xr")
+        let m = Self.curl()
+        let view = MetalCurlView(model: m)
+        view.traitOverrides.displayGamut = .SRGB
+        #expect(view.traitCollection.displayGamut == .SRGB)
+        view.adopt(renderer)
+        #expect(view.drawableFormat == renderer.format, "the layer took the pipeline's format, \(view.drawableFormat.rawValue)")
+        // Drawn into that format, the page's blue block reads back as itself: the frame was drawn.
+        let at = (x: Int(Self.size.width * 0.7 * Self.scale), y: Int(Self.size.height * 0.725 * Self.scale))
+        let blue = try #require(Self.screenPixel(m, renderer: renderer, at: at), "the curl was drawn")
+        #expect(abs(blue.x - 0.2) < 0.01 && abs(blue.y - 0.45) < 0.01 && abs(blue.z - 0.8) < 0.01, "drawn: \(blue)")
+    }
+
     /// The first frame of `m`'s curl drawn into the renderer's screen format, as a drawable is, and its colour at `at`
     /// (pixels from the top left) in extended sRGB. `bgr10_xr` packs red, green and blue in 10 bits each, from the high
     /// bits down, with 384 for 0 and 894 for 1.
@@ -162,6 +185,7 @@ import UIKit
                         into: target, commands: commands)
         commands.commit()
         commands.waitUntilCompleted()
+        guard commands.status == .completed, commands.error == nil else { return nil }
         var packed: UInt32 = 0
         target.getBytes(&packed, bytesPerRow: 4, from: MTLRegionMake2D(at.x, at.y, 1, 1), mipmapLevel: 0)
         func component(_ shift: UInt32) -> Float { (Float((packed >> shift) & 0x3ff) - 384) / 510 }

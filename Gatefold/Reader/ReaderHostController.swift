@@ -5377,14 +5377,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private func drawsOnMetal(_ top: UIImage) async -> Bool {
         guard LaunchOptions.metalCurl else { return false }
         var bytes: Int?
-        if MetalCurl.draws(curl.style), let renderer = MetalCurl.renderer {
+        if MetalCurl.draws(curl.style, wideScreen: view.window?.traitCollection.displayGamut == .P3), let renderer = MetalCurl.renderer {
             bytes = await metalCurlView.prepare(top: top, renderer: renderer)
         }
         let metal = bytes != nil
         curl.drawnByMetal = metal
         curl.metal = metal ? metalCurlView : nil
         if metal { metalCurlTurns.metal += 1 } else { metalCurlTurns.swiftUI += 1 }
-        readerLog.notice("metal curl: turn \(self.turnsBegun, privacy: .public) drawn by \(metal ? "Metal" : "SwiftUI", privacy: .public)\(metal ? ", its leaf's texture holding \(String(format: "%.1f MB", Double(bytes ?? 0) / 1_000_000))" : MetalCurl.renderer == nil ? " (the pipeline isn't made yet)" : "", privacy: .public)")
+        readerLog.notice("metal curl: turn \(self.turnsBegun, privacy: .public) drawn by \(metal ? "Metal" : "SwiftUI", privacy: .public)\(metal ? ", its leaf's texture holding \(String(format: "%.1f MB", Double(bytes ?? 0) / 1_000_000))" : MetalCurl.renderer == nil ? " (the pipeline isn't made yet)" : MetalCurl.remaking ? " (its pipeline is being made again for this screen's colour)" : "", privacy: .public)")
         markForTest("reader.metalCurlTurns", "\(metalCurlTurns.metal) \(metalCurlTurns.swiftUI)")
         if metal, LaunchOptions.checksMetalCurl { checkMetalCurl("its leaf") }
         return metal
