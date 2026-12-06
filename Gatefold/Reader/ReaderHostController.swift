@@ -198,8 +198,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     let t = RBTurnProbe.totals
                     markForTest("reader.rbTurns", "\(t.turns) \(t.during) \(t.ms)")
                 }
+                if LaunchOptions.isUITest {
+                    markTurnCost(longestMs: summary)
+                    MetalCurl.turnLanded()
+                    if let drawn = turnDrawn {
+                        turnsDrawnForTest[drawn, default: 0] += 1
+                        let d = turnsDrawnForTest
+                        markForTest("reader.turnsDrawn", "\(d[.metal] ?? 0) \(d[.swiftui] ?? 0) \(d[.fade] ?? 0)")
+                    }
+                }
                 noteTurnFrames(summary)
-                if LaunchOptions.isUITest { markTurnCost(longestMs: summary) }
             }
             // UI tests: the quiet method's turns, each taken by the reader itself once the last has landed.
             if !isTurning, quietTurnsLeft > 0 {
@@ -361,6 +369,57 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// What drew this turn, set as it curls or fades, for the counts (`TurnFrames.Drawn`); nil for a turn that did neither.
     private var turnDrawn: TurnFrames.Drawn?
+    /// UI tests: the counts' turns by what drew them, as `turnFrames` counts them (`reader.turnsDrawn`: metal, swiftui,
+    /// fade).
+    private var turnsDrawnForTest: [TurnFrames.Drawn: Int] = [:]
+    /// UI tests (`-GatefoldJudgeTurns`): the turn under way's frames, and each judged turn so far.
+    private var judgedTurn: (frames: DeferredSwipeFrames, drawn: String, undrawn: Int, firstEdge: Double?)?
+    private var judgedTurnWatch: TurnFrameWatch?
+    private var turnsJudged: [String] = []
+
+    /// UI tests: records each display frame of this turn, from its curl showing until it has landed, as a deferred
+    /// swipe's are (`DeferredSwipeFrames`), then says in `reader.turnsJudged` what drew it, whether its frames were whole,
+    /// its first leaf's edge (a curl that starts mid-page jumped) and the frames its curl showed with no renderer having
+    /// drawn its leaf (blank). Each frame's edge is the one drawn (`CurlDrawn.edge`), by Metal or SwiftUI.
+    private func judgeTurn(forward: Bool) {
+        judgedTurnWatch?.stop()
+        var frames = DeferredSwipeFrames(forward: forward)
+        frames.add(.lift)
+        frames.add(.turn)
+        judgedTurn = (frames, turnDrawn?.rawValue ?? "none", 0, nil)
+        CurlDrawn.edge = nil
+        var leafSeen = false, flatAfter = 0
+        let watch = TurnFrameWatch { [weak self] in
+            guard let self, !self.closed, self.judgedTurn != nil else { return nil }
+            if self.curl.isActive {
+                if let edge = CurlDrawn.edge {
+                    if self.judgedTurn?.firstEdge == nil { self.judgedTurn?.firstEdge = edge }
+                    self.judgedTurn?.frames.add(.leaf(edge))
+                    leafSeen = true
+                } else {
+                    self.judgedTurn?.undrawn += 1
+                }
+            } else {
+                self.judgedTurn?.frames.add(.flat)
+                if leafSeen { flatAfter += 1 }
+            }
+            return leafSeen && flatAfter >= 3 ? nil : []
+        } ended: { [weak self] _, _, _ in self?.endJudgedTurn() }
+        judgedTurnWatch = watch
+        watch.start()
+    }
+
+    private func endJudgedTurn() {
+        judgedTurnWatch?.stop()
+        judgedTurnWatch = nil
+        guard let t = judgedTurn else { return }
+        judgedTurn = nil
+        let f = t.frames
+        let verdict = "\(t.drawn) \(f.whole ? "whole" : "not whole") first \(t.firstEdge.map { String(format: "%.2f", $0) } ?? "none") undrawn \(t.undrawn) stood \(f.longestStand) back \(f.framesBack) finished \(f.finished)"
+        readerLog.notice("turn judged: \(verdict, privacy: .public); frames: \(f.sequence, privacy: .public)")
+        turnsJudged.append(verdict)
+        markForTest("reader.turnsJudged", turnsJudged.joined(separator: " | "))
+    }
 
     private func noteTurnFrames(_ longestMs: Int?) {
         defer { turnInput = nil; turnLeaf = .absent; turnDrawn = nil }
@@ -4209,6 +4268,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if LaunchOptions.checksTopFrame { checkTopFrame() }
         if LaunchOptions.metalCurl { turnDrawnByMetal = await drawsOnMetal(top) }
         turnDrawn = turnDrawnByMetal ? .metal : curl.style == .fade ? .fade : .swiftui
+        if LaunchOptions.judgesTurns { judgeTurn(forward: forward) }
         curl.isActive = true
         if turnDrawnByMetal { metalCurlView.begin() }
         if LaunchOptions.rbTurnProbe { RBTurnProbe.curlShows() }
@@ -4301,7 +4361,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     // The Metal layer flies the finger along the same curve, and says when it lands.
                     let curve = complete ? landing : CurlTiming.Curve(c1x: 0.3, c1y: 0.1, c2x: 0.25, c2y: 1, duration: duration)
                     curl.fly(to: target, along: curve) { [weak self] in
-                        if complete { self?.deferredSwipe?.add(.landed) }
+                        if complete { self?.deferredSwipe?.add(.landed); self?.judgedTurn?.frames.add(.landed) }
                         resume()
                     }
                 } else {
@@ -4309,7 +4369,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                         curl.finger = target
                     } completion: { [weak self] in
                         // UI tests: the landing itself, not the timer backing it up, says a deferred swipe's turn finished.
-                        if complete { self?.deferredSwipe?.add(.landed) }
+                        if complete { self?.deferredSwipe?.add(.landed); self?.judgedTurn?.frames.add(.landed) }
                         resume()
                     }
                 }

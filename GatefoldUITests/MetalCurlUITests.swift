@@ -29,7 +29,7 @@ final class MetalCurlUITests: XCTestCase {
         return mark.exists ? mark.value as? String ?? "none" : "none"
     }
 
-    private func launch(_ extra: [String], theme: String = "daylight", metal: Bool = true) {
+    private func launch(_ extra: [String], theme: String = "daylight", metal: Bool = true, waitsForPipeline: Bool = true) {
         app.launchArguments = [
             "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES", "-GatefoldSignedIn", "YES",
             "-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES", "-GatefoldMetalCurl", metal ? "YES" : "NO", "-GatefoldPageTurn", "curl",
@@ -41,7 +41,61 @@ final class MetalCurlUITests: XCTestCase {
                        "the opened page showed words")
         // Every turn of a Metal launch is Metal's: the first turn waits for the pipeline. Cold, a simulator's first
         // compile took 27 to 40 s; the system keeps it, and later launches took 2.2 to 2.8 s (#1059's verify).
-        if metal { XCTAssertNotEqual(pipeline(), "none", "the curl's pipeline was made") }
+        if metal, waitsForPipeline { XCTAssertNotEqual(pipeline(), "none", "the curl's pipeline was made") }
+    }
+
+    private func tapForward(landing n: Int) {
+        el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+        waitForLandings(n)
+    }
+
+    /// The path every reader takes on a first launch: he turns while the curl's pipeline compiles and gets SwiftUI's
+    /// curl, then it is made and his next turn is Metal's. Named to run first in its class, so on a cold simulator the
+    /// compile is the real one (27 to 40 s); the pipeline is also held back until his first turn has landed
+    /// (`-GatefoldMetalCurlHeldTurns`), so a warm simulator turns before it too. Every turn's frames are whole, its
+    /// first leaf at the corner and none blank; the counts' tally says SwiftUI drew the first and Metal the next two;
+    /// and each Metal turn's pixels match SwiftUI's drawing of the same curl.
+    func testABeforeItsPipelineATurnIsSwiftUIsAndAfterItMetalsWithEveryFrameWhole() {
+        launch(["-GatefoldJudgeTurns", "YES", "-GatefoldMetalCurlHeldTurns", "1", "-GatefoldCheckMetalCurl", "YES"],
+               waitsForPipeline: false)
+        let madeAtFirstTurn = value("reader.metalPipeline")
+        tapForward(landing: 1)
+        let made = pipeline()
+        Thread.sleep(forTimeInterval: 2)
+        tapForward(landing: 2)
+        Thread.sleep(forTimeInterval: 2)
+        tapForward(landing: 3)
+        _ = waitForJudged(3)
+        let judged = value("reader.turnsJudged").components(separatedBy: " | ")
+        let drawn = counts("reader.turnsDrawn")
+        let line = "METALCURL switch: pipeline at the first turn \(madeAtFirstTurn), then \(made); judged \(judged); drawn (metal swiftui fade) \(value("reader.turnsDrawn")); pixels \(value("reader.metalCurlChecks")); landings \(value("reader.turnLandings"))"
+        print(line)
+        XCTContext.runActivity(named: line) { _ in }
+        XCTAssertEqual(madeAtFirstTurn, "none", "the first turn came before the pipeline: \(line)")
+        XCTAssertEqual(drawn, [2, 1, 0], "SwiftUI drew the first turn and Metal the next two, as the counts count them: \(line)")
+        XCTAssertEqual(judged.map { $0.components(separatedBy: " ").first ?? "" }, ["swiftui", "metal", "metal"],
+                       "in that order: \(line)")
+        for (i, turn) in judged.enumerated() {
+            XCTAssertTrue(turn.contains(" whole "), "turn \(i + 1)'s frames were whole: \(turn)")
+            XCTAssertTrue(turn.contains(" undrawn 0 "), "no frame of turn \(i + 1) showed its curl undrawn: \(turn)")
+            let first = turn.components(separatedBy: " first ").last.flatMap { Double($0.prefix(4)) } ?? 0
+            // A tap's turn lifts the corner up and in to 0.8 of the page in 0.12 s (`animatedTurn`); a slow frame can
+            // show it partway there, never further.
+            XCTAssertGreaterThanOrEqual(first, 0.75, "turn \(i + 1)'s leaf began at the corner, not mid-page: \(turn)")
+        }
+        let c = counts("reader.metalCurlChecks")
+        XCTAssertEqual(c, [4, 0, 0], "both Metal turns matched SwiftUI's pixels, with the leaf and the page beneath: \(line)")
+    }
+
+    /// Waits, in reads, until `n` turns have been judged (a turn's judge ends 3 flat frames after it lands).
+    private func waitForJudged(_ n: Int) -> Int {
+        var reads = 0
+        while value("reader.turnsJudged").components(separatedBy: " | ").count < n || value("reader.turnsJudged") == "none",
+              reads < 100, appRuns() {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            reads += 1
+        }
+        return reads
     }
 
     /// Waits, in reads and never seconds, for `n` landings (a starved runner's turns take longer, gatefold#166).

@@ -572,6 +572,12 @@ enum LaunchOptions {
         if isUITest { return defaults.bool(forKey: "GatefoldMetalCurl") }
         return ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
     }()
+    /// UI tests (gatefold#1048): the made Metal pipeline is kept back until this many turns have landed, so a launch's
+    /// first turns come before it, as a first launch's do while it compiles (`-GatefoldMetalCurlHeldTurns`).
+    static var metalCurlHeldTurns: Int { isUITest ? max(0, defaults.integer(forKey: "GatefoldMetalCurlHeldTurns")) : 0 }
+    /// UI tests: each turn's frames are recorded and judged as a deferred swipe's are, with what drew it, its first
+    /// leaf's edge and the frames no renderer had drawn (`reader.turnsJudged`; `-GatefoldJudgeTurns`).
+    static let judgesTurns: Bool = { isUITest && defaults.bool(forKey: "GatefoldJudgeTurns") }()
     /// UI tests: each Metal curl's first frame and a frame mid-curl, drawn off screen, against `CurlOverlay`'s drawing of
     /// the same curl (`MetalCurlCheck`, `reader.metalCurlChecks`; `-GatefoldCheckMetalCurl`).
     static let checksMetalCurl: Bool = { isUITest && defaults.bool(forKey: "GatefoldCheckMetalCurl") }()

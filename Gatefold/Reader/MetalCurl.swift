@@ -22,6 +22,17 @@ enum MetalCurl {
     /// UI tests: told `madeForTest` once it is, on main.
     static var onMadeForTest: ((String) -> Void)?
 
+    /// UI tests: turns landed so far, and the wait that keeps a made pipeline back (`metalCurlHeldTurns`).
+    private static var turnsLanded = 0
+    private static var heldUntilLanded: CheckedContinuation<Void, Never>?
+    /// UI tests: a turn has landed; the held pipeline is let go once enough have.
+    static func turnLanded() {
+        turnsLanded += 1
+        guard turnsLanded >= LaunchOptions.metalCurlHeldTurns, let held = heldUntilLanded else { return }
+        heldUntilLanded = nil
+        held.resume()
+    }
+
     /// Whether a turn in this style is drawn here: the option is on, the pipeline is made and the turn curls (the fade
     /// stays SwiftUI's, which only changes an opacity).
     static func draws(_ style: CurlModel.Style) -> Bool { LaunchOptions.metalCurl && renderer != nil && style == .curl }
@@ -34,6 +45,7 @@ enum MetalCurl {
         let began = ContinuousClock.now
         let made = await Task.detached(priority: .utility) { await MetalCurlRenderer.make() }.value
         let ms = ReaderModel.ms(since: began), at = LaunchClock.sinceLaunch
+        if turnsLanded < LaunchOptions.metalCurlHeldTurns { await withCheckedContinuation { heldUntilLanded = $0 } }
         renderer = made
         readerLog.notice("metal curl: pipeline \(made == nil ? "not made" : "made", privacy: .public) off main in \(ms, privacy: .public) ms, at \(at, privacy: .public) s after launch")
         guard LaunchOptions.isUITest else { return }
