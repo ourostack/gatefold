@@ -236,7 +236,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     self.countPausedForTurns = false
                     await self.weakModel?.refreshScreenNumbers(recount: true)
                     // No count took them up (none left to count, or another book's turn to count): they go.
-                    if self.counter == nil { self.dropPausedCounters() }
+                    if self.counter == nil { self.dropPausedCounters("no count took them up after the turns") }
                 }
             }
         }
@@ -1060,7 +1060,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             readerLog.notice("pages: \(self?.weakModel?.bookID ?? "?", privacy: .public) gives way to the book on screen")
             counted.waited = true
             self?.stopCounters()
-            self?.dropPausedCounters()
+            self?.dropPausedCounters("the count gave way to another book")
         })
         if !counted.started {
             counted.waited = true
@@ -1087,7 +1087,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         stopCounters()
         // Every way out says so, or the slot keeps promising a number.
         guard !closed, isViewLoaded, preferences.scroll != true, !hrefs.isEmpty else {
-            dropPausedCounters()
+            dropPausedCounters("nothing is left to count")
             Self.countingTurns.done(self)
             finished()
             return
@@ -1359,7 +1359,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Stops the count and hands the turn to the next book waiting to count.
     func stopCounting() {
         stopCounters()
-        dropPausedCounters()
+        dropPausedCounters("the count stopped")
         Self.countingTurns.done(self)
     }
 
@@ -1370,16 +1370,26 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard let old = counter else { return }
         counter = nil
         old.task.cancel()
-        dropPausedCounters()
+        dropPausedCounters("a later turn paused the count again")
         pausedCounters = (old.counters.navigators, counterLayout)
+        readerLog.notice("pages: a turn pauses the count, keeping its \(old.counters.navigators.count, privacy: .public) counters")
         Self.countingTurns.done(self)
     }
 
     /// Up to `count` of the counters a turn paused, if the layout is still the one they lay out; the rest go.
-    private func takePausedCounters(upTo count: Int) -> [EPUBNavigatorViewController] {
+    private func takePausedCounters(upTo count: Int, because why: String = "the count takes them up") -> [EPUBNavigatorViewController] {
         guard let paused = pausedCounters else { return [] }
         pausedCounters = nil
-        let fits = paused.layout == counterLayout
+        let now = counterLayout
+        let fits = paused.layout == now
+        if count > 0, !fits {
+            let what = [paused.layout.size != now.size ? "size \(paused.layout.size) now \(now.size)" : nil,
+                        paused.layout.columns != now.columns ? "columns \(paused.layout.columns) now \(now.columns)" : nil,
+                        paused.layout.preferences != now.preferences ? "settings" : nil].compactMap { $0 }
+            readerLog.notice("pages: the \(paused.navigators.count, privacy: .public) counters a turn paused don't fit this layout (\(what.joined(separator: ", "), privacy: .public)): they go")
+        } else if count == 0 {
+            readerLog.notice("pages: the \(paused.navigators.count, privacy: .public) counters a turn paused go: \(why, privacy: .public)")
+        }
         let kept = fits ? Array(paused.navigators.prefix(count)) : []
         for counting in paused.navigators where !kept.contains(where: { $0 === counting }) {
             Self.stopLoading(counting.view)
@@ -1389,8 +1399,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     }
 
     /// The counters a turn paused go: the count ended, or its layout did.
-    private func dropPausedCounters() {
-        _ = takePausedCounters(upTo: 0)
+    private func dropPausedCounters(_ why: String) {
+        _ = takePausedCounters(upTo: 0, because: why)
     }
 
     /// Stops the count, keeping its turn (a new count starting, or one giving way).
