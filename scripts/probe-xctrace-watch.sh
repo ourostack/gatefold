@@ -19,7 +19,8 @@ while :; do
     [ -n "$pid" ] || { echo "no app" > "$dir/$n.started"; continue; }
     if [ -n "$CAST_CENSUS" ]; then
       # The casts census instead of Instruments: lldb holds the app at every swift_dynamicCast, so nothing here is timed.
-      CASTS_OUT="$traces/$n.casts.txt" CASTS_READY="$dir/$n.lldbready" CASTS_FOR=6 \
+      # 16 s: the test asks for the turn about 5 s after this says ready (run 47595881329 stopped at 6 s, before it).
+      CASTS_OUT="$traces/$n.casts.txt" CASTS_READY="$dir/$n.lldbready" CASTS_FOR=16 \
         xcrun lldb --batch -p "$pid" -o "command script import $(pwd)/scripts/probe_lldb_casts.py" > "$dir/$n.lldb.log" 2>&1 &
       k=0
       while [ $k -lt 600 ] && [ ! -e "$dir/$n.lldbready" ]; do sleep 0.1; k=$((k + 1)); done
