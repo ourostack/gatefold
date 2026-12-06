@@ -32,7 +32,8 @@ import WebKit
         let along = await Self.waitFor(30) { (host.screenNow()?.scrollLeft ?? 0) > 2 * 466 }
         try #require(along, "the page went half way into the chapter; screen \(String(describing: host.screenNow()))")
         try await Task.sleep(for: .seconds(1))
-        let anchor = try #require(await model.captureAnchor(), "his place has an anchor")
+        let captured = await model.captureAnchor()
+        let anchor = try #require(captured, "his place has an anchor")
         return try #require(anchor.text?.trimmingCharacters(in: .whitespacesAndNewlines), "his anchor has words")
     }
 
@@ -62,7 +63,8 @@ import WebKit
         try #require(done, "the unfold's restore placed the page within 90 s")
         #expect(!host.pageTakesBackTheMoveForTest, "the page took back the late look's move")
         // The screen as he sees it: the scroll view's spread, judged by where his words are in the page now.
-        let at = try #require(await host.progression(of: words), "his words are in the page on screen")
+        let progression = await host.progression(of: words)
+        let at = try #require(progression, "his words are in the page on screen")
         let screen = try #require(host.screenNow())
         print("UNFOLD: his words at \(at) of \(screen.scrollWidth) pt, the scroll view at \(screen.scrollLeft), \(screen.viewportWidth) wide")
         #expect(abs(screen.viewportWidth - Double(spread.width)) < 1, "the page is a spread, \(screen.viewportWidth) wide")
