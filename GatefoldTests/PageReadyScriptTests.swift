@@ -15,6 +15,8 @@ struct PageReadyScriptTests {
     private final class Server: NSObject, WKURLSchemeHandler {
         static let scheme = "gatefold-ready"
         var pages: [String: String] = [:]
+        /// JPEG pictures by path, answered as they are.
+        var jpegs: [String: Data] = [:]
         var held: Set<String> = []
         private(set) var asked: Set<String> = []
         private var waiting: [WKURLSchemeTask] = []
@@ -45,6 +47,12 @@ struct PageReadyScriptTests {
         private func answer(_ task: WKURLSchemeTask) {
             guard let url = task.request.url else { return }
             if url.path.hasSuffix(".woff") || url.path.contains("missing") { task.didFailWithError(URLError(.fileDoesNotExist)); return }
+            if let jpeg = jpegs[url.path] {
+                task.didReceive(URLResponse(url: url, mimeType: "image/jpeg", expectedContentLength: jpeg.count, textEncodingName: nil))
+                task.didReceive(jpeg)
+                task.didFinish()
+                return
+            }
             let png = url.path.hasSuffix(".png")
             let body = png ? Self.pixel : Data((pages[url.path] ?? "").utf8)
             task.didReceive(URLResponse(url: url, mimeType: png ? "image/png" : "text/html", expectedContentLength: body.count,
@@ -356,5 +364,65 @@ struct PageReadyScriptTests {
         let answer = try #require(asked.answer, "an answer though the picture failed")
         #expect(answer.settled)
         #expect(Date().timeIntervalSince(started) < 1.5, "answered without waiting for its deadline")
+    }
+
+    /// A big picture, as a book's cover is (Pride and Prejudice's is 1482 x 2304), drawn much smaller than it is: a solid
+    /// teal, so any of it on screen shows.
+    private static func bigPicture() -> Data {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 3000, height: 4600), format: format).image { ctx in
+            UIColor(red: 0, green: 0.5, blue: 0.5, alpha: 1).setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 3000, height: 4600))
+        }
+        return image.jpegData(compressionQuality: 0.9) ?? Data()
+    }
+
+    /// The share of `image`'s pixels in its middle third that are teal (the picture), not the white page.
+    private static func pictured(_ image: UIImage) -> Double {
+        guard let cg = image.cgImage else { return 0 }
+        let w = cg.width, h = cg.height
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        let drawn = px.withUnsafeMutableBytes { buffer -> Bool in
+            guard let ctx = CGContext(data: buffer.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drawn else { return 0 }
+        var teal = 0, all = 0
+        for y in (h / 3)..<(2 * h / 3) {
+            for x in (w / 3)..<(2 * w / 3) {
+                let i = (y * w + x) * 4
+                all += 1
+                if px[i] < 60, px[i + 1] > 90, px[i + 2] > 90 { teal += 1 }
+            }
+        }
+        return all == 0 ? 0 : Double(teal) / Double(all)
+    }
+
+    /// A page that is mostly one big picture (a book's cover) says it is ready only once that picture is painted, not
+    /// only decoded: WebKit decoded the cover for `decode()`, then painted it smaller from a decode of its own, off the
+    /// page's thread, and the frames counted after the first came with the picture still missing. The opening cover lifted
+    /// onto the cover page bare (gatefold#1092, job 146033874556: settled=true, and bare a second later).
+    @Test func aBigPictureIsOnScreenWhenThePageSaysItIsReady() async throws {
+        let server = Server()
+        server.jpegs["/big.jpg"] = Self.bigPicture()
+        server.pages["/cover.html"] = """
+        <!doctype html><html><body style="margin: 0; background: #fff"><div style="text-align: center">
+        <img src="big.jpg" alt="" style="height: 240px"/></div></body></html>
+        """
+        let (web, window, loaded) = try await show("/cover.html", server: server)
+        defer { window?.isHidden = true; withExtendedLifetime(loaded) {} }
+        let asked = ask(web)
+        await until(4) { asked.came }
+        let answer = try #require(asked.answer, "the page answered")
+        #expect(answer.settled)
+        // What the screen shows at the answer: the web view's own snapshot, from the layers WebKit has handed the app.
+        let shot = try await web.takeSnapshot(configuration: nil)
+        let share = Self.pictured(shot)
+        #expect(share > 0.9, "the page said it was ready with \(Int(share * 100))% of its picture's middle on screen")
     }
 }
