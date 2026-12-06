@@ -44,6 +44,20 @@ final class ShelfAccessibilityUITests: XCTestCase {
             XCTAssertLessThan(looks, 200, "the open book's page reaches accessibility; none after \(looks) looks")
             usleep(300_000)
         }
+        // Closed, the book hands its page's web view on to the next book, parked in the window under the shelf until
+        // its warm page is up (gatefold#1084): back on the shelf, from the first look on, VoiceOver reaches no page.
+        let close = app.buttons["reader.close"].firstMatch
+        for _ in 0..<4 where !(close.exists && close.isHittable) {
+            app.descendants(matching: .any)["reader.page"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            _ = close.waitForExistence(timeout: 5)
+        }
+        close.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["library.grid"].firstMatch.waitForExistence(timeout: 60), "back on the shelf")
+        for look in 1...20 {
+            let pages = app.webViews.count
+            XCTAssertEqual(pages, 0, "look \(look) after the close: \(pages) web views reach accessibility on the shelf")
+            usleep(300_000)
+        }
         app.quit()
     }
 }

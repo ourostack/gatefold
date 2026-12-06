@@ -117,10 +117,17 @@ extension TurnZoneTaps {
         !web.isHidden && web.alpha > 0.01 && web.isDescendant(of: host) && web.convert(web.bounds, to: host).intersects(host.bounds)
     }
 
+    /// How long a page has to say where its links and highlights are: it answers within two frames, or 100 ms on a
+    /// page that gets none, unless its process is suspended (out of every window, as a closed book's is), when it
+    /// never does (`PageCalls`).
+    static let hitMapLimit: Duration = .seconds(5)
+
     /// The page's links and highlights on screen, from each visible web view, in `host`'s coordinates: what a finger
     /// in a turn zone must still reach, each with whether it is a link to a place in the book. Nil when a page can't be
-    /// read (a zoomed fixed-layout page, a script that fails).
-    static func readHitMap(in host: UIView, watch: PageMoveWatch? = nil) async -> [(rect: CGRect, inBook: Bool)]? {
+    /// read (a zoomed fixed-layout page, a script that fails, or `calls` ended first: its reader closed).
+    static func readHitMap(in host: UIView, watch: PageMoveWatch? = nil,
+                           calls: PageCalls? = nil) async -> [(rect: CGRect, inBook: Bool)]? {
+        let calls = calls ?? PageCalls()
         var webs: [WKWebView] = []
         func walk(_ v: UIView) {
             if let web = v as? WKWebView {
@@ -136,8 +143,8 @@ extension TurnZoneTaps {
             watch?.watch(web)
             // Client rects are in CSS pixels; only an unzoomed page's are its points.
             guard abs(web.scrollView.zoomScale - 1) < 0.001,
-                  let json = (try? await web.callAsyncJavaScript(ReaderJS.hitMap, arguments: ["watch": watch != nil],
-                                                                 contentWorld: .page)) as? String,
+                  let json = await calls.ask("hit map", web, ReaderJS.hitMap, arguments: ["watch": watch != nil],
+                                             within: hitMapLimit, { $0 as? String }),
                   let quads = try? JSONDecoder().decode([[Double]].self, from: Data(json.utf8)) else { return nil }
             for q in quads where q.count == 5 {
                 let p0 = web.convert(CGPoint(x: q[0], y: q[1]), to: host)
