@@ -5771,8 +5771,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // came, was revealed with it 2 pages on (run 47676665399).
         // Probe (#1097): what the page does around its load, heard from a load listener added after Readium's, so the
         // order shows whether Readium's own load handling lays the page out again after the wait below ends.
-        let loadProbeAsked = scriptsDeadForTest ? nil : await ask(web, Self.loadProbe(id), within: .seconds(1))
-        readerLog.notice("place: the last resort's load probe began with the document \(loadProbeAsked ?? "unanswered", privacy: .public)")
+        if !scriptsDeadForTest {
+            let began: String
+            do { began = "\(try await web.evaluateJavaScript(Self.loadProbe(id)) ?? "nil")" } catch { began = "unanswered: \(error)" }
+            readerLog.notice("place: the last resort's load probe began with the document \(began, privacy: .public)")
+        }
         layoutSettleBeganForTest?()
         let settle = await layoutSettles(web, within: LastResort.settleLimit)
         let settleText = settle.map { $0.settled ? "settled in \($0.ms) ms" : "still owed \($0.waiting.joined(separator: ", ")) at its \($0.ms) ms limit; landed as it stands" } ?? "didn't answer; landed as it stands"
@@ -5884,7 +5887,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
           look('asked (' + document.readyState + ')');
           if (document.readyState !== 'complete') {
             window.addEventListener('load', function() {
-              look('load, after Readium\'s');
+              look('load, after Readium');
               setTimeout(function() { look('a task after load'); }, 0);
               requestAnimationFrame(function() { look('a frame after load'); });
             });
