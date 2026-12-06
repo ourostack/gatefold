@@ -1,3 +1,4 @@
+import Metal
 import SwiftUI
 import Testing
 import UIKit
@@ -121,6 +122,50 @@ import UIKit
         let moved = TopFrameCheck.difference(metalMid, Self.metal(m, finger: CGPoint(x: mid.x + 2, y: mid.y), renderer: renderer))
         #expect(curled.over1 > 0, "\(c.rawValue): the Metal curl drew a curl")
         #expect(moved.over1 > 0, "\(c.rawValue): the comparison sees a 2-point move of the finger")
+    }
+
+    /// On a P3 screen the curl draws into extended-range sRGB (`bgr10_xr`), so a wide-colour picture keeps its colours
+    /// past sRGB through the turn, as SwiftUI's layer does. Display P3's reddest red, drawn through the on-screen
+    /// pipeline and read back, is red above 1 and green and blue below 0 in extended sRGB. The control, an sRGB blue
+    /// drawn the same way, reads back as itself, so the reading is right and the excess is the picture's.
+    @Test func onAP3ScreenAWideRedGetsPastSRGB() async throws {
+        #expect(MetalCurlRenderer.screenFormat(wideGamut: true) == .bgr10_xr)
+        #expect(MetalCurlRenderer.screenFormat(wideGamut: false) == .bgra8Unorm)
+        #expect(MetalCurlRenderer.colorspace(for: .bgr10_xr)?.name == CGColorSpace.extendedSRGB)
+        #expect(MetalCurlRenderer.colorspace(for: .bgra8Unorm)?.name == CGColorSpace.sRGB)
+        let made = await MetalCurlRenderer.make(format: .bgr10_xr)
+        let renderer = try #require(made, "the simulator's Metal made the curl's pipeline into bgr10_xr")
+        // The middle of `page`'s coloured block, in pixels, on the first frame: the leaf lies flat.
+        let at = (x: Int(Self.size.width * 0.7 * Self.scale), y: Int(Self.size.height * 0.725 * Self.scale))
+        let red = try #require(Self.screenPixel(Self.curl(wide: true), renderer: renderer, at: at), "the P3 red was drawn")
+        let blue = try #require(Self.screenPixel(Self.curl(), renderer: renderer, at: at), "the sRGB blue was drawn")
+        print("METALCURL extended sRGB read back from bgr10_xr: P3 red \(red), sRGB blue \(blue)")
+        #expect(red.x > 1 && red.y < 0 && red.z < 0, "a P3 red shows past sRGB on a P3 screen: \(red)")
+        let want = SIMD3<Float>(0.2, 0.45, 0.8)
+        #expect(abs(blue.x - want.x) < 0.01 && abs(blue.y - want.y) < 0.01 && abs(blue.z - want.z) < 0.01,
+                "an sRGB blue reads back as itself: \(blue)")
+    }
+
+    /// The first frame of `m`'s curl drawn into the renderer's screen format, as a drawable is, and its colour at `at`
+    /// (pixels from the top left) in extended sRGB. `bgr10_xr` packs red, green and blue in 10 bits each, from the high
+    /// bits down, with 384 for 0 and 894 for 1.
+    static func screenPixel(_ m: CurlModel, renderer: MetalCurlRenderer, at: (x: Int, y: Int)) -> SIMD3<Float>? {
+        guard renderer.format == .bgr10_xr, let topImage = m.top?.cgImage, let top = renderer.texture(topImage) else { return nil }
+        let beneath = m.beneath?.cgImage.flatMap { renderer.texture($0) }
+        let w = Int(m.size.width * scale), h = Int(m.size.height * scale)
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: renderer.format, width: w, height: h, mipmapped: false)
+        descriptor.usage = .renderTarget
+        descriptor.storageMode = .shared
+        guard let target = renderer.device.makeTexture(descriptor: descriptor), let commands = renderer.queue.makeCommandBuffer()
+        else { return nil }
+        renderer.encode(m.uniforms(finger: m.corner, scale: scale, beneathReady: beneath != nil), top: top, beneath: beneath,
+                        into: target, commands: commands)
+        commands.commit()
+        commands.waitUntilCompleted()
+        var packed: UInt32 = 0
+        target.getBytes(&packed, bytesPerRow: 4, from: MTLRegionMake2D(at.x, at.y, 1, 1), mipmapLevel: 0)
+        func component(_ shift: UInt32) -> Float { (Float((packed >> shift) & 0x3ff) - 384) / 510 }
+        return SIMD3(component(20), component(10), component(0))
     }
 
     /// The finger flies along the curve SwiftUI animates it on, lands where it was sent, and says so once.
