@@ -377,6 +377,7 @@ struct ReaderScreen: View {
             model.reduceMotion = reduce
         }
         .task { await model.load() }
+        .task { await SheetWarmUp.warmSearch(model) }
         .task { await flipForFilming() }
         #if DEBUG
         .onReceive(NotificationCenter.default.publisher(for: PostureBell.rang)) { _ in turnPosture() }
