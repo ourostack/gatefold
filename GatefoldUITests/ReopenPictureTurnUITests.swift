@@ -77,6 +77,7 @@ final class ReopenPictureTurnUITests: XCTestCase {
             return false
         }
         let shelfUpright = value("reader.shelfBeneath")
+        let buildsUpright = value("reader.shelfBuilds")
         // Host clock, which the app's log shares, to set each screenshot beside the app's frames of the turn.
         let clock = DateFormatter()
         clock.dateFormat = "HH-mm-ss.SSS"
@@ -85,6 +86,9 @@ final class ReopenPictureTurnUITests: XCTestCase {
         print("REOPENTURN attempt \(attempt): turn asked at \(clock.string(from: asked)), returned at \(clock.string(from: Date()))")
         var shapes: [Double] = []
         var skipped = 0
+        // The shelf's builds as the first turned screenshot is taken, before the reader saves his place on the turned
+        // page and the shelf, beneath, shows it (`buildsTurned`).
+        var buildsAtTurn: String?
         let start = Date()
         while Date().timeIntervalSince(start) < 3 {
             let taken = Date()
@@ -130,6 +134,7 @@ final class ReopenPictureTurnUITests: XCTestCase {
                 XCTFail("attempt \(attempt): a screenshot \(ms) ms after the turn, with the picture up, was blank")
                 return true
             }
+            if shapes.isEmpty { buildsAtTurn = value("reader.shelfBuilds") }
             shapes.append(after / before)
         }
         print("REOPENTURN attempt \(attempt): upright words' block \(String(format: "%.3f", before)) wide to tall; after the turn, "
@@ -141,6 +146,20 @@ final class ReopenPictureTurnUITests: XCTestCase {
         print("REOPENTURN attempt \(attempt): the shelf beneath laid out at \(shelfUpright) upright, \(shelfTurned) after the turn")
         XCTAssertFalse(shelfUpright.isEmpty || shelfUpright == "-", "attempt \(attempt): the shelf beneath his book has a size")
         XCTAssertEqual(shelfTurned, shelfUpright, "attempt \(attempt): the shelf beneath his book keeps its upright size as the iPad turns")
+        // Nor does the turn build the shelf again and again: the window turning re-ran everything inside the shelf's own
+        // GeometryReader twice, though its size and insets were the same (probe run 47599530094), about 35 ms of main in
+        // the turn's first frame (probe run 47592975586), and the root's rebuilds and the iPad camera's region moving
+        // built it again (6 or 7 builds a turn in all, run 47605007317). Up to 2 remain: SwiftUI sometimes builds the shelf
+        // in the turn though its == was never asked (`LibraryView: @self changed`, probe run 47616953892), and its place
+        // saved on the turned page about 4 s on changes the library, which builds the shelf's content again beneath the
+        // book (after this count, which is taken at the first turned screenshot).
+        let buildsTurned = buildsAtTurn ?? value("reader.shelfBuilds")
+        print("REOPENTURN attempt \(attempt): the shelf's content built \(buildsUpright) times upright, \(buildsTurned) at the turn")
+        if let upright = Int(buildsUpright), let turned = Int(buildsTurned) {
+            XCTAssertLessThanOrEqual(turned - upright, 2, "attempt \(attempt): turning the iPad under his book builds the shelf at most twice")
+        } else {
+            XCTFail("attempt \(attempt): the shelf's builds read \(buildsUpright) upright and \(buildsTurned) at the turn, not counts")
+        }
         guard !shapes.isEmpty else {
             print("REOPENTURN attempt \(attempt): the picture went before a screenshot after the turn")
             return false

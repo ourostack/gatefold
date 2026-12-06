@@ -5,10 +5,16 @@ import UniformTypeIdentifiers
 
 
 /// The shelf: Reading Now across the top, then everything.
-struct LibraryView: View {
+struct LibraryView: View, Equatable {
     @Environment(AppModel.self) private var app
-    var namespace: Namespace.ID
+    let namespace: Namespace.ID
     var onOpen: (LibraryBook) -> Void
+
+    /// The same shelf whatever `onOpen` closure the root built it with this time (`.equatable()` there): a new closure
+    /// never compares equal to the last, so each run of the root's body built the whole shelf again. With its room
+    /// already held, a turn of the iPad under a reopened book still built it 2 to 4 times (run 47607356704). Its own
+    /// state, environment and observed models still update it.
+    nonisolated static func == (lhs: LibraryView, rhs: LibraryView) -> Bool { lhs.namespace == rhs.namespace }
 
     @State private var importing = false
     @State private var importedCount = 0
@@ -37,6 +43,8 @@ struct LibraryView: View {
     /// How far the header moves down so the cover screen's camera and status column never sit on it.
     @State private var headerDrop: CGFloat = 0
     @State private var width: CGFloat = 0
+    /// The shelf's room, as `ShelfRoom` last measured it.
+    @State private var room = ShelfRoom()
     /// The system keeps a column at the trailing edge (the folded Duo's camera and status column).
     @State private var trailingReserved = false
     /// The shelf dropping in: how many covers have landed so far (nil once it's over). A shelf the
@@ -50,6 +58,34 @@ struct LibraryView: View {
     @MainActor private static var hasDropped = false
     /// Whether the shelf saved from last time was empty at launch (set by the app before the first frame).
     @MainActor static var startedEmpty = true
+
+    /// The header's measurements, `[drop, width, trailing inset, occlusions]` (`HeldUnderCover`).
+    private func headerValues(_ outer: GeometryProxy) -> [CGFloat]? {
+        guard outer.size.width > 0 else { return nil }
+        let occlusions = FoldReader.occlusions(in: outer)
+        return [ChromeClearance.headerDrop(occlusions: occlusions, band: 60, width: outer.size.width),
+                outer.size.width, outer.safeAreaInsets.trailing, CGFloat(occlusions.count)]
+    }
+
+    private func applyHeader(_ values: [CGFloat]) {
+        // Measurements arrive after the first layout (the camera band later still): apply them
+        // without animation, and until the system has reported its regions, start from the band
+        // this screen width had last time. (Versioned: build 13 measured some bands too low.)
+        let key = "GatefoldHeaderDrop2-\(Int(values[1]))"
+        var drop = values[0]
+        if values[3] > 0 { UserDefaults.standard.set(Double(drop), forKey: key) }
+        else { drop = CGFloat(UserDefaults.standard.double(forKey: key)) }
+        #if DEBUG
+        readerLog.notice("shelf header: drop \(drop, privacy: .public) from \(Int(values[3]), privacy: .public) occlusions")
+        #endif
+        var quiet = Transaction()
+        quiet.disablesAnimations = true
+        withTransaction(quiet) {
+            headerDrop = drop
+            width = values[1]
+            trailingReserved = values[2] > 0
+        }
+    }
 
     private var metrics: ShelfMetrics { ShelfMetrics.forWidth(width == 0 ? 400 : width) }
 
@@ -67,10 +103,26 @@ struct LibraryView: View {
         // bar stayed laid out under the reader, where a slide UIKit gave it held XCTest's count open (ShelfStackTests).
         // The title and buttons live in the page, so nothing floats over the covers in any posture.
         // The screen's safe area, measured outside the scroll view: its size is the safe size and its
-        // insets the system's own, however the hardware reports them.
+        // insets the system's own, however the hardware reports them. The reader measures and holds nothing else:
+        // turning the window re-ran everything inside it though its size and insets were the same (probe run
+        // 47599530094), so the shelf takes them from `room`, which changes only when they do.
+        ZStack {
         GeometryReader { outer in
+            Color.clear
+                .onChange(of: ShelfRoom(outer), initial: true) { _, now in room = now }
+                // The header's band: the camera at the cover screen's top corner, in the safe area's own space, where
+                // the header row runs from 0 to the safe width. A status column beside the safe area isn't in the row
+                // and doesn't move it. Here, not on the shelf, so a region that moves as the iPad turns (its camera's,
+                // run 47613310878) changes nothing but this while a book covers the shelf.
+                .modifier(HeldUnderCover(width: width, values: headerValues(outer)) { values in
+                    applyHeader(values)
+                })
+        }
         // Scrolls the shelf back to its top when a note comes, so it's seen.
         ScrollViewReader { proxy in
+        #if DEBUG
+        let _ = ShelfBuilds.note()
+        #endif
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 header
@@ -118,13 +170,13 @@ struct LibraryView: View {
                         .transition(.opacity)
                 }
             }
-            // Exactly the safe width, placed by the shelf itself from `outer`: on the folded
+            // Exactly the safe width, placed by the shelf itself from `room`: on the folded
             // Duo the hardware reports its status column differently from the simulator, and a frame
             // taken from the scroll view's container ran wider than the safe area, shoving the shelf
             // off the left edge (build 13, on Ari's device). Placing it from the measured insets holds
             // whatever the system reports.
-            .frame(width: outer.size.width > 0 ? outer.size.width : nil, alignment: .leading)
-            .padding(.leading, outer.safeAreaInsets.leading)
+            .frame(width: room.width > 0 ? room.width : nil, alignment: .leading)
+            .padding(.leading, room.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
             // Nothing shows until the shelf knows its width, so the header never flies in from a zero-wide layout.
             .opacity(width > 0 ? 1 : 0)
@@ -133,8 +185,8 @@ struct LibraryView: View {
         // The scroll view spans the whole width and adds no horizontal margins of its own; the shelf
         // places itself inside the safe area, and the scroll bar keeps clear of a side column.
         .contentMargins(.horizontal, 0, for: .scrollContent)
-        .contentMargins(.leading, outer.safeAreaInsets.leading, for: .scrollIndicators)
-        .contentMargins(.trailing, outer.safeAreaInsets.trailing, for: .scrollIndicators)
+        .contentMargins(.leading, room.leading, for: .scrollIndicators)
+        .contentMargins(.trailing, room.trailing, for: .scrollIndicators)
         .ignoresSafeArea(.container, edges: .horizontal)
         .background(Color.paper)
         #if DEBUG
@@ -146,7 +198,7 @@ struct LibraryView: View {
                     .font(.system(size: 1))
                     .opacity(0.01)
                     .accessibilityIdentifier("library.safeInsets")
-                    .accessibilityLabel(Text(verbatim: "leading \(Int(outer.safeAreaInsets.leading)) trailing \(Int(outer.safeAreaInsets.trailing)) width \(Int(outer.size.width))"))
+                    .accessibilityLabel(Text(verbatim: "leading \(Int(room.leading)) trailing \(Int(room.trailing)) width \(Int(room.width))"))
                     .allowsHitTesting(false)
                 // How many books the shelf holds, however many of them are scrolled into view.
                 Text("shelf count")
@@ -158,32 +210,6 @@ struct LibraryView: View {
             }
         }
         #endif
-        .modifier(HeldUnderCover(width: width) {
-            // The header's band: the camera at the cover screen's top corner, in the safe area's own
-            // space, where the header row runs from 0 to the safe width. A status column beside the
-            // safe area isn't in the row and doesn't move it.
-            let occlusions = FoldReader.occlusions(in: outer)
-            return [ChromeClearance.headerDrop(occlusions: occlusions, band: 60, width: outer.size.width),
-                    outer.size.width, outer.safeAreaInsets.trailing, CGFloat(occlusions.count)]
-        } apply: { values in
-            // Measurements arrive after the first layout (the camera band later still): apply them
-            // without animation, and until the system has reported its regions, start from the band
-            // this screen width had last time. (Versioned: build 13 measured some bands too low.)
-            let key = "GatefoldHeaderDrop2-\(Int(values[1]))"
-            var drop = values[0]
-            if values[3] > 0 { UserDefaults.standard.set(Double(drop), forKey: key) }
-            else { drop = CGFloat(UserDefaults.standard.double(forKey: key)) }
-            #if DEBUG
-            readerLog.notice("shelf header: drop \(drop, privacy: .public) from \(Int(values[3]), privacy: .public) occlusions")
-            #endif
-            var quiet = Transaction()
-            quiet.disablesAnimations = true
-            withTransaction(quiet) {
-                headerDrop = drop
-                width = values[1]
-                trailingReserved = values[2] > 0
-            }
-        })
         .sensoryFeedback(.impact(weight: .light, intensity: 0.4), trigger: arrivalTaps)
         .onChange(of: library.books.count, initial: true) { _, _ in dropIn() }
         .onChange(of: library.isRefreshing) { _, _ in dropIn() }
@@ -250,7 +276,7 @@ struct LibraryView: View {
         .onChange(of: importing || confirmSignOut || reconnecting) { _, away in if away { library.leftShelf() } }
         .onDisappear { library.leftShelf() }
         #if DEBUG
-        .onGeometryChange(for: [CGFloat].self) { _ in [outer.size.width, outer.safeAreaInsets.leading, outer.safeAreaInsets.trailing] } action: { v in
+        .onChange(of: [room.width, room.leading, room.trailing]) { _, v in
             readerLog.notice("shelf placement: safe width \(v[0], privacy: .public) leading \(v[1], privacy: .public) trailing \(v[2], privacy: .public)")
         }
         #endif
@@ -1241,6 +1267,22 @@ struct FinishedColophon: View {
     }
 }
 
+#if DEBUG
+/// UI tests only: how many times the shelf's scrolling content has been built, so a test can see that turning the iPad
+/// under a book builds none of it again (`ReopenPictureTurnUITests`). Counted on the next turn of the run loop, so the
+/// count never changes state while a view is being updated.
+@MainActor @Observable
+final class ShelfBuilds {
+    static let shared = ShelfBuilds()
+    private(set) var count = 0
+
+    static func note() {
+        guard LaunchOptions.isUITest else { return }
+        DispatchQueue.main.async { shared.count += 1 }
+    }
+}
+#endif
+
 extension EnvironmentValues {
     /// The shelf is what he sees: no reader over it, and the app in the foreground. Its repeating animations (a
     /// cover's light, the dusting shelf's breath, the sync line's arrows) run only then: under the reader's
@@ -1291,6 +1333,22 @@ private struct CoverInView: ViewModifier {
     }
 }
 
+/// The shelf's room, measured outside its scroll view: the safe width and the side insets. Equatable, so a turn of the
+/// window that leaves them as they were changes nothing (`LibraryView.room`).
+private struct ShelfRoom: Equatable {
+    var width: CGFloat = 0
+    var leading: CGFloat = 0
+    var trailing: CGFloat = 0
+
+    init() {}
+
+    init(_ proxy: GeometryProxy) {
+        width = proxy.size.width
+        leading = proxy.safeAreaInsets.leading
+        trailing = proxy.safeAreaInsets.trailing
+    }
+}
+
 /// The shelf header's measurements (`[drop, width, trailing inset, occlusions]`), held while a book covers the shelf
 /// (`shelfInView` false) and applied once it shows again: each time the reader's controls brought the status bar in
 /// or out, the new drop re-laid out the whole shelf under the book. A new width applies at once, so the close's zoom
@@ -1298,15 +1356,16 @@ private struct CoverInView: ViewModifier {
 /// shelf goes in and out of view.
 private struct HeldUnderCover: ViewModifier {
     let width: CGFloat
-    let measure: () -> [CGFloat]
+    /// The measurements, or nil until the shelf has been measured.
+    let values: [CGFloat]?
     let apply: ([CGFloat]) -> Void
     @Environment(\.shelfInView) private var inView
     /// A reference, so holding a value doesn't invalidate anything.
     @State private var hold = Hold()
 
-    init(width: CGFloat, measure: @escaping () -> [CGFloat], apply: @escaping ([CGFloat]) -> Void) {
+    init(width: CGFloat, values: [CGFloat]?, apply: @escaping ([CGFloat]) -> Void) {
         self.width = width
-        self.measure = measure
+        self.values = values
         self.apply = apply
     }
 
@@ -1314,7 +1373,8 @@ private struct HeldUnderCover: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onGeometryChange(for: [CGFloat].self) { _ in measure() } action: { values in
+            .onChange(of: values, initial: true) { _, values in
+                guard let values else { return }
                 if let now = hold.held.offer(values, shown: inView, resized: values[1] != width) { apply(now) }
             }
             .onChange(of: inView) { _, shown in

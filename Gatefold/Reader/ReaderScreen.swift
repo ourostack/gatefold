@@ -674,6 +674,9 @@ struct ReaderScreen: View {
                 .accessibilityIdentifier("reader.shelfBeneath")
                 .accessibilityValue(app.shelfSizeProbe)
                 .allowsHitTesting(false)
+            #if DEBUG
+            ShelfBuildsProbe()
+            #endif
             Text(model.aheadCountProbe)
                 .font(.system(size: 1))
                 .opacity(0.01)
@@ -1276,3 +1279,18 @@ extension LayoutInput {
     /// without only turns, and a turn fades between whole pages (gatefold#537).
     var hasFold: Bool { hinge != .none || division != nil || forced != nil }
 }
+
+#if DEBUG
+/// UI tests only: how many times the shelf's scrolling content was built (`ShelfBuilds`), read under the reader by
+/// `ReopenPictureTurnUITests`. Its own view, so the count changing updates only this.
+private struct ShelfBuildsProbe: View {
+    var body: some View {
+        Text("shelf builds")
+            .font(.system(size: 1))
+            .opacity(0.01)
+            .accessibilityIdentifier("reader.shelfBuilds")
+            .accessibilityValue("\(ShelfBuilds.shared.count)")
+            .allowsHitTesting(false)
+    }
+}
+#endif
