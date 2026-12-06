@@ -652,6 +652,10 @@ enum ReaderJS {
     });
     """
 
+    /// The scripts the reader adds to each of its pages, run at the page's start (`ReaderHostController`'s
+    /// `setupUserScripts`).
+    static let pageStartScripts: [String] = []
+
     /// Answers once the page is ready to be shown (`PageReady`, gatefold#850): its fonts are ready, the images in view
     /// (an SVG's pictures too) are decoded, and two frames have passed with no resize of the scrolling element or the body, counted once the
     /// observer's first report is in. Resizes are heard from a ResizeObserver, nothing reads sizes each frame; at 20

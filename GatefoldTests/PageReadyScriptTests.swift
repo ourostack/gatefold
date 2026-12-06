@@ -68,11 +68,18 @@ struct PageReadyScriptTests {
     }
 
     /// A web view showing `path`, on screen unless `onScreen` is false (a page off screen gets no frames). Waits for the
-    /// page's load to finish, at most 5 s, unless `untilLoaded` is false: a held font holds the load back.
-    private func show(_ path: String, server: Server, onScreen: Bool = true,
-                      untilLoaded: Bool = true) async throws -> (WKWebView, UIWindow?, Loaded) {
+    /// page's load to finish, at most 5 s, unless `untilLoaded` is false: a held font holds the load back. With
+    /// `readersScripts`, the page has the scripts the reader adds at each page's start (`ReaderJS.pageStartScripts`).
+    private func show(_ path: String, server: Server, onScreen: Bool = true, untilLoaded: Bool = true,
+                      readersScripts: Bool = false) async throws -> (WKWebView, UIWindow?, Loaded) {
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(server, forURLScheme: Server.scheme)
+        if readersScripts {
+            for source in ReaderJS.pageStartScripts {
+                config.userContentController.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart,
+                                                                        forMainFrameOnly: true))
+            }
+        }
         let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), configuration: config)
         var window: UIWindow?
         if onScreen {
@@ -366,17 +373,35 @@ struct PageReadyScriptTests {
         #expect(Date().timeIntervalSince(started) < 1.5, "answered without waiting for its deadline")
     }
 
-    /// A big picture, as a book's cover is (Pride and Prejudice's is 1482 x 2304), drawn much smaller than it is: a solid
-    /// teal, so any of it on screen shows.
-    private static func bigPicture() -> Data {
+    /// A big picture, as a book's cover is (Pride and Prejudice's is 1482 x 2304), drawn much smaller than it is: teal
+    /// grain, so any of it on screen shows, and its decode takes a while, as a photograph's does.
+    private static func bigPicture(width: Int = 4000, height: Int = 6000) -> Data {
+        // Teal noise, tiled: a solid colour decodes in no time, a photograph's grain doesn't.
+        let side = 512
+        var tile = [UInt8](repeating: 0, count: side * side * 4)
+        tile.withUnsafeMutableBytes { arc4random_buf($0.baseAddress, $0.count) }
+        for i in stride(from: 0, to: tile.count, by: 4) {
+            tile[i] = tile[i] % 40
+            tile[i + 1] = 100 + tile[i + 1] % 100
+            tile[i + 2] = 100 + tile[i + 2] % 100
+            tile[i + 3] = 255
+        }
+        let tileImage: CGImage? = tile.withUnsafeMutableBytes { buffer in
+            CGContext(data: buffer.baseAddress, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?.makeImage()
+        }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
-        let image = UIGraphicsImageRenderer(size: CGSize(width: 3000, height: 4600), format: format).image { ctx in
-            UIColor(red: 0, green: 0.5, blue: 0.5, alpha: 1).setFill()
-            ctx.fill(CGRect(x: 0, y: 0, width: 3000, height: 4600))
+        let image = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).image { ctx in
+            guard let tileImage else { return }
+            for y in stride(from: 0, to: height, by: side) {
+                for x in stride(from: 0, to: width, by: side) {
+                    ctx.cgContext.draw(tileImage, in: CGRect(x: x, y: y, width: side, height: side))
+                }
+            }
         }
-        return image.jpegData(compressionQuality: 0.9) ?? Data()
+        return image.jpegData(compressionQuality: 0.95) ?? Data()
     }
 
     /// The share of `image`'s pixels in its middle third that are teal (the picture), not the white page.
@@ -406,15 +431,18 @@ struct PageReadyScriptTests {
     /// A page that is mostly one big picture (a book's cover) says it is ready only once that picture is painted, not
     /// only decoded: WebKit decoded the cover for `decode()`, then painted it smaller from a decode of its own, off the
     /// page's thread, and the frames counted after the first came with the picture still missing. The opening cover lifted
-    /// onto the cover page bare (gatefold#1092, job 146033874556: settled=true, and bare a second later).
+    /// onto the cover page bare (gatefold#1092, job 146033874556: settled=true, and bare a second later). Without the
+    /// reader's page-start scripts, one local run in several answered settled after 3 frames with none of the picture
+    /// on screen, and all of it there half a second later.
     @Test func aBigPictureIsOnScreenWhenThePageSaysItIsReady() async throws {
         let server = Server()
         server.jpegs["/big.jpg"] = Self.bigPicture()
         server.pages["/cover.html"] = """
-        <!doctype html><html><body style="margin: 0; background: #fff"><div style="text-align: center">
+        <!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"/></head>
+        <body style="margin: 0; background: #fff"><div style="text-align: center">
         <img src="big.jpg" alt="" style="height: 240px"/></div></body></html>
         """
-        let (web, window, loaded) = try await show("/cover.html", server: server)
+        let (web, window, loaded) = try await show("/cover.html", server: server, readersScripts: true)
         defer { window?.isHidden = true; withExtendedLifetime(loaded) {} }
         let asked = ask(web)
         await until(4) { asked.came }
@@ -424,5 +452,9 @@ struct PageReadyScriptTests {
         let shot = try await web.takeSnapshot(configuration: nil)
         let share = Self.pictured(shot)
         #expect(share > 0.9, "the page said it was ready with \(Int(share * 100))% of its picture's middle on screen")
+        // Whether WebKit's own decode loses that race depends on the machine, so the cause is checked too: the picture
+        // paints from a decode made as it is painted, not one WebKit makes later off the page's thread.
+        let decoding = try await web.evaluateJavaScript("Array.from(document.images).map((i) => i.decoding).join(',')") as? String
+        #expect(decoding == "sync", "the picture paints from a decode of WebKit's own, later (decoding \(decoding ?? "unread"))")
     }
 }
