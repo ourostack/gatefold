@@ -14,7 +14,13 @@ struct LibraryView: View, Equatable {
     /// never compares equal to the last, so each run of the root's body built the whole shelf again. With its room
     /// already held, a turn of the iPad under a reopened book still built it 2 to 4 times (run 47607356704). Its own
     /// state, environment and observed models still update it.
-    nonisolated static func == (lhs: LibraryView, rhs: LibraryView) -> Bool { lhs.namespace == rhs.namespace }
+    nonisolated static func == (lhs: LibraryView, rhs: LibraryView) -> Bool {
+        let same = lhs.namespace == rhs.namespace
+        #if DEBUG
+        print("probe shelf: == says \(same)")
+        #endif
+        return same
+    }
 
     @State private var importing = false
     @State private var importedCount = 0
@@ -113,7 +119,10 @@ struct LibraryView: View, Equatable {
         ZStack {
         GeometryReader { outer in
             Color.clear
-                .onChange(of: ShelfRoom(outer), initial: true) { _, now in room = now }
+                .onChange(of: ShelfRoom(outer), initial: true) { _, now in
+                    print("probe shelf: room now width \(now.width) leading \(now.leading) trailing \(now.trailing)")
+                    room = now
+                }
                 // The header's band: the camera at the cover screen's top corner, in the safe area's own space, where
                 // the header row runs from 0 to the safe width. A status column beside the safe area isn't in the row
                 // and doesn't move it. Here, not on the shelf, so a region that moves as the iPad turns (its camera's,
