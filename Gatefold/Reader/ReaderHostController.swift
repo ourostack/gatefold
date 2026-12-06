@@ -53,6 +53,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Where the page's links and highlights are, read as each page comes up (`refreshHitMap`).
     private var hitMap: TurnZoneCatch.HitMap?
     private var hitMapRead: Task<Void, Never>?
+    /// Its calls to its page that wait on the page: ended when it closes, so none holds a closed reader.
+    let pageCalls = PageCalls()
     /// For UI tests: the hit map's links to places in the book (a test taps one, never a link that leaves the app).
     private var inBookLinks: [CGRect] = []
     /// Counts each new set of highlights or underlines, which moves what a tap must reach without moving the page.
@@ -671,6 +673,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// a still picture of the page takes its place, so the reader stays drawn as it leaves.
     func close() {
         closed = true
+        // Its calls to its page end now, with no answer: a task waiting on one holds this reader, and a page handed on
+        // or out of every window may never answer (`PageCalls`).
+        pageCalls.cancelAll()
         readyLeaf.drop(.closed)
         // A turn under way as the book closes isn't counted, and its watch stops here.
         turnInput = nil
@@ -701,8 +706,48 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             view.addSubview(picture)
             closePicture = picture
         }
+        // Its web view goes to the next book's first spread, its page process already through its first page: a later
+        // open waited 3 to 6 s on CI for a new one (gatefold#1084). Only the page's own navigator: not its counters'
+        // or standby's. Its recognizers go with it, so they stop telling this reader first: a drag or press on the
+        // next book's page is the next reader's, and the kept web view holds nothing of this one.
+        for scroll in pulledPages.allObjects {
+            scroll.panGestureRecognizer.removeTarget(self, action: #selector(pagePanned(_:)))
+        }
+        pulledPages.removeAllObjects()
+        for recognizer in heardSelectionPresses.allObjects {
+            recognizer.removeTarget(self, action: #selector(webKitSelectionPress(_:)))
+        }
+        heardSelectionPresses.removeAllObjects()
+        navigator.handsOnWebViewWhenRemoved = true
         Self.retire(navigator)
+        let kept = EPUBNavigatorViewController.hasWarmWebView
+        readerLog.notice("close: a web view kept for the next book \(kept, privacy: .public)")
+        if kept { Self.parkHandedOn(in: view.window?.windowScene?.keyWindow ?? view.window) }
         resumeIfUncovered(all: true)
+    }
+
+    /// The web view handed on to the next book stays in `window`, faint and untouchable, until its warm page is up, as
+    /// the launch's warm-up's does (`WebWarmup`). Out of every window WebKit suspends its page process, and with it the
+    /// answers to scripts this reader sent the page before it closed: a task waiting on one kept the closed reader, and
+    /// the web view it waited on, for good, past the memory warning that lets the kept web view go (gatefold#1084).
+    /// Once its page is up those answers have come, and it leaves the window; a book that takes it first keeps it.
+    private static func parkHandedOn(in window: UIWindow?) {
+        guard let window else { return }
+        final class Parked { weak var web: UIView?; var up = false }
+        let parked = Parked()
+        let web = EPUBNavigatorViewController.prewarmWebView { [weak window] in
+            parked.up = true
+            guard let web = parked.web, let window, web.superview === window else { return }
+            web.removeFromSuperview()
+            readerLog.notice("close: the web view kept for the next book is up, and out of the window")
+        }
+        guard !parked.up, web.superview == nil else { return }
+        parked.web = web
+        web.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+        web.alpha = 0.01
+        web.isUserInteractionEnabled = false
+        sealed(web, true)
+        window.insertSubview(web, at: 0)
     }
 
     /// The page as it is on screen. A page not yet drawn even once has no picture to take from what is on screen,
@@ -3904,9 +3949,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // A scrolled book's taps turn nothing, so its map is never asked for.
         guard !isTurning, weakModel?.pageTurn != .scroll, let key = hitMapKey() else { return }
         hitMapRead = Task { [weak self] in
-            guard let self else { return }
-            let rects = await TurnZoneTaps.readHitMap(in: self.navigator.view, watch: self.pageMoveWatch)
-            guard !Task.isCancelled, !self.isTurning, self.hitMapKey() == key else { return }
+            guard let view = self?.navigator.view else { return }
+            let rects = await TurnZoneTaps.readHitMap(in: view, watch: self?.pageMoveWatch, calls: self?.pageCalls)
+            guard let self, !Task.isCancelled, !self.isTurning, self.hitMapKey() == key else { return }
             self.turnZoneTaps.bindWebViews(in: self.navigator.view)
             self.hitMap = rects.map { TurnZoneCatch.HitMap(key: key, rects: $0.map(\.rect)) }
             self.inBookLinks = rects?.filter(\.inBook).map(\.rect) ?? []
@@ -4419,9 +4464,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         guard let web = Self.webViewOnScreen(in: navigator.view) else { return true }
         let ms = max(0, Double(wait.components.seconds) * 1000 + Double(wait.components.attoseconds) / 1e15)
-        let back = try? await web.callAsyncJavaScript(ReaderJS.scrollComesBack, arguments: ["x": Double(lifted), "ms": ms],
-                                                      contentWorld: .page)
-        return (back as? Bool) ?? false
+        // The page's own deadline is `wait`; a suspended page keeps none (`PageCalls`), so the call has a second past it.
+        let back = await pageCalls.ask("scroll comes back", web, ReaderJS.scrollComesBack,
+                                       arguments: ["x": Double(lifted), "ms": ms], within: wait + .seconds(1)) { $0 as? Bool }
+        return back ?? false
     }
 
     /// True once the web view's scroll view is back at `lifted`, false if it is not back within `layBackScrollWait`.
@@ -7932,7 +7978,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             let asked = web.superview
             // Scrolled off the file's first page: Readium has been to the place (before, the view
             // is still at its start). Then two frames, so the words at the place are painted.
-            let placed = try? await web.callAsyncJavaScript(
+            // A suspended page never answers (`PageCalls`): two frames or 80 ms, with a second to spare.
+            let placed = await pageCalls.ask("placed page", web,
                 """
                 if (!(window.readium && window.readium.link) || window.scrollX === 0) { return 0; }
                 await Promise.race([
@@ -7940,8 +7987,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     new Promise(r => setTimeout(r, 80))
                 ]);
                 return window.scrollX === 0 ? 0 : 1;
-                """, contentWorld: .page)
-            guard (placed as? NSNumber)?.intValue == 1, web.superview === asked, web.scrollView.alpha < 0.01 else { continue }
+                """, within: .seconds(1)) { ($0 as? NSNumber)?.intValue }
+            guard placed == 1, web.superview === asked, web.scrollView.alpha < 0.01 else { continue }
             web.scrollView.alpha = 1
             if let spread = web.superview { Self.stopSpinners(in: spread) }
             signMayChange()

@@ -1,6 +1,7 @@
 import Foundation
 import GatefoldCloud
 import GatefoldCore
+import ReadiumNavigator
 import Testing
 @testable import Gatefold
 
@@ -374,11 +375,19 @@ struct GatefoldPlaceTelemetryTests {
     }
 
     @Test func anOpenSendsOnlyItsBucketedTimeAndHowItShowed() {
-        let p = GatefoldTelemetry.openProperties(msToFirstPage: 10_400, behindShelf: true, forced: false)
-        #expect(Set(p.keys) == ["ms_to_first_page", "behind_shelf", "forced"])
+        let p = GatefoldTelemetry.openProperties(msToFirstPage: 10_400, behindShelf: true, forced: false,
+                                                 webView: EPUBNavigatorViewController.WebViewOrigin.handedOn.rawValue)
+        #expect(Set(p.keys) == ["ms_to_first_page", "behind_shelf", "forced", "web_view"])
         #expect(p["ms_to_first_page"] == .int(16000))
         #expect(p["behind_shelf"] == .bool(true))
         #expect(p["forced"] == .bool(false))
+        #expect(p["web_view"] == .string("handed_on"))
+    }
+
+    /// An open whose navigator made no spread says so, rather than sending nothing for it.
+    @Test func anOpenWithNoSpreadSaysItsWebViewIsUnknown() {
+        let p = GatefoldTelemetry.openProperties(msToFirstPage: 900, behindShelf: false, forced: true, webView: nil)
+        #expect(p["web_view"] == .string("unknown"))
     }
 
     /// A chapter's arrival (gatefold#94): how it was asked for, its bucketed wait for words and its web view's kind. No book,
