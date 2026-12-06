@@ -79,6 +79,35 @@ final class MetalCurlUITests: XCTestCase {
         XCTAssertEqual(rb.dropFirst().first ?? -1, 0, "no RenderBox layer displayed on main while a curl showed: \(line)")
     }
 
+    /// Waits, in reads, for the curl's pipeline to be made (`reader.metalPipeline`): at most 3 min, as a fresh
+    /// simulator's first launch took 27 s to make it, 46.7 s after launch (#1059's verify).
+    private func pipeline() -> String {
+        var reads = 0
+        while !el("reader.metalPipeline").exists, reads < 900 {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            reads += 1
+        }
+        return value("reader.metalPipeline")
+    }
+
+    /// Gatefold#1048's PR 2, a probe: how long the curl's pipeline takes on this simulator's first launch, its second
+    /// and its third, and whether it honours a binary archive of it. The first launch makes it as always and harvests
+    /// the archive; the second makes it from the archive alone (a miss fails) before as always; the third as always,
+    /// with whatever the system's own cache kept. Run first in its job, so the first launch is the simulator's first.
+    func testThePipelinesTimeOnAFreshSimulatorAndFromAnArchive() {
+        var said: [String] = []
+        for (i, archive) in ["harvest", "use", "none"].enumerated() {
+            if i > 0 { app.terminate() }
+            launch(["-GatefoldMetalCurlArchive", archive])
+            let made = pipeline()
+            said.append("launch \(i + 1) (\(archive)): \(made)")
+            print("METALCURL pipeline \(said.last!)")
+            XCTAssertNotEqual(made, "none", "the pipeline was made within 3 min of launch \(i + 1)")
+        }
+        let line = "METALCURL pipeline " + said.joined(separator: " | ")
+        XCTContext.runActivity(named: line) { _ in }
+    }
+
     /// The Metal curl's pixels against SwiftUI's drawing of the same curl, before it shows and once the page beneath is
     /// in: none more than 1 level apart, with controls that show the check sees the curl and where the leaf is.
     /// ["matched", "differed", "blind"]

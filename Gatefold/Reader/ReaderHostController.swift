@@ -422,6 +422,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         if LaunchOptions.holdOpeningLoadUntilCatchUp { heldUntilCatchUp = true; holdLoadForTest(looks: 0) }
         if LaunchOptions.isUITest { addLoadingProbe(); addPictureProbe(); addAskedAgainProbe(); addStallProbe(); addJumpVeiledProbe() }
+        if LaunchOptions.metalCurl, LaunchOptions.isUITest {
+            // How the curl's pipeline was made, for gatefold#1048's PR 2: now if it already is, else once it is.
+            if let made = MetalCurl.madeForTest { markForTest("reader.metalPipeline", made) }
+            MetalCurl.onMadeForTest = { [weak self] made in self?.markForTest("reader.metalPipeline", made) }
+        }
         #if DEBUG
         if LaunchOptions.isUITest { markResignedActiveForTest(); markSearchCloseForTest(); markLastDragForTest() }
         #endif
