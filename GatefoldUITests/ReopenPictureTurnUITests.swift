@@ -65,9 +65,9 @@ final class ReopenPictureTurnUITests: XCTestCase {
         app.launchArguments = common
         // Probe (probe/rotate-frames): the app's frame clock (`FrameLog`) runs through the turn.
         app.launchEnvironment.merge(frameClock.environment()) { $1 }
-        // Probe (probe/rotate-frames-noshelf): odd turns take the shelf out from under the reader, even turns keep it, so
-        // both arms run on the same runner, interleaved.
-        app.launchEnvironment["GATEFOLD_PROBE_NO_SHELF"] = attempt % 2 == 1 ? "1" : "0"
+        // Probe (probe/rotate-frames-warm): odd turns' launches ask the turn's casts off main once quiet, even turns' don't,
+        // so both arms run on the same runner, interleaved.
+        app.launchEnvironment["GATEFOLD_PROBE_WARM_CASTS"] = attempt % 2 == 1 ? "1" : "0"
         app.relaunch()
 
         let picture = app.descendants(matching: .any)["reader.reopenPicture"].firstMatch
