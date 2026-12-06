@@ -12,7 +12,8 @@ public enum IdleHolds {
     public static let prefix = "hold: "
     /// Each line for a count UIKit stranded and the app put back starts with this: one of its block animations started
     /// twice, stopped once and its layer was freed (gatefold#856), or left off screen without the animation on it
-    /// (gatefold#1060), so nothing could stop it again, and the app told XCTest of the stop it was owed
+    /// (gatefold#1060), or started once and its layer was freed before it stopped (main run 47661572439), so nothing
+    /// could stop it again, and the app told XCTest of the stop it was owed
     /// (`ViewAnimationLedger.balanceStranded`). Named in the report; not a hold.
     public static let balancedPrefix = "balanced: "
     /// Intentional indefinite UIKit animations, by the view their layer is on (the first in the ledger's chain), each
@@ -44,9 +45,8 @@ public enum IdleHolds {
         }
     }
 
-    /// For a hold on a layer the ledger saw go ("is gone"): what it is, since no view is left to name. One that started
-    /// twice, stopped once and lost its layer is put back by the app and never held (`balancedPrefix`); one held on a
-    /// freed layer is one that never stopped at all (gatefold#856).
+    /// For a hold on a layer the ledger saw go ("is gone"): what it is. One whose layer is freed is put back by the app
+    /// and never held (`balancedPrefix`), so this shows only when the app couldn't tell XCTest of its stop.
     static func removedLayerNote(_ hold: Hold) -> String {
         guard hold.owner == "no layer", hold.text.contains("is gone)") else { return "" }
         return " [UIKit's own animation on a layer since removed from the view tree, so no view is left to name. "
