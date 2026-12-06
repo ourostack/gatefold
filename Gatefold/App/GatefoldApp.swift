@@ -217,6 +217,8 @@ enum WebWarmup {
         run += 1
         tripOut?.cancel()
         tripOut = nil
+        pageIsUp = false
+        endPageWaits()
         view?.removeFromSuperview()
         view = nil
     }
@@ -229,7 +231,10 @@ enum WebWarmup {
         let began = Date()
         defer { readerLog.notice("launch: web warm-up took \(Date().timeIntervalSince(began), privacy: .public) s, a frame between its pieces") }
         let before = MemoryFootprint.appBytes()
-        let web = OwnLaunchWork.measure("web warm-up: web view") { EPUBNavigatorViewController.prewarmWebView() }
+        let made = Date()
+        let web = OwnLaunchWork.measure("web warm-up: web view") {
+            EPUBNavigatorViewController.prewarmWebView { pageUp(mine, made: made) }
+        }
         view = web
         // Its page process is its own and isn't counted here (CI reads it from the host); this is the app's side.
         readerLog.notice("launch: web warm-up kept a web view for the next book; the app's footprint \(MemoryFootprint.text(MemoryFootprint.appBytes()), privacy: .public), \(MemoryFootprint.text(MemoryFootprint.appBytes() - before), privacy: .public) of it since the web view")
@@ -254,22 +259,49 @@ enum WebWarmup {
             ReaderHostController.sealed(web, true)
             window?.insertSubview(web, at: 0)
         }
-        // Then out again, and kept: WebKit stays started. Left in the window, its scroll view re-insets in
-        // UIKit's animation each time the status bar shows or hides with the reader's controls, and a UI test's
-        // taps wait on those animations (one that never stopped held every tap after it 60 s). A book that opened
-        // meanwhile took it into its page: it stays there.
+        // Then out again once its page is up, and kept: WebKit stays started. Out of every window its page process is
+        // suspended, so it stays in until that process is through its start-up (`prewarmWebView(up:)`). Left in the
+        // window, its scroll view re-insets in UIKit's animation each time the status bar shows or hides with the
+        // reader's controls, and a UI test's taps wait on those animations (one that never stopped held every tap after
+        // it 60 s). A book that opened meanwhile took it into its page: it stays there.
         tripOut = Task { @MainActor in
             try? await Task.sleep(for: tripOutAfter)
+            await untilThePageIsUp()
             guard !Task.isCancelled, run == mine, let window, web.superview === window else { return }
             OwnLaunchWork.measure("web warm-up: out of the window") { web.removeFromSuperview() }
         }
     }
 
-    /// Whether the warm-up's web view has said its page is up.
-    static var pageIsUp: Bool { false }
+    /// Whether the warm-up's web view has said its page is up (`prewarmWebView(up:)`): its page process is through its
+    /// start-up, or can't get through it, or a book took the web view first.
+    private(set) static var pageIsUp = false
+    /// The trip out, waiting for the page (`untilThePageIsUp`).
+    private static var pageWaiters: [CheckedContinuation<Void, Never>] = []
 
-    /// The web view's trip out of the window, `tripOutAfter` after its trip in: its run's, called off when that run is
-    /// forgotten (`forgetForTest`).
+    /// The page of the run `mine` is up: its trip out may go.
+    private static func pageUp(_ mine: Int, made: Date) {
+        guard run == mine, !pageIsUp else { return }
+        pageIsUp = true
+        readerLog.notice("launch: web warm-up's page is up, or a book took its web view, \(Date().timeIntervalSince(made), privacy: .public) s after it was made")
+        endPageWaits()
+    }
+
+    private static func endPageWaits() {
+        let waiters = pageWaiters
+        pageWaiters = []
+        for waiter in waiters {
+            waiter.resume()
+        }
+    }
+
+    /// Returns once the page is up, or at once when it is or the caller's task was cancelled. `forgetForTest` ends it too.
+    private static func untilThePageIsUp() async {
+        if pageIsUp || Task.isCancelled { return }
+        await withCheckedContinuation { pageWaiters.append($0) }
+    }
+
+    /// The web view's trip out of the window, `tripOutAfter` after its trip in and once its page is up: its run's,
+    /// called off when that run is forgotten (`forgetForTest`).
     private static var tripOut: Task<Void, Never>?
     /// How long the web view stays in the window: 500 ms. Tests slow it, to prove they wait on the trip itself.
     static var tripOutAfter: Duration = .milliseconds(500)
