@@ -34,6 +34,22 @@ import UIKit
         return ok == 0 ? Double(info.ri_phys_footprint) / 1_048_576 : nil
     }
 
+    /// The counters' web content processes, once each counter has one (within 10 s).
+    private static func counterProcesses(_ host: ReaderHostController) async throws -> Set<Int32> {
+        let until = ContinuousClock.now + .seconds(10)
+        var seen = host.counterProcessesForTest
+        while seen.count < 3, host.countingForTest, ContinuousClock.now < until {
+            try await Task.sleep(for: .milliseconds(100))
+            seen = host.counterProcessesForTest
+        }
+        return seen
+    }
+
+    private static func footprints(_ processes: Set<Int32>) -> String {
+        "[" + processes.sorted().map { pid in footprintMB(pid).map { String(format: "%d: %.1f", pid, $0) } ?? "\(pid): unknown" }
+            .joined(separator: ", ") + "]"
+    }
+
     @Test(.timeLimit(.minutes(5))) func aTurnOnAnUnchangedLayoutLaunchesNoNewWebProcesses() async throws {
         let rig = try await LastResortHostTests.rig("count-across-turns")
         defer { rig.model.close(); rig.window.isHidden = true }
@@ -46,10 +62,10 @@ import UIKit
         while !host.countingForTest, ContinuousClock.now < counting { try await Task.sleep(for: .milliseconds(100)) }
         try #require(host.countingForTest, "the count began within 30 s of the open")
         let made = host.countersMadeForTest
-        let processes = host.counterProcessesForTest
-        let footprints = processes.compactMap(Self.footprintMB)
+        // A counter's web view, and its process, comes as its first chapter loads.
+        let processes = try await Self.counterProcesses(host)
         let page = host.webOnScreenForTest.flatMap(ReaderHostController.webProcess)
-        print("COUNTTURNS before the turns: \(made) counters made, processes \(processes.sorted()) (the page's \(page.map(String.init) ?? "unknown")), footprint \(footprints.map { String(format: "%.1f", $0) }) MB")
+        print("COUNTTURNS before the turns: \(made) counters made, processes \(processes.sorted()) (the page's \(page.map(String.init) ?? "unknown")), footprint \(Self.footprints(processes)) MB, the page's \(Self.footprints(Set(page.map { [$0] } ?? []))) MB")
 
         var turns = 0, launched = 0
         for _ in 0..<10 {
@@ -60,7 +76,8 @@ import UIKit
             // A count that finished has nothing left to keep.
             if !resumed { break }
         }
-        let after = host.counterProcessesForTest
+        let after = host.countingForTest ? try await Self.counterProcesses(host) : []
+        print("COUNTTURNS after the turns: footprint \(Self.footprints(after)) MB")
         print("COUNTTURNS \(turns) turns: \(launched) counters made, each its own web process; processes now \(after.sorted()), kept \(after.intersection(processes).count) of \(processes.count)")
         #expect(turns > 0)
         #expect(launched == 0, "\(turns) turns on an unchanged layout made \(launched) new counters, each a web content process launched")
