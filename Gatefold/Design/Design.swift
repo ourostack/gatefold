@@ -569,10 +569,6 @@ enum LaunchOptions {
     /// UI tests: each Metal curl's first frame and a frame mid-curl, drawn off screen, against `CurlOverlay`'s drawing of
     /// the same curl (`MetalCurlCheck`, `reader.metalCurlChecks`; `-GatefoldCheckMetalCurl`).
     static let checksMetalCurl: Bool = { isUITest && defaults.bool(forKey: "GatefoldCheckMetalCurl") }()
-    /// UI tests (gatefold#1048's PR 2): whether this device honours a binary archive of the curl's pipeline.
-    /// `harvest`: the pipeline is made as always, then its functions go into an archive in Caches. `use`: it is made from
-    /// that archive alone first (a miss fails, `failOnBinaryArchiveMiss`), then as always. Said in `reader.metalPipeline`.
-    static let metalCurlArchive: String? = { isUITest ? defaults.string(forKey: "GatefoldMetalCurlArchive") : nil }()
     /// UI tests: `RBTurnProbe` counts RenderBox layer displays on main in each turn (`-GatefoldRBTurnProbe`). Read once,
     /// at launch.
     static let rbTurnProbe: Bool = { isUITest && defaults.bool(forKey: "GatefoldRBTurnProbe") }()

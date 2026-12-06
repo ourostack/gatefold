@@ -37,9 +37,18 @@ final class MetalCurlUITests: XCTestCase {
     }
 
     /// Waits, in reads and never seconds, for `n` landings (a starved runner's turns take longer, gatefold#166).
+    /// Whether the app still runs: a wait stops once it doesn't, so a crash costs a read, not every read the wait has
+    /// left. A dead app answers each query only after XCTest's own snapshot timeout: PR 2's probe (run 47644157215)
+    /// crashed in its first launch and then waited 55 min.
+    private func appRuns() -> Bool {
+        let runs = app.state != .notRunning
+        if !runs { XCTFail("the app is no longer running") }
+        return runs
+    }
+
     private func waitForLandings(_ n: Int) {
         var reads = 0
-        while (counts("reader.turnLandings").first ?? 0) < n, reads < 600 {
+        while (counts("reader.turnLandings").first ?? 0) < n, reads < 600, appRuns() {
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
             reads += 1
         }
@@ -83,29 +92,11 @@ final class MetalCurlUITests: XCTestCase {
     /// simulator's first launch took 27 s to make it, 46.7 s after launch (#1059's verify).
     private func pipeline() -> String {
         var reads = 0
-        while !el("reader.metalPipeline").exists, reads < 900 {
+        while !el("reader.metalPipeline").exists, reads < 900, appRuns() {
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
             reads += 1
         }
         return value("reader.metalPipeline")
-    }
-
-    /// Gatefold#1048's PR 2, a probe: how long the curl's pipeline takes on this simulator's first launch, its second
-    /// and its third, and whether it honours a binary archive of it. The first launch makes it as always and harvests
-    /// the archive; the second makes it from the archive alone (a miss fails) before as always; the third as always,
-    /// with whatever the system's own cache kept. Run first in its job, so the first launch is the simulator's first.
-    func testThePipelinesTimeOnAFreshSimulatorAndFromAnArchive() {
-        var said: [String] = []
-        for (i, archive) in ["harvest", "use", "none"].enumerated() {
-            if i > 0 { app.terminate() }
-            launch(["-GatefoldMetalCurlArchive", archive])
-            let made = pipeline()
-            said.append("launch \(i + 1) (\(archive)): \(made)")
-            print("METALCURL pipeline \(said.last!)")
-            XCTAssertNotEqual(made, "none", "the pipeline was made within 3 min of launch \(i + 1)")
-        }
-        let line = "METALCURL pipeline " + said.joined(separator: " | ")
-        XCTContext.runActivity(named: line) { _ in }
     }
 
     /// Gatefold#1048's paired A/B: each turn's longest frame and the app's footprint, Metal's curl against SwiftUI's, in
@@ -115,6 +106,9 @@ final class MetalCurlUITests: XCTestCase {
     func testThePairedWorstFrameAB() {
         var worsts: [Bool: [Int]] = [false: [], true: []]
         var footprints: [Bool: [Int]] = [false: [], true: []]
+        // The first page's open, launch to its cover lifting (`reader.openLiftAfter`): the pipeline's compile must not
+        // slow it.
+        var openMs: [Bool: [Int]] = [false: [], true: []]
         for (i, metal) in [false, true, true, false].enumerated() {
             if i > 0 { app.terminate() }
             launch(["-GatefoldQuietTurns", "3"], metal: metal)
@@ -127,8 +121,10 @@ final class MetalCurlUITests: XCTestCase {
                 swipe(forward: forward)
                 waitForLandings(5 + j)
             }
+            let opened = counts("reader.openLiftAfter").first
+            if let opened { openMs[metal]!.append(opened) }
             let turns = counts("reader.turnWorstMs"), drawn = counts("reader.metalCurlTurns")
-            let line = "METALCURL ab launch \(i + 1) \(metal ? "metal" : "swiftui"): worst ms \(turns); drawn \(value("reader.metalCurlTurns")); footprint MB (last, most) \(value("reader.footprintMB")); landings \(value("reader.turnLandings"))"
+            let line = "METALCURL ab launch \(i + 1) \(metal ? "metal" : "swiftui"): worst ms \(turns); drawn \(value("reader.metalCurlTurns")); opened in \(opened.map { "\($0) ms" } ?? "unknown"); pipeline \(metal ? value("reader.metalPipeline") : "none"); footprint MB (last, most) \(value("reader.footprintMB")); landings \(value("reader.turnLandings"))"
             print(line)
             XCTContext.runActivity(named: line) { _ in }
             XCTAssertEqual(turns.count, 7, "all 7 turns landed and were timed: \(line)")
@@ -142,7 +138,7 @@ final class MetalCurlUITests: XCTestCase {
             return s.count % 2 == 1 ? Double(s[s.count / 2]) : Double(s[s.count / 2 - 1] + s[s.count / 2]) / 2
         }
         let (m, u) = (worsts[true]!, worsts[false]!)
-        let line = "METALCURL ab: longest frame median (max) metal \(median(m)) (\(m.max() ?? 0)) ms, swiftui \(median(u)) (\(u.max() ?? 0)) ms, of \(m.count) and \(u.count) turns; footprint most metal \(footprints[true]!) swiftui \(footprints[false]!) MB"
+        let line = "METALCURL ab: longest frame median (max) metal \(median(m)) (\(m.max() ?? 0)) ms, swiftui \(median(u)) (\(u.max() ?? 0)) ms, of \(m.count) and \(u.count) turns; footprint most metal \(footprints[true]!) swiftui \(footprints[false]!) MB; first page opened metal \(openMs[true]!) swiftui \(openMs[false]!) ms"
         print(line)
         XCTContext.runActivity(named: line) { _ in }
         XCTAssertLessThanOrEqual(median(m), median(u), "Metal's median longest frame is no worse than SwiftUI's: \(line)")

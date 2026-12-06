@@ -16,8 +16,7 @@ enum MetalCurl {
     /// The made pipeline, once it is; nil until then, or without the option.
     private(set) static var renderer: MetalCurlRenderer?
     private static var preparing = false
-    /// UI tests: how the pipeline was made, "<ms> ms at <s> s after launch", and the archive's outcome after it when
-    /// `-GatefoldMetalCurlArchive` asks (`reader.metalPipeline`); nil until it is.
+    /// UI tests: how long the pipeline took, "<ms> ms at <s> s after launch" (`reader.metalPipeline`); nil until made.
     private(set) static var madeForTest: String?
     /// UI tests: told `madeForTest` once it is, on main.
     static var onMadeForTest: ((String) -> Void)?
@@ -31,18 +30,13 @@ enum MetalCurl {
         guard LaunchOptions.metalCurl, !preparing else { return }
         preparing = true
         await MainQuiet.wait()
-        let archive = LaunchOptions.metalCurlArchive
-        let tried = archive == "use" ? await Task.detached(priority: .utility) { MetalCurlRenderer.fromArchive() }.value : nil
         let began = ContinuousClock.now
         let made = await Task.detached(priority: .utility) { await MetalCurlRenderer.make() }.value
         let ms = ReaderModel.ms(since: began), at = LaunchClock.sinceLaunch
         renderer = made
         readerLog.notice("metal curl: pipeline \(made == nil ? "not made" : "made", privacy: .public) off main in \(ms, privacy: .public) ms, at \(at, privacy: .public) s after launch")
         guard LaunchOptions.isUITest else { return }
-        let harvested = archive == "harvest" ? await Task.detached(priority: .utility) { MetalCurlRenderer.harvest() }.value : nil
-        let said = (["\(made == nil ? "not made" : "\(ms) ms") at \(at) s after launch"] + [tried, harvested].compactMap { $0 })
-            .joined(separator: "; ")
-        readerLog.notice("metal curl: \(said, privacy: .public)")
+        let said = "\(made == nil ? "not made" : "\(ms) ms") at \(at) s after launch"
         madeForTest = said
         onMadeForTest?(said)
     }
@@ -79,60 +73,25 @@ final class MetalCurlRenderer: Sendable {
         return descriptor
     }
 
-    /// UI tests: where `-GatefoldMetalCurlArchive` keeps the archive, kept across launches (Caches; `-GatefoldReset`
-    /// leaves it).
-    nonisolated private static var archiveURL: URL {
-        URL.cachesDirectory.appending(path: "MetalCurl.binarchive")
-    }
+    /// Where the pipeline is asked for: a utility queue, so the compiler service it asks inherits a low priority and
+    /// can't compete with the first page. On CI's fresh simulator the compile took 27 to 40 s (#1059's verify, PR 2's
+    /// probe run 47644157215), and that launch's first page showed no words for 200 reads meanwhile.
+    nonisolated private static let asking = DispatchQueue(label: "Page curl pipeline", qos: .utility)
 
-    nonisolated private static func ms(since began: ContinuousClock.Instant) -> Int {
-        Int((ContinuousClock.now - began) / .milliseconds(1))
-    }
-
-    /// UI tests: the pipeline's functions put in a new binary archive, written to `archiveURL`. What it took, or why not.
-    nonisolated static func harvest() -> String {
-        let began = ContinuousClock.now
-        guard let device = MTLCreateSystemDefaultDevice(), let descriptor = descriptor(on: device) else { return "harvest: no device" }
-        do {
-            let archive = try device.makeBinaryArchive(descriptor: MTLBinaryArchiveDescriptor())
-            try archive.addRenderPipelineFunctions(descriptor: descriptor)
-            try? FileManager.default.removeItem(at: archiveURL)
-            try archive.serialize(to: archiveURL)
-            let bytes = (try? FileManager.default.attributesOfItem(atPath: archiveURL.path)[.size] as? Int) ?? -1
-            return "harvest: \(bytes) bytes in \(ms(since: began)) ms"
-        } catch {
-            return "harvest: failed in \(ms(since: began)) ms (\(error.localizedDescription))"
-        }
-    }
-
-    /// UI tests: the pipeline made from the archive at `archiveURL` alone, a miss failing rather than compiling. Whether
-    /// this device honoured it, and in how long.
-    nonisolated static func fromArchive() -> String {
-        let began = ContinuousClock.now
-        guard FileManager.default.fileExists(atPath: archiveURL.path) else { return "use: no archive" }
-        guard let device = MTLCreateSystemDefaultDevice(), let descriptor = descriptor(on: device) else { return "use: no device" }
-        do {
-            let found = MTLBinaryArchiveDescriptor()
-            found.url = archiveURL
-            descriptor.binaryArchives = [try device.makeBinaryArchive(descriptor: found)]
-            _ = try device.makeRenderPipelineState(descriptor: descriptor, options: [.failOnBinaryArchiveMiss], reflection: nil)
-            return "use: honoured in \(ms(since: began)) ms"
-        } catch {
-            return "use: missed in \(ms(since: began)) ms (\(error.localizedDescription))"
-        }
-    }
-
-    /// With the completion-handler form of `makeRenderPipelineState`, so the compile never waits on the caller's thread.
+    /// With the completion-handler form of `makeRenderPipelineState`, asked from `asking`, so the compile never waits on
+    /// the caller's thread and runs at utility priority.
     nonisolated static func make() async -> MetalCurlRenderer? {
-        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
-              let descriptor = descriptor(on: device) else { return nil }
-        let pipeline: MTLRenderPipelineState? = await withCheckedContinuation { c in
-            device.makeRenderPipelineState(descriptor: descriptor) { state, error in
-                if let error { readerLog.notice("metal curl: the pipeline failed: \(error.localizedDescription, privacy: .public)") }
-                c.resume(returning: state)
+        let pipeline: (MTLDevice, MTLCommandQueue, MTLRenderPipelineState)? = await withCheckedContinuation { c in
+            asking.async {
+                guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
+                      let descriptor = descriptor(on: device) else { return c.resume(returning: nil) }
+                device.makeRenderPipelineState(descriptor: descriptor) { state, error in
+                    if let error { readerLog.notice("metal curl: the pipeline failed: \(error.localizedDescription, privacy: .public)") }
+                    c.resume(returning: state.map { (device, queue, $0) })
+                }
             }
         }
-        guard let pipeline else { return nil }
+        guard let (device, queue, pipeline) = pipeline else { return nil }
         return MetalCurlRenderer(device: device, queue: queue, pipeline: pipeline)
     }
 
