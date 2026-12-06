@@ -496,8 +496,6 @@ struct SearchSheet: View {
                 }
             }
             .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .scrollDismissesKeyboard(.immediately)
             .overlay { if searching && results.isEmpty { ProgressView() } }
         }
         .task(id: query) { await search() }
@@ -517,8 +515,9 @@ struct SearchSheet: View {
                     PanelCloseButton(id: "search.close") { SearchClose.close(dismiss, host: model.host) }
                 }
             }
+            // As tall as the search bar it replaces.
             SearchWordsField(text: $query, prompt: "Words in this book")
-                .frame(height: 36)
+                .frame(height: 44)
         }
         .padding(.horizontal, 16)
         .padding(.top, 20)
@@ -546,8 +545,8 @@ private struct SearchWordsField: UIViewRepresentable {
         let field = UISearchTextField()
         field.placeholder = prompt
         field.returnKeyType = .search
-        field.autocorrectionType = .no
-        field.autocapitalizationType = .none
+        // While it holds words, editing or not, as the search bar's did: he empties it after Return put the keys away.
+        field.clearButtonMode = .always
         field.delegate = context.coordinator
         field.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
