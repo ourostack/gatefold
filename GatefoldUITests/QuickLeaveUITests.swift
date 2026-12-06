@@ -168,10 +168,28 @@ final class QuickLeaveUITests: XCTestCase {
     /// leave it in the appearance he left in. Judged by the screen's median brightness.
     func testBackAfterTheSystemTurnedDarkThePageIsDarkAtOnce() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "the appearance is the scene's alike on both; the Duo's run checks it")
+        // The page matches the system, as it does until he picks a theme: back after the system turned dark it's dark.
+        let (before, shots) = backAfterTheSystemTurnedDark(extra: [])
+        print("QUICKLEAVE brightness before leaving \(before), back after the system turned dark \(shots)")
+        XCTAssertLessThan(shots[0], 0.4, "the first screenshot back shows the page light (\(shots)) though the system turned dark")
+        XCTAssertTrue(shots.allSatisfy { $0 < 0.4 }, "the page went light again after coming back dark (\(shots))")
+    }
+
+    func testBackAfterTheSystemTurnedDarkAThemeHePickedStaysPut() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "the appearance is the scene's alike on both; the Duo's run checks it")
+        // Linen, picked by him (which turns matching the system off): the system turning dark leaves it as it is.
+        let (before, shots) = backAfterTheSystemTurnedDark(extra: ["-GatefoldTheme", "vellum"])
+        print("QUICKLEAVE picked Linen: brightness before leaving \(before), back after the system turned dark \(shots)")
+        XCTAssertTrue(shots.allSatisfy { $0 > 0.6 }, "the page he picked Linen for went dark with the system (\(shots))")
+    }
+
+    /// Opens the book with the system light, leaves, turns the system dark while away and comes back: the page's
+    /// brightness before leaving, then eight screenshots a quarter of a second apart from the moment it's back.
+    private func backAfterTheSystemTurnedDark(extra: [String]) -> (Double, [Double]) {
         XCUIDevice.shared.appearance = .light
         addTeardownBlock { @MainActor in XCUIDevice.shared.appearance = .light }
         app.launchArguments = base + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
-                                      "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31"]
+                                      "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31"] + extra
         app.relaunch()
         XCTAssertTrue(el("reader.page").waitForExistence(timeout: 120), "the book opened")
         XCTAssertTrue(reads(1200) { probe("reader.pageReady") == "1" }, "the page never showed")
@@ -194,9 +212,7 @@ final class QuickLeaveUITests: XCTestCase {
             shots.append(Self.brightness(XCUIScreen.main.screenshot().image))
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
-        print("QUICKLEAVE brightness before leaving \(before), back after the system turned dark \(shots)")
-        XCTAssertLessThan(shots[0], 0.4, "the first screenshot back shows the page light (\(shots)) though the system turned dark")
-        XCTAssertTrue(shots.allSatisfy { $0 < 0.4 }, "the page went light again after coming back dark (\(shots))")
+        return (before, shots)
     }
 
     /// The screen's median brightness, 0 black to 1 white, over a 32 by 32 grid of its pixels.
