@@ -4239,6 +4239,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         turnSignposts.endInterval("turn: picture the page", pictureTop)
         readerLog.notice("turn: \(forward ? "forward" : "back", privacy: .public) page pictured at \(ReaderModel.ms(since: t0), privacy: .public) ms\(ready == nil ? "" : " (its leaf was ready)", privacy: .public)")
+        // Probe only: the leaf's bitmap format, which picks RenderBox's pipeline for the curl.
+        let probeFormat = { (image: UIImage?) -> String in
+            guard let cg = image?.cgImage else { return "none" }
+            return "\((cg.colorSpace?.name as String?) ?? "?") \(cg.bitsPerComponent)bpc \(cg.bitsPerPixel)bpp alpha \(cg.alphaInfo.rawValue) float \(cg.bitmapInfo.contains(.floatComponents)) scale \(image!.scale) \(cg.width)x\(cg.height)"
+        }
+        readerLog.notice("FTFORMAT leaf \(probeFormat(top), privacy: .public) kept frame \(topFrame != nil, privacy: .public)")
         curl.size = size
         curl.style = model.pageTurn == .fade ? .fade : .curl
         curl.isSpread = model.layout.posture == .spread
