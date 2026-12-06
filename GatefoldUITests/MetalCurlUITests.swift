@@ -24,10 +24,10 @@ final class MetalCurlUITests: XCTestCase {
 
     private func value(_ id: String) -> String { el(id).value as? String ?? "none" }
 
-    private func launch(_ extra: [String], theme: String = "daylight") {
+    private func launch(_ extra: [String], theme: String = "daylight", metal: Bool = true) {
         app.launchArguments = [
             "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES", "-GatefoldSignedIn", "YES",
-            "-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES", "-GatefoldMetalCurl", "YES", "-GatefoldPageTurn", "curl",
+            "-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES", "-GatefoldMetalCurl", metal ? "YES" : "NO", "-GatefoldPageTurn", "curl",
             "-GatefoldTheme", theme, "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31",
         ] + extra
         app.launch()
@@ -106,6 +106,46 @@ final class MetalCurlUITests: XCTestCase {
         }
         let line = "METALCURL pipeline " + said.joined(separator: " | ")
         XCTContext.runActivity(named: line) { _ in }
+    }
+
+    /// Gatefold#1048's paired A/B: each turn's longest frame and the app's footprint, Metal's curl against SwiftUI's, in
+    /// four launches on one simulator ordered SwiftUI, Metal, Metal, SwiftUI, so neither arm has the warmer runner. Each
+    /// launch takes the same 7 turns: a tap, the reader's 3 quiet turns, 2 swipes forward and 1 back. A Metal launch waits
+    /// for its pipeline first, so every one of its turns is Metal's. Metal's median longest frame may be no worse.
+    func testThePairedWorstFrameAB() {
+        var worsts: [Bool: [Int]] = [false: [], true: []]
+        var footprints: [Bool: [Int]] = [false: [], true: []]
+        for (i, metal) in [false, true, true, false].enumerated() {
+            if i > 0 { app.terminate() }
+            launch(["-GatefoldQuietTurns", "3"], metal: metal)
+            if metal { XCTAssertNotEqual(pipeline(), "none", "launch \(i + 1)'s pipeline was made") }
+            el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+            Thread.sleep(forTimeInterval: 4 * 3)
+            waitForLandings(4)
+            for (j, forward) in [true, true, false].enumerated() {
+                Thread.sleep(forTimeInterval: 2)
+                swipe(forward: forward)
+                waitForLandings(5 + j)
+            }
+            let turns = counts("reader.turnWorstMs"), drawn = counts("reader.metalCurlTurns")
+            let line = "METALCURL ab launch \(i + 1) \(metal ? "metal" : "swiftui"): worst ms \(turns); drawn \(value("reader.metalCurlTurns")); footprint MB (last, most) \(value("reader.footprintMB")); landings \(value("reader.turnLandings"))"
+            print(line)
+            XCTContext.runActivity(named: line) { _ in }
+            XCTAssertEqual(turns.count, 7, "all 7 turns landed and were timed: \(line)")
+            if metal { XCTAssertEqual(drawn.first ?? 0, 7, "every turn was Metal's: \(line)") }
+            worsts[metal]! += turns
+            if let most = counts("reader.footprintMB").last { footprints[metal]!.append(most) }
+        }
+        func median(_ a: [Int]) -> Double {
+            let s = a.sorted()
+            guard !s.isEmpty else { return .nan }
+            return s.count % 2 == 1 ? Double(s[s.count / 2]) : Double(s[s.count / 2 - 1] + s[s.count / 2]) / 2
+        }
+        let (m, u) = (worsts[true]!, worsts[false]!)
+        let line = "METALCURL ab: longest frame median (max) metal \(median(m)) (\(m.max() ?? 0)) ms, swiftui \(median(u)) (\(u.max() ?? 0)) ms, of \(m.count) and \(u.count) turns; footprint most metal \(footprints[true]!) swiftui \(footprints[false]!) MB"
+        print(line)
+        XCTContext.runActivity(named: line) { _ in }
+        XCTAssertLessThanOrEqual(median(m), median(u), "Metal's median longest frame is no worse than SwiftUI's: \(line)")
     }
 
     /// The Metal curl's pixels against SwiftUI's drawing of the same curl, before it shows and once the page beneath is

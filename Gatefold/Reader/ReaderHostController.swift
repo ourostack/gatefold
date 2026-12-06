@@ -199,6 +199,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     markForTest("reader.rbTurns", "\(t.turns) \(t.during) \(t.ms)")
                 }
                 noteTurnFrames(summary)
+                if LaunchOptions.isUITest { markTurnCost(longestMs: summary) }
             }
             // UI tests: the quiet method's turns, each taken by the reader itself once the last has landed.
             if !isTurning, quietTurnsLeft > 0 {
@@ -345,6 +346,18 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var unansweredCounted = Set<Int>()
     /// Page loads whose request hadn't reached the server when they stood still, counted in `serverWaits` once each.
     private var unreachedCounted = Set<Int>()
+
+    /// UI tests (gatefold#1048's A/B): each landed turn's longest frame in ms, in order (`reader.turnWorstMs`, 0 for a
+    /// turn with no frame), and the app's footprint at its landing, the highest so far (`reader.footprintMB`: last, most).
+    private var turnWorsts: [Int] = []
+    private var footprintsMB = (last: 0, most: 0)
+    private func markTurnCost(longestMs: Int?) {
+        turnWorsts.append(longestMs ?? 0)
+        markForTest("reader.turnWorstMs", turnWorsts.map(String.init).joined(separator: " "))
+        guard let mb = AppFootprint.megabytes() else { return }
+        footprintsMB = (mb, max(footprintsMB.most, mb))
+        markForTest("reader.footprintMB", "\(footprintsMB.last) \(footprintsMB.most)")
+    }
 
     private func noteTurnFrames(_ longestMs: Int?) {
         defer { turnInput = nil; turnLeaf = .absent }
