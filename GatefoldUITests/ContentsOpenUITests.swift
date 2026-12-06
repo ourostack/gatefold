@@ -63,11 +63,38 @@ final class ContentsOpenUITests: XCTestCase {
         opensWithoutHolding(entries: 400, "a 400-entry contents")
     }
 
+    /// Probe: the same opens of the other two sheets, unprofiled, to see what any sheet costs.
+    func testOtherSheetsOpen() {
+        app.launchArguments = common + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
+                                        "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.52"]
+        app.launchEnvironment = clock.environment()
+        app.launch()
+        _ = ReaderReads.settle(app, "the opened page") { print("CONTENTSOPEN \($0)") }
+        for (sheet, closeID) in [("reader.search", "search.close"), ("reader.appearance", "appearance.close"), ("reader.contents", "contents.close")] {
+            for open in 1...Self.opens {
+                for _ in 0..<4 where !app.buttons[sheet].exists {
+                    el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                    _ = readsUntil(reads: 10) { app.buttons[sheet].exists }
+                }
+                let button = app.buttons[sheet]
+                guard button.exists else { print("CONTENTSOPEN \(sheet) no button"); continue }
+                let times = clock.frames(tail: Self.tail) { button.tap() }
+                let h = FrameHitches.analyze(times: times ?? [])
+                print(String(format: "CONTENTSOPEN at %.2f s | sheet %@ | open %d | longest %.0f ms | hitch %.0f ms in %.1f s | frames %d",
+                             h.longestAt, sheet, open, h.longestMs, h.hitchMs, h.seconds, h.frames))
+                let close = app.buttons[closeID].firstMatch
+                _ = readsUntil(reads: 30) { close.exists }
+                close.tap()
+                _ = readsUntil(reads: 30) { !close.exists }
+            }
+        }
+    }
+
     private func opensWithoutHolding(entries: Int?, _ book: String) {
         app.launchArguments = common + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
                                         "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.52"]
             + (entries.map { ["-GatefoldSyntheticContents", String($0)] } ?? [])
-        app.launchEnvironment = clock.environment()
+        app.launchEnvironment = clock.environment(profiles: true)
         app.launch()
         _ = ReaderReads.settle(app, "the opened page") { print("CONTENTSOPEN \($0)") }
 
@@ -85,7 +112,8 @@ final class ContentsOpenUITests: XCTestCase {
             }
             // Nothing reads the app between the tap and the frames' end: a read has the app describe its screen on
             // main, which would be counted as the open's.
-            let times = clock.frames(tail: Self.tail) { button.tap() }
+            let (times, profile) = clock.profile(tail: Self.tail) { button.tap() }
+            for line in (profile ?? "no profile").split(separator: "\n") { print("CONTENTSPROFILE \(book) | open \(open) | \(line)") }
             let up = readsUntil(reads: 60) { contentsRows.firstMatch.exists }
             XCTAssertTrue(up.ok, "open \(open) of \(book): Contents came up within \(up.reads) reads\(up.hung ? " (hang guard)" : "")")
             let rows = Int(el("contents.rowsBuilt").value as? String ?? "") ?? -1
@@ -95,8 +123,8 @@ final class ContentsOpenUITests: XCTestCase {
                 return
             }
             let hitches = FrameHitches.analyze(times: times)
-            print(String(format: "CONTENTSOPEN %@ | open %d | longest %.0f ms | hitch %.0f ms in %.1f s | frames %d | rows built %d | rows on screen %d",
-                         book, open, hitches.longestMs, hitches.hitchMs, hitches.seconds, hitches.frames, rows, shownRows))
+            print(String(format: "CONTENTSOPEN at %.2f s | %@ | open %d | longest %.0f ms | hitch %.0f ms in %.1f s | frames %d | rows built %d | rows on screen %d",
+                         hitches.longestAt, book, open, hitches.longestMs, hitches.hitchMs, hitches.seconds, hitches.frames, rows, shownRows))
             XCTAssertTrue(hitches.measured, "open \(open) of \(book): frames were logged")
             XCTAssertLessThanOrEqual(hitches.longestMs, Self.holdLimitMs,
                                      "open \(open) of \(book): the screen held \(Int(hitches.longestMs)) ms as Contents came up")
