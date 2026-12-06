@@ -21,11 +21,11 @@ final class PageCalls {
     private(set) var deadlinesMissed = 0
 
     /// `body` run as an async function in `web`'s page world, its answer read by `read`; nil when the script fails,
-    /// when it hasn't answered within `limit`, or when the calls end first (`cancelAll`). `name` says which call it
-    /// was in the log, when its deadline comes.
+    /// when it hasn't answered within `limit`, or when the calls end first (`cancelAll`) or its task is cancelled. `name`
+    /// says which call it was in the log, when its deadline comes.
     func ask<T: Sendable>(_ name: String, _ web: WKWebView, _ body: String, arguments: [String: Any] = [:],
                           within limit: Duration, _ read: @escaping @MainActor (Any?) -> T?) async -> T? {
-        if closed { return nil }
+        if closed || Task.isCancelled { return nil }
         let wait = PageCallWait<T>()
         let id = next
         next += 1
@@ -41,7 +41,14 @@ final class PageCalls {
             let waited = (ContinuousClock.now - asked).milliseconds
             readerLog.error("page call: \(name, privacy: .public) had no answer at its deadline, after \(waited, privacy: .public) ms")
         }
-        let answer = await withCheckedContinuation { (done: CheckedContinuation<T?, Never>) in wait.wait(done) }
+        // A call whose task is cancelled ends then, unlogged: a newer hit-map read cancels the one before it. Three reads
+        // asked as a chapter loaded each waited out their 5 s and logged it, two of them already cancelled (Real unfold at
+        // 0.12, main run 47667449232).
+        let answer = await withTaskCancellationHandler {
+            await withCheckedContinuation { (done: CheckedContinuation<T?, Never>) in wait.wait(done) }
+        } onCancel: {
+            Task { @MainActor in wait.end(nil) }
+        }
         timer.cancel()
         waits[id] = nil
         return answer
