@@ -920,6 +920,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// answer is the web content's; the scroll view's is the screen's. Watched on `contentOffset` (KVO), as a brush's
     /// lay-back is (gatefold#855), with nothing polled. A move on a page he can see is held behind a picture of it.
     func bringScreen(to place: Locator) async -> Bool {
+        // Put on a spread by the page's own width only (gatefold#1079).
+        await screenTakesThePagesWidth()
         guard let progression = place.locations.progression, let screen = screenNow(),
               let scroll = Self.webViewOnScreen(in: navigator.view)?.scrollView else { return true }
         guard ScreenPageGeometry.document(screen.path, isChapter: place.href.string) else { return false }
@@ -957,6 +959,44 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// How long a landing's scroll view is given to reach its spread once put there.
     private static let landingScreenWait: Duration = .seconds(2)
+
+    /// Waits until the scroll view on screen is as wide as the page's own document, so a spread worked out from its width
+    /// is the page's spread (gatefold#1079). Main run 47602411844's early unfold ("Unfold at 0.31 / Place"): the page had
+    /// laid out at 39942 pt and its script said so, while the scroll view still had 48501 pt from a layout before it. The
+    /// late look put the scroll view on his words' spread by the 48501 pt measure (6657), and once the scroll view took
+    /// the page's 39942 pt, 6657 was the spread after his (5706): the reflow's check lost his words. Each change of the
+    /// scroll view's `contentSize` (KVO) asks the page its width again; nothing polls. At once when they agree; past
+    /// `limit`, the scroll view is used as it is and the log says so.
+    func screenTakesThePagesWidth(within limit: Duration? = nil) async {
+        guard let web = Self.webViewOnScreen(in: navigator.view) else { return }
+        let scroll = web.scrollView
+        let script = "document.scrollingElement ? document.scrollingElement.scrollWidth : -1"
+        let pageWidth: @MainActor () async -> Double? = {
+            ((try? await web.evaluateJavaScript(script)) as? NSNumber).map(\.doubleValue).flatMap { $0 > 0 ? $0 : nil }
+        }
+        guard let first = await pageWidth(), abs(Double(scroll.contentSize.width) - first) >= 1 else { return }
+        let started = ContinuousClock.now
+        let stale = Int(scroll.contentSize.width)
+        let once = AnswerOnce<Bool>()
+        let ask: @MainActor () -> Void = {
+            Task { @MainActor in
+                guard let width = await pageWidth() else { return }
+                if abs(Double(scroll.contentSize.width) - width) < 1 { once.resume(true) }
+            }
+        }
+        let watch = scroll.observe(\.contentSize, options: [.new]) { _, _ in MainActor.assumeIsolated { ask() } }
+        let deadline = Task { @MainActor in
+            try? await Task.sleep(for: limit ?? Self.landingScreenWait)
+            once.resume(false)
+        }
+        // A change between the first read and the watch is asked about too.
+        ask()
+        let took = await withCheckedContinuation { once.wait($0) } ?? false
+        watch.invalidate()
+        deadline.cancel()
+        let page = await pageWidth() ?? -1
+        readerLog.notice("screen: the scroll view was \(stale, privacy: .public) pt wide, the page \(Int(first), privacy: .public) pt; \(took ? "it took the page's width" : "it never took the page's width", privacy: .public) after \(ReaderModel.ms(since: started), privacy: .public) ms (now \(Int(scroll.contentSize.width), privacy: .public) of \(Int(page), privacy: .public) pt)")
+    }
 
     /// Puts `page`'s scroll view on the page that holds `progression` of its file, and waits on the scroll view's own
     /// offset (KVO) until it is there, within `limit`. For a page out of sight (a standby): the script's answer is the
@@ -3002,6 +3042,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let at = await progression(of: text) ?? shown.start
         guard stillWanted() else { return visible }
         let place = saved.copy(locations: { $0.progression = at })
+        // Judged on a scroll view as wide as the page: one still at a layout's width from before took his words' spread
+        // for the one after it (gatefold#1079).
+        await screenTakesThePagesWidth()
+        guard stillWanted() else { return visible }
         if let now = screenNow(), ScreenPageGeometry.document(now.path, isChapter: place.href.string),
            ScreenPageGeometry.shows(progression: at, scrollWidth: now.scrollWidth, scrollLeft: now.scrollLeft, viewportWidth: now.viewportWidth) {
             readerLog.notice("late look: the scroll view shows his words' spread at once")
