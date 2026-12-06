@@ -5,10 +5,16 @@ import UniformTypeIdentifiers
 
 
 /// The shelf: Reading Now across the top, then everything.
-struct LibraryView: View {
+struct LibraryView: View, Equatable {
     @Environment(AppModel.self) private var app
-    var namespace: Namespace.ID
+    let namespace: Namespace.ID
     var onOpen: (LibraryBook) -> Void
+
+    /// The same shelf whatever `onOpen` closure the root built it with this time (`.equatable()` there): a new closure
+    /// never compares equal to the last, so each run of the root's body built the whole shelf again. With its room
+    /// already held, a turn of the iPad under a reopened book still built it 2 to 4 times (run 47607356704). Its own
+    /// state, environment and observed models still update it.
+    nonisolated static func == (lhs: LibraryView, rhs: LibraryView) -> Bool { lhs.namespace == rhs.namespace }
 
     @State private var importing = false
     @State private var importedCount = 0
