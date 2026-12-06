@@ -105,4 +105,49 @@ final class WebWarmupTests: XCTestCase {
         await WebWarmup.tripOutForTest?.value
         XCTAssertTrue(web.superview === page, "the trip out took the book's web view out of its page")
     }
+
+    /// Once the spare is gone (a book's first spread took it, or a memory warning let it go), a refill keeps another,
+    /// so the next book that isn't open behind the shelf also loads in a page process that started before the tap.
+    func testARefillKeepsAnotherSpareOnceTheLastIsGone() async throws {
+        WebWarmup.forgetForTest()
+        let opening = WebWarmup.bookIsOpening
+        WebWarmup.bookIsOpening = false
+        defer { WebWarmup.bookIsOpening = opening }
+        await WebWarmup.start()
+        await WebWarmup.tripOutForTest?.value
+        let first = try XCTUnwrap(WebWarmup.view, "the warm-up made its web view")
+        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        XCTAssertFalse(EPUBNavigatorViewController.hasWarmWebView)
+        let refilled = await WebWarmup.refill { true }
+        XCTAssertTrue(refilled, "the refill said it made none")
+        XCTAssertTrue(EPUBNavigatorViewController.hasWarmWebView, "Readium keeps no spare after the refill")
+        let spare = try XCTUnwrap(WebWarmup.view, "the refill made no web view")
+        XCTAssertFalse(spare === first, "the refill kept the spare that was let go")
+        await WebWarmup.tripOutForTest?.value
+        XCTAssertNil(spare.window, "the refill's web view stayed in the window")
+    }
+
+    /// While a spare is kept, a refill makes none: one is enough, and each holds a page process.
+    func testARefillMakesNoneWhileASpareIsKept() async throws {
+        WebWarmup.forgetForTest()
+        let opening = WebWarmup.bookIsOpening
+        WebWarmup.bookIsOpening = false
+        defer { WebWarmup.bookIsOpening = opening }
+        await WebWarmup.start()
+        await WebWarmup.tripOutForTest?.value
+        let kept = try XCTUnwrap(WebWarmup.view, "the warm-up made its web view")
+        let refilled = await WebWarmup.refill { true }
+        XCTAssertFalse(refilled, "a refill made a second spare")
+        XCTAssertTrue(WebWarmup.view === kept, "the refill replaced the kept spare")
+    }
+
+    /// A refill no longer wanted when its turn comes (a book began to open, or he left the shelf) makes none.
+    func testARefillNoLongerWantedMakesNone() async throws {
+        WebWarmup.forgetForTest()
+        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        XCTAssertFalse(EPUBNavigatorViewController.hasWarmWebView)
+        let refilled = await WebWarmup.refill { false }
+        XCTAssertFalse(refilled, "a refill no longer wanted made a spare")
+        XCTAssertFalse(EPUBNavigatorViewController.hasWarmWebView, "Readium keeps a spare no one wanted")
+    }
 }
