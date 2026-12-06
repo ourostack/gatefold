@@ -16,10 +16,13 @@ enum TurnGate {
     }
 
     /// Whether the turn of a drag he lets go of waits for Readium. A drag begun while a turn would wait (`panWaits`:
-    /// his jump held, or Readium busy) lifted no leaf and promised a turn once Readium is idle.
+    /// his jump held, or Readium busy) lifted no leaf and promised a turn once Readium is idle: it keeps waiting, even if
+    /// his jump was resent before he let go and nothing is held now (gatefold#1082). Asked again at the lift, the gate
+    /// would neither let it wait (nothing held) nor start (the resent jump's veil), and the swipe was dropped. Waiting, it
+    /// goes once Readium is idle, after the resent jump: the newest move wins.
     static func liftedDragWaits(begunWaiting: Bool, holdingHisJump: Bool, readiumBusy: Bool, turning: Bool, veiled: Bool,
                                 jumpStarting: Bool) -> Bool {
-        waitsForReadium(holdingHisJump: holdingHisJump, readiumBusy: readiumBusy, turning: turning, veiled: veiled,
+        begunWaiting || waitsForReadium(holdingHisJump: holdingHisJump, readiumBusy: readiumBusy, turning: turning, veiled: veiled,
                         jumpStarting: jumpStarting)
     }
 }
