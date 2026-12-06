@@ -545,6 +545,21 @@ import WebKit
         #expect(at.left >= 0 && at.left < at.width, "his anchor is \(at.left) pt from the page in view, \(at.width) wide")
         #expect(host.lastAnchorMiss == 0, "the landing's own check")
         #expect(host.screenForTest.page == .words)
+        // Readium's own scroll lands where it is asked on the hidden, just-loaded page, before the check has anything to
+        // move: its scrollToId put his anchor in view, and its scrollToPosition(0.5) landed on the middle page. In run
+        // 47655582386 scrollToId answered that it landed, at 0, his anchor 2 pages on (#950).
+        if let probe = host.lastScriptProbeForTest {
+            _ = await waitFor(2) { host.lastScriptProbeForTest?.frameRan != nil }
+            let frame = host.lastScriptProbeForTest?.frameRan.map { $0 ? "drew a frame" : "drew no frame" } ?? "didn't answer"
+            print("LASTRESORT \(why): the script landed at \(probe.landed), missing his anchor by \(host.lastLandingMissForTest.map(String.init) ?? "unchecked") pages; the page \(probe.visibility), \(probe.innerWidth ?? -1) wide to its scripts, \(probe.scrollWidth ?? -1) across, \(frame) within 200 ms; scrollToPosition(0.5) landed at \(probe.halfLandedAt ?? -1)")
+            if shown.how == "its scripts", !host.scriptLandsAtItsHeadForTest {
+                #expect(host.lastLandingMissForTest == 0, "Readium's scrollToId landed \(probe.landed), his anchor \(host.lastLandingMissForTest.map(String.init) ?? "unchecked") pages from it")
+            }
+            if let half = probe.halfLandedAt, let across = probe.scrollWidth, let width = probe.innerWidth, width > 0 {
+                let middle = min(((across * 0.5 + 1) / width).rounded(.down) * width, max(0, across - width))
+                #expect(abs(half - middle) < 1, "Readium's scrollToPosition(0.5) landed at \(half), not at the middle page's \(middle)")
+            }
+        }
         // What he saw first: the page as the scroll view showed it the moment it was revealed. Landed by its scripts, the
         // scroll view only follows the script's scroll on WebKit's next update; revealed before it, the page showed its
         // file's head first, two pages short of his anchor (main runs 47534039965 and 47585383103: 956 of 466).
