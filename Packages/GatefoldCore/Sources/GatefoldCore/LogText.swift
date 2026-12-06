@@ -19,4 +19,26 @@ public enum LogText {
     public static func rects(_ rs: [CGRect]) -> String {
         rs.map(rect).joined(separator: " ")
     }
+
+    /// The hinge, as `String(describing:)` wrote it, one literal per case. Described, an enum is a cast to each
+    /// describing protocol first, and on a process's first rotation the layout input's line and the reflow's below
+    /// held main 11.6 ms of the turn between them, searching conformances (Instruments, probe run 47570050789).
+    public static func hinge(_ h: HingeState) -> String {
+        switch h {
+        case .none: "none"
+        case .closed: "closed"
+        case let .partiallyOpen(angle): "partiallyOpen(angleDegrees: \(angle))"
+        case .fullyOpen: "fullyOpen"
+        }
+    }
+
+    /// A reflow's reason, as `String(describing:)` wrote it, one literal per case.
+    public static func reason(_ r: ReflowReason) -> String {
+        switch r {
+        case .posture: "posture"
+        case .rotation: "rotation"
+        case .resize: "resize"
+        case .typography: "typography"
+        }
+    }
 }

@@ -30,6 +30,17 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var model: ReaderModel { weakModel! }
     private let curl = CurlModel()
     private lazy var curlHost = UIHostingController(rootView: CurlOverlay(model: curl))
+    /// The curl on a Metal layer, over the SwiftUI overlay (`MetalCurl`, gatefold#1048): made at the first turn it draws.
+    private lazy var metalCurlView: MetalCurlView = {
+        let v = MetalCurlView(model: curl)
+        v.frame = view.bounds
+        v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.insertSubview(v, aboveSubview: curlHost.view)
+        return v
+    }()
+    /// What drew this turn's curl, for the RB probe and the counts (`reader.metalCurlTurns`).
+    private var turnDrawnByMetal = false
+    private var metalCurlTurns = (metal: 0, swiftUI: 0)
     private var observers: [Any] = []
     /// Taps on the page, told by the glass when a finger comes down alone (gatefold#321).
     private lazy var pageTaps = PageTapObserver { [weak self] event in self?.handleTap(at: event.location) ?? false }
@@ -180,7 +191,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             if isTurning, turnInput != nil { turnSignpost = TurnSignposts.begin() }
             if !isTurning, let id = turnSignpost { TurnSignposts.end(id); turnSignpost = nil }
             // Each turn's longest frame, for the log and the counts-only telemetry (`TurnFrames`).
-            if isTurning { frames.start() } else { noteTurnFrames(frames.stop(counting: counter != nil)) }
+            if isTurning { frames.start() } else {
+                let summary = frames.stop(counting: counter != nil)
+                if LaunchOptions.rbTurnProbe {
+                    RBTurnProbe.end(drawnBy: turnDrawnByMetal ? "metal" : "swiftui")
+                    let t = RBTurnProbe.totals
+                    markForTest("reader.rbTurns", "\(t.turns) \(t.during) \(t.ms)")
+                }
+                noteTurnFrames(summary)
+            }
             // UI tests: the quiet method's turns, each taken by the reader itself once the last has landed.
             if !isTurning, quietTurnsLeft > 0 {
                 quietTurnsLeft -= 1
@@ -314,6 +333,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var serverWaits = ServerWaits()
     /// Page loads whose request stood still unanswered at the server, counted in `serverWaits` once each.
     private var unansweredCounted = Set<Int>()
+    /// Page loads whose request hadn't reached the server when they stood still, counted in `serverWaits` once each.
+    private var unreachedCounted = Set<Int>()
 
     private func noteTurnFrames(_ longestMs: Int?) {
         defer { turnInput = nil; turnLeaf = .absent }
@@ -736,7 +757,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     func promote(for locator: Locator, within limit: Duration, stillWanted: () -> Bool = { true },
                  keepsUnloaded: Bool = false, beforeSwap: () -> Void = {}) async -> StandbyPromotion {
         guard let next = standby, next.locator == locator else { return .notInSlot }
+        // Tests: a reload's wait only (its limit is the reader's own); a stalled load's fresh page has its own.
+        let since = deadlines.now, isReload = limit == reloadLimit
+        if isReload { reloadWaitForTest = since }
         let loaded = await Self.finished(next.ready, within: limit, on: deadlines)
+        if isReload {
+            reloadWaitForTest = nil
+            lastReloadWaitForTest = (deadlines.now - since, loaded)
+        }
         guard loaded else {
             if keepsUnloaded {
                 readerLog.notice("standby: not loaded within \(String(describing: limit), privacy: .public); kept, for its page to be shown as it stands")
@@ -764,18 +792,26 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// when there is no such page.
     private func swapInUnloadedStandby(for locator: Locator) -> Bool {
         guard let next = standby, next.locator == locator else { return false }
-        let file = Self.fileName(locator.href.string)
-        func hasFile(_ v: UIView) -> Bool {
-            if let web = v as? WKWebView { return web.url?.lastPathComponent == file }
-            return v.subviews.contains(where: hasFile)
-        }
-        guard let page = next.navigator.viewIfLoaded, hasFile(page) else {
+        guard let page = next.navigator.viewIfLoaded, Self.hasFile(of: locator, in: page) else {
             dropStandby()
             return false
         }
         readerLog.notice("standby: swapped in unloaded, its page to be shown as it stands")
         swapIn(next)
         return true
+    }
+
+    /// Whether `view` holds a web view on `locator`'s file.
+    private static func hasFile(of locator: Locator, in view: UIView) -> Bool { web(on: locator, in: view) != nil }
+
+    /// The web view in `view` on `locator`'s file, if any.
+    private static func web(on locator: Locator, in view: UIView) -> WKWebView? {
+        let file = fileName(locator.href.string)
+        func find(_ v: UIView) -> WKWebView? {
+            if let web = v as? WKWebView { return web.url?.lastPathComponent == file ? web : nil }
+            return v.subviews.lazy.compactMap(find).first
+        }
+        return find(view)
     }
 
     private func swapIn(_ next: (navigator: EPUBNavigatorViewController, locator: Locator, ready: Task<Void, Never>)) {
@@ -1746,7 +1782,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var newLookUnsettled = false
 
     private func beginReflow(_ reason: ReflowReason) {
-        readerLog.notice("reflow begins: \(String(describing: reason), privacy: .public)")
+        readerLog.notice("reflow begins: \(LogText.reason(reason), privacy: .public)")
         reflowBeganAt = .now
         if reason == .typography { newLookUnsettled = true }
         if LaunchOptions.stallReflow == false, LaunchOptions.slowRestorePage, slowRestoreDeadline == nil, model.hisMoves > 0 {
@@ -3937,7 +3973,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if curl.style == .curl, !(weakModel?.reduceMotion ?? false) {
             let w = curl.size.width, h = curl.size.height
             let lift = CGPoint(x: forward ? w * 0.80 : w * 0.20, y: h * 0.80)
-            withAnimation(.easeOut(duration: 0.12)) { curl.finger = lift }
+            if curl.drawnByMetal {
+                curl.fly(to: lift, along: CurlTiming.Curve(c1x: 0, c1y: 0, c2x: 0.58, c2y: 1, duration: 0.12))  // SwiftUI's easeOut
+            } else {
+                withAnimation(.easeOut(duration: 0.12)) { curl.finger = lift }
+            }
             try? await Task.sleep(for: .milliseconds(120))
         }
         await finish(complete: true, velocity: 0)
@@ -3950,6 +3990,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// way and its page's words read in the layout he turned in (gatefold#534).
     private func prepareTurn(forward: Bool, startingAt point: CGPoint, committed: Bool = false) async -> Bool {
         guard !isTurning, weakModel != nil else { return false }
+        if LaunchOptions.rbTurnProbe { RBTurnProbe.begin() }
         // The leaf made once the page settled, if it shows this page (`makeLeafIfIdle`). Taken before the turn begins,
         // which lets any other go; a selection shows on the page, so a page with one is pictured as it is.
         let ready = readyLeaf.take(key: navigator.currentSelection == nil ? leafKey() : nil)
@@ -4001,7 +4042,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         curl.corner = CGPoint(x: forward ? size.width : 0, y: cornerY)
         curl.finger = curl.corner
         if LaunchOptions.checksTopFrame { checkTopFrame() }
+        if LaunchOptions.metalCurl { turnDrawnByMetal = await drawsOnMetal(top) }
         curl.isActive = true
+        if turnDrawnByMetal { metalCurlView.begin() }
+        if LaunchOptions.rbTurnProbe { RBTurnProbe.curlShows() }
         startFilmstrip()
         await nextFrame()
 
@@ -4045,6 +4089,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let beneath = await turnBeneathPicture(wholeBecause: curl.isSpread ? "a spread" : nil)
         curl.beneathFrame = beneath.frame
         curl.beneath = beneath.image
+        if turnDrawnByMetal, LaunchOptions.checksMetalCurl { checkMetalCurl("the page beneath") }
         readerLog.notice("turn: its pictures hold \(Self.pictureBytes(top), privacy: .public) (leaf) and \(Self.pictureBytes(beneath.image), privacy: .public) (beneath)")
         turnPicturedBeneath()
         turnSignposts.endInterval("turn: picture the page beneath", pictureBeneath)
@@ -4078,6 +4123,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             try? await Task.sleep(for: .milliseconds(240))
         } else {
             let target = complete ? turnedTarget() : curl.corner
+            if LaunchOptions.rbTurnProbe { RBTurnProbe.landing() }
             // The overlay lifts when the leaf has landed, not on a timer: on a busy device a timer
             // can end the turn with the leaf still beside the page, and the page then snaps in.
             // A timer a little past the curve's end backs it up, in case the completion never comes
@@ -4085,12 +4131,21 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
                 var resumed = false
                 let resume = { if !resumed { resumed = true; c.resume() } }
-                withAnimation(complete ? landing.animation : .timingCurve(0.3, 0.1, 0.25, 1, duration: duration), completionCriteria: .removed) {
-                    curl.finger = target
-                } completion: { [weak self] in
-                    // UI tests: the landing itself, not the timer backing it up, says a deferred swipe's turn finished.
-                    if complete { self?.deferredSwipe?.add(.landed) }
-                    resume()
+                if curl.drawnByMetal {
+                    // The Metal layer flies the finger along the same curve, and says when it lands.
+                    let curve = complete ? landing : CurlTiming.Curve(c1x: 0.3, c1y: 0.1, c2x: 0.25, c2y: 1, duration: duration)
+                    curl.fly(to: target, along: curve) { [weak self] in
+                        if complete { self?.deferredSwipe?.add(.landed) }
+                        resume()
+                    }
+                } else {
+                    withAnimation(complete ? landing.animation : .timingCurve(0.3, 0.1, 0.25, 1, duration: duration), completionCriteria: .removed) {
+                        curl.finger = target
+                    } completion: { [weak self] in
+                        // UI tests: the landing itself, not the timer backing it up, says a deferred swipe's turn finished.
+                        if complete { self?.deferredSwipe?.add(.landed) }
+                        resume()
+                    }
                 }
                 Task { @MainActor in
                     try? await Task.sleep(for: .seconds(duration + 0.25))
@@ -4400,6 +4455,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         let delta = CGPoint(x: point.x - panStart.x, y: point.y - panStart.y)
         // The corner follows the finger; a little vertical travel tilts the fold like paper.
+        if curl.drawnByMetal { curl.flight = nil }
         curl.finger = CGPoint(x: curl.corner.x + delta.x, y: curl.corner.y + delta.y * 0.6 - (curl.corner.y > 0 ? min(40, abs(delta.x) * 0.08) : -min(40, abs(delta.x) * 0.08)))
     }
 
@@ -5089,6 +5145,43 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         markForTest("reader.leafChecks", "matched \(leafChecks.matched) differed \(leafChecks.differed)")
     }
 
+    /// Whether this turn's curl is drawn on the Metal layer (`MetalCurl`): with the option, once the pipeline is made,
+    /// for a curl (not a fade). Its leaf goes up as a texture off main first; a turn whose texture can't be made is drawn
+    /// by SwiftUI. The counts say which drew each turn (`reader.metalCurlTurns`), so a first turn drawn by SwiftUI shows.
+    private func drawsOnMetal(_ top: UIImage) async -> Bool {
+        guard LaunchOptions.metalCurl else { return false }
+        var bytes: Int?
+        if MetalCurl.draws(curl.style), let renderer = MetalCurl.renderer {
+            bytes = await metalCurlView.prepare(top: top, renderer: renderer)
+        }
+        let metal = bytes != nil
+        curl.drawnByMetal = metal
+        curl.metal = metal ? metalCurlView : nil
+        if metal { metalCurlTurns.metal += 1 } else { metalCurlTurns.swiftUI += 1 }
+        readerLog.notice("metal curl: turn \(self.turnsBegun, privacy: .public) drawn by \(metal ? "Metal" : "SwiftUI", privacy: .public)\(metal ? ", its leaf's texture holding \(String(format: "%.1f MB", Double(bytes ?? 0) / 1_000_000))" : MetalCurl.renderer == nil ? " (the pipeline isn't made yet)" : "", privacy: .public)")
+        markForTest("reader.metalCurlTurns", "\(metalCurlTurns.metal) \(metalCurlTurns.swiftUI)")
+        if metal, LaunchOptions.checksMetalCurl { checkMetalCurl("its leaf") }
+        return metal
+    }
+
+    private var metalCurlChecks = (matched: 0, differed: 0, blind: 0)
+
+    /// UI tests (`-GatefoldCheckMetalCurl`): the Metal curl against SwiftUI's drawing of it (`MetalCurlCheck`), once
+    /// with the turn's leaf alone, before the curl shows, and once with the page beneath, while it shows. The second
+    /// holds main mid-turn: a run that times turns leaves the check off.
+    private func checkMetalCurl(_ moment: String) {
+        guard let renderer = MetalCurl.renderer,
+              let check = MetalCurlCheck(curl, renderer: renderer, scale: navigator.view.traitCollection.displayScale) else {
+            metalCurlChecks.blind += 1
+            readerLog.notice("UI test: the Metal curl with \(moment, privacy: .public) went unchecked: no texture")
+            return
+        }
+        if !check.sees { metalCurlChecks.blind += 1 } else if check.matched { metalCurlChecks.matched += 1 } else { metalCurlChecks.differed += 1 }
+        readerLog.notice("UI test: the Metal curl with \(moment, privacy: .public)\(self.curl.isSpread ? " (a spread)" : "", privacy: .public)\(self.curl.mirrored ? " (backward)" : "", privacy: .public)\(self.curl.isDark ? " (dark)" : "", privacy: .public) \(check.sees ? check.matched ? "matched" : "differed from" : "went unchecked against", privacy: .public) SwiftUI's: \(check.line, privacy: .public)")
+        let c = metalCurlChecks
+        markForTest("reader.metalCurlChecks", "\(c.matched) \(c.differed) \(c.blind)")
+    }
+
     /// UI tests (`-GatefoldCheckTopFrame`): the turn's curl, as its first frame draws it, drawn at its leaf's frame and
     /// as the whole page (`TopFrameCheck`). Drawn before the turn shows, so the check's time is in no frame it measures.
     private func checkTopFrame() {
@@ -5773,16 +5866,22 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Tests: a recovery holds the standby slot (as a jump's reload, a chapter that never placed, Try again or a stalled
     /// load's fresh page does), until set back.
     var recoverySlotHeldForTest = false { didSet { slotMayBeFree() } }
-    #if DEBUG
-    /// Tests: how long a reload waits on its page before the last resort, for `LastResort.reloadLimit`. Tests whose
-    /// reload's load is lost wait less for a page that never loads.
-    var reloadLimitForTest: Duration?
-    #endif
-    private var reloadLimit: Duration {
-        #if DEBUG
-        if let reloadLimitForTest { return reloadLimitForTest }
-        #endif
-        return LastResort.reloadLimit
+    /// How long a reload waits on its page before the last resort. It runs on `deadlines`, so a test whose reload never
+    /// loads skips past it rather than waiting it out (gatefold#1062).
+    private var reloadLimit: Duration { LastResort.reloadLimit }
+    /// Tests: when a reload's wait on its standby page's load (`promote`, within `reloadLimit`) began on `deadlines`,
+    /// while it waits.
+    private(set) var reloadWaitForTest: ContinuousClock.Instant?
+    /// Tests: the last reload's wait as it ended: how long it waited on `deadlines`, and whether its page loaded.
+    private(set) var lastReloadWaitForTest: (waited: Duration, loaded: Bool)?
+    /// Tests: a reload is waiting on a standby page whose web view has its file and has finished loading it (only its
+    /// load messages lost), so a skip past its limit shows that page, words and headings in, as it stands
+    /// (`swapInUnloadedStandby`). Its file alone isn't enough: a web view takes its URL as it starts the load, and a page
+    /// shown then has none of the file's headings (gatefold#1066's first CI run).
+    var reloadWaitHasItsPageForTest: Bool {
+        guard reloadWaitForTest != nil, let next = standby, let page = next.navigator.viewIfLoaded,
+              let web = Self.web(on: next.locator, in: page) else { return false }
+        return !web.isLoading
     }
     /// Tests: the last resort's page doesn't answer scripts, so it lands by the estimate.
     var scriptsDeadForTest = false
@@ -5810,6 +5909,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private(set) var lastAnchorMissChecked = false
     /// Tests: the page count's counters are made and counting.
     var countingForTest: Bool { counter != nil }
+    /// Tests: this host counts pages at all (`counterLimit` above 0): its test's `countersInTests`, a UI test's
+    /// launch setting or `counters`, as it read them when it was made.
+    var countsPagesForTest: Bool { counterLimit > 0 }
     /// Tests: the web view in view.
     var webOnScreenForTest: WKWebView? { navigator.viewIfLoaded.flatMap { Self.webViewOnScreen(in: $0) } }
     /// Tests: what the screen shows now: the page, the loading sign, a veil.
@@ -6233,6 +6335,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 guard case .stoodStill = event.what, event.requested == true, event.answered == false,
                       let serve = event.serve, unansweredCounted.insert(event.id).inserted else { continue }
                 serverWaits.unanswered(serve)
+            }
+            // A load whose request still hadn't reached the server at its first still mark, counted once a load by
+            // kind: the stall before the server (gatefold#94).
+            for event in events {
+                guard case .stoodStill = event.what, event.requested == false,
+                      unreachedCounted.insert(event.id).inserted else { continue }
+                serverWaits.unreached(loads.isFirstDocument(event.id) == false ? .later : .first)
             }
         }
         logLoads(events, as: what)

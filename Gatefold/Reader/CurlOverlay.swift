@@ -34,6 +34,45 @@ final class CurlModel {
     var isDark = false
     /// A leaf lifted on the reopen picture, waiting for the live page: it breathes until it lands.
     var holding = false
+    /// This turn is drawn on the Metal layer (`MetalCurlView`, gatefold#1048), and `CurlOverlay` draws nothing. Not
+    /// observed: it is set before `isActive` and cleared with it, which `CurlOverlay` does observe.
+    @ObservationIgnored var drawnByMetal = false
+    /// The Metal layer drawing this curl, ended with it (`reset`).
+    @ObservationIgnored weak var metal: MetalCurlView?
+
+    /// A move of the finger the Metal layer draws over time, as SwiftUI animates it for `CurlOverlay`.
+    struct Flight {
+        var from: CGPoint
+        var to: CGPoint
+        var start: CFTimeInterval
+        var curve: CurlTiming.Curve
+        var landed: (() -> Void)?
+    }
+    @ObservationIgnored var flight: Flight?
+
+    /// Moves the finger along `curve`: the Metal layer draws it on its way, and `landed` runs once it is there.
+    func fly(to target: CGPoint, along curve: CurlTiming.Curve, landed: (() -> Void)? = nil) {
+        let now = CACurrentMediaTime()
+        flight?.landed?()
+        flight = Flight(from: drawnFinger(at: now), to: target, start: now, curve: curve, landed: landed)
+        finger = target
+    }
+
+    /// Where the Metal layer draws the finger at `time`: on its flight, else where it is. A flight that has arrived
+    /// says so (`landed`) once.
+    func drawnFinger(at time: CFTimeInterval) -> CGPoint {
+        guard let f = flight else { return finger }
+        let t = f.curve.duration > 0 ? min(1, max(0, (time - f.start) / f.curve.duration)) : 1
+        if t >= 1 {
+            flight = nil
+            f.landed?()
+            return f.to
+        }
+        let unit = UnitCurve.bezier(startControlPoint: UnitPoint(x: f.curve.c1x, y: f.curve.c1y),
+                                    endControlPoint: UnitPoint(x: f.curve.c2x, y: f.curve.c2y))
+        let k = unit.value(at: t)
+        return CGPoint(x: f.from.x + (f.to.x - f.from.x) * k, y: f.from.y + (f.to.y - f.from.y) * k)
+    }
 
     /// The finger position that leaves the leaf fully turned. A single page's leaf leaves the screen,
     /// past the roll. A spread's leaf lands on the other page: its corner on that page's outer
@@ -54,7 +93,10 @@ final class CurlModel {
 
     /// The roll's radius. A spread's leaf flattens over the last stretch of its travel, so it lies
     /// flat on the page as it lands, the way a sheet settles, and nothing changes when the overlay lifts.
-    var radius: CGFloat {
+    var radius: CGFloat { radius(at: finger) }
+
+    /// The roll's radius with the finger at `finger`.
+    func radius(at finger: CGPoint) -> CGFloat {
         guard isSpread else { return baseRadius }
         let leafFinger = mirrored ? size.width - finger.x : finger.x
         let travel = (leafFinger - spreadLanding) / max(1, size.width / 2 * 0.3)
@@ -62,6 +104,15 @@ final class CurlModel {
     }
 
     func reset() {
+        // A SwiftUI curl (every curl without `-GatefoldMetalCurl`) never sets these, and skips them.
+        if drawnByMetal {
+            let landed = flight?.landed
+            flight = nil
+            landed?()
+            metal?.end()
+            metal = nil
+            drawnByMetal = false
+        }
         isActive = false
         holding = false
         top = nil
@@ -97,8 +148,16 @@ nonisolated private struct LeafEdgeProbe: ViewModifier, Animatable {
 struct CurlOverlay: View {
     let model: CurlModel
 
+    /// Whether a curl here may be drawn on the Metal layer instead (`-GatefoldMetalCurl`, read once). False, as it is
+    /// without the option, the body reads nothing of the Metal curl's. Tests set it.
+    static var metalMayDraw = LaunchOptions.metalCurl
+
     var body: some View {
-        if model.isActive, let top = model.top {
+        let _ = LaunchOptions.rbTurnProbe ? RBTurnProbe.body() : ()
+        // Read first and alone: a curl the Metal layer draws reads nothing else here, so its finger never draws this again.
+        if Self.metalMayDraw && model.drawnByMetal {
+            EmptyView()
+        } else if model.isActive, let top = model.top {
             let size = model.size
             ZStack(alignment: .topLeading) {
                 model.paper

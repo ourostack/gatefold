@@ -5,7 +5,9 @@
 /// there, and so whether a page process kept ready would help. Nothing about the book or the chapter.
 ///
 /// A request that reached the server and stood still unanswered is counted too, by how far the server got with it and
-/// whether WebKit stopped it (`unanswered(_:)`, gatefold#94), so phones say where theirs stand.
+/// whether WebKit stopped it (`unanswered(_:)`, gatefold#94), so phones say where theirs stand. And a load whose
+/// request still hadn't reached the server when it had stood still 15 s is counted by kind (`unreached(_:)`): the
+/// stall before the server, which no wait above counts, since a wait is counted only as its request arrives.
 ///
 /// The app adds each request as it reaches the server, from the book's open until it closes. Every `batch` loads `add`
 /// hands back a summary to send and starts the next; on closing the book or leaving the app, `take` hands back the rest.
@@ -30,15 +32,20 @@ public struct ServerWaits: Sendable, Equatable {
         private var unansweredByStage: [RequestServe.Stage: Int] = [:]
         /// Of those, the ones WebKit stopped.
         public private(set) var unansweredStopped = 0
+        /// Requests that hadn't reached the server when their load stood still, by kind (`ServerWaits.unreached(_:)`).
+        private var unreachedByKind: [Kind: Int] = [:]
         public init() {}
         public func count(_ kind: Kind, _ bucket: Bucket) -> Int { counts[kind]?[bucket] ?? 0 }
         public func unanswered(_ stage: RequestServe.Stage) -> Int { unansweredByStage[stage] ?? 0 }
+        /// Requests that hadn't reached the server when their load stood still (`ServerWaits.unreached(_:)`).
+        public func unreached(_ kind: Kind) -> Int { unreachedByKind[kind] ?? 0 }
         /// Nothing to send.
-        public var isEmpty: Bool { loads == 0 && unansweredByStage.isEmpty }
+        public var isEmpty: Bool { loads == 0 && unansweredByStage.isEmpty && unreachedByKind.isEmpty }
         mutating func add(_ kind: Kind, _ bucket: Bucket) {
             counts[kind, default: [:]][bucket, default: 0] += 1
             loads += 1
         }
+        mutating func addUnreached(_ kind: Kind) { unreachedByKind[kind, default: 0] += 1 }
         mutating func addUnanswered(_ serve: RequestServe) {
             unansweredByStage[serve.stage, default: 0] += 1
             if serve.stopped { unansweredStopped += 1 }
@@ -75,6 +82,13 @@ public struct ServerWaits: Sendable, Equatable {
     /// was counted as it reached the server.
     public mutating func unanswered(_ serve: RequestServe) {
         counts.addUnanswered(serve)
+    }
+
+    /// A load whose document request hadn't reached the server when it stood still its first mark (gatefold#94):
+    /// counted by kind, once for each load the app tells. Not another load: if its request reaches the server later,
+    /// its wait is counted then.
+    public mutating func unreached(_ kind: Kind) {
+        counts.addUnreached(kind)
     }
 
     /// What is counted and not yet sent, and a fresh start. Empty (`isEmpty`) when there is nothing to send.

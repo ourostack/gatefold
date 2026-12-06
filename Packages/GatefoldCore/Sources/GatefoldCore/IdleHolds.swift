@@ -11,8 +11,9 @@ public enum IdleHolds {
     /// Each hold's line starts with this, then the ledger's own words for it.
     public static let prefix = "hold: "
     /// Each line for a count UIKit stranded and the app put back starts with this: one of its block animations started
-    /// twice, stopped once and its layer was freed, so nothing could stop it again, and the app told XCTest of the stop
-    /// it was owed (`ViewAnimationLedger.balanceStranded`, gatefold#856). Named in the report; not a hold.
+    /// twice, stopped once and its layer was freed (gatefold#856), or left off screen without the animation on it
+    /// (gatefold#1060), so nothing could stop it again, and the app told XCTest of the stop it was owed
+    /// (`ViewAnimationLedger.balanceStranded`). Named in the report; not a hold.
     public static let balancedPrefix = "balanced: "
     /// Intentional indefinite UIKit animations, by the view their layer is on (the first in the ledger's chain), each
     /// with why it may run. None today: a UIKit animation open 10 s holds every tap 60 s, whatever it is for. A spinner
