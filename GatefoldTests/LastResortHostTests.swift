@@ -632,6 +632,41 @@ import WebKit
         #expect(host.lastCheckMovesForTest == 2, "the check moved the page, the page went back, and the check moved it again")
     }
 
+    /// A page whose stylesheets come only after the last resort's script has landed is laid out again when they do, and
+    /// his anchor moves with it: in run 47676665399 the check found it on screen, and as the page was revealed it was 2
+    /// pages on. The chapter's stylesheets are held until the page begins its wait for its layout to settle, or, with no
+    /// such wait, until the page is revealed; his anchor must be on screen as revealed, read once the page is laid out
+    /// from them.
+    @Test(.timeLimit(.minutes(4)), .noPageCount) func aPageWhoseStylesheetsComeLateIsRevealedWithHisAnchorOnScreen() async throws {
+        let rig = try await Self.rig("last-resort-late-stylesheets")
+        defer {
+            rig.host.layoutSettleBeganForTest = nil
+            rig.host.revealedForTest = nil
+            BookOpener.releaseStylesheets()
+            rig.model.close()
+            rig.window.isHidden = true
+        }
+        let host = rig.host
+        host.reloadFailsForTest = true
+        var releasedAt = "never"
+        host.layoutSettleBeganForTest = { releasedAt = "its layout's wait"; BookOpener.releaseStylesheets() }
+        host.revealedForTest = { if releasedAt == "never" { releasedAt = "its reveal" }; BookOpener.releaseStylesheets() }
+        BookOpener.holdStylesheets()
+        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil }, skipsBlankLimit: true)
+        try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
+        let held = BookOpener.stylesheetsHeld
+        print("LASTRESORT late stylesheets: \(held) held, released at \(releasedAt)")
+        try #require(held > 0, "the chapter's stylesheets were asked for while held")
+        #expect(host.lastResortShown?.how == "its scripts")
+        // Read once the page is laid out from its stylesheets.
+        let web = try #require(host.webOnScreenForTest)
+        let reply = try? await web.callAsyncJavaScript(ReaderJS.layoutSettled, arguments: ["ms": 5_000], contentWorld: .page)
+        let settled = ReaderJS.settleAnswer(reply)
+        print("LASTRESORT late stylesheets: the page's layout \(settled.map { "\($0)" } ?? "didn't answer") before the anchor is read")
+        #expect(settled?.settled == true, "the page's stylesheets came: \(settled.map { "\($0)" } ?? "no answer")")
+        try await Self.expectHisAnchor(host, "the page's stylesheets came late")
+    }
+
     // MARK: A page that is only a picture
 
     /// A page that is only a picture (the book's cover, wrap0000: an image and no text) is a page, not a blank: it shows
