@@ -5687,7 +5687,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// (his anchor), words rather than nothing. The page's own scripts are asked to scroll to the anchor first, since
     /// only their messages to the app were lost; if they don't answer within `LastResort.scriptWait`, the page is
     /// scrolled natively to the anchor's share of the chapter's text. Then, before the page is revealed, the page itself
-    /// is asked where the anchor is; a miss is scrolled away once, and what is left logged in pages.
+    /// is asked where the anchor is; a miss is scrolled away until a look finds it on screen (`LastResort.checkMoves` at
+    /// most), and what is left logged in pages.
     /// Readium's navigator under it may still be `.jumping` (its go into the chapter never returned): it may refuse his
     /// turns there, and his place there isn't saved (gatefold#831). A jump from it goes by a reload (`goesByReload`).
     /// `recovered`: how its chapter's arrival reports it (`LastResort.ReloadMiss`).
@@ -5727,15 +5728,25 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         var miss = await anchorMiss(web, id: id, after: how == "an estimate" ? .scrollView : .page)
         lastLandingMissForTest = miss
         guard current() else { return }
-        // A miss is scrolled away once: the page is moved by the pages it measured, and looked at again. An estimate
-        // can land a page off, and scripts that answered too late to land it can still answer this.
-        if let first = miss, first != 0 {
-            scrollPages(web, by: first)
+        // A miss is scrolled away: the page is moved by the pages it measured, and looked at again once the page and its
+        // scroll view agree where it is (`anchorMiss`), and revealed only when a look finds his anchor on screen, or at
+        // `LastResort.checkMoves`. One move and a look weren't enough: a late scroll from the page's process put the page
+        // back at its head after the move, the look said 9 pages off, and the page was revealed there (run 47660625696).
+        // An estimate can land a page off, and scripts that answered too late to land it can still answer this.
+        let first = miss
+        var moves = 0
+        while let off = miss, off != 0, moves < LastResort.checkMoves {
+            scrollPages(web, by: off)
+            moves += 1
             await pageScrollsBackForTest(web)
             miss = await anchorMiss(web, id: id, after: .scrollView)
             guard current() else { return }
-            readerLog.notice("place: the last resort's landing missed his anchor by \(first, privacy: .public) pages; scrolled by them before it was shown")
         }
+        if moves > 0, let first {
+            let held = miss == 0 ? "on screen after \(moves) moves" : "still \(miss.map(String.init) ?? "unchecked") pages off after \(moves) moves, the limit; shown as it stands"
+            readerLog.notice("place: the last resort's landing missed his anchor by \(first, privacy: .public) pages; scrolled before it was shown, his anchor \(held, privacy: .public)")
+        }
+        lastCheckMovesForTest = moves
         guard current(), web.scrollView.alpha < 0.01 else { return }
         // The reader's to see from now on: its load is no longer watched.
         if let loadID = navigator.spreadLoads.first(where: { $0.webView === web })?.id,
@@ -6196,6 +6207,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// view follows it there, as a late scroll from the page's process did in run 47660625696 (a probe that scrolled the
     /// page and put it back): the check's re-measure still said 9 pages off, and the page was revealed anyway.
     var pageScrollsBackAfterTheCheckForTest = false
+    /// Tests: how many times the last resort's check scrolled a miss away before its page was revealed.
+    private(set) var lastCheckMovesForTest = 0
     /// Once, when `pageScrollsBackAfterTheCheckForTest`: once the page has heard of the check's move, it scrolls itself
     /// to its head, and the scroll view follows. Asked before the page hears of the move, its scroll to 0 is no move at
     /// all, and nothing follows (run 47664068895: revealed at 4194, the anchor on screen, the test green without a fix).

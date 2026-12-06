@@ -538,7 +538,7 @@ import WebKit
         let shown = try #require(host.lastResortShown)
         let web = try #require(host.webOnScreenForTest)
         #expect(Self.file(host.navigator.currentLocation) == file || web.url?.lastPathComponent == file)
-        // The check may move the page (a miss is scrolled away once), so the anchor is read after it.
+        // The check may move the page (a miss is scrolled away until a look agrees), so the anchor is read after it.
         _ = await waitFor(5) { host.lastAnchorMissChecked }
         let at = try await anchor(id, in: web)
         print("LASTRESORT \(why): landed by \(shown.how); anchor left \(at.left) of \(at.width); own check \(host.lastAnchorMiss.map(String.init) ?? "unchecked") pages")
@@ -629,6 +629,7 @@ import WebKit
         #expect(!host.pageScrollsBackAfterTheCheckForTest, "the page scrolled itself back after the check's move")
         #expect(host.lastResortShown?.how == "its scripts")
         try await Self.expectHisAnchor(host, "the page scrolled back after the check")
+        #expect(host.lastCheckMovesForTest == 2, "the check moved the page, the page went back, and the check moved it again")
     }
 
     // MARK: A page that is only a picture
