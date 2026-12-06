@@ -5771,6 +5771,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let missText = miss.map { $0 == 0 ? "on screen" : "missed by \($0) pages" } ?? "unchecked: the page's scripts didn't answer"
         readerLog.notice("place: the last resort's anchor is \(missText, privacy: .public)")
         markForTest("reader.anchorMiss", miss.map(String.init) ?? "unchecked")
+        revealedForTest?()
+        // The page's width as revealed, beside its width at the landing: a change says it was laid out again between.
+        Task { @MainActor [weak self] in
+            let width = await self?.ask(web, "document.documentElement.scrollWidth", within: .seconds(1)).flatMap(Double.init)
+            let landed = self?.lastScriptProbeForTest?.scrollWidth
+            readerLog.notice("place: the last resort's page as revealed is \(width.map { String(format: "%.0f", $0) } ?? "unanswered", privacy: .public) across, \(landed.map { String(format: "%.0f", $0) } ?? "unread", privacy: .public) at its landing")
+            self?.lastScriptProbeForTest?.revealedScrollWidth = width
+        }
     }
 
     /// The id his anchor names in its file, if any: a Contents entry's or a link's fragment.
@@ -5837,7 +5845,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let seen = """
             (function(){var e=\(anchor), at=\(reached);\
             var out=[at, e?e.offsetLeft:null, e?e.getBoundingClientRect().left:null, document.documentElement.scrollWidth,\
-            document.visibilityState, window.innerWidth];\
+            document.visibilityState, window.innerWidth, document.readyState,\
+            Array.from(document.querySelectorAll('link[rel~="stylesheet"]')).filter(function(l){return !l.sheet;}).length];\
             return out;})()
             """
         guard let answer = await ask(web, "(\(scroll)) === true ? \(seen) : null", within: LastResort.scriptWait),
@@ -5846,16 +5855,19 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         func said(_ i: Int) -> String { (read.dropFirst(i).first as? NSNumber).map { String(format: "%.0f", $0.doubleValue) } ?? "none" }
         func number(_ i: Int) -> Double? { (read.dropFirst(i).first as? NSNumber)?.doubleValue }
         let visibility = read.dropFirst(4).first as? String ?? "none"
-        readerLog.notice("place: the last resort's script landed at \(String(format: "%.0f", landed), privacy: .public); as it ran, his anchor's offsetLeft \(said(1), privacy: .public), its box's left \(said(2), privacy: .public), the document's scrollWidth \(said(3), privacy: .public), the page \(String(format: "%.0f", web.scrollView.bounds.width), privacy: .public) wide (\(said(5), privacy: .public) to its scripts), \(visibility, privacy: .public)")
-        var probe = ScriptProbe(landed: landed, visibility: visibility, scrollWidth: number(3), innerWidth: number(5), frameRan: nil)
+        // And how far the page's own load had got: a page whose stylesheets hadn't come is laid out again when they do,
+        // and the anchor moves (run 47676665399: on screen at the check, 2 pages on as revealed).
+        let readyState = read.dropFirst(6).first as? String ?? "none"
+        readerLog.notice("place: the last resort's script landed at \(String(format: "%.0f", landed), privacy: .public); as it ran, his anchor's offsetLeft \(said(1), privacy: .public), its box's left \(said(2), privacy: .public), the document's scrollWidth \(said(3), privacy: .public), the page \(String(format: "%.0f", web.scrollView.bounds.width), privacy: .public) wide (\(said(5), privacy: .public) to its scripts), \(visibility, privacy: .public), its document \(readyState, privacy: .public) with \(said(7), privacy: .public) stylesheets not yet loaded")
+        let probe = ScriptProbe(landed: landed, visibility: visibility, scrollWidth: number(3), innerWidth: number(5), frameRan: nil,
+                                readyState: readyState, sheetsWaiting: number(7).map { Int($0) })
         lastScriptProbeForTest = probe
         // Whether the page draws a frame within 200 ms, heard apart from the landing so it doesn't wait on it: Readium
         // learns its width only on one.
         Task { @MainActor [weak self] in
             let ran = (try? await web.callAsyncJavaScript(Self.frameRuns, contentWorld: .page)) as? Bool
             readerLog.notice("place: the last resort's page \(ran.map { $0 ? "drew a frame" : "drew no frame" } ?? "didn't answer", privacy: .public) within 200 ms of its script's landing")
-            probe.frameRan = ran
-            self?.lastScriptProbeForTest = probe
+            self?.lastScriptProbeForTest?.frameRan = ran
         }
         return landed
     }
@@ -5868,6 +5880,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         var scrollWidth: Double?
         var innerWidth: Double?
         var frameRan: Bool?
+        /// The document's `readyState`, and how many of its stylesheet links hadn't loaded, as the script landed.
+        var readyState: String = "none"
+        var sheetsWaiting: Int?
+        /// The document's scrollWidth as the page was revealed (nil until it answers): another than at the landing says
+        /// the page was laid out again in between.
+        var revealedScrollWidth: Double?
     }
 
     /// A function body for `callAsyncJavaScript`: true if the page runs an animation frame within 200 ms.
@@ -6244,6 +6262,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Tests: how many pages the landing itself (its script's or the estimate's) missed his anchor by, before the check
     /// scrolled a miss away; nil when unchecked.
     private(set) var lastLandingMissForTest: Int?
+    /// Tests: called as the last resort reveals its page.
+    var revealedForTest: (() -> Void)?
+    /// Tests: called as the last resort's page begins its wait for its layout to settle, before its landing.
+    var layoutSettleBeganForTest: (() -> Void)?
     /// Tests: what the last resort's page showed of Readium's own scrolling as its script landed (`ScriptProbe`).
     private(set) var lastScriptProbeForTest: ScriptProbe?
     /// Tests: the last landing's check has run (its miss may still be nil: unchecked).
