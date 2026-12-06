@@ -88,6 +88,9 @@ targets:
       - package: GatefoldCore
       - package: OuroUIApple
         product: OuroHX
+      # Linked at build time, so dyld loads QuickLook during launch, before the first frame, not inside the first
+      # chapter's response policy, where loading it held main 1.7 to 4.1 s on CI (gatefold#1070, QuickLookLink).
+      - sdk: QuickLook.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: bot.ouro.gatefold
