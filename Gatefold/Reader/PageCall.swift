@@ -17,6 +17,8 @@ final class PageCalls {
 
     /// Calls under way, for tests.
     var pending: Int { waits.count }
+    /// Calls whose page hadn't answered by their deadline, for tests.
+    private(set) var deadlinesMissed = 0
 
     /// `body` run as an async function in `web`'s page world, its answer read by `read`; nil when the script fails,
     /// when it hasn't answered within `limit`, or when the calls end first (`cancelAll`). `name` says which call it
@@ -32,9 +34,10 @@ final class PageCalls {
         web.callAsyncJavaScript(body, arguments: arguments, in: nil, in: .page) { result in
             wait.end(read(try? result.get()))
         }
-        let timer = Task { @MainActor in
+        let timer = Task { @MainActor [weak self] in
             try? await Task.sleep(for: limit)
             guard !Task.isCancelled, wait.end(nil) else { return }
+            self?.deadlinesMissed += 1
             let waited = (ContinuousClock.now - asked).milliseconds
             readerLog.error("page call: \(name, privacy: .public) had no answer at its deadline, after \(waited, privacy: .public) ms")
         }
