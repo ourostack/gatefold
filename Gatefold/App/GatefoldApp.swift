@@ -289,9 +289,22 @@ enum WebWarmup {
     private static func pageUp(_ mine: Int, made: Date) {
         guard run == mine, !pageIsUp else { return }
         pageIsUp = true
-        readerLog.notice("launch: web warm-up's page is up, or a book took its web view, \(Date().timeIntervalSince(made), privacy: .public) s after it was made")
+        // Readium says the page is up when it loaded, and also when a book took the web view or it was let go before
+        // that. Still loading, it hadn't loaded: the book's first request then waits on the process's start-up and on its
+        // first XHTML page's load of QuickLook, as a new web view's does (gatefold#94).
+        let loaded = (view as? WKWebView).map { !$0.isLoading } ?? false
+        if loaded, let view { loadedFirst.add(view) }
+        readerLog.notice("launch: web warm-up's page \(loaded ? "loaded" : "didn't load before a book took its web view or it was let go", privacy: .public), \(Date().timeIntervalSince(made), privacy: .public) s after it was made")
         endPageWaits()
     }
+
+    /// Web views whose warm page loaded before a book took them: their page process is through its start-up and has
+    /// loaded QuickLook, which WebKit loads at the first XHTML page in each process, 0.5 to 1.9 s on its main thread on
+    /// CI (gatefold#94, #1070).
+    private static let loadedFirst = NSHashTable<UIView>.weakObjects()
+
+    /// Whether `web` is a warm-up's web view whose warm page loaded before a book took it.
+    static func loadedItsPageFirst(_ web: UIView) -> Bool { loadedFirst.contains(web) }
 
     private static func endPageWaits() {
         let waiters = pageWaiters
