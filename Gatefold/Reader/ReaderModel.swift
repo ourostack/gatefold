@@ -1208,6 +1208,11 @@ final class ReaderModel {
             // Long enough for the page's first paint to be the one that stays (two equal pictures of
             // it in a row); 400 ms here only made the picture stand longer.
             try? await Task.sleep(for: .milliseconds(100))
+            if let hold = LaunchOptions.holdReopenPicture {
+                readerLog.notice("UI test: the reopen picture is held \(hold, privacy: .public) s (GatefoldHoldReopenPicture)")
+                let until = Date().addingTimeInterval(hold)
+                while Date() < until, app.reopenQueuedTurn == nil, !isClosed { try? await Task.sleep(for: .milliseconds(50)) }
+            }
             await host?.waitForSettledPage(why: "the reopen picture lifts")
             // A reflow under way still moves the page (an iPad relaunched in landscape lays out in
             // portrait first, then rotates): the picture stays until it has placed his words. Build 15

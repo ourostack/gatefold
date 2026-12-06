@@ -399,6 +399,15 @@ enum LaunchOptions {
         guard isUITest, defaults.object(forKey: "GatefoldHoldOpeningCover") != nil else { return nil }
         return defaults.double(forKey: "GatefoldHoldOpeningCover")
     }
+    /// UI tests only: a reopen's picture of his page stays at least this many seconds after the page is ready, so a test
+    /// that turns the iPad under it judges the picture through the turn. On main run 47626103402 (attempts 2 to 4) the
+    /// turn came as the chapter finished loading: the page was ready 629 ms after the turn was asked and the live page
+    /// took the picture's place 1043 ms after it, while `XCUIDevice.orientation` returned only after 840 ms, so no
+    /// screenshot after the turn found the picture. The lift was right; the test's screenshots came too late for it.
+    static var holdReopenPicture: Double? {
+        guard isUITest, defaults.object(forKey: "GatefoldHoldReopenPicture") != nil else { return nil }
+        return defaults.double(forKey: "GatefoldHoldReopenPicture")
+    }
     /// UI tests only: a tap's turn holds this many seconds once Readium is on the page beneath, before its leaf
     /// falls and it lands, so a turn of the iPad straight after the tap always begins under the turn (gatefold#534).
     static var holdTapTurnLanding: Double? {

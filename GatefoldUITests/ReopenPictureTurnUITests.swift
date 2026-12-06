@@ -61,7 +61,10 @@ final class ReopenPictureTurnUITests: XCTestCase {
         }
         sleep(4)
         app.quit()
-        app.launchArguments = common
+        // The picture stays 8 s past the page's ready, so the turn's screenshots (3 s from when the turn returns) find it
+        // however soon the page is ready: on main run 47626103402 it lifted 1043 ms after the turn was asked, before the
+        // first screenshot, in 3 reopens of 4 (`LaunchOptions.holdReopenPicture`).
+        app.launchArguments = common + ["-GatefoldHoldReopenPicture", "8"]
         app.relaunch()
 
         let picture = app.descendants(matching: .any)["reader.reopenPicture"].firstMatch
