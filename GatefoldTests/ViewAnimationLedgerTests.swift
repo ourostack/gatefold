@@ -300,16 +300,63 @@ final class ViewAnimationLedgerTests: XCTestCase {
         XCTAssertTrue(verdict.report.contains("held XCTest's idle wait: position 0.34 s"), "it is the hold named: \(verdict.report)")
     }
 
-    /// One that never stopped before its layer went stays a hold: it never ran its course.
-    func testOneThatNeverStoppedBeforeItsLayerWentStaysAHold() throws {
+    /// One that started once and never stopped, whose layer was then freed, can't be moving: a freed layer draws
+    /// nothing, and it sends no stop. As a book opened at launch in main run 47661572439 (ContentsCloseUITests, job
+    /// 146122607326) a 0.2 s position animation sat open 14.3 s that way and failed the test. The census loop tells
+    /// XCTest of the stop it was owed, closes it, and writes it as put back, naming the views it was on: not a hold.
+    func testOneThatNeverStoppedWhoseLayerIsFreedIsPutBackAndNamed() throws {
+        let before = ViewAnimationLedger.count
         var never: CAAnimation?
-        autoreleasepool { never = animation("opacity", 0.33, on: CALayer(), starts: 1, stops: 0) }
+        autoreleasepool {
+            let bar = LedgerProbeBar(frame: CGRect(x: 0, y: 0, width: 100, height: 32))
+            let inner = UIView(frame: bar.bounds)
+            bar.addSubview(inner)
+            never = animation("opacity", 0.33, on: inner.layer, starts: 1, stops: 0)
+        }
         let one = try XCTUnwrap(never)
         defer { ViewAnimationLedger.forget(one) }
+        XCTAssertNil(ViewAnimationLedger.layer(of: one)?.layer, "its layer is gone")
+        let (told, verdict) = try look(over: 0)
+        XCTAssertEqual(told, 1, "XCTest is told of the one stop it was owed")
+        XCTAssertEqual(ViewAnimationLedger.count, before, "and the ledger's count is back where it was")
+        XCTAssertEqual(open("opacity", 0.33), 0, "it is closed")
+        let held = verdict.report.split(separator: "\n").filter { $0.hasPrefix("held XCTest's idle wait: opacity 0.33 s") }
+        XCTAssertTrue(held.isEmpty, "a freed layer's animation is no hold: \(verdict.report)")
+        let back = verdict.report.split(separator: "\n").first { $0.contains("put it back: opacity 0.33 s") }.map(String.init) ?? ""
+        XCTAssertTrue(back.contains("started once, never stopped"), "it says it never stopped: \(verdict.report)")
+        XCTAssertTrue(back.contains("on UIView<LedgerProbeBar"), "it names the views it was on: \(verdict.report)")
+    }
+
+    /// One that started once and never stopped, still on a layer that lives, may still be moving: it stays a hold.
+    func testOneThatNeverStoppedStillOnALiveLayerStaysAHold() throws {
+        let layer = CALayer()
+        let added = CABasicAnimation(keyPath: "opacity")
+        added.duration = 0.36
+        layer.add(added, forKey: "opacity")
+        let onIt = try XCTUnwrap(layer.animation(forKey: "opacity"))
+        ViewAnimationLedger.added(onIt, to: layer, key: "opacity")
+        ViewAnimationLedger.started(onIt)
+        defer { ViewAnimationLedger.forget(onIt) }
+        let (told, verdict) = try look(over: 0)
+        XCTAssertEqual(told, 0, "XCTest is told nothing")
+        XCTAssertEqual(open("opacity", 0.36), 1, "it stays open")
+        XCTAssertFalse(verdict.passes, "it holds the test: \(verdict.report)")
+        XCTAssertTrue(verdict.report.contains("held XCTest's idle wait: opacity 0.36 s"), "it is the hold named: \(verdict.report)")
+        withExtendedLifetime(layer) {}
+    }
+
+    /// One the ledger saw start but never saw added to a layer isn't one whose layer is gone: the census can't say
+    /// where it is, so it stays a hold, and says the ledger saw no add for it rather than a bare "on no layer".
+    func testOneWithNoAddSeenStaysAHoldAndSaysSo() throws {
+        let unseen = CABasicAnimation(keyPath: "bounds")
+        unseen.duration = 0.39
+        ViewAnimationLedger.started(unseen)
+        defer { ViewAnimationLedger.forget(unseen) }
         let (told, verdict) = try look(over: 0)
         XCTAssertEqual(told, 0, "XCTest is told nothing")
         XCTAssertFalse(verdict.passes, "it holds the test: \(verdict.report)")
-        XCTAssertTrue(verdict.report.contains("held XCTest's idle wait: opacity 0.33 s"), "it is the hold named: \(verdict.report)")
+        let line = verdict.report.split(separator: "\n").first { $0.hasPrefix("held XCTest's idle wait: bounds 0.39 s") }.map(String.init) ?? ""
+        XCTAssertTrue(line.contains("on no layer (the ledger saw no add for it)"), "it says why it can't place it: \(verdict.report)")
     }
 
     /// One stranded for less than the look's wait isn't put back yet: its own stop may still be on its way.
