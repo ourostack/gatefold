@@ -552,6 +552,8 @@ private struct SearchWordsField: UIViewRepresentable {
         field.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // A search field to VoiceOver, as the one in a search bar is: outside a bar, UIKit's says it is a text field.
+        field.accessibilityTraits.insert(.searchField)
         return field
     }
 
