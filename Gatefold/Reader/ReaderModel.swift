@@ -5412,6 +5412,13 @@ final class ReaderModel {
         app.preferences.useAsDefault(from: bookID)
     }
 
+    /// The system turned light or dark: a theme that matches the system follows it, restyling the page in place.
+    func followSystem(dark: Bool) {
+        guard systemIsDark != dark else { return }
+        systemIsDark = dark
+        applyPreferences(reflow: false)
+    }
+
     func applyPreferences(reflow: Bool) {
         let prefs = preferences
         var epub = Self.epubPreferences(prefs, theme: theme, columns: layout.columns, viewWidth: layout.pageFrame.width,

@@ -6,7 +6,6 @@ struct ReaderScreen: View {
     let model: ReaderModel
     var onClose: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(AppModel.self) private var app
@@ -62,7 +61,7 @@ struct ReaderScreen: View {
     /// reflows and two resizes on main as he left, and main held 1.1 to 2 s (probe run 47620339567). Away from the app
     /// the book keeps the size it had as he left, so the pictures show his page at that size and nothing reflows. Back
     /// in the foreground it takes the window's size again, and a turn of the device made while he was away reflows
-    /// then. The appearance still follows the dark picture's (`colorScheme` below): with the page matching the system,
+    /// then. The appearance still follows the system (`SystemAppearanceWatcher`): with the page matching the system,
     /// that picture is what the switcher and the way back show if the system turns dark while he is away.
     var body: some View {
         Color.clear
@@ -367,13 +366,9 @@ struct ReaderScreen: View {
             ContentsSheet(model: model)
         }
         .highlightLayer(model)
-        .onChange(of: colorScheme, initial: true) { _, scheme in
-            let dark = scheme == .dark
-            if model.systemIsDark != dark {
-                model.systemIsDark = dark
-                model.applyPreferences(reflow: false)
-            }
-        }
+        // The system's light or dark, read from the window scene: this screen's own colour scheme is the
+        // one it sets just above, so it never saw the system turn dark while a book was open.
+        .background(SystemAppearanceWatcher { dark in model.followSystem(dark: dark) }.allowsHitTesting(false).accessibilityHidden(true))
         .onChange(of: reduceMotion, initial: true) { _, reduce in
             model.reduceMotion = reduce
         }
@@ -1318,3 +1313,44 @@ private struct ShelfBuildsProbe: View {
     }
 }
 #endif
+
+/// Tells the reader whether the system is light or dark, from the window scene rather than the reader's own
+/// colour scheme (which the reader sets from its theme). It answers when it lands in a window, whenever the
+/// scene's style changes, and as the scene comes back to the foreground, before its first frame, so a book
+/// left open in light comes back dark at once after the system turned dark while he was away.
+struct SystemAppearanceWatcher: UIViewRepresentable {
+    var follow: (Bool) -> Void
+
+    func makeUIView(context: Context) -> WatcherView { WatcherView() }
+
+    func updateUIView(_ view: WatcherView, context: Context) { view.follow = follow }
+
+    final class WatcherView: UIView {
+        var follow: ((Bool) -> Void)?
+        private weak var watched: UIWindowScene?
+        private var registration: (any UITraitChangeRegistration)?
+        private var foreground: (any NSObjectProtocol)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window?.windowScene !== watched else { return }
+            if let registration { watched?.unregisterForTraitChanges(registration) }
+            registration = nil
+            if let foreground { NotificationCenter.default.removeObserver(foreground) }
+            foreground = nil
+            watched = window?.windowScene
+            guard let scene = watched else { return }
+            registration = scene.registerForTraitChanges([UITraitUserInterfaceStyle.self]) { [weak self] (scene: UIWindowScene, _: UITraitCollection) in
+                self?.report(scene)
+            }
+            foreground = NotificationCenter.default.addObserver(forName: UIScene.willEnterForegroundNotification, object: scene, queue: .main) { [weak self, weak scene] _ in
+                MainActor.assumeIsolated { if let scene { self?.report(scene) } }
+            }
+            report(scene)
+        }
+
+        private func report(_ scene: UIWindowScene) {
+            follow?(scene.traitCollection.userInterfaceStyle == .dark)
+        }
+    }
+}
