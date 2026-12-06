@@ -44,6 +44,14 @@ struct FontChip: View {
 /// does, and closes the sheet when it carries the list on past its top and his finger lifts there, as Apple Books'
 /// Contents does (`ContentsPull`); the sheet's own pull never takes over a drag the list began. A flick that coasts
 /// into the top never closes it.
+/// PROBE only: counts the Contents rows SwiftUI builds.
+@MainActor enum ContentsRowProbe {
+    static var count = 0
+    static var ids: [Int] = []
+    static func built(_ id: Int) { count += 1; ids.append(id) }
+    static func reset() { count = 0; ids = [] }
+}
+
 struct ContentsSheet: View {
     let model: ReaderModel
     @Environment(\.dismiss) private var dismiss
@@ -60,6 +68,7 @@ struct ContentsSheet: View {
                 if tab == 0 {
                     ForEach(model.toc) { entry in
                         let current = entry.id == currentID
+                        let _ = ContentsRowProbe.built(entry.id)
                         Button {
                             Task { await model.go(to: entry) }
                             dismiss()
@@ -125,7 +134,12 @@ struct ContentsSheet: View {
                 }
             }
             .onAppear {
+                let index = model.toc.firstIndex { $0.id == model.currentTOCEntryID }
+                readerLog.notice("PROBE contents: list appears with \(ContentsRowProbe.count, privacy: .public) rows built; \(model.toc.count, privacy: .public) entries, current at \(index.map(String.init) ?? "none", privacy: .public); scrolling to it")
                 if let id = model.currentTOCEntryID { scroller.scrollTo(id, anchor: .center) }
+                readerLog.notice("PROBE contents: scrolled with \(ContentsRowProbe.count, privacy: .public) rows built")
+                DispatchQueue.main.async { readerLog.notice("PROBE contents: next turn, \(ContentsRowProbe.count, privacy: .public) rows built") }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { readerLog.notice("PROBE contents: 2 s on, \(ContentsRowProbe.count, privacy: .public) rows built: \(ContentsRowProbe.ids, privacy: .public)"); ContentsRowProbe.reset() }
             }
             .onScrollPhaseChange { old, new, context in
                 let lifted = old == .interacting && new != .interacting
