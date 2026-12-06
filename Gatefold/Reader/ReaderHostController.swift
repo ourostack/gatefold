@@ -1146,6 +1146,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                         switch await Self.count(link, in: counting, columns: columns, pulse: pulse, record: record) {
                         case .counted:
                             queue.counted += 1
+                            self?.noteCountedForTest(by: counting)
                         case .unsettled:
                             // A chapter that never settled (its web view still loading under the others)
                             // goes to the back of the queue: a book with one uncounted chapter has no numbers.
@@ -6003,6 +6004,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     var isTurningForTest: Bool { isTurning }
     /// Tests: the counters this host has made, each a web view with its own web content process.
     private(set) var countersMadeForTest = 0
+    /// Tests: chapters counted, and each counter's web views' content processes as it counted its first chapter.
+    private(set) var chaptersCountedForTest = 0
+    private(set) var firstChapterProcessesForTest: [ObjectIdentifier: Set<Int32>] = [:]
+    private func noteCountedForTest(by counting: EPUBNavigatorViewController) {
+        chaptersCountedForTest += 1
+        let id = ObjectIdentifier(counting)
+        if firstChapterProcessesForTest[id] == nil {
+            firstChapterProcessesForTest[id] = Set(Self.webViews(in: counting.view).compactMap(Self.webProcess))
+        }
+    }
     /// Tests: the web content processes of the counters this host holds now.
     var counterProcessesForTest: Set<Int32> { Set(counterProcessesByCounterForTest.values.flatMap { $0 }) }
     /// Tests: each counter this host holds now, by identity, with its web views' content processes (a counter loads
