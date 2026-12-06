@@ -60,12 +60,10 @@ final class WebWarmupTests: XCTestCase {
         await WebWarmup.start()
         let trip = try XCTUnwrap(WebWarmup.tripOutForTest, "the warm-up began its trip out")
         WebWarmup.forgetForTest()
-        let ended = expectation(description: "the trip out ended")
-        Task { @MainActor in
-            await trip.value
-            ended.fulfill()
-        }
-        await fulfillment(of: [ended], timeout: 10)
+        // Awaited directly: an expectation fulfilled from a task of its own crashed the test host in red run
+        // 47586686415 ("freed pointer was not the last allocation").
+        await trip.value
+        XCTAssertFalse(WebWarmup.pageIsUp, "a forgotten run's page counts as up")
     }
 
     /// A book opened inside the warm-up's 500 ms in the window takes its web view into the page: the trip out leaves it
