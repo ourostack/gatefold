@@ -234,15 +234,23 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     guard let self, !self.isTurning, self.countPausedForTurns,
                           self.lastTurnEnded.map({ ContinuousClock.now - $0 >= .milliseconds(1400) }) ?? true else { return }
                     self.countPausedForTurns = false
+                    let generation = self.pauseGeneration
                     await self.weakModel?.refreshScreenNumbers(recount: true)
-                    // No count took them up (none left to count, or another book's turn to count): they go.
-                    if self.counter == nil { self.dropPausedCounters("no count took them up after the turns") }
+                    // No count took them up (none left to count, or another book's turn to count): they go. Unless a
+                    // later turn paused the count while this one waited: those are that turn's, for its own resume
+                    // (unit run 47609296618: this dropped them, and 6 of 10 resumes made 3 new counters).
+                    if self.counter == nil, self.pauseGeneration == generation {
+                        self.dropPausedCounters("no count took them up after the turns")
+                    }
                 }
             }
         }
         willSet { if isTurning, !newValue { lastTurnEnded = .now } }
     }
     private var lastTurnEnded: ContinuousClock.Instant?
+    /// Each pause of the count for a turn (`pauseCounting`): a resume that awaited past a later pause leaves that
+    /// pause's counters to its own resume.
+    private var pauseGeneration = 0
     /// UI tests: the turns the reader still takes by itself (`LaunchOptions.quietTurns`).
     private var quietTurnsLeft = LaunchOptions.quietTurns
     /// The turn under way's MetricKit interval (`TurnSignposts`), nil for a turn that is no page turn of his.
@@ -1371,6 +1379,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         counter = nil
         old.task.cancel()
         dropPausedCounters("a later turn paused the count again")
+        pauseGeneration += 1
         pausedCounters = (old.counters.navigators, counterLayout)
         readerLog.notice("pages: a turn pauses the count, keeping its \(old.counters.navigators.count, privacy: .public) counters")
         Self.countingTurns.done(self)
