@@ -4,9 +4,12 @@ import XCTest
 
 /// A sheet opens as fast the first time in a launch as after: he mostly opens one once a reading session, so the first
 /// open is the one he feels. Search's first open held the screen 520 to 903 ms on CI's iPad, its repeats 132 to 289 ms,
-/// whichever sheet came first (probe run 47688605866). An empty sheet's first open took 114 to 174 ms, so the cost is
-/// Search's own, not the first sheet's: a profile of the first open spent 204 ms in Swift's protocol conformance
-/// lookups alone, none in the repeat's.
+/// whichever sheet came first (probe run 47688605866). A profile of the first open spent 204 ms in Swift's protocol
+/// conformance lookups alone, none in the repeat's.
+///
+/// The first sheet of a launch, any sheet, costs more than the next: an empty sheet took 264 ms the first time and 107
+/// and 110 ms after (probe run 47706892448). That cost is the presentation's, not Search's, so Your Page opens once
+/// before Search does, and Search's first open is held to its repeats.
 ///
 /// Each open is timed by the app's frame clock (`FrameLog`), opened by notification so nothing of XCTest's is timed,
 /// after the reader has been quiet a few seconds, as when he has read a while before he searches.
@@ -55,6 +58,16 @@ final class SheetFirstOpenUITests: XCTestCase {
         return (false, reads, false)
     }
 
+    /// Brings the controls up with a tap on the page, as he would, if they are not up.
+    @discardableResult
+    private func openControls() -> Bool {
+        for _ in 0..<4 where !app.buttons["reader.search"].exists {
+            el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            if readsUntil(reads: 10, { app.buttons["reader.search"].exists }).hung { break }
+        }
+        return app.buttons["reader.search"].exists
+    }
+
     func testSearchOpensAsFastTheFirstTime() {
         app.launchArguments = common + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
                                         "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.52"]
@@ -62,16 +75,18 @@ final class SheetFirstOpenUITests: XCTestCase {
         app.launch()
         _ = ReaderReads.settle(app, "the opened page") { print("FIRSTOPEN \($0)") }
 
+        // The launch's first sheet, so Search's first open pays only for Search.
+        openControls()
+        clock.open("appearance")
+        let yourPage = app.buttons["appearance.close"].firstMatch
+        XCTAssertTrue(readsUntil(reads: 30) { yourPage.exists }.ok, "Your Page came up")
+        yourPage.tap()
+        XCTAssertTrue(readsUntil(reads: 30) { !yourPage.exists }.ok, "Your Page closed")
+
         var held: [Double] = []
         for open in 1...Self.opens {
-            var shown = (ok: false, reads: 0, hung: false)
-            for _ in 0..<4 where !app.buttons["reader.search"].exists {
-                el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-                shown = readsUntil(reads: 10) { app.buttons["reader.search"].exists }
-                if shown.hung { break }
-            }
-            guard app.buttons["reader.search"].exists else {
-                XCTFail("open \(open): the controls came up\(shown.hung ? " (hang guard)" : "")")
+            guard openControls() else {
+                XCTFail("open \(open): the controls came up")
                 return
             }
             // Quiet before each open, so the controls' own rise is not timed, and longest before the first.
