@@ -61,6 +61,7 @@ struct ContentsSheet: View {
         // The model keeps the current entry (`CurrentContentsEntry`); each row asking it to work the entry out again
         // made a render O(n²), up to 176 ms of main in each Contents open on the iPad (profile run 47472578113).
         let currentID = model.currentTOCEntryID
+        let _ = readerLog.notice("PROBE contents: sheet body with \(ContentsRowProbe.count, privacy: .public) rows built")
         VStack(spacing: 0) {
             header
             ScrollViewReader { scroller in
@@ -100,7 +101,6 @@ struct ContentsSheet: View {
                         .listRowBackground(Color.clear)
                         .accessibilityAddTraits(current ? .isSelected : [])
                         .accessibilityIdentifier(current ? "contents.current" : "contents.entry.\(entry.id)")
-                        .id(entry.id)
                     }
                 } else if tab == 2 {
                     HighlightRows(model: model) { dismiss() }
