@@ -5616,8 +5616,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// The last resort for a chapter that never placed and that its reload didn't bring: its page shown at `target`
     /// (his anchor), words rather than nothing. The page's own scripts are asked to scroll to the anchor first, since
     /// only their messages to the app were lost; if they don't answer within `LastResort.scriptWait`, the page is
-    /// scrolled natively to the anchor's share of the chapter's text. Then the page itself is asked where the anchor
-    /// is; a miss is scrolled away once, and what is left logged in pages.
+    /// scrolled natively to the anchor's share of the chapter's text. Then, before the page is revealed, the page itself
+    /// is asked where the anchor is; a miss is scrolled away once, and what is left logged in pages.
     /// Readium's navigator under it may still be `.jumping` (its go into the chapter never returned): it may refuse his
     /// turns there, and his place there isn't saved (gatefold#831). A jump from it goes by a reload (`goesByReload`).
     /// `recovered`: how its chapter's arrival reports it (`LastResort.ReloadMiss`).
@@ -5647,6 +5647,23 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             how = "an estimate"
             guard await landByEstimate(web, target: target, id: id, stillCurrent: current) else { return }
         }
+        // His anchor is looked for, and a miss scrolled away, before the page is revealed: the first page he sees is the
+        // one his anchor is on. Revealed first, a script that said it landed but at the chapter's head showed that head,
+        // two pages short, until the check moved it (#950, run 47644725827).
+        // Looked for once the page's script and the scroll view agree where the page is, each heard on its own event
+        // (`scrollsAgree`). A fixed 150 ms wait here, before and after the scroll, was a guess at that; on CI's Duo
+        // (run 46990963632) it fell short, and the miss was scrolled the wrong way.
+        lastAnchorMissChecked = false
+        var miss = await anchorMiss(web, id: id, after: how == "an estimate" ? .scrollView : .page)
+        guard current() else { return }
+        // A miss is scrolled away once: the page is moved by the pages it measured, and looked at again. An estimate
+        // can land a page off, and scripts that answered too late to land it can still answer this.
+        if let first = miss, first != 0 {
+            scrollPages(web, by: first)
+            miss = await anchorMiss(web, id: id, after: .scrollView)
+            guard current() else { return }
+            readerLog.notice("place: the last resort's landing missed his anchor by \(first, privacy: .public) pages; scrolled by them before it was shown")
+        }
         guard current(), web.scrollView.alpha < 0.01 else { return }
         // The reader's to see from now on: its load is no longer watched.
         if let loadID = navigator.spreadLoads.first(where: { $0.webView === web })?.id,
@@ -5660,23 +5677,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         lastResortPage = (watched, file, target)
         lastResortShown = (.now, how)
         arrival.recovered(recovered)
-        lastAnchorMissChecked = false
         updateSign()
         readerLog.notice("place: a chapter that never placed is shown at his place in it, landed by \(how, privacy: .public)")
         markForTest("reader.neverPlaced", "shown at its anchor \(file)")
-        // Looked for once the page's script and the scroll view agree where the page is, each heard on its own event
-        // (`scrollsAgree`). A fixed 150 ms wait here, before and after the scroll, was a guess at that; on CI's Duo
-        // (run 46990963632) it fell short, and the miss was scrolled the wrong way.
-        var miss = await anchorMiss(web, id: id, after: how == "an estimate" ? .scrollView : .page)
-        guard current() else { return }
-        // A miss is scrolled away once: the page is moved by the pages it measured, and looked at again. An estimate
-        // can land a page off, and scripts that answered too late to land it can still answer this.
-        if let first = miss, first != 0 {
-            scrollPages(web, by: first)
-            miss = await anchorMiss(web, id: id, after: .scrollView)
-            guard current() else { return }
-            readerLog.notice("place: the last resort's landing missed his anchor by \(first, privacy: .public) pages; scrolled by them")
-        }
         lastAnchorMiss = miss
         lastAnchorMissChecked = true
         let missText = miss.map { $0 == 0 ? "on screen" : "missed by \($0) pages" } ?? "unchecked: the page's scripts didn't answer"
@@ -5736,8 +5739,17 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             let dir = navigator.settings.readingProgression == .rtl ? "rtl" : "ltr"
             scroll = "(readium.scrollToPosition(\(progression), '\(dir)', false), true)"
         }
-        guard let answer = await ask(web, "(\(scroll)) === true ? \(reached) : null", within: LastResort.scriptWait) else { return nil }
-        return Double(answer)
+        // With the scroll it reached: his anchor's offsetLeft and its box's left, and the document's scrollWidth, as the
+        // script ran. A landing at the chapter's head with the anchor far along says the script ran before the page's
+        // columns were laid out (#950, run 47644725827).
+        let anchor = id.map { "document.getElementById(\(Self.jsString($0)))" } ?? "null"
+        let seen = "(function(){var e=\(anchor);return [\(reached), e?e.offsetLeft:null, e?e.getBoundingClientRect().left:null, document.documentElement.scrollWidth];})()"
+        guard let answer = await ask(web, "(\(scroll)) === true ? \(seen) : null", within: LastResort.scriptWait),
+              let data = answer.data(using: .utf8), let read = try? JSONSerialization.jsonObject(with: data) as? [Any],
+              let landed = (read.first as? NSNumber)?.doubleValue else { return nil }
+        func said(_ i: Int) -> String { (read.dropFirst(i).first as? NSNumber).map { String(format: "%.0f", $0.doubleValue) } ?? "none" }
+        readerLog.notice("place: the last resort's script landed at \(String(format: "%.0f", landed), privacy: .public); as it ran, his anchor's offsetLeft \(said(1), privacy: .public), its box's left \(said(2), privacy: .public), the document's scrollWidth \(said(3), privacy: .public), the page \(String(format: "%.0f", web.scrollView.bounds.width), privacy: .public) wide")
+        return landed
     }
 
     /// Scrolls the page natively to the anchor's share of the chapter's text (`LastResort.textPlace`), or to the
