@@ -5991,9 +5991,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Tests: the counters this host has made, each a web view with its own web content process.
     private(set) var countersMadeForTest = 0
     /// Tests: the web content processes of the counters this host holds now.
-    var counterProcessesForTest: Set<Int32> {
-        Set(((counter?.counters.navigators ?? []) + (pausedCounters?.navigators ?? []))
-            .flatMap { Self.webViews(in: $0.view) }.compactMap(Self.webProcess))
+    var counterProcessesForTest: Set<Int32> { Set(counterProcessesByCounterForTest.values.flatMap { $0 }) }
+    /// Tests: each counter this host holds now, by identity, with its web views' content processes (a counter loads
+    /// each chapter in a web view of its own).
+    var counterProcessesByCounterForTest: [ObjectIdentifier: Set<Int32>] {
+        Dictionary(((counter?.counters.navigators ?? []) + (pausedCounters?.navigators ?? [])).map {
+            (ObjectIdentifier($0), Set(Self.webViews(in: $0.view).compactMap(Self.webProcess)))
+        }, uniquingKeysWith: { a, b in a.union(b) })
     }
 
     private static func webViews(in view: UIView) -> [WKWebView] {

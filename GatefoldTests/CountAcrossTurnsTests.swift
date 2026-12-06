@@ -64,6 +64,7 @@ import UIKit
         let made = host.countersMadeForTest
         // A counter's web view, and its process, comes as its first chapter loads.
         let processes = try await Self.counterProcesses(host)
+        let counters = host.counterProcessesByCounterForTest
         let page = host.webOnScreenForTest.flatMap(ReaderHostController.webProcess)
         print("COUNTTURNS before the turns: \(made) counters made, processes \(processes.sorted()) (the page's \(page.map(String.init) ?? "unknown")), footprint \(Self.footprints(processes)) MB, the page's \(Self.footprints(Set(page.map { [$0] } ?? []))) MB")
 
@@ -77,10 +78,17 @@ import UIKit
             if !resumed { break }
         }
         let after = host.countingForTest ? try await Self.counterProcesses(host) : []
+        let countersAfter = host.counterProcessesByCounterForTest
+        // A process in a counter that came since is a turn's cost; one in a kept counter is that counter's next
+        // chapter, which the count loads in a web view of its own, turns or none (unit run 47612317013).
+        let ofNewCounters = countersAfter.filter { counters[$0.key] == nil }.values.reduce(Set<Int32>()) { $0.union($1) }
+        let ofKept = after.subtracting(processes).subtracting(ofNewCounters)
         print("COUNTTURNS after the turns: footprint \(Self.footprints(after)) MB")
-        print("COUNTTURNS \(turns) turns: \(launched) counters made, each its own web process; processes now \(after.sorted()), kept \(after.intersection(processes).count) of \(processes.count)")
+        print("COUNTTURNS \(turns) turns: \(launched) counters made, each its own web process; processes now \(after.sorted()), kept \(after.intersection(processes).count) of \(processes.count); counters kept \(countersAfter.keys.filter { counters[$0] != nil }.count) of \(counters.count); new processes in new counters \(ofNewCounters.sorted()), in kept counters' chapter loads \(ofKept.sorted())")
         #expect(turns > 0)
         #expect(launched == 0, "\(turns) turns on an unchanged layout made \(launched) new counters, each a web content process launched")
-        #expect(after.isEmpty || after == processes, "the count's web processes changed across the turns: \(processes.sorted()) then \(after.sorted())")
+        #expect(countersAfter.isEmpty || Set(countersAfter.keys) == Set(counters.keys),
+                "the count's counters changed across the turns: \(counters.count) then \(countersAfter.count), \(countersAfter.keys.filter { counters[$0] == nil }.count) new")
+        #expect(ofNewCounters.isEmpty, "turns launched web processes in new counters: \(ofNewCounters.sorted())")
     }
 }
