@@ -23,6 +23,17 @@ import WebKit
         first.model.close()
         first.window.isHidden = true
         #expect(EPUBNavigatorViewController.hasWarmWebView, "the closed book kept no web view for the next")
+        // Parked in the window until its warm page is up, so its page process isn't suspended: under everything there,
+        // untouchable and out of VoiceOver's reach.
+        let kept = EPUBNavigatorViewController.prewarmWebView()
+        if let window = kept.superview as? UIWindow {
+            #expect(window.subviews.first === kept, "it isn't under everything in the window")
+            #expect(!kept.isUserInteractionEnabled, "it can take a touch")
+            #expect(kept.accessibilityElementsHidden && kept.accessibilityElements?.isEmpty == true, "VoiceOver can reach it")
+        } else {
+            // Out already: its page came up first.
+            #expect(kept.window == nil, "it is in \(String(describing: kept.superview)), not a window")
+        }
 
         let next = try await LastResortHostTests.rig("handed-on-next")
         defer { next.model.close(); next.window.isHidden = true }
