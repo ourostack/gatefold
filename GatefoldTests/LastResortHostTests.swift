@@ -359,9 +359,8 @@ import WebKit
         #expect(run.done, "the other chapter was shown by the last resort within 100 s of the jump; screen \(host.screenForTest)")
         Self.expectReloadGaveUpAtItsLimit(host, skips: run.reloadSkips)
         #expect(run.blank <= .seconds(1), "the screen showed no words, no veil with its sign and no loading sign for \(run.blank) after the first second")
-        let at = try #require(await Self.anchorNow("pgepubid00096", in: host), "the page in view has the other chapter's heading")
-        print("LASTRESORT a jump elsewhere whose reload never loads: anchor left \(at.left) of \(at.width)")
-        #expect(at.left >= 0 && at.left < at.width, "its heading is \(at.left) pt from the page in view, \(at.width) wide")
+        // Read once the last resort's own check has run, not the moment it shows the page (`expectHisAnchor`).
+        try await Self.expectHisAnchor(host, "a jump elsewhere whose reload never loads", id: "pgepubid00096", file: elsewhereFile)
     }
 
     /// A newer jump to another chapter in the same file (Chapter XXXIX, in h-9 too) while the first one's reload is on
@@ -534,17 +533,26 @@ import WebKit
         #expect(shown, "Chapter XXXIX's heading came into view within 60 s of the jump from the last resort's page")
     }
 
-    private static func expectHisAnchor(_ host: ReaderHostController, _ why: String) async throws {
+    private static func expectHisAnchor(_ host: ReaderHostController, _ why: String, id: String = "pgepubid00295",
+                                        file: String = chapterFile) async throws {
         let shown = try #require(host.lastResortShown)
         let web = try #require(host.webOnScreenForTest)
-        #expect(Self.file(host.navigator.currentLocation) == chapterFile || web.url?.lastPathComponent == chapterFile)
+        #expect(Self.file(host.navigator.currentLocation) == file || web.url?.lastPathComponent == file)
         // The check may move the page (a miss is scrolled away once), so the anchor is read after it.
         _ = await waitFor(5) { host.lastAnchorMissChecked }
-        let at = try await anchor(in: web)
+        let at = try await anchor(id, in: web)
         print("LASTRESORT \(why): landed by \(shown.how); anchor left \(at.left) of \(at.width); own check \(host.lastAnchorMiss.map(String.init) ?? "unchecked") pages")
         #expect(at.left >= 0 && at.left < at.width, "his anchor is \(at.left) pt from the page in view, \(at.width) wide")
         #expect(host.lastAnchorMiss == 0, "the landing's own check")
         #expect(host.screenForTest.page == .words)
+        // What he saw first: the page as the scroll view showed it the moment it was revealed. Landed by its scripts, the
+        // scroll view only follows the script's scroll on WebKit's next update; revealed before it, the page showed its
+        // file's head first, two pages short of his anchor (main runs 47534039965 and 47585383103: 956 of 466).
+        if shown.how == "its scripts", let revealed = host.lastResortRevealedAtForTest {
+            let left = at.left + Double(web.scrollView.contentOffset.x - revealed.x)
+            print("LASTRESORT \(why): as revealed, the scroll view at \(revealed.x), anchor left \(left) of \(at.width)")
+            #expect(left >= 0 && left < at.width, "revealed with his anchor \(left) pt from the page in view, \(at.width) wide: another page showed first")
+        }
     }
 
     /// With the page's scripts dead too, the native estimate lands within a page of his anchor.

@@ -4086,18 +4086,26 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     @discardableResult
     func turn(forward: Bool) -> Bool {
-        if turnWaitsForReadium(forward: forward) { return true }
+        turn(forward: forward, dragBegunWaiting: false)
+    }
+
+    /// `dragBegunWaiting`: the turn of a drag begun while a turn would wait (`panWaits`), now he has let go.
+    @discardableResult
+    private func turn(forward: Bool, dragBegunWaiting: Bool) -> Bool {
+        if turnWaitsForReadium(forward: forward, dragBegunWaiting: dragBegunWaiting) { return true }
         return startTurn(forward: forward, overVeil: false)
     }
 
     /// A turn he asks for while Readium is busy, or while his jump is held (`TurnGate.waitsForReadium`): Readium would
     /// refuse it, and he'd see nothing or the end leaf. It replaces the held jump and goes once Readium is idle, as a
     /// refused jump does (`RefusedJumps`), within the veil's limit. True when it waits.
-    private func turnWaitsForReadium(forward: Bool) -> Bool {
+    private func turnWaitsForReadium(forward: Bool, dragBegunWaiting: Bool = false) -> Bool {
+        let held = refusedJumps.isHolding
         guard model.pageTurn != .scroll,
-              TurnGate.waitsForReadium(holdingHisJump: refusedJumps.isHolding, readiumBusy: navigator.isNavigating,
+              TurnGate.liftedDragWaits(begunWaiting: dragBegunWaiting, holdingHisJump: held, readiumBusy: navigator.isNavigating,
                                        turning: isTurning, veiled: veil != nil, jumpStarting: jumpStarting) else { return false }
-        readerLog.notice("turn: \(forward ? "forward" : "back", privacy: .public) waits for Readium (\(self.refusedJumps.isHolding ? "his jump held, which it replaces" : "busy", privacy: .public))")
+        let why = held ? "his jump held, which it replaces" : dragBegunWaiting ? "his drag began while it waited" : "busy"
+        readerLog.notice("turn: \(forward ? "forward" : "back", privacy: .public) waits for Readium (\(why, privacy: .public))")
         Task { [weak self] in
             let outcome = await self?.sendHis(.turn, limit: JumpLanding.veilLimit) { [weak self] in
                 guard let self, !self.navigator.isNavigating else { return false }
@@ -4607,7 +4615,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             if panWaits {
                 panWaits = false
                 deferredSwipe?.add(.lift)
-                if complete { turn(forward: panForward) } else { endDeferredSwipe() }
+                if complete { turn(forward: panForward, dragBegunWaiting: true) } else { endDeferredSwipe() }
                 return
             }
             guard curl.isActive, curl.top != nil, curl.beneath != nil else {
@@ -5665,7 +5673,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         let id = Self.anchorID(of: target)
         var how = "its scripts"
-        if await !landByScript(web, target: target, id: id) {
+        if let reached = await landByScript(web, target: target, id: id) {
+            // The script scrolled the page in its own process; the scroll view follows on WebKit's next update, with the
+            // page drawn there. Revealed before it, the page showed its file's head first, two pages short of his
+            // anchor (main runs 47534039965 and 47585383103). Revealed as the scroll view gets there, heard on its own
+            // `contentOffset`, nothing polled; the second's limit is only a net, and says when it caught one.
+            guard current() else { return }
+            if await !scrollViewReaches(web, pageScroll: reached) {
+                readerLog.notice("place: the last resort's scroll view hadn't followed its script's landing within 1 s; shown as it stands")
+            }
+        } else {
             guard current() else { return }
             how = "an estimate"
             guard await landByEstimate(web, target: target, id: id, stillCurrent: current) else { return }
@@ -5676,6 +5693,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
            let shown = chapterLoads.shownAsItStands(loadID, ms: ReaderModel.ms(since: loadsClock)) {
             logLoads([shown])
         }
+        lastResortRevealedAtForTest = web.scrollView.contentOffset
         web.scrollView.alpha = 1
         if let spread = web.superview { Self.stopSpinners(in: spread) }
         signMayChange()
@@ -5740,19 +5758,24 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return answer ?? nil
     }
 
-    /// Asks the page's own scripts (Readium's) to scroll to the anchor, in the book's direction. True once they say
-    /// they did.
-    private func landByScript(_ web: WKWebView, target: Locator, id: String?) async -> Bool {
+    /// Asks the page's own scripts (Readium's) to scroll to the anchor, in the book's direction. Once they say they did,
+    /// the page's own scroll they reached (across or down, as its pages run), for the scroll view to follow; nil if not.
+    private func landByScript(_ web: WKWebView, target: Locator, id: String?) async -> Double? {
         if scriptsSlowForTest {
             try? await Task.sleep(for: LastResort.scriptWait)
-            return false
+            return nil
         }
+        let reached = Self.pagesRunAcross(web.scrollView) ? "window.scrollX" : "window.scrollY"
+        let scroll: String
         if let id {
-            return await ask(web, "readium.scrollToId(\(Self.jsString(id)), false)", within: LastResort.scriptWait) == "true"
+            scroll = "readium.scrollToId(\(Self.jsString(id)), false)"
+        } else {
+            let progression = target.locations.progression ?? 0
+            let dir = navigator.settings.readingProgression == .rtl ? "rtl" : "ltr"
+            scroll = "(readium.scrollToPosition(\(progression), '\(dir)', false), true)"
         }
-        let progression = target.locations.progression ?? 0
-        let dir = navigator.settings.readingProgression == .rtl ? "rtl" : "ltr"
-        return await ask(web, "(readium.scrollToPosition(\(progression), '\(dir)', false), true)", within: LastResort.scriptWait) == "true"
+        guard let answer = await ask(web, "(\(scroll)) === true ? \(reached) : null", within: LastResort.scriptWait) else { return nil }
+        return Double(answer)
     }
 
     /// Scrolls the page natively to the anchor's share of the chapter's text (`LastResort.textPlace`), or to the
@@ -5844,14 +5867,34 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         case .page:
             guard let json = await ask(web, across ? "window.scrollX" : "window.scrollY", within: .seconds(1)),
                   let to = Double(json) else { return nil }
-            let agree: @MainActor () -> Bool = { abs(inPageTerms() - to) <= 0.5 }
-            if agree() { return true }
-            let watch = scroll.observe(\.contentOffset, options: [.new]) { _, _ in
-                MainActor.assumeIsolated { if agree() { once.resume(true) } }
-            }
-            defer { watch.invalidate() }
-            return await withCheckedContinuation { once.wait($0) }
+            return await scrollViewReaches(web, pageScroll: to)
         }
+    }
+
+    /// True once the scroll view shows the page at `to`, the page's own scroll (`window.scrollX` or `scrollY`, as its
+    /// pages run), heard on its `contentOffset` (KVO); false if it doesn't within a second.
+    private func scrollViewReaches(_ web: WKWebView, pageScroll to: Double) async -> Bool {
+        let scroll = web.scrollView
+        let across = Self.pagesRunAcross(scroll), rtl = navigator.settings.readingProgression == .rtl
+        // The scroll view's offset in the page's own terms: right to left, WebKit's scrollX runs from 0 at the right.
+        let inPageTerms: @MainActor () -> Double = {
+            across
+                ? Double(scroll.contentOffset.x) - (rtl ? max(0, Double(scroll.contentSize.width - scroll.bounds.width)) : 0)
+                : Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
+        }
+        let agree: @MainActor () -> Bool = { abs(inPageTerms() - to) <= 0.5 }
+        if agree() { return true }
+        let once = AnswerOnce<Bool>()
+        let deadline = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1))
+            once.resume(false)
+        }
+        defer { deadline.cancel() }
+        let watch = scroll.observe(\.contentOffset, options: [.new]) { _, _ in
+            MainActor.assumeIsolated { if agree() { once.resume(true) } }
+        }
+        defer { watch.invalidate() }
+        return await withCheckedContinuation { once.wait($0) } ?? false
     }
 
     /// Whether the page's pages run across (columns) rather than down (scroll mode).
@@ -6077,6 +6120,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private(set) var jumpedByReloadForTest: String?
     /// Tests: when the last resort showed a chapter, and how it landed.
     private(set) var lastResortShown: (at: ContinuousClock.Instant, how: String)?
+    /// Tests: where the last resort's page was scrolled, as its scroll view stood the moment it was revealed.
+    private(set) var lastResortRevealedAtForTest: CGPoint?
     /// Tests: how many pages the last resort's landing missed his anchor by (0 on screen), nil when unchecked.
     private(set) var lastAnchorMiss: Int?
     /// Tests: the last landing's check has run (its miss may still be nil: unchecked).

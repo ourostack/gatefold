@@ -44,4 +44,25 @@ import Testing
         #expect(!TurnGate.waitsForReadium(holdingHisJump: false, readiumBusy: true, turning: true, veiled: false, jumpStarting: false))
         #expect(!TurnGate.waitsForReadium(holdingHisJump: false, readiumBusy: false, turning: false, veiled: false, jumpStarting: false))
     }
+
+    // gatefold#1082: his drag began while his scrubber jump was held, so it lifted no leaf. Before he let go the jump
+    // was resent and went under its veil, so nothing was held. Asked again at the lift, the gate let the turn neither
+    // wait nor start: the swipe was dropped, with no turn and no line in the log (main run 47610441509).
+    @Test func aDragBegunWaitingStillWaitsWhenItsJumpWasResentBeforeTheLift() {
+        #expect(TurnGate.waitsForReadium(holdingHisJump: true, readiumBusy: true, turning: false, veiled: true, jumpStarting: false),
+                "the drag began waiting")
+        #expect(TurnGate.liftedDragWaits(begunWaiting: true, holdingHisJump: false, readiumBusy: true, turning: false, veiled: true,
+                                         jumpStarting: false),
+                "a drag begun while his jump was held, lifted once it was resent under its veil, neither waited nor turned")
+        #expect(TurnGate.liftedDragWaits(begunWaiting: true, holdingHisJump: false, readiumBusy: false, turning: false, veiled: true,
+                                         jumpStarting: false),
+                "a drag begun waiting, lifted under the veil with Readium idle, neither waited nor turned")
+    }
+
+    @Test func aDragBegunOnAPageAtRestIsGatedAsATapIs() {
+        #expect(!TurnGate.liftedDragWaits(begunWaiting: false, holdingHisJump: false, readiumBusy: true, turning: false, veiled: true,
+                                          jumpStarting: false))
+        #expect(!TurnGate.liftedDragWaits(begunWaiting: false, holdingHisJump: false, readiumBusy: false, turning: false, veiled: false,
+                                          jumpStarting: false))
+    }
 }

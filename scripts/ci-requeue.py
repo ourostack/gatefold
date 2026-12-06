@@ -176,10 +176,9 @@ def gather(runs):
     for r in runs:
         for j in api(f"actions/runs/{r['id']}/attempts/{r['run_attempt']}/jobs?per_page=100")["jobs"]:
             if j["conclusion"] in ("failure", "timed_out", "cancelled"):
-                try:
-                    log = gh("api", f"repos/{{owner}}/{{repo}}/actions/jobs/{j['id']}/logs")
-                except subprocess.CalledProcessError:
-                    log = ""
+                # Read with the escape-sequence flag the runners' gh needs for a log (ci-runner-faults.py job_log).
+                read = F.job_log(j["id"])
+                log = read.stdout if read.returncode == 0 else ""
                 jobs.append((j["name"], j["conclusion"], log))
     return jobs
 
