@@ -45,7 +45,7 @@ MARKS = [
     # gatefold#695: ci-crashes.sh's line for a crash in Apple's AXBinaryMonitor on its own queue, with no app frame.
     ("Apple's accessibility code crashed", re.compile(r"Apple's accessibility code crashed, not the app")),
     # ci-within.py's line for a shard whose SpringBoard never went idle (main's run 47641022752, ipad-taps-rest).
-    ("SpringBoard never went idle", re.compile(r"SpringBoard on this runner never went idle")),
+    ("SpringBoard never went idle", re.compile(r"SpringBoard never went idle: \d+ of XCUITest's")),
     ("the iOS simulator runtime was missing", re.compile(r"simulator runtime is not available\. runtime path not found")),
 ]
 
@@ -175,7 +175,7 @@ def selftest():
         ("##[error]Gatefold-2026-11-28-190032.ips: Apple's accessibility code (AXBinaryMonitor) crashed on its own "
          "queue, with no app frame. Apple's accessibility code crashed, not the app; rerun it (gatefold#695).",
          "Apple's accessibility code crashed"),
-        ("##[error]SpringBoard on this runner never went idle: 3 of XCUITest's 5 waits for it ran out at 60 s",
+        ("##[error]SpringBoard never went idle: 3 of XCUITest's 5 waits for SpringBoard on this runner ran out at 60 s",
          "SpringBoard never went idle"),
         ("##[error]App animations complete notification not received, will attempt to continue.", None),
         # #632's run 46579994536, duo-place-finetune (job 142411994393): simctl aborted listing the runtimes, as boot

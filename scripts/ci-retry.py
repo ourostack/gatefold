@@ -157,7 +157,10 @@ def launch_hung(annotations):
     out of time beside it keeps it failed. Its retry is a new job (app.yml's `retry-*`), so a fresh runner and a new
     simulator: never the one whose launch hung."""
     errors = [a for a in annotations if a.get("annotation_level") == "failure"]
-    hung = lambda a: a.get("title") == LAUNCH_HUNG_TITLE and NO_PROCESS.search(a.get("message", ""))
+    # ci-within.py's line leads with its title (an untitled `::error::`, the only kind ui-tests.yml's grep lets through);
+    # a titled one is read too.
+    hung = lambda a: ((a.get("title") == LAUNCH_HUNG_TITLE or a.get("message", "").startswith(LAUNCH_HUNG_TITLE + ": "))
+                      and NO_PROCESS.search(a.get("message", "")))
     # Beside a step that never started its runner, ui-tests.yml's own "No test started ... No app code ran" may stand.
     beside = lambda m: FAULTS.EXIT_CODE.search(m) or CANCELED.search(m) or NO_APP_CODE.search(m)
     return any(hung(a) for a in errors) and all(hung(a) or beside(a.get("message", "")) for a in errors)
@@ -165,7 +168,7 @@ def launch_hung(annotations):
 
 # ci-within.py's line for a shard whose SpringBoard never went idle (its SPRINGBOARD_TITLE).
 SPRINGBOARD_TITLE = "SpringBoard never went idle"
-SPRINGBOARD_LINE = re.compile(r"^SpringBoard on this runner never went idle: \d+ of XCUITest's \d+ waits for it ran out")
+SPRINGBOARD_LINE = re.compile(r"^SpringBoard never went idle: \d+ of XCUITest's \d+ waits for SpringBoard on this runner ran out")
 
 
 def springboard_sick(annotations):
@@ -174,7 +177,7 @@ def springboard_sick(annotations):
     (a slow SpringBoard slows XCUITest's queries too): an assertion, a failed test case, a crash or a job out of time
     beside it keeps it failed. Retried as a new job, on a fresh runner."""
     errors = [a for a in annotations if a.get("annotation_level") == "failure"]
-    sick = lambda a: a.get("title") == SPRINGBOARD_TITLE and SPRINGBOARD_LINE.search(a.get("message", ""))
+    sick = lambda a: SPRINGBOARD_LINE.search(a.get("message", ""))
     beside = lambda m: FAULTS.EXIT_CODE.search(m) or CANCELED.search(m) or FAULTS.fault(m, FAULTS.STARVED)
     return any(sick(a) for a in errors) and all(sick(a) or beside(a.get("message", "")) for a in errors)
 
@@ -1066,6 +1069,8 @@ def selftest():
     ]
     check(launch_hung(never), "a launch that never made an app process, stopped by ci-within: retried")
     check(launch_hung(never[1:]), "its warning is not an error")
+    untitled = {**never[3], "title": "", "message": "The app never launched: " + never[3]["message"]}
+    check(launch_hung(never[:3] + [untitled]), "the untitled line ci-within.py now prints, its title leading: retried")
     check(not launch_hung(never[:3]), "the shard's own cancel without ci-within's line: not this")
     stopped = {"annotation_level": "failure", "title": "", "message": "Still running 33 min 13 s in: stopping it so "
                "its results can be written and uploaded (gatefold#126)"}
@@ -1119,8 +1124,8 @@ def selftest():
         never[0],
         {"annotation_level": "failure", "title": "FineTuneTapUITests/testFineTuneShowsEveryWordWhole()", "message": "Testing was canceled"},
         {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 122."},
-        {"annotation_level": "failure", "title": "SpringBoard never went idle", "message": "SpringBoard on this runner never "
-         "went idle: 3 of XCUITest's 5 waits for it ran out at 60 s (\"App animations complete notification not "
+        {"annotation_level": "failure", "title": "", "message": "SpringBoard never went idle: 3 of XCUITest's 5 waits for "
+         "SpringBoard on this runner ran out at 60 s (\"App animations complete notification not "
          "received\"), so each of its steps lost a minute. The runner, not the app: SpringBoard is the simulator's, and the "
          "app's own waits are not counted. Stopped; the shard runs once more, on a fresh runner (scripts/ci-within.py)"},
     ]
@@ -1133,7 +1138,8 @@ def selftest():
     check(not springboard_sick(sick + [failed_case]), "...or a test case that failed: not retried")
     check(not springboard_sick(sick + [crash]), "...or an app crash: not retried")
     check(not springboard_sick(sick + [late]), "...or a job out of time: not retried")
-    check(not springboard_sick(sick[:3] + [{**sick[3], "title": ""}]), "its words without ci-within's title: not this")
+    check(not springboard_sick(sick[:3] + [{**sick[3], "message": sick[3]["message"].split(": ", 1)[1]}]),
+          "its words without the title that leads them: not this")
     check(not launch_hung(sick) and not springboard_sick(never), "a hung launch and a sick SpringBoard are told apart")
     answers["annotations"] = sick
     globals()["gh_lines"] = lambda path, jq: answers["jobs" if "/jobs?" in path else "annotations"]

@@ -190,7 +190,7 @@ class SpringBoardWatch:
                 self.waits += self.after_springboard
         if self.misses < self.limit:
             return None
-        return (f"SpringBoard on this runner never went idle: {self.misses} of XCUITest's {self.waits} waits for it ran "
+        return (f"{self.misses} of XCUITest's {self.waits} waits for SpringBoard on this runner ran "
                 "out at 60 s (\"App animations complete notification not received\"), so each of its steps lost a "
                 "minute. The runner, not the app: SpringBoard is the simulator's, and the app's own waits are not "
                 "counted. Stopped; the shard runs once more, on a fresh runner (scripts/ci-within.py)")
@@ -227,7 +227,10 @@ def run(seconds, argv, settle=SETTLE, watch=None, poll=POLL):
         for w in watches:
             line = w.poll(time.monotonic())
             if line:
-                print(f"::error title={w.title}::{line}", flush=True)
+                # Untitled, with the title leading its words: ui-tests.yml's step passes only `::error::` lines through
+                # its grep to the job's log, so a `::error title=...::` line never became an annotation, and
+                # scripts/ci-retry.py never saw a launch that hung.
+                print(f"::error::{w.title}: {line}", flush=True)
                 stop(child, settle)
                 return w.status
         if time.monotonic() >= deadline:
@@ -402,7 +405,10 @@ def launch_selftest():
         ok = f"import sys; open(sys.argv[1], 'w').write({RECORDED!r})"
         status = run(30, [sys.executable, "-c", ok, log], watch=LaunchWatch(log, "UDID", pids=lambda: [], limit=60), poll=0.2)
         assert status == 0, "a command that ends keeps its own status"
-    assert f"::error title={LAUNCH_TITLE}::" in said.getvalue(), said.getvalue()
+    assert f"::error::{LAUNCH_TITLE}: XCUITest's" in said.getvalue(), said.getvalue()
+    # The line passes ui-tests.yml's grep, which keeps `::error::` lines and drops titled ones.
+    shown = re.compile(r"Test Case .*(started|passed|failed|skipped)|\.swift:[0-9]+: error|::error::")
+    assert all(shown.search(l) for l in said.getvalue().splitlines() if l.startswith("::error")), said.getvalue()
 
 
 # ipad-taps-rest's ui.log in main's App run 47641022752 (job 146064119226), as xcodebuild wrote it, 3 of its taps in
@@ -454,7 +460,7 @@ def springboard_selftest():
 
     at, line = feed(SICK)
     assert at == SICK.splitlines().index(SICK.splitlines()[21]) + 1, f"stopped at the third miss, line {at}"
-    assert "3 of XCUITest's 3 waits" in line and "The runner, not the app" in line, line
+    assert line.startswith("3 of XCUITest's 3 waits for SpringBoard") and "The runner, not the app" in line, line
     two = SICK[:SICK.index("    t =   170.35s")]
     assert feed(two) == (None, None), "two misses (main run 47587909332's ipad-place-shelf had one): no stop"
     # A miss after a wait for the app is the app's: not counted, however many.
@@ -474,7 +480,7 @@ def springboard_selftest():
         status = run(30, [sys.executable, "-c", sick, log], settle=5, poll=0.2,
                      watch=[LaunchWatch(log, "UDID", pids=lambda: [], runners=lambda: []), SpringBoardWatch(log)])
         assert status == SPRINGBOARD_SICK and time.monotonic() - began < 15, (status, time.monotonic() - began)
-    assert f"::error title={SPRINGBOARD_TITLE}::SpringBoard on this runner never went idle" in said.getvalue(), said.getvalue()
+    assert f"::error::{SPRINGBOARD_TITLE}: 3 of XCUITest's 3 waits for SpringBoard on this runner" in said.getvalue(), said.getvalue()
     assert SPRINGBOARD_SICK not in (0, 124, LAUNCH_HUNG)
 
 
