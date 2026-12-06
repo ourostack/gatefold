@@ -43,6 +43,10 @@ log="$work/never.log"; : > "$log"
 ( t=0; while [ ! -e "$work/never.done" ] && [ "$t" -lt 60 ]; do
     sleep 0.3; t=$((t + 1)); sample "$log" "$(printf '01:41:%02d' "$t")" 400.00 300
   done ) &
+# Begun only once the writer has written its first sample, so the case tests the cap, not the writer's start-up: begun
+# 0.3 s before that sample, one local run under load read none within the 1 s cap ("last sample none").
+w=0; until grep -q '^cpu: ' "$log" || [ "$w" -ge 600 ]; do sleep 0.05; w=$((w + 1)); done
+if [ "$w" -ge 600 ]; then echo "FAIL: the never-settling writer wrote no sample within 30 s; its log: $(cat "$log")"; fails=$((fails + 1)); fi
 out="$(sh "$here/ci-settle.sh" "$log" 1)"; code=$?; touch "$work/never.done"; wait
 expect "the cap ends it" "$out" "^not settled by the cap, 1 s: last sample 01:41:[0-9]{2} 300 400.00"
 expect "the cap writes a warning annotation" "$out" "^::warning title=Setup load never settled::"
