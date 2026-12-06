@@ -130,6 +130,41 @@ final class QuickLeaveUITests: XCTestCase {
         XCTAssertTrue(past, "the reopen is on \(shown), not past the opened page (\(opened)): the leave kept the page he turned from")
     }
 
+    /// He leaves the app with his book open and comes straight back: leaving reflows none of his book. In the background
+    /// iOS lays the app out for the app switcher's pictures, in dark appearance and, on a phone or a Duo, at the other
+    /// orientation too. The folded Duo's reader followed it into a spread and back: two posture reflows and two resizes
+    /// on main while he left, and main held 1.1 to 2 s (probe run 47620339567). A picture of the page as he left it is
+    /// all the switcher needs. Judged by the reader's count of reflows before he left and once he is back.
+    func testLeavingTheAppReflowsNothing() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "the iPad's switcher pictures keep its size (probe run 47620339567)")
+        app.launchArguments = base + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
+                                      "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31"]
+        app.relaunch()
+        XCTAssertTrue(el("reader.page").waitForExistence(timeout: 120), "the book opened")
+        XCTAssertTrue(reads(1200) { probe("reader.pageReady") == "1" }, "the page never showed")
+        XCTAssertFalse(settle(120).isEmpty, "the page never came up")
+        let before = reflows
+        XCUIDevice.shared.press(.home)
+        // A Duo simulator up for a day can miss the Home press (ReopenLandingUITests).
+        if !app.wait(for: .runningBackground, timeout: 3) {
+            XCUIApplication(bundleIdentifier: "com.apple.springboard").activate()
+        }
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10), "the app never left")
+        // iOS takes the switcher's pictures within 2 s of the leave (probe run 47620339567); 5 s, in reads.
+        _ = reads(25) { false }
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60), "the app never came back")
+        XCTAssertTrue(reads(600) { probe("reader.pageReady") == "1" }, "the page never showed again")
+        // A reflow the return began would show within 2 s.
+        _ = reads(10) { false }
+        let after = reflows
+        print("QUICKLEAVE reflows before leaving \(before), once back \(after)")
+        XCTAssertEqual(after, before, "leaving the app and coming back reflowed his book \(after - before) times")
+    }
+
+    /// The reader's reflows so far: the number its reflow probe begins with, 0 before the first.
+    private var reflows: Int { Int((probe("reader.reflow") ?? "").prefix { $0.isNumber }) ?? 0 }
+
     /// "file@progression" as its file and progression, ("", -1) when it isn't one.
     private func place(_ tag: String) -> (String, Double) {
         let parts = tag.split(separator: "@")
