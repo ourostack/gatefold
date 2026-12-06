@@ -61,7 +61,10 @@ final class ReopenPictureTurnUITests: XCTestCase {
         }
         sleep(4)
         app.quit()
-        app.launchArguments = common
+        // The picture stays 8 s past the page's ready, so the turn's screenshots (3 s from when the turn returns) find it
+        // however soon the page is ready: on main run 47626103402 it lifted 1043 ms after the turn was asked, before the
+        // first screenshot, in 3 reopens of 4 (`LaunchOptions.holdReopenPicture`).
+        app.launchArguments = common + ["-GatefoldHoldReopenPicture", "8"]
         app.relaunch()
 
         let picture = app.descendants(matching: .any)["reader.reopenPicture"].firstMatch
@@ -150,9 +153,11 @@ final class ReopenPictureTurnUITests: XCTestCase {
         // GeometryReader twice, though its size and insets were the same (probe run 47599530094), about 35 ms of main in
         // the turn's first frame (probe run 47592975586), and the root's rebuilds and the iPad camera's region moving
         // built it again (6 or 7 builds a turn in all, run 47605007317). Up to 2 remain: SwiftUI sometimes builds the shelf
-        // in the turn though its == was never asked (`LibraryView: @self changed`, probe run 47616953892), and its place
-        // saved on the turned page about 4 s on changes the library, which builds the shelf's content again beneath the
-        // book (after this count, which is taken at the first turned screenshot).
+        // in the turn though its == was never asked (`LibraryView: @self changed`, probe run 47616953892), and about a
+        // second after the page loads the reading session's count changes the book, which builds the shelf's content
+        // again beneath it (probe run 47636459388); on a starved runner the page loads before the first turned
+        // screenshot. His place saved on the turned page about 4 s on builds it again too, after this count. The Cloud's
+        // place fetched again unchanged no longer writes the books, which built it once more (main run 47623888326).
         let buildsTurned = buildsAtTurn ?? value("reader.shelfBuilds")
         print("REOPENTURN attempt \(attempt): the shelf's content built \(buildsUpright) times upright, \(buildsTurned) at the turn")
         if let upright = Int(buildsUpright), let turned = Int(buildsTurned) {
