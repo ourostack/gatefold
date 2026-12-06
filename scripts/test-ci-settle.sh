@@ -38,10 +38,13 @@ expect "a half-written sample waits for its cpu line" "$out" "^settled after [0-
 if printf '%s\n' "$out" | grep -q "expression"; then echo "FAIL: a half-written sample made a shell error: $out"; fails=$((fails + 1)); else echo "ok: a half-written sample makes no shell error"; fi
 
 # 4. A runner that never settles ends at the cap, with a warning annotation and exit 0.
+# Its busy samples come every 0.3 s until it has ended.
 log="$work/never.log"; : > "$log"
-( for t in 01 02 03 04 05 06; do sleep 0.3; sample "$log" "01:41:$t" 400.00 300; done ) &
-out="$(sh "$here/ci-settle.sh" "$log" 1)"; code=$?; wait
-expect "the cap ends it" "$out" "^not settled by the cap, 1 s: last sample 01:41:0[0-9] 300 400.00"
+( t=0; while [ ! -e "$work/never.done" ] && [ "$t" -lt 60 ]; do
+    sleep 0.3; t=$((t + 1)); sample "$log" "$(printf '01:41:%02d' "$t")" 400.00 300
+  done ) &
+out="$(sh "$here/ci-settle.sh" "$log" 1)"; code=$?; touch "$work/never.done"; wait
+expect "the cap ends it" "$out" "^not settled by the cap, 1 s: last sample 01:41:[0-9]{2} 300 400.00"
 expect "the cap writes a warning annotation" "$out" "^::warning title=Setup load never settled::"
 [ "$code" = 0 ] && echo "ok: the cap never fails the job" || { echo "FAIL: exit $code at the cap"; fails=$((fails + 1)); }
 
@@ -49,5 +52,16 @@ expect "the cap writes a warning annotation" "$out" "^::warning title=Setup load
 out="$(sh "$here/ci-settle.sh" "$work/missing.log" 1 2>&1)"; code=$?
 expect "no log ends at the cap" "$out" "^not settled by the cap, 1 s: last sample none"
 [ "$code" = 0 ] && echo "ok: no log never fails the job" || { echo "FAIL: exit $code with no log"; fails=$((fails + 1)); }
+
+# 6. The cap is at least its seconds, never less: counted in whole seconds, a 1 s cap ended 0.1 s in, before any sample
+# (#1107's run 47695048038). Five runs, each starting wherever in a second it happens to, looking every 20 ms.
+ms() { perl -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e 'printf "%d\n", clock_gettime(CLOCK_MONOTONIC) * 1000'; }
+shortest=""
+for _ in 1 2 3 4 5; do
+  began="$(ms)"; CI_SETTLE_POLL=0.02 sh "$here/ci-settle.sh" "$work/missing.log" 1 > /dev/null 2>&1; took=$(($(ms) - began))
+  [ -n "$shortest" ] && [ "$shortest" -le "$took" ] || shortest="$took"
+done
+if [ "$shortest" -ge 1000 ]; then echo "ok: a 1 s cap waits at least 1 s (shortest of 5: $shortest ms)"
+else echo "FAIL: a 1 s cap ended after $shortest ms"; fails=$((fails + 1)); fi
 
 [ "$fails" = 0 ] && echo "ci-settle: all passed" || { echo "ci-settle: $fails failed"; exit 1; }

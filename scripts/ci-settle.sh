@@ -12,19 +12,23 @@
 # after 92 s. It says how long it waited and the sample it ended on, so each wait is measured; at the cap it writes a
 # warning annotation. It reads each sample as ci-load-sample.sh writes it (every 20 s), looking every 5 s.
 # CI_SETTLE_CPUS and CI_SETTLE_POLL stand in for the CPU count and the 5 s in its test.
+# Its time is perl's monotonic clock, in ms: counted in whole seconds (`date +%s`), a 1 s cap could end 0.1 s in, and any
+# cap up to a second early (#1107's run 47695048038). The runners' `sh` (dash on Ubuntu, bash 3.2 on the Macs) has no
+# $EPOCHREALTIME, and perl is on both.
 set -u
 log="$1"
 cap="$2"
 cpus="${CI_SETTLE_CPUS:-$(sysctl -n hw.ncpu)}"
 poll="${CI_SETTLE_POLL:-5}"
 bar=$((cpus * 2))
-start="$(date +%s)"
+now_ms() { perl -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e 'printf "%d\n", clock_gettime(CLOCK_MONOTONIC) * 1000'; }
+start="$(now_ms)"
 seen="$(grep -c '^== [0-9]' "$log" 2>/dev/null)" || seen=0
 under=0
 last="none"
 while :; do
-  now="$(date +%s)"
-  waited=$((now - start))
+  elapsed=$(($(now_ms) - start))
+  waited=$((elapsed / 1000))
   count="$(grep -c '^== [0-9]' "$log" 2>/dev/null)" || count=0
   if [ "$count" -gt "$seen" ]; then
     # `== HH:MM:SS { 1m 5m 15m }`, then its `cpu: ... runnable N (simulator M) ...` line. A sample counts once its
@@ -42,7 +46,7 @@ while :; do
       fi
     fi
   fi
-  if [ "$waited" -ge "$cap" ]; then
+  if [ "$elapsed" -ge $((cap * 1000)) ]; then
     echo "not settled by the cap, ${cap} s: last sample ${last} (at, runnable threads, 1-minute load); bar ${bar} runnable"
     echo "::warning title=Setup load never settled::The first test started at the settle cap (${cap} s) with the runner still past ${bar} runnable threads; last sample ${last} (at, runnable, 1-minute load). Its tests ran on a starved runner."
     exit 0
