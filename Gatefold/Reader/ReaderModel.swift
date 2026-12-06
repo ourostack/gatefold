@@ -660,6 +660,10 @@ final class ReaderModel {
         return b - a
     }
 
+    /// The beat, in ms, between the two looks that count the chapter in view: one taken while the web view still lays out
+    /// reads short (build 17, #22).
+    static let secondLookAfterMs = 200
+
     /// Numbers the screen in view. A new layout (size, spread, type) starts from its own kept counts,
     /// or none, and counts the rest behind the page; `recount` restarts that after a reflow stopped it.
     func refreshScreenNumbers(recount: Bool = false) async {
@@ -683,11 +687,17 @@ final class ReaderModel {
         guard keeper.reflowing == nil, let (href, geometry) = await page?.screenGeometry(), screenLayout == key, screenPages?.layout == key else { return }
         // The chapter in view counts too, once two looks agree (a web view still laying out reads short).
         if screenPages?.pages(of: href) == nil, geometry.isClean {
-            try? await Task.sleep(for: .milliseconds(200))
-            if let (again, second) = await page?.screenGeometry(), again == href, second.columns == geometry.columns,
+            try? await Task.sleep(for: .milliseconds(Self.secondLookAfterMs))
+            let second = await page?.screenGeometry()
+            if let (again, look) = second, again == href, look.columns == geometry.columns,
                keeper.reflowing == nil, screenPages?.layout == key {
-                screenPages?.record(href: href, geometry: second)
+                screenPages?.record(href: href, geometry: look)
                 if let map = screenPages { pageStore.save(map) }
+            } else if keeper.reflowing == nil, screenPages?.layout == key {
+                // How often the second look disagrees, and how, says whether a wait for the page to settle would do
+                // better than a fixed beat.
+                let saw = second.map { $0.0 == href ? "\($0.1.columns) columns" : "another chapter" } ?? "no answer"
+                readerLog.notice("pages: the chapter in view read \(geometry.columns, privacy: .public) columns, then \(saw, privacy: .public) \(Self.secondLookAfterMs, privacy: .public) ms later; not counted")
             }
         }
         guard screenPages?.layout == key else { return }
