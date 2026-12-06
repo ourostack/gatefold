@@ -2791,7 +2791,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             placingGeneration = generation
             let moved = await keepOnLeft(target, purpose: .restore, current: current)?.visible
             if let moved { after = moved }
-            if LaunchOptions.screenLagsPlace || screenLagsPlaceForTest, current(), let scroll = Self.webViewOnScreen(in: navigator.view)?.scrollView,
+            if LaunchOptions.screenLagsPlace, current(), let scroll = Self.webViewOnScreen(in: navigator.view)?.scrollView,
                scroll.contentOffset.x >= scroll.bounds.width {
                 scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x - scroll.bounds.width, y: scroll.contentOffset.y), animated: false)
                 readerLog.notice("UI test: the scroll view left on the spread before his after the restore's moves (GatefoldScreenLagsPlace)")
@@ -3120,6 +3120,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // for the one after it (gatefold#1079).
         await screenTakesThePagesWidth()
         guard stillWanted() else { return visible }
+        screenLagsForTest()
         if let now = screenNow(), ScreenPageGeometry.document(now.path, isChapter: place.href.string),
            ScreenPageGeometry.holds(progression: at, scrollWidth: now.scrollWidth, scrollLeft: now.scrollLeft, viewportWidth: now.viewportWidth) {
             readerLog.notice("late look: the scroll view shows his words' spread at once")
@@ -6214,9 +6215,18 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Tests: the page's script says it landed, but at its chapter's head, two pages short of his anchor, as Readium's
     /// `scrollToId` did on #1091's unit job (run 47644725827: "as revealed, the scroll view at 0.0, anchor left 956.0").
     var scriptLandsAtItsHeadForTest = false
-    /// Tests: the restore leaves the scroll view a spread before his once its moves are done, as
-    /// `LaunchOptions.screenLagsPlace` does in UI tests, so the late look must bring the screen to his words.
+    /// Tests: the scroll view is a spread before his as the late look looks at the screen, as
+    /// `LaunchOptions.screenLagsPlace` leaves it in UI tests, so the late look must bring the screen to his words. Moved
+    /// just before that look, after the late look's read of the page's script: moved as the restore's moves end, the
+    /// script could hear the move before that read, and the late look's own jump to his words put the scroll view back on
+    /// his spread, with no move left for the test to see (App runs 47695807388 and 47693060881).
     var screenLagsPlaceForTest = false
+    private func screenLagsForTest() {
+        guard screenLagsPlaceForTest, let scroll = Self.webViewOnScreen(in: navigator.view)?.scrollView,
+              scroll.contentOffset.x >= scroll.bounds.width else { return }
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x - scroll.bounds.width, y: scroll.contentOffset.y), animated: false)
+        readerLog.notice("test: the scroll view left on the spread before his as the late look looks at the screen")
+    }
     /// Tests: once the page has heard the late look's move of its scroll view onto his words' spread, the page scrolls
     /// itself back to where it was before the move, and the scroll view follows, as the page's stale scroll did on Real
     /// unfold (main runs 47602411844, 47661572439 and 47667449232: brought there, then back on the spread before his as
