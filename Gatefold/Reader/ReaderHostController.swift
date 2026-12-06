@@ -362,6 +362,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var panForward = true
     /// Set when the pan ends before the turn is ready; the preparing task finishes with it.
     private var panEnded: Bool?
+    /// His drag of the page (curl or fade) is on it, from its begin to its lift, whether it lifted a leaf or waits for
+    /// Readium (`panWaits`).
+    private var dragging = false
     private var columns = 1
 
     init(model: ReaderModel, publication: Publication, initialLocation: Locator?, preferences: EPUBPreferences) throws {
@@ -3134,6 +3137,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let from = Self.webViewOnScreen(in: navigator.view)?.scrollView.contentOffset.x
         var came = false, holds = false, moves = 0
         while moves < Self.screenMoves {
+            // Never against him: once his drag or turn has the page, the place is his to move, and the scroll view is
+            // left to it. His turn ends the restore only once it lands (`hisMoves`), and a move under a lifted leaf
+            // would shift the page he's turning from.
+            if hisHandOnThePage(Self.webViewOnScreen(in: navigator.view)) {
+                readerLog.notice("late look: his drag or turn has the page after \(moves, privacy: .public) moves; the late look leaves his place to it")
+                return visible
+            }
             came = await bringScreen(to: place)
             moves += 1
             lateLookMovesForTest += 1
@@ -3158,6 +3168,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         readerLog.notice("late look: the scroll view was off his words' spread; \(how, privacy: .public) after \(moves, privacy: .public) moves in \(ReaderModel.ms(since: started), privacy: .public) ms")
         guard stillWanted() else { return visible }
         return await liveVisibleRange() ?? visible
+    }
+
+    /// His drag of the page or his turn is under way, or his finger is on the page's own scroll view (a slide's swipe).
+    private func hisHandOnThePage(_ web: WKWebView?) -> Bool {
+        dragging || isTurning || web?.scrollView.isTracking == true || web?.scrollView.isDecelerating == true
     }
 
     /// How many times the late look brings the scroll view to his words' spread before it lets it stand as it is.
@@ -4668,6 +4683,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// His drag of the page (curl or fade) begins at `point`; `finger`: where his finger is now.
     private func dragBegan(at point: CGPoint, forward: Bool, finger: @escaping @MainActor () -> CGPoint) {
         guard let model = weakModel else { return }
+        dragging = true
         panForward = forward
         panStart = point
         if model.chromeVisible { model.setChrome(false) }
@@ -4690,6 +4706,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// His drag lets go of the page: `complete`, it turns.
     private func dragLifted(complete: Bool, velocity: CGFloat) {
+        dragging = false
         if panWaits {
             panWaits = false
             deferredSwipe?.add(.lift)
