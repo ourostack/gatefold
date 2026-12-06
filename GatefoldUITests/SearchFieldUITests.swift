@@ -105,7 +105,8 @@ final class SearchFieldUITests: XCTestCase {
                 let mine = element.map { ours.contains($0.identifier) || $0.elementType == .searchField
                     || ($0.elementType == .staticText && $0.label == "Search") } ?? false
                 print("SEARCHFIELD audit \(when): \(mine ? "judged" : "not ours") \(issue.auditType) "
-                    + "\(issue.compactDescription) on \(element.map { "\($0.elementType.rawValue) \($0.identifier) '\($0.label)'" } ?? "nothing")")
+                    + "\(issue.compactDescription) on \(element.map { "\($0.elementType.rawValue) \($0.identifier) '\($0.label)' \($0.frame)" } ?? "nothing"): "
+                    + issue.detailedDescription)
                 return !mine
             }
         } catch {
