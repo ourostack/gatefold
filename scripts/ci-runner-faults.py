@@ -12,6 +12,7 @@ import path. Add a signature here, with the run it was seen on, and every reader
 import importlib.util
 import os
 import re
+import subprocess
 import sys
 
 # What xcodebuild says when XCTest's runner never got going (ci-bootstrap.py reads them only from a log in which no
@@ -130,6 +131,27 @@ def fault(text, signatures=FAULTS):
     return None
 
 
+# A job's log, read with `gh api`. GitHub's job logs carry the runner's colour codes (each step's script is printed
+# after `\x1b[36;1m`), and the hosted runners' gh refuses to print a response with terminal escape sequences unless it
+# is told to: "the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway",
+# exit 1. So every job log CI read failed: main run 47623888326's "Which places were cancelled" (job 146009350768) read
+# "Unfold at 0.12"'s log (job 146002708030) three times, got that answer each time, and the place's SimLaunchHost crash
+# was never retried. An older gh (2.86) has no such flag and says "unknown flag", so it is asked again without it.
+ESCAPES = "--allow-escape-sequences"
+
+
+def job_log(job_id, run=subprocess.run):
+    """`gh api`'s answer for job `job_id`'s log, as a CompletedProcess (returncode, stdout, stderr). An empty answer is
+    a failed read (exit 1), never a log with nothing in it: a job that ran has at least its set-up lines."""
+    path = ["gh", "api", f"repos/{{owner}}/{{repo}}/actions/jobs/{job_id}/logs"]
+    got = run(path + [ESCAPES], capture_output=True, text=True)
+    if got.returncode != 0 and "unknown flag" in (got.stderr or "") and ESCAPES in (got.stderr or ""):
+        got = run(path, capture_output=True, text=True)
+    if got.returncode == 0 and not (got.stdout or "").strip():
+        return subprocess.CompletedProcess(got.args, 1, "", f"gh api answered job {job_id}'s log with nothing")
+    return got
+
+
 def load(name):
     """Another script in this folder, as a module (its dashes kept), for `python3 -I` callers."""
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
@@ -230,7 +252,45 @@ def selftest():
         if fault(text) is not None:
             bad += 1
             print(f"FAIL: {text[:70]!r} is in FAULTS, whose readers can't tell it from an upload after a failed test")
-    total = len(cases) + len(unstarted) + len(tests) + len(names) + len(starving) + len(exits) + 2 * len(offline)
+    # A job's log: the hosted runners' gh prints one only with ESCAPES (main run 47623888326's unread 0.12); an older gh
+    # doesn't know the flag and prints it without.
+    coloured = "2026-12-06T07:57:34Z \x1b[36;1mecho done\x1b[0m\n13 crash reports since the job started\n"
+    refused = "the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway"
+
+    def gh(refuses, knows_flag):
+        asked = []
+
+        def run(args, **_):
+            asked.append(args)
+            if ESCAPES in args and not knows_flag:
+                return subprocess.CompletedProcess(args, 1, "", f"unknown flag: {ESCAPES}\n\nUsage:  gh api <endpoint>")
+            if refuses and ESCAPES not in args:
+                return subprocess.CompletedProcess(args, 1, "", refused)
+            return subprocess.CompletedProcess(args, 0, coloured, "")
+        return run, asked
+
+    logs = []
+    for refuses, knows_flag, why in ((True, True, "a gh that refuses escape sequences is told to allow them"),
+                                     (False, False, "a gh without the flag is asked again without it")):
+        run, asked = gh(refuses, knows_flag)
+        got = job_log(146002708030, run)
+        logs.append(why)
+        if got.returncode != 0 or got.stdout != coloured or not asked[0][-1] == ESCAPES:
+            bad += 1
+            print(f"FAIL: job_log: {why}: exit {got.returncode}, {got.stderr!r}, asked {asked}")
+    failing = lambda args, **_: subprocess.CompletedProcess(args, 1, "", "HTTP 502: Bad Gateway")
+    empty = lambda args, **_: subprocess.CompletedProcess(args, 0, "\n", "")
+    logs.append("an empty answer is a failed read")
+    got = job_log(1, empty)
+    if got.returncode == 0 or "with nothing" not in got.stderr:
+        bad += 1
+        print(f"FAIL: job_log: an empty log passed as read: exit {got.returncode}, {got.stderr!r}")
+    logs.append("a log GitHub doesn't give fails, once")
+    got = job_log(1, failing)
+    if got.returncode == 0:
+        bad += 1
+        print("FAIL: job_log: a read that failed for another reason passed")
+    total = len(cases) + len(unstarted) + len(tests) + len(names) + len(starving) + len(exits) + 2 * len(offline) + len(logs)
     print(f"{total - bad} of {total} passed")
     return 1 if bad else 0
 

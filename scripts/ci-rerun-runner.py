@@ -119,14 +119,15 @@ def cancelled_by(repo, jobs):
 
 def evidence(repo, job_id):
     text = []
-    for path in (f"{repo}/check-runs/{job_id}/annotations", f"{repo}/actions/jobs/{job_id}/logs"):
-        try:
-            got = gh("api", path, *(["--jq", ".[].message"] if path.endswith("annotations") else []))
-        except subprocess.CalledProcessError:
-            continue
-        text.append(got if path.endswith("annotations") else errors(got))
-        if MARK.search(text[-1]):
-            break
+    try:
+        text.append(gh("api", f"{repo}/check-runs/{job_id}/annotations", "--jq", ".[].message"))
+    except subprocess.CalledProcessError:
+        pass
+    if not (text and MARK.search(text[-1])):
+        # Read with the escape-sequence flag the runners' gh needs for a log (ci-runner-faults.py job_log).
+        read = FAULTS.job_log(job_id)
+        if read.returncode == 0:
+            text.append(errors(read.stdout))
     return "\n".join(text)
 
 
