@@ -105,4 +105,61 @@ final class WebWarmupTests: XCTestCase {
         await WebWarmup.tripOutForTest?.value
         XCTAssertTrue(web.superview === page, "the trip out took the book's web view out of its page")
     }
+    /// A book that opens with no warm web view kept starts one at once, in the window, and the open's wait ends once its
+    /// warm page has loaded: the book's first request then goes to a page process through its start-up that has loaded
+    /// QuickLook (gatefold#94).
+    func testAnOpenWithNoWarmWebViewStartsOneAndWaitsForItsPage() async throws {
+        WebWarmup.forgetForTest()
+        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        XCTAssertFalse(EPUBNavigatorViewController.hasWarmWebView)
+        WebWarmup.startForOpen()
+        let web = try XCTUnwrap(WebWarmup.view, "the open started the warm-up")
+        XCTAssertTrue(EPUBNavigatorViewController.hasWarmWebView)
+        XCTAssertNotNil(web.window, "its web view is in the window, where its page process isn't suspended")
+        _ = await WebWarmup.untilUpForOpen(limit: .seconds(120))
+        XCTAssertTrue(WebWarmup.pageIsUp, "the open's wait ended before the warm page was up")
+        XCTAssertEqual(WebWarmup.newestLoaded, true, "its warm page didn't load")
+        XCTAssertTrue(WebWarmup.loadedItsPageFirst(web))
+        let again = await WebWarmup.untilUpForOpen(limit: .seconds(120))
+        XCTAssertEqual(again, 0, "a page that is up is waited for again")
+    }
+
+    /// A second open while the warm-up's web view is kept makes no other.
+    func testAnOpenWithTheWarmUpsWebViewKeptMakesNoOther() async throws {
+        WebWarmup.forgetForTest()
+        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        WebWarmup.startForOpen()
+        let web = try XCTUnwrap(WebWarmup.view)
+        WebWarmup.startForOpen()
+        XCTAssertTrue(WebWarmup.view === web, "a second open made another web view")
+        _ = await WebWarmup.untilUpForOpen(limit: .seconds(120))
+    }
+
+    /// Let go before its warm page loaded, it isn't counted as loaded, and the open's wait ends then.
+    func testLetGoBeforeItsPageLoadedItIsNotLoadedFirst() async throws {
+        WebWarmup.forgetForTest()
+        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        WebWarmup.startForOpen()
+        let web = try XCTUnwrap(WebWarmup.view)
+        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        let began = Date()
+        _ = await WebWarmup.untilUpForOpen(limit: .seconds(30))
+        XCTAssertLessThan(Date().timeIntervalSince(began), 5, "the wait outlived the web view")
+        XCTAssertFalse(WebWarmup.loadedItsPageFirst(web))
+    }
+
+    /// A page that never comes up holds the open for the wait's limit only.
+    func testTheOpensWaitEndsAtItsLimit() async throws {
+        WebWarmup.forgetForTest()
+        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        WebWarmup.startForOpen()
+        let web = try XCTUnwrap(WebWarmup.view)
+        // Out of every window its page process is suspended, so its page doesn't come up.
+        web.removeFromSuperview()
+        let began = Date()
+        let waited = await WebWarmup.untilUpForOpen(limit: .milliseconds(300))
+        if !WebWarmup.pageIsUp { XCTAssertGreaterThanOrEqual(waited, 290) }
+        XCTAssertLessThan(Date().timeIntervalSince(began), 5)
+        WebWarmup.forgetForTest()
+    }
 }
