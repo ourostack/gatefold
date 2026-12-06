@@ -623,8 +623,11 @@ jobs:
           TESTS: ${{ (needs.changes.outputs.native != 'false' || github.event_name == 'pull_request' && needs.changes.outputs.compile != 'false') }}
         run: |
           set -o pipefail
+          # Probe only (probe/rotate-frames-o): Release's code generation with Debug's test hooks, to time the turn as
+          # TestFlight's optimised Swift runs it. The hooks are `#if DEBUG`, so a Release build can't run the tests.
           xcodebuild build-for-testing -project Gatefold.xcodeproj -scheme Gatefold \
             -destination 'generic/platform=iOS Simulator' ARCHS="$(uname -m)" \
+            SWIFT_OPTIMIZATION_LEVEL=-O SWIFT_COMPILATION_MODE=wholemodule GCC_OPTIMIZATION_LEVEL=s ENABLE_DEBUG_DYLIB=NO \
             -derivedDataPath "$RUNNER_TEMP/dd" 2>&1 | tee "$RUNNER_TEMP/build.log" | tail -60
           ls "$RUNNER_TEMP"/dd/Build/Products/*.xctestrun
           # The merge queue's build only proves it compiles: no shard or unit test downloads it (`unit`'s `if`).
