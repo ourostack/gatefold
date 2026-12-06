@@ -652,6 +652,27 @@ enum ReaderJS {
     });
     """
 
+    /// True once the page's own scroll (`scrollX`, or `scrollY` down the page) has caught up with its layout's (minus its
+    /// root's box, `pageScrollInLayout`), to half a point; false if it doesn't within `ms`. Heard on the page's scroll
+    /// events, nothing polled. Right after a script's scroll, WebKit lays the page out at the new place at once but its
+    /// `scrollX` says the old one until a scroll event: Readium's `scrollToId` moved the page to 4194, his anchor's box
+    /// read 24, and `scrollX` in the same turn still said 0 (#1097, run 47699752864 attempt 2). A function body for
+    /// `callAsyncJavaScript`.
+    static let scrollMatchesLayout = """
+    const root = document.documentElement;
+    const apart = () => axis === 'y'
+      ? Math.abs(window.scrollY + root.getBoundingClientRect().top) > 0.5
+      : Math.abs(window.scrollX + root.getBoundingClientRect().left) > 0.5;
+    if (!apart()) return true;
+    return await new Promise((done) => {
+      let timer = null;
+      const end = (ok) => { removeEventListener('scroll', look); clearTimeout(timer); done(ok); };
+      const look = () => { if (!apart()) end(true); };
+      timer = setTimeout(() => end(!apart()), ms);
+      addEventListener('scroll', look, { passive: true });
+    });
+    """
+
     /// Answers once the page's layout has what it is laid out from: the document's load (`readyState` "complete", or
     /// its `load` event), every stylesheet `<link>` loaded or failed, and its fonts ready. Or at `ms`, whichever is
     /// first; a wait the load ended, one task after it. Heard on those events alone, never on frames: a hidden page may

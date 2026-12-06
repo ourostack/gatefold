@@ -632,6 +632,23 @@ import WebKit
         #expect(host.lastCheckMovesForTest == 2, "the check moved the page, the page went back, and the check moved it again")
     }
 
+    /// Just before the last resort's script lands, its scroll view is moved two pages on natively, and the page is asked
+    /// at once, before it can have heard of the move (#1097). Readium's scroll adds his anchor's box to the page's own
+    /// scroll; read from a page that hadn't heard, the two can be from different places. The page lands only once it has
+    /// heard where its scroll view is, and his anchor is on screen as revealed.
+    @Test(.timeLimit(.minutes(4)), .noPageCount) func whenTheScrollViewMovesUnheardBeforeTheScriptHisAnchorIsOnScreenAsItIsRevealed() async throws {
+        let rig = try await Self.rig("last-resort-unheard-move")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        host.reloadFailsForTest = true
+        host.scrollViewMovesUnheardForTest = true
+        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil }, skipsBlankLimit: true)
+        try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
+        #expect(!host.scrollViewMovesUnheardForTest, "the scroll view was moved before the script")
+        #expect(host.lastResortShown?.how == "its scripts")
+        try await Self.expectHisAnchor(host, "the scroll view moved unheard before the script")
+    }
+
     /// A page whose stylesheets come only after the last resort's script has landed is laid out again when they do, and
     /// his anchor moves with it: in run 47676665399 the check found it on screen, and as the page was revealed it was 2
     /// pages on. The chapter's stylesheets are held until the page begins its wait for its layout to settle, or, with no

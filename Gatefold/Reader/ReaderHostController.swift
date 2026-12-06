@@ -856,8 +856,24 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return false
         }
         readerLog.notice("standby: swapped in unloaded, its page to be shown as it stands")
+        lastResortPagePast = Self.pagePast(Self.web(on: locator, in: page), as: "the standby page, swapped in unloaded")
         swapIn(next)
         return true
+    }
+
+    /// The last resort's page's past, read as the standby was swapped in unloaded (`pagePast`); nil when the last resort
+    /// shows the page that was in view.
+    private var lastResortPagePast: String?
+
+    /// What a page carried from before the last resort took it (#1097): which page it is, the pages its web view showed
+    /// before this one, where its scroll view was, whether it was ever drawn (its alpha) and whether it was in a window.
+    /// A page that carries an old layout from an earlier life can read his anchor's box at 24 while its own scroll and
+    /// its scroll view both say its head (run 47684519046).
+    private static func pagePast(_ web: WKWebView?, as which: String) -> String {
+        guard let web else { return "\(which), with no web view on its file" }
+        let before = web.backForwardList.backList.map { $0.url.lastPathComponent }
+        let scroll = web.scrollView
+        return "\(which): \(before.count) pages before this one in its web view (\(before.suffix(3).joined(separator: ", "))), its scroll view at \(Int(scroll.contentOffset.x)),\(Int(scroll.contentOffset.y)), alpha \(String(format: "%.2f", scroll.alpha)), \(web.window == nil ? "in no window" : "in a window")"
     }
 
     /// Whether `view` holds a web view on `locator`'s file.
@@ -5765,6 +5781,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 && navigator.viewIfLoaded.flatMap({ Self.webViewOnScreen(in: $0) }) === web
         }
         let id = Self.anchorID(of: target)
+        let past = lastResortPagePast ?? Self.pagePast(web, as: "the page in view")
+        lastResortPagePast = nil
+        readerLog.notice("place: the last resort's page is \(past, privacy: .public)")
         // Landed and measured only once the page's layout has what it is laid out from (`ReaderJS.layoutSettled`): its
         // load, its stylesheets and its fonts, heard on their events, never on frames, which a hidden page may not get.
         // Measured before its stylesheets came, the check found his anchor on screen, and the page, laid out again as they
@@ -5781,6 +5800,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let settleText = settle.map { $0.settled ? "settled in \($0.ms) ms" : "still owed \($0.waiting.joined(separator: ", ")) at its \($0.ms) ms limit; landed as it stands" } ?? "didn't answer; landed as it stands"
         readerLog.notice("place: the last resort's page layout \(settleText, privacy: .public)")
         lastLayoutSettleForTest = settle
+        guard current() else { return }
+        scrollViewMovesUnheardForTest(web)
+        // Landed only once the page has heard where its scroll view is (`scrollsAgree`): Readium's scroll adds his
+        // anchor's box to the page's own scroll, and a page that hasn't heard of its scroll view's last move lands by
+        // where it was before it.
+        if await scrollsAgree(web, after: .scrollView) == false {
+            readerLog.notice("place: the last resort's page hadn't heard where its scroll view is within 1 s; landed as it stands")
+        }
         guard current() else { return }
         var how = "its scripts"
         if let reached = await landByScript(web, target: target, id: id) {
@@ -5942,7 +5969,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             try? await Task.sleep(for: LastResort.scriptWait)
             return nil
         }
-        let reached = Self.pagesRunAcross(web.scrollView) ? "window.scrollX" : "window.scrollY"
+        // Where the script took the page, as its layout has it: read in the script's own turn, `scrollX` still said the
+        // page's old place, 0, with his anchor's box already at the new one, and the landing waited for the scroll view to
+        // reach 0, where it already was; the page was revealed at its chapter's head (#1097, run 47699752864 attempt 2).
+        let reached = Self.pageScrollInLayout(across: Self.pagesRunAcross(web.scrollView), rtl: navigator.settings.readingProgression == .rtl)
         let dir = navigator.settings.readingProgression == .rtl ? "rtl" : "ltr"
         let scroll: String
         if scriptLandsAtItsHeadForTest {
@@ -5962,14 +5992,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // (#950, run 47655582386, fixed in ourostack/swift-toolkit#42). Read only: a probe that scrolled the page here
         // and put it back (run 47660625696) had the page's late scroll undo the check's move before the reveal.
         let anchor = id.map { "document.getElementById(\(Self.jsString($0)))" } ?? "null"
-        let seen = """
-            (function(){var e=\(anchor), at=\(reached);\
-            var out=[at, e?e.offsetLeft:null, e?e.getBoundingClientRect().left:null, document.documentElement.scrollWidth,\
-            document.visibilityState, window.innerWidth, document.readyState,\
-            Array.from(document.querySelectorAll('link[rel~="stylesheet"]')).filter(function(l){return !l.sheet;}).length];\
-            return out;})()
-            """
-        guard let answer = await ask(web, "(\(scroll)) === true ? \(seen) : null", within: LastResort.scriptWait),
+        // Where each side said the page was before the script scrolled it, and after: the scroll view's offset, the page's
+        // scrollX, its scrolling element's scrollLeft and its visual viewport's pageLeft. In the script's own turn #1097's
+        // red run read his anchor's box at 24 with scrollX 0: the page was laid out 9 pages on, its scrollX not yet told
+        // (run 47699752864 attempt 2).
+        let shownBefore = Self.pagesRunAcross(web.scrollView) ? web.scrollView.contentOffset.x : web.scrollView.contentOffset.y
+        let seen = Self.landingScript(anchor: anchor, scroll: scroll, reached: reached)
+        guard let answer = await ask(web, seen, within: LastResort.scriptWait),
               let data = answer.data(using: .utf8), let read = try? JSONSerialization.jsonObject(with: data) as? [Any],
               let landed = (read.first as? NSNumber)?.doubleValue else { return nil }
         func said(_ i: Int) -> String { (read.dropFirst(i).first as? NSNumber).map { String(format: "%.0f", $0.doubleValue) } ?? "none" }
@@ -5979,6 +6008,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // and the anchor moves (run 47676665399: on screen at the check, 2 pages on as revealed).
         let readyState = read.dropFirst(6).first as? String ?? "none"
         readerLog.notice("place: the last resort's script landed at \(String(format: "%.0f", landed), privacy: .public); as it ran, his anchor's offsetLeft \(said(1), privacy: .public), its box's left \(said(2), privacy: .public), the document's scrollWidth \(said(3), privacy: .public), the page \(String(format: "%.0f", web.scrollView.bounds.width), privacy: .public) wide (\(said(5), privacy: .public) to its scripts), \(visibility, privacy: .public), its document \(readyState, privacy: .public) with \(said(7), privacy: .public) stylesheets not yet loaded")
+        func sidesSaid(_ i: Int) -> String {
+            guard let three = read.dropFirst(i).first as? [Any] else { return "unread" }
+            let n = three.map { ($0 as? NSNumber).map { String(format: "%.0f", $0.doubleValue) } ?? "none" }
+            return "scrollX \(n[0]), scrollLeft \(n.count > 1 ? n[1] : "none"), pageLeft \(n.count > 2 ? n[2] : "none")"
+        }
+        let shownAfter = Self.pagesRunAcross(web.scrollView) ? web.scrollView.contentOffset.x : web.scrollView.contentOffset.y
+        readerLog.notice("place: the last resort's page before its script: the scroll view at \(String(format: "%.0f", shownBefore), privacy: .public), the page's \(sidesSaid(8), privacy: .public); as it answered: the scroll view at \(String(format: "%.0f", shownAfter), privacy: .public), the page's \(sidesSaid(9), privacy: .public)")
         let probe = ScriptProbe(landed: landed, visibility: visibility, scrollWidth: number(3), innerWidth: number(5), frameRan: nil,
                                 readyState: readyState, sheetsWaiting: number(7).map { Int($0) })
         lastScriptProbeForTest = probe
@@ -5990,6 +6026,25 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             self?.lastScriptProbeForTest?.frameRan = ran
         }
         return landed
+    }
+
+    /// The last resort's landing script, an expression: runs `scroll` (true once it has scrolled), then answers where it
+    /// took the page (`reached`, the page's scroll as its layout has it), his anchor's offsetLeft and box, the document's
+    /// width, the page's visibility and width as its scripts see them, its `readyState`, how many stylesheets hadn't
+    /// loaded, and the page's `scrollX`, its scrolling element's `scrollLeft` and its visual viewport's `pageLeft` before
+    /// the scroll and after; null if `scroll` didn't say it scrolled. `anchor` is an expression for his anchor's element.
+    static func landingScript(anchor: String, scroll: String, reached: String) -> String {
+        let sides = "[window.scrollX, document.scrollingElement ? document.scrollingElement.scrollLeft : null, window.visualViewport ? visualViewport.pageLeft : null]"
+        return """
+            (function(){var e=\(anchor), before=\(sides);\
+            if ((\(scroll)) !== true) return null;\
+            var at=\(reached);\
+            var out=[at, e?e.offsetLeft:null, e?e.getBoundingClientRect().left:null, document.documentElement.scrollWidth,\
+            document.visibilityState, window.innerWidth, document.readyState,\
+            Array.from(document.querySelectorAll('link[rel~="stylesheet"]')).filter(function(l){return !l.sheet;}).length,\
+            before, \(sides)];\
+            return out;})()
+            """
     }
 
     /// What the last resort's page showed as its script landed: where it landed, the page's visibility, the document's
@@ -6050,24 +6105,72 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// plus the page's own scroll), the page in view the scroll view's (`LastResort.miss(box:pageScroll:shownFrom:pageWidth:)`),
     /// so a page they still don't agree on after a second is measured as truly as it can be. Nil when its scripts don't
     /// answer, or there is no anchor to look for.
+    /// Measured two ways, which must agree: his anchor's box plus the page's scroll as its layout has it (minus its root's
+    /// box, `pageScrollInLayout`), and his box plus its `scrollX`, each against the scroll view. Right after a script's
+    /// scroll the box is at the new place and `scrollX` still at the old: in #1097's red run (47699752864 attempt 2) the
+    /// box read 24 with scrollX 0 and the scroll view at 0, the check said on screen, and the page was revealed with his
+    /// anchor 9 pages on. While the two disagree, the page is looked at again once its scroll has caught up with its
+    /// layout (`ReaderJS.scrollMatchesLayout`), at most `LastResort.checkMoves` times, and the log says which disagreed.
+    /// Still apart then, the layout's is the one taken: the box is the layout's too. Right to left, the page's scroll
+    /// alone, as before: its layout's terms there are unchecked.
     private func anchorMiss(_ web: WKWebView, id: String?, after moved: ScrollMover) async -> Int? {
         guard let id else { return nil }
         if await scrollsAgree(web, after: moved) == false {
             readerLog.notice("place: the page's script and its scroll view didn't agree where the page is within 1 s of a move by \(moved == .page ? "the script" : "the scroll view", privacy: .public); the anchor measured as it stands")
         }
-        let rect = "(function(){var e=document.getElementById(\(Self.jsString(id)));if(!e)return null;var r=e.getBoundingClientRect();return [r.left, window.scrollX, r.top, window.scrollY];})()"
-        guard let json = await ask(web, rect, within: .seconds(1)), let data = json.data(using: .utf8),
-              let at = try? JSONSerialization.jsonObject(with: data) as? [Double], at.count == 4 else { return nil }
+        let rect = "(function(){var e=document.getElementById(\(Self.jsString(id)));if(!e)return null;var r=e.getBoundingClientRect();var se=document.scrollingElement, vv=window.visualViewport, root=document.documentElement.getBoundingClientRect();return [r.left, window.scrollX, r.top, window.scrollY, se?se.scrollLeft:-1, vv?vv.pageLeft:-1, -root.left, -root.top];})()"
         let scroll = web.scrollView
-        if Self.pagesRunAcross(scroll) {
-            let width = Double(scroll.bounds.width)
-            let pageScroll = LastResort.scrollViewOffset(ofPageScroll: at[1], rightToLeft: navigator.settings.readingProgression == .rtl,
-                                                         contentWidth: Double(scroll.contentSize.width), pageWidth: width)
-            return LastResort.miss(box: at[0], pageScroll: pageScroll, shownFrom: Double(scroll.contentOffset.x), pageWidth: width)
+        let across = Self.pagesRunAcross(scroll), rtl = navigator.settings.readingProgression == .rtl
+        var looks = 0
+        while true {
+            guard let json = await ask(web, rect, within: .seconds(1)), let data = json.data(using: .utf8),
+                  let at = try? JSONSerialization.jsonObject(with: data) as? [Double], at.count == 8 else { return nil }
+            let byScroll: Int, byLayout: Int?
+            if across {
+                let width = Double(scroll.bounds.width), shown = Double(scroll.contentOffset.x)
+                let pageScroll = LastResort.scrollViewOffset(ofPageScroll: at[1], rightToLeft: rtl,
+                                                             contentWidth: Double(scroll.contentSize.width), pageWidth: width)
+                byScroll = LastResort.miss(box: at[0], pageScroll: pageScroll, shownFrom: shown, pageWidth: width)
+                byLayout = rtl ? nil : LastResort.miss(box: at[0], pageScroll: at[6], shownFrom: shown, pageWidth: width)
+            } else {
+                // Down the page, WebKit's own scroll is the scroll view's below its top inset.
+                let shown = Double(scroll.contentOffset.y + scroll.adjustedContentInset.top), height = Double(scroll.bounds.height)
+                byScroll = LastResort.miss(box: at[2], pageScroll: at[3], shownFrom: shown, pageWidth: height)
+                byLayout = LastResort.miss(box: at[2], pageScroll: at[7], shownFrom: shown, pageWidth: height)
+            }
+            readerLog.notice("place: the last resort's check measured his anchor's box at \(String(format: "%.0f", across ? at[0] : at[2]), privacy: .public), the page's scroll \(String(format: "%.0f", across ? at[1] : at[3]), privacy: .public) (scrollLeft \(String(format: "%.0f", at[4]), privacy: .public), pageLeft \(String(format: "%.0f", at[5]), privacy: .public)), its layout's \(String(format: "%.0f", across ? at[6] : at[7]), privacy: .public), the scroll view at \(String(format: "%.0f", across ? scroll.contentOffset.x : scroll.contentOffset.y), privacy: .public): \(byScroll, privacy: .public) pages off by its scroll, \(byLayout.map(String.init) ?? "unread", privacy: .public) by its layout")
+            guard let byLayout, byLayout != byScroll else { return byScroll }
+            if looks >= LastResort.checkMoves {
+                readerLog.notice("place: the last resort's check: his anchor by the page's scroll still \(byScroll, privacy: .public) pages off and by its layout \(byLayout, privacy: .public) after \(looks, privacy: .public) looks, the limit; measured by its layout")
+                return byLayout
+            }
+            looks += 1
+            let caughtUp = await scrollMatchesLayout(web, across: across)
+            readerLog.notice("place: the last resort's check: his anchor by the page's scroll \(byScroll, privacy: .public) pages off, by its layout \(byLayout, privacy: .public); look \(looks, privacy: .public) again, the page's scroll \(caughtUp == true ? "caught up with its layout" : caughtUp == false ? "still behind its layout after 1 s" : "unanswered", privacy: .public)")
         }
-        // Down the page, WebKit's own scroll is the scroll view's below its top inset.
-        let shownFrom = Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
-        return LastResort.miss(box: at[2], pageScroll: at[3], shownFrom: shownFrom, pageWidth: Double(scroll.bounds.height))
+    }
+
+    /// The page's own scroll as its layout has it, a script expression: minus its root's box, across or down. Right after
+    /// a script's scroll, `scrollX` still says the old place while the layout, and every box in it, is at the new one
+    /// (`ReaderJS.scrollMatchesLayout`). Right to left, `scrollX`, as before: its layout's terms there are unchecked.
+    static func pageScrollInLayout(across: Bool, rtl: Bool) -> String {
+        if across && rtl { return "window.scrollX" }
+        return across ? "(-document.documentElement.getBoundingClientRect().left)" : "(-document.documentElement.getBoundingClientRect().top)"
+    }
+
+    /// True once the page's scroll has caught up with its layout (`ReaderJS.scrollMatchesLayout`), false if it doesn't
+    /// within a second, nil if the page doesn't answer.
+    private func scrollMatchesLayout(_ web: WKWebView, across: Bool) async -> Bool? {
+        let once = AnswerOnce<Bool>()
+        let deadline = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1500))
+            once.resume(nil)
+        }
+        defer { deadline.cancel() }
+        web.callAsyncJavaScript(ReaderJS.scrollMatchesLayout, arguments: ["axis": across ? "x" : "y", "ms": 1000], in: nil, in: .page) { result in
+            once.resume((try? result.get()) as? Bool)
+        }
+        return await withCheckedContinuation { once.wait($0) }
     }
 
     /// Waits until the page's layout has its load, its stylesheets and its fonts (`ReaderJS.layoutSettled`), or `limit`.
@@ -6118,7 +6221,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             }
             return await withCheckedContinuation { once.wait($0) }
         case .page:
-            guard let json = await ask(web, across ? "window.scrollX" : "window.scrollY", within: .seconds(1)),
+            // As its layout has it: its `scrollX` can still say where it was before its own script's scroll.
+            guard let json = await ask(web, Self.pageScrollInLayout(across: across, rtl: rtl), within: .seconds(1)),
                   let to = Double(json) else { return nil }
             return await scrollViewReaches(web, pageScroll: to)
         }
@@ -6365,6 +6469,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// view follows it there, as a late scroll from the page's process did in run 47660625696 (a probe that scrolled the
     /// page and put it back): the check's re-measure still said 9 pages off, and the page was revealed anyway.
     var pageScrollsBackAfterTheCheckForTest = false
+    /// Tests: just before the last resort's script lands, its scroll view is moved two pages on natively, and the page is
+    /// asked at once, before it can have heard of the move (#1097).
+    var scrollViewMovesUnheardForTest = false
+    private func scrollViewMovesUnheardForTest(_ web: WKWebView) {
+        guard scrollViewMovesUnheardForTest else { return }
+        scrollViewMovesUnheardForTest = false
+        let scroll = web.scrollView
+        scroll.contentOffset.x = min(scroll.contentOffset.x + 2 * scroll.bounds.width, max(0, scroll.contentSize.width - scroll.bounds.width))
+        readerLog.notice("test: the last resort's scroll view moved to \(Int(scroll.contentOffset.x), privacy: .public) before its script, unheard")
+    }
     /// Tests: how many times the last resort's check scrolled a miss away before its page was revealed.
     private(set) var lastCheckMovesForTest = 0
     /// Once, when `pageScrollsBackAfterTheCheckForTest`: once the page has heard of the check's move, it scrolls itself
