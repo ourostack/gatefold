@@ -6,10 +6,14 @@
 #   bash scripts/ci-offline.sh --list     # the steps and their scripts, without running them
 # Exits 0 only when every step passed. A step's env that is a GitHub expression is left unset, as on a pull request.
 # Needs python3 and bash; no simulator, no network, no GitHub token.
+# A check that diffs, as CI does from a pull request's merge with main, diffs here from CI_OFFLINE_BASE: this branch's
+# merge base with origin/main, so it sees every commit the pull request will add, not only the last (gatefold#1097).
 set -u
 cd "$(dirname "$0")/.." || exit 2
 list=false
 [ "${1:-}" = "--list" ] && list=true
+
+base=$(git merge-base origin/main HEAD 2>/dev/null) || { echo "ci-offline: no merge base with origin/main to diff from; run git fetch origin"; exit 2; }
 
 steps=$(mktemp -d)
 trap 'rm -rf "$steps"' EXIT
@@ -66,7 +70,7 @@ for f in "$steps"/*.sh; do
   if $list; then echo "== $name"; tail -n +2 "$f"; continue; fi
   log="$steps/$(basename "$f" .sh).log"
   t0=$(date +%s)
-  if env -u ONLY_TESTS bash -e -o pipefail "$f" >"$log" 2>&1 </dev/null; then
+  if env -u ONLY_TESTS CI_OFFLINE_BASE="$base" bash -e -o pipefail "$f" >"$log" 2>&1 </dev/null; then
     echo "ok   $name ($(( $(date +%s) - t0 )) s)"
   else
     echo "FAIL $name ($(( $(date +%s) - t0 )) s). Its last lines:"

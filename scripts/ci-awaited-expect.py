@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fails a change that adds a Swift Testing `#expect` or `#require` whose condition awaits.
 
-    python3 -I scripts/ci-awaited-expect.py check [--base <rev>] [--head <rev>]   # default: HEAD's first parent..HEAD
+    python3 -I scripts/ci-awaited-expect.py check [--base <rev>] [--head <rev>]   # default: HEAD's first parent (or $CI_OFFLINE_BASE)..HEAD
     python3 -I scripts/ci-awaited-expect.py --selftest
 
 Swift Testing doesn't expand an expression that holds `await`, so when one fails it prints only
@@ -19,11 +19,15 @@ edits it. Strings and comments are skipped, so a message that says "await" is fi
 `#expect(throws:)` with its closure, whose values Swift Testing doesn't print anyway.
 
 The App workflow's offline "CI scripts" job runs `check` on a checkout two commits deep: on a pull request HEAD is its
-merge with main, so its first parent is main and the diff is what the pull request adds.
+merge with main, so its first parent is main and the diff is what the pull request adds. On a local branch HEAD's first
+parent is only its last commit, so scripts/ci-offline.sh sets CI_OFFLINE_BASE to the branch's merge base with origin/main,
+and the check diffs from that instead. Without it, a #require added two commits back passed ci-offline and failed CI
+(gatefold#1097, job 146265150227).
 """
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -151,6 +155,11 @@ def problems(files: dict[str, str], added: dict[str, set[int]]) -> list[str]:
     return found
 
 
+def default_base(env) -> str:
+    """CI_OFFLINE_BASE when ci-offline.sh set it, otherwise HEAD's first parent (see the docstring)."""
+    return env.get("CI_OFFLINE_BASE") or "HEAD^1"
+
+
 def check(base: str, head: str) -> int:
     diff = git(["diff", "-U0", "--no-color", "--no-ext-diff", base, head, "--", "*.swift"])
     added = added_lines(diff)
@@ -228,6 +237,9 @@ struct T {
         expect("the awaited calls a change adds or edits, by first line",
                got, ["5", "10", "14", "15", "16", "23"])
         expect("an unchanged file", problems({"T.swift": new}, {"T.swift": set()}), [])
+        expect("the default base: HEAD's first parent, or CI_OFFLINE_BASE when it is set",
+               [default_base({}), default_base({"CI_OFFLINE_BASE": "abc123"}), default_base({"CI_OFFLINE_BASE": ""})],
+               ["HEAD^1", "abc123", "HEAD^1"])
         message = problems({"T.swift": new}, added)
         if not message or FIX.format("expect") not in message[0] or FIX.format("require") not in message[2]:
             failures.append(f"the message says how to fix it: {message[:1]}")
@@ -248,7 +260,7 @@ def main(argv: list[str]) -> int:
         if len(argv) % 2 == 0 or set(opts) - {"--base", "--head"}:
             print(__doc__)
             return 2
-        return check(opts.get("--base", "HEAD^1"), opts.get("--head", "HEAD"))
+        return check(opts.get("--base", default_base(os.environ)), opts.get("--head", "HEAD"))
     print(__doc__)
     return 2
 
