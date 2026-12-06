@@ -666,6 +666,8 @@ import WebKit
         let settled = ReaderJS.settleAnswer(reply)
         print("LASTRESORT late stylesheets: the page's layout \(settled.map { "\($0)" } ?? "didn't answer") before the anchor is read")
         #expect(settled?.settled == true, "the page's stylesheets came: \(settled.map { "\($0)" } ?? "no answer")")
+        _ = await Self.waitFor(3) { host.loadProbeForTest != nil }
+        print("LASTRESORT late stylesheets: the load probe saw \(host.loadProbeForTest ?? "nothing")")
         try await Self.expectHisAnchor(host, "the page's stylesheets came late")
     }
 

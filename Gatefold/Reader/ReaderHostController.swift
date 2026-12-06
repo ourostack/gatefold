@@ -5710,6 +5710,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // load, its stylesheets and its fonts, heard on their events, never on frames, which a hidden page may not get.
         // Measured before its stylesheets came, the check found his anchor on screen, and the page, laid out again as they
         // came, was revealed with it 2 pages on (run 47676665399).
+        // Probe (#1097): what the page does around its load, heard from a load listener added after Readium's, so the
+        // order shows whether Readium's own load handling lays the page out again after the wait below ends.
+        let loadProbeAsked = scriptsDeadForTest ? nil : await ask(web, Self.loadProbe(id), within: .seconds(1))
+        readerLog.notice("place: the last resort's load probe began with the document \(loadProbeAsked ?? "unanswered", privacy: .public)")
         layoutSettleBeganForTest?()
         let settle = await layoutSettles(web, within: LastResort.settleLimit)
         let settleText = settle.map { $0.settled ? "settled in \($0.ms) ms" : "still owed \($0.waiting.joined(separator: ", ")) at its \($0.ms) ms limit; landed as it stands" } ?? "didn't answer; landed as it stands"
@@ -5788,7 +5792,51 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             let landed = self?.lastScriptProbeForTest?.scrollWidth
             readerLog.notice("place: the last resort's page as revealed is \(width.map { String(format: "%.0f", $0) } ?? "unanswered", privacy: .public) across, \(landed.map { String(format: "%.0f", $0) } ?? "unread", privacy: .public) at its landing")
             self?.lastScriptProbeForTest?.revealedScrollWidth = width
+            // The load probe's looks, at the reveal and 500 ms on: where the anchor was at each, in order.
+            for when in ["revealed", "revealed +500 ms"] {
+                if when != "revealed" { try? await Task.sleep(for: .milliseconds(500)) }
+                guard let self else { return }
+                let seen = await self.ask(web, "(window.__gatefoldLoadLook ? window.__gatefoldLoadLook(\(Self.jsString(when))) : null)", within: .seconds(1))
+                if when != "revealed" {
+                    readerLog.notice("place: the last resort's load probe saw \(seen ?? "unanswered", privacy: .public)")
+                    self.loadProbeForTest = seen
+                }
+            }
         }
+    }
+
+    /// The load probe (#1097): a look at his anchor's box, the page's scroll and its width, now, inside a load listener
+    /// added after Readium's (if the page hasn't loaded), a task and a frame after that load, on each resize of its body
+    /// and on its scrolls, kept in order in the page. Answers the document's state as it began.
+    private static func loadProbe(_ id: String?) -> String {
+        """
+        (function(id){
+          var seen = [];
+          function look(when) {
+            if (seen.length >= 40) return seen;
+            var e = id ? document.getElementById(id) : null;
+            var r = e ? e.getBoundingClientRect() : null;
+            var root = document.scrollingElement;
+            seen.push(when + ': box ' + (r ? Math.round(r.left) : 'none') + ', scrollX ' + Math.round(window.scrollX)
+              + ', across ' + (root ? root.scrollWidth : -1) + ', at ' + Math.round(performance.now()) + ' ms');
+            return seen;
+          }
+          window.__gatefoldLoadLook = function(when) { look(when); return seen.join(' | '); };
+          look('asked (' + document.readyState + ')');
+          if (document.readyState !== 'complete') {
+            window.addEventListener('load', function() {
+              look('load, after Readium\'s');
+              setTimeout(function() { look('a task after load'); }, 0);
+              requestAnimationFrame(function() { look('a frame after load'); });
+            });
+          }
+          if (window.ResizeObserver && document.body) {
+            new ResizeObserver(function() { look('body resized'); }).observe(document.body);
+          }
+          window.addEventListener('scroll', function() { look('scroll'); });
+          return document.readyState;
+        })(\(jsString(id ?? "")))
+        """
     }
 
     /// The id his anchor names in its file, if any: a Contents entry's or a link's fragment.
@@ -6291,6 +6339,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private(set) var lastLandingMissForTest: Int?
     /// Tests: the last resort's page's wait for its layout to settle, as it ended (`layoutSettles`).
     private(set) var lastLayoutSettleForTest: ReaderJS.LayoutSettle?
+    /// UI and host tests: the last resort's load probe's looks, in order, read 500 ms after its reveal (#1097).
+    private(set) var loadProbeForTest: String?
     /// Tests: called as the last resort reveals its page.
     var revealedForTest: (() -> Void)?
     /// Tests: called as the last resort's page begins its wait for its layout to settle, before its landing.
