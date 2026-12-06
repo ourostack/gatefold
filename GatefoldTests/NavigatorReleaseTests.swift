@@ -16,6 +16,12 @@ import WebKit
     private let began = Date()
     private var starved: String { ProcessLog.starvedNote(since: began) }
 
+    /// A weak hold on any object, to say which of a closed reader's parts outlive it.
+    private final class Weakly {
+        weak var object: AnyObject?
+        init(_ object: AnyObject?) { self.object = object }
+    }
+
     private final class Held {
         weak var web: UIView?
         init(_ web: UIView) { self.web = web }
@@ -247,6 +253,11 @@ import WebKit
         let pictures = Releases()
         // Kept alive to the end, so the web views go because the close retired them, not because the model did.
         var models: [ReaderModel?] = []
+        // Each closed reader's parts, held weakly, so a leak says which part outlived it.
+        var parts: [(String, Weakly)] = []
+        func outliving() -> String {
+            parts.filter { $0.1.object != nil }.map(\.0).joined(separator: ", ")
+        }
         for round in 0..<3 {
             let app = AppModel(sync: FakeSyncService(), libraryRoot: URL.temporaryDirectory.appending(path: "release-\(UUID().uuidString)"))
             let cloud = CloudBook(fastHash: "release-\(round)", name: "pride-and-prejudice.epub", title: "Pride and Prejudice")
@@ -310,6 +321,8 @@ import WebKit
             let picture = try #require(host.closePicture, "the closed reader shows a picture of its page")
             #expect(host.view.subviews.last === picture, "over everything the reader draws")
             pictures.watch([picture])
+            parts += [("host \(round)", Weakly(host)), ("navigator \(round)", Weakly(host.navigator)),
+                      ("model \(round)", Weakly(model)), ("host view \(round)", Weakly(host.view))]
             // Retired by the close itself, at once and with the reader still on screen: not by a view
             // lifecycle call (which came after the removal in CI run 42513920212), nor by the model going away.
             #expect(host.navigator.parent == nil, "the closed reader's navigator is retired")
@@ -333,10 +346,10 @@ import WebKit
         try #require(!pictures.held.isEmpty, "a closed reader on screen put a picture in its page's place")
         models.removeAll()
         let pictured = await pictures.alive()
-        #expect(pictured == 0, "\(pictured) of \(pictures.held.count) close pictures outlived their readers")
+        #expect(pictured == 0, "\(pictured) of \(pictures.held.count) close pictures outlived their readers; alive: \(outliving())")
         // And the kept one goes on a memory warning.
         NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
         let left = await releases.alive()
-        #expect(left == 0, "a memory warning left \(left) closed readers' web views alive\(starved)")
+        #expect(left == 0, "a memory warning left \(left) closed readers' web views alive (a web view kept: \(EPUBNavigatorViewController.hasWarmWebView)); alive: \(outliving())\(starved)")
     }
 }
