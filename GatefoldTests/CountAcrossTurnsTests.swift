@@ -1,0 +1,69 @@
+import Darwin
+import Foundation
+import Testing
+import UIKit
+@testable import Gatefold
+
+/// The page count behind the page pauses for each turn and takes up again 1.5 s after turns go quiet. Each pause
+/// retired its counters and each resume made new ones, each a web view with its own web content process: three
+/// process launches 1.5 s after every turn, while chapters were left to count. On CI those launches kept the app
+/// from running for 1086 ms just as the next edge tap came, and the tap was lost (main runs 47424842351 and
+/// 47585383103). On a layout that hasn't changed the counters it had still fit: a turn keeps them.
+@MainActor @Suite(.serialized) struct CountAcrossTurnsTests {
+    /// Turns the page and waits for the turn to end and the count to take up again.
+    private static func turnAndResume(_ host: ReaderHostController) async throws -> Bool {
+        _ = host.turn(forward: true)
+        let began = ContinuousClock.now + .seconds(5)
+        while !host.isTurningForTest, ContinuousClock.now < began { try await Task.sleep(for: .milliseconds(20)) }
+        let ended = ContinuousClock.now + .seconds(20)
+        while host.isTurningForTest, ContinuousClock.now < ended { try await Task.sleep(for: .milliseconds(50)) }
+        // The count takes up again 1.5 s after the turn ends.
+        let resumed = ContinuousClock.now + .seconds(10)
+        while !host.countingForTest, ContinuousClock.now < resumed { try await Task.sleep(for: .milliseconds(50)) }
+        return !host.isTurningForTest && host.countingForTest
+    }
+
+    /// A process's physical footprint in MB, as the system counts its memory (`proc_pid_rusage`), or nil where the
+    /// simulator won't say.
+    private static func footprintMB(_ pid: Int32) -> Double? {
+        typealias Rusage = @convention(c) (Int32, Int32, UnsafeMutableRawPointer) -> Int32
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "proc_pid_rusage") else { return nil }
+        let rusage = unsafeBitCast(symbol, to: Rusage.self)
+        var info = rusage_info_v4()
+        let ok = withUnsafeMutablePointer(to: &info) { rusage(pid, RUSAGE_INFO_V4, UnsafeMutableRawPointer($0)) }
+        return ok == 0 ? Double(info.ri_phys_footprint) / 1_048_576 : nil
+    }
+
+    @Test(.timeLimit(.minutes(5))) func aTurnOnAnUnchangedLayoutLaunchesNoNewWebProcesses() async throws {
+        let rig = try await LastResortHostTests.rig("count-across-turns")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        // Slide turns: a turn here is the same pause and resume of the count as a curl's, without the curl's pictures.
+        rig.model.setPreferences { $0.pageTurn = .slide }
+        // Any count that change stops and starts again, before the count is read.
+        try await Task.sleep(for: .seconds(2))
+        let counting = ContinuousClock.now + .seconds(30)
+        while !host.countingForTest, ContinuousClock.now < counting { try await Task.sleep(for: .milliseconds(100)) }
+        try #require(host.countingForTest, "the count began within 30 s of the open")
+        let made = host.countersMadeForTest
+        let processes = host.counterProcessesForTest
+        let footprints = processes.compactMap(Self.footprintMB)
+        let page = host.webOnScreenForTest.flatMap(ReaderHostController.webProcess)
+        print("COUNTTURNS before the turns: \(made) counters made, processes \(processes.sorted()) (the page's \(page.map(String.init) ?? "unknown")), footprint \(footprints.map { String(format: "%.1f", $0) }) MB")
+
+        var turns = 0, launched = 0
+        for _ in 0..<10 {
+            let before = host.countersMadeForTest
+            let resumed = try await Self.turnAndResume(host)
+            turns += 1
+            launched += host.countersMadeForTest - before
+            // A count that finished has nothing left to keep.
+            if !resumed { break }
+        }
+        let after = host.counterProcessesForTest
+        print("COUNTTURNS \(turns) turns: \(launched) counters made, each its own web process; processes now \(after.sorted()), kept \(after.intersection(processes).count) of \(processes.count)")
+        #expect(turns > 0)
+        #expect(launched == 0, "\(turns) turns on an unchanged layout made \(launched) new counters, each a web content process launched")
+        #expect(after.isEmpty || after == processes, "the count's web processes changed across the turns: \(processes.sorted()) then \(after.sorted())")
+    }
+}

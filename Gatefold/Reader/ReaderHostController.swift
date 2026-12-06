@@ -1081,6 +1081,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let made = (0..<min(counterLimit, links.count)).compactMap { _ in
             try? Self.makeNavigator(publication: publication, at: nil, preferences: preferences)
         }
+        countersMadeForTest += made.count
         guard !made.isEmpty else { Self.countingTurns.done(self); finished(); return }
         let workers = Counters(made)
         // The page's own bands (`navigatorContentInset`): without them a tablet counter laid its words out
@@ -1122,6 +1123,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                             queue.retry(link, unanswered: true)
                             guard let fresh = try? Self.makeNavigator(publication: self.publication, at: nil, preferences: self.preferences) else { return }
                             readerLog.notice("pages: a counter stopped answering in \(link.url().removingFragment().string, privacy: .public) while the others answered \(pulse.answers, privacy: .public) times; a fresh one takes its place")
+                            self.countersMadeForTest += 1
                             self.place(fresh, insets)
                             workers.navigators = workers.navigators.map { $0 === counting ? fresh : $0 }
                             Self.stopLoading(counting.view)
@@ -5909,6 +5911,26 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private(set) var lastAnchorMissChecked = false
     /// Tests: the page count's counters are made and counting.
     var countingForTest: Bool { counter != nil }
+    /// Tests: a turn is under way.
+    var isTurningForTest: Bool { isTurning }
+    /// Tests: the counters this host has made, each a web view with its own web content process.
+    private(set) var countersMadeForTest = 0
+    /// Tests: the web content processes of the counters this host holds now.
+    var counterProcessesForTest: Set<Int32> {
+        Set((counter?.counters.navigators ?? []).flatMap { Self.webViews(in: $0.view) }.compactMap(Self.webProcess))
+    }
+
+    private static func webViews(in view: UIView) -> [WKWebView] {
+        (view as? WKWebView).map { [$0] } ?? view.subviews.flatMap(webViews)
+    }
+
+    /// A web view's web content process (WebKit's own `_webProcessIdentifier`), or nil where WebKit has none to give.
+    static func webProcess(_ web: WKWebView) -> Int32? {
+        let key = "_webProcessIdentifier"
+        guard web.responds(to: NSSelectorFromString(key)), let pid = (web.value(forKey: key) as? NSNumber)?.int32Value,
+              pid > 0 else { return nil }
+        return pid
+    }
     /// Tests: this host counts pages at all (`counterLimit` above 0): its test's `countersInTests`, a UI test's
     /// launch setting or `counters`, as it read them when it was made.
     var countsPagesForTest: Bool { counterLimit > 0 }
