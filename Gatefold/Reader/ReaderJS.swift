@@ -654,8 +654,9 @@ enum ReaderJS {
 
     /// Answers once the page's layout has what it is laid out from: the document's load (`readyState` "complete", or
     /// its `load` event), every stylesheet `<link>` loaded or failed, and its fonts ready. Or at `ms`, whichever is
-    /// first. Heard on those events alone, never on frames: a hidden page may get no `requestAnimationFrame`
-    /// (ourostack/swift-toolkit#42), and a wait for frames would always run to its limit there. A page measured before
+    /// first; a wait the load ended, one task after it. Heard on those events alone, never on frames: a hidden page may
+    /// get no `requestAnimationFrame` (ourostack/swift-toolkit#42), and a wait for frames would always run to its limit
+    /// there. A page measured before
     /// its stylesheets came was laid out again once they did, and his anchor moved two pages on after the last resort's
     /// check had found it on screen (run 47676665399). A function body for `callAsyncJavaScript`. Answers
     /// `{ended, ms, waiting}` (`settleAnswer`): `ended` is "settled" or "limit", `waiting` what was still owed then.
@@ -667,8 +668,10 @@ enum ReaderJS {
       owed.add(name);
       waits.push(promise.then(() => owed.delete(name), () => owed.delete(name)));
     };
+    // A wait the load ended ends a task after it, so work the page's own load handlers set going in a task is in by
+    // then: this listener runs after theirs (gatefold#1097).
     if (document.readyState !== 'complete') {
-      owe('load', new Promise((done) => addEventListener('load', done, { once: true })));
+      owe('load', new Promise((done) => addEventListener('load', () => setTimeout(done, 0), { once: true })));
     }
     // A link whose sheet is null hasn't loaded, or failed. Once the document's load has come, a parser's link has
     // done one or the other, so only a link before then is waited on: a failed one never fires again.

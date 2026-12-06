@@ -203,6 +203,40 @@ struct LayoutSettledScriptTests {
         #expect(answer.settled, "\(answer)")
     }
 
+    /// Work a page does in a task its own load handler sets going is in before the wait ends. Readium's load handler
+    /// sets its page's width and appends its viewport meta, and its work goes on after the handler returns; a settle
+    /// that ended with the load event's own handlers measured before that work (gatefold#1097). Asked and answered
+    /// inside the page, so the answer's own trip back to the app can't give the page's task time to run.
+    @Test func aTaskThePagesLoadHandlerSetsGoingIsInBeforeItSettles() async throws {
+        let server = Server()
+        server.files = ["/g.html": """
+        <!doctype html><html><head>
+        <script>addEventListener('load', () => setTimeout(() => { document.body.dataset.after = 'done'; }, 0));</script>
+        <link rel="stylesheet" href="/late.css"></head>
+        <body><p id=a>Call me Ishmael.</p></body></html>
+        """, "/late.css": Self.late]
+        server.held = ["/late.css"]
+        let (web, window) = try await show("/g.html", server: server, asks: ["/late.css"])
+        defer { window?.isHidden = true }
+        final class Seen { var answer: [String]?; var came = false }
+        let seen = Seen()
+        Task { @MainActor in
+            let body = """
+            const settle = await (async () => {
+            \(ReaderJS.layoutSettled)
+            })();
+            return [settle.ended, document.body.dataset.after || 'not yet'];
+            """
+            seen.answer = (try? await web.callAsyncJavaScript(body, arguments: ["ms": 5_000], contentWorld: .page)) as? [String]
+            seen.came = true
+        }
+        try? await Task.sleep(for: .milliseconds(300))
+        server.release()
+        await until(4) { seen.came }
+        let answer = try #require(seen.answer, "an answer once the stylesheet came")
+        #expect(answer == ["settled", "done"], "the wait ended before the load handler's task ran: \(answer)")
+    }
+
     @Test func anAnswerIsReadAsItComesBack() {
         #expect(ReaderJS.settleAnswer(["ended": "limit", "ms": 401, "waiting": ["load"]] as [String: Any])
                 == ReaderJS.LayoutSettle(ended: "limit", ms: 401, waiting: ["load"]))
