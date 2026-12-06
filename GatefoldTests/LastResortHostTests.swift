@@ -545,21 +545,10 @@ import WebKit
         #expect(at.left >= 0 && at.left < at.width, "his anchor is \(at.left) pt from the page in view, \(at.width) wide")
         #expect(host.lastAnchorMiss == 0, "the landing's own check")
         #expect(host.screenForTest.page == .words)
-        // Readium's own scroll lands where it is asked on the hidden, just-loaded page, before the check has anything to
-        // move: its scrollToId put his anchor in view, and its scrollToPosition(0.5) landed on the middle page. In run
-        // 47655582386 scrollToId answered that it landed, at 0, his anchor 2 pages on (#950).
-        if let probe = host.lastScriptProbeForTest {
-            _ = await waitFor(2) { host.lastScriptProbeForTest?.frameRan != nil }
-            let frame = host.lastScriptProbeForTest?.frameRan.map { $0 ? "drew a frame" : "drew no frame" } ?? "didn't answer"
-            print("LASTRESORT \(why): the script landed at \(probe.landed), missing his anchor by \(host.lastLandingMissForTest.map(String.init) ?? "unchecked") pages; the page \(probe.visibility), \(probe.innerWidth ?? -1) wide to its scripts, \(probe.scrollWidth ?? -1) across, \(frame) within 200 ms")
-            if shown.how == "its scripts", !host.scriptLandsAtItsHeadForTest {
-                #expect(host.lastLandingMissForTest == 0, "Readium's scrollToId landed \(probe.landed), his anchor \(host.lastLandingMissForTest.map(String.init) ?? "unchecked") pages from it")
-            }
-        }
-        // What he saw first: the page as the scroll view showed it the moment it was revealed. Landed by its scripts, the
-        // scroll view only follows the script's scroll on WebKit's next update; revealed before it, the page showed its
-        // file's head first, two pages short of his anchor (main runs 47534039965 and 47585383103: 956 of 466).
-        if shown.how == "its scripts", let revealed = host.lastResortRevealedAtForTest {
+        // What he saw first: the page as the scroll view showed it the moment it was revealed. Landed by Readium's own
+        // scroll, the scroll view didn't follow it, and the page showed its file's head first, his anchor pages on (main
+        // runs 47534039965 and 47585383103: 956 of 466; #1097's run 47707428802: 4218 of 466).
+        if let revealed = host.lastResortRevealedAtForTest {
             let left = at.left + Double(web.scrollView.contentOffset.x - revealed.x)
             print("LASTRESORT \(why): as revealed, the scroll view at \(revealed.x), anchor left \(left) of \(at.width)")
             #expect(left >= 0 && left < at.width, "revealed with his anchor \(left) pt from the page in view, \(at.width) wide: another page showed first")
@@ -599,21 +588,6 @@ import WebKit
         try await Self.expectHisAnchor(host, "its scripts answered too late to land it")
     }
 
-    /// The page's script says it landed, but at its chapter's head, short of his anchor (#950, run 47644725827: scrollToId
-    /// answered with the page at 0, and the page was revealed there, two pages short; only then was the miss scrolled
-    /// away). The landing's check moves the page before it is revealed, so the first page he sees has his anchor on it.
-    @Test(.timeLimit(.minutes(4)), .noPageCount) func whenItsScriptLandsAtTheChaptersHeadHisAnchorIsOnScreenAsItIsRevealed() async throws {
-        let rig = try await Self.rig("last-resort-short")
-        defer { rig.model.close(); rig.window.isHidden = true }
-        let host = rig.host
-        host.reloadFailsForTest = true
-        host.scriptLandsAtItsHeadForTest = true
-        let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil }, skipsBlankLimit: true)
-        try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
-        #expect(host.lastResortShown?.how == "its scripts")
-        try await Self.expectHisAnchor(host, "its script landed at its chapter's head")
-    }
-
     /// Just after the landing's check scrolls the miss away, the page scrolls itself back to its head and the scroll view
     /// follows, as a late scroll from the page's process did in run 47660625696: its re-measure still said 9 pages off,
     /// and the page was revealed there anyway. The check holds the reveal until a re-measure agrees, scrolling again.
@@ -622,14 +596,13 @@ import WebKit
         defer { rig.model.close(); rig.window.isHidden = true }
         let host = rig.host
         host.reloadFailsForTest = true
-        host.scriptLandsAtItsHeadForTest = true
         host.pageScrollsBackAfterTheCheckForTest = true
         let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil }, skipsBlankLimit: true)
         try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
         #expect(!host.pageScrollsBackAfterTheCheckForTest, "the page scrolled itself back after the check's move")
-        #expect(host.lastResortShown?.how == "its scripts")
+        #expect(host.lastResortShown?.how == "its measure")
         try await Self.expectHisAnchor(host, "the page scrolled back after the check")
-        #expect(host.lastCheckMovesForTest == 2, "the check moved the page, the page went back, and the check moved it again")
+        #expect(host.lastCheckMovesForTest == 2, "the scroll view moved the page to his anchor, the page went back, and the check moved it again")
     }
 
     /// Just before the last resort's script lands, its scroll view is moved two pages on natively, and the page is asked
@@ -645,15 +618,15 @@ import WebKit
         let run = try await Self.jump(rig, until: { host.lastResortShown != nil && !host.screenForTest.veil }, skipsBlankLimit: true)
         try #require(run.done, "the last resort showed the chapter within 90 s and the veil lifted; screen \(host.screenForTest)")
         #expect(!host.scrollViewMovesUnheardForTest, "the scroll view was moved before the script")
-        #expect(host.lastResortShown?.how == "its scripts")
+        #expect(host.lastResortShown?.how == "its measure")
         try await Self.expectHisAnchor(host, "the scroll view moved unheard before the script")
     }
 
-    /// A page whose stylesheets come only after the last resort's script has landed is laid out again when they do, and
-    /// his anchor moves with it: in run 47676665399 the check found it on screen, and as the page was revealed it was 2
-    /// pages on. The chapter's stylesheets are held until the page begins its wait for its layout to settle, or, with no
-    /// such wait, until the page is revealed; his anchor must be on screen as revealed, read once the page is laid out
-    /// from them.
+    /// A page whose stylesheets come late is measured only once they have come: the chapter's stylesheets are held until
+    /// the page begins its wait for its layout to settle, or, with no such wait, until the page is revealed. His anchor
+    /// must be on screen as revealed. This test was red in #1097's runs 47680894426 and 47699752864 (attempt 2), not for
+    /// its stylesheets: Readium's own scroll moved the page while its scroll view stayed at the chapter's head, the
+    /// page's numbers disagreed, and the check said on screen with his anchor 9 pages on.
     @Test(.timeLimit(.minutes(4)), .noPageCount) func aPageWhoseStylesheetsComeLateIsRevealedWithHisAnchorOnScreen() async throws {
         let rig = try await Self.rig("last-resort-late-stylesheets")
         defer {
@@ -674,7 +647,7 @@ import WebKit
         let held = BookOpener.stylesheetsHeld
         print("LASTRESORT late stylesheets: \(held) held, released at \(releasedAt)")
         try #require(held > 0, "the chapter's stylesheets were asked for while held")
-        #expect(host.lastResortShown?.how == "its scripts")
+        #expect(host.lastResortShown?.how == "its measure")
         #expect(releasedAt == "its layout's wait", "the page waited for its layout before its landing")
         #expect(host.lastLayoutSettleForTest?.settled == true, "its layout settled on its stylesheets' load: \(host.lastLayoutSettleForTest.map { "\($0)" } ?? "no answer")")
         // Read once the page is laid out from its stylesheets.
