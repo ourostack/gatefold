@@ -162,6 +162,58 @@ final class QuickLeaveUITests: XCTestCase {
         XCTAssertEqual(after, before, "leaving the app and coming back reflowed his book \(after - before) times")
     }
 
+    /// The system turns dark while he is away (Automatic appearance at sunset), and his page matches the system, as it
+    /// does unless he turns that off: back in the app, the page is dark in the first screenshot, never light for a
+    /// moment first. Holding the book still for the switcher's pictures (`testLeavingTheAppReflowsNothing`) mustn't
+    /// leave it in the appearance he left in. Judged by the screen's median brightness.
+    func testBackAfterTheSystemTurnedDarkThePageIsDarkAtOnce() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "the appearance is the scene's alike on both; the Duo's run checks it")
+        XCUIDevice.shared.appearance = .light
+        addTeardownBlock { @MainActor in XCUIDevice.shared.appearance = .light }
+        app.launchArguments = base + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
+                                      "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31"]
+        app.relaunch()
+        XCTAssertTrue(el("reader.page").waitForExistence(timeout: 120), "the book opened")
+        XCTAssertTrue(reads(1200) { probe("reader.pageReady") == "1" }, "the page never showed")
+        XCTAssertFalse(settle(120).isEmpty, "the page never came up")
+        let before = Self.brightness(XCUIScreen.main.screenshot().image)
+        XCTAssertGreaterThan(before, 0.6, "the page wasn't light before he left (\(before))")
+        XCUIDevice.shared.press(.home)
+        if !app.wait(for: .runningBackground, timeout: 3) {
+            XCUIApplication(bundleIdentifier: "com.apple.springboard").activate()
+        }
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10), "the app never left")
+        // The switcher's pictures are taken within 2 s of the leave (probe run 47620339567); then the system turns dark.
+        _ = reads(15) { false }
+        XCUIDevice.shared.appearance = .dark
+        _ = reads(5) { false }
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60), "the app never came back")
+        var shots: [Double] = []
+        for _ in 0..<8 {
+            shots.append(Self.brightness(XCUIScreen.main.screenshot().image))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        print("QUICKLEAVE brightness before leaving \(before), back after the system turned dark \(shots)")
+        XCTAssertLessThan(shots[0], 0.4, "the first screenshot back shows the page light (\(shots)) though the system turned dark")
+        XCTAssertTrue(shots.allSatisfy { $0 < 0.4 }, "the page went light again after coming back dark (\(shots))")
+    }
+
+    /// The screen's median brightness, 0 black to 1 white, over a 32 by 32 grid of its pixels.
+    private static func brightness(_ image: UIImage) -> Double {
+        guard let cg = image.cgImage else { return -1 }
+        let w = 32, h = 32
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return -1 }
+        ctx.interpolationQuality = .none
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let lumas = stride(from: 0, to: px.count, by: 4).map {
+            (0.2126 * Double(px[$0]) + 0.7152 * Double(px[$0 + 1]) + 0.0722 * Double(px[$0 + 2])) / 255
+        }.sorted()
+        return lumas[lumas.count / 2]
+    }
+
     /// The reader's reflows so far: the number its reflow probe begins with, 0 before the first.
     private var reflows: Int { Int((probe("reader.reflow") ?? "").prefix { $0.isNumber }) ?? 0 }
 

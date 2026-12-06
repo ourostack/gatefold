@@ -60,9 +60,10 @@ struct ReaderScreen: View {
     /// In the background iOS lays the app out again for the app switcher's pictures: in dark appearance and, on a phone
     /// or a Duo, at the other orientation. The folded Duo's reader followed it into a spread and back, two posture
     /// reflows and two resizes on main as he left, and main held 1.1 to 2 s (probe run 47620339567). Away from the app
-    /// the book holds still: the reader keeps the size and the appearance it had as he left, so the pictures show his
-    /// page as he left it and nothing reflows. Back in the foreground it takes the window's size and appearance again,
-    /// and a turn of the device made while he was away reflows then.
+    /// the book keeps the size it had as he left, so the pictures show his page at that size and nothing reflows. Back
+    /// in the foreground it takes the window's size again, and a turn of the device made while he was away reflows
+    /// then. The appearance still follows the dark picture's (`colorScheme` below): with the page matching the system,
+    /// that picture is what the switcher and the way back show if the system turns dark while he is away.
     var body: some View {
         Color.clear
             .overlay(alignment: .topLeading) {
@@ -71,7 +72,6 @@ struct ReaderScreen: View {
             .onGeometryChange(for: CGSize.self) { $0.size } action: { room = $0 }
             .onChange(of: scenePhase, initial: true) { _, phase in
                 heldAway = phase == .background && room != .zero ? room : nil
-                if phase != .background { followScheme(colorScheme) }
             }
             .ignoresSafeArea()
     }
@@ -367,7 +367,13 @@ struct ReaderScreen: View {
             ContentsSheet(model: model)
         }
         .highlightLayer(model)
-        .onChange(of: colorScheme, initial: true) { _, scheme in followScheme(scheme) }
+        .onChange(of: colorScheme, initial: true) { _, scheme in
+            let dark = scheme == .dark
+            if model.systemIsDark != dark {
+                model.systemIsDark = dark
+                model.applyPreferences(reflow: false)
+            }
+        }
         .onChange(of: reduceMotion, initial: true) { _, reduce in
             model.reduceMotion = reduce
         }
@@ -381,17 +387,6 @@ struct ReaderScreen: View {
             Button("OK") { model.errorMessage = nil }
         } message: {
             Text(model.errorMessage ?? "")
-        }
-    }
-
-    /// The page takes the system's appearance (for the themes that follow it). Not in the background: the switcher's
-    /// dark picture is no change of his (`body`), and the appearance he is back to is taken as he returns.
-    private func followScheme(_ scheme: ColorScheme) {
-        guard scenePhase != .background else { return }
-        let dark = scheme == .dark
-        if model.systemIsDark != dark {
-            model.systemIsDark = dark
-            model.applyPreferences(reflow: false)
         }
     }
 
