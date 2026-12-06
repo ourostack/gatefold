@@ -23,6 +23,7 @@ struct GatefoldApp: App {
         TouchCount.startIfUITest()
         KeyboardWatch.startIfUITest()
         FrameLog.startIfAsked()
+        if LaunchOptions.isUITest { StdoutToLog.start() }
         #endif
         // Readium's own log lines (its end hold's stops among them) go to the reader log.
         ReadiumLog.enable()
@@ -352,6 +353,10 @@ struct RootView: View {
     }
 
     var body: some View {
+        #if DEBUG
+        let _ = Self._printChanges()
+        let _ = readerLog.notice("probe root: body at media \(CACurrentMediaTime(), privacy: .public)")
+        #endif
         ZStack {
             if app.hasOnboarded, let id = app.reopenBookID, !shelfShown {
                 // The book's paper until the shelf is built (under the picture, or alone if it has none).
@@ -808,6 +813,35 @@ enum SystemInsetInjector {
                 }
             }
             try? await Task.sleep(for: .milliseconds(250))
+        }
+    }
+}
+#endif
+
+
+#if DEBUG
+/// Probe only (probe/rotate-frames-changes): the app's stdout, where SwiftUI's `_printChanges` writes, line by line into
+/// the reader log, which the UI tests' runs keep.
+enum StdoutToLog {
+    static func start() {
+        var fds: [Int32] = [0, 0]
+        guard pipe(&fds) == 0 else { return }
+        setvbuf(stdout, nil, _IOLBF, 0)
+        dup2(fds[1], STDOUT_FILENO)
+        let read = fds[0]
+        Thread.detachNewThread {
+            let handle = FileHandle(fileDescriptor: read)
+            var pending = Data()
+            while true {
+                let data = handle.availableData
+                if data.isEmpty { return }
+                pending.append(data)
+                while let end = pending.firstIndex(of: 10) {
+                    let line = String(decoding: pending[pending.startIndex..<end], as: UTF8.self)
+                    pending.removeSubrange(pending.startIndex...end)
+                    readerLog.notice("stdout: \(line, privacy: .public) at media \(CACurrentMediaTime(), privacy: .public)")
+                }
+            }
         }
     }
 }

@@ -98,6 +98,10 @@ struct LibraryView: View, Equatable {
     }
 
     var body: some View {
+        #if DEBUG
+        let _ = Self._printChanges()
+        let _ = readerLog.notice("probe shelf: body at media \(CACurrentMediaTime(), privacy: .public)")
+        #endif
         let library = app.library
         // No NavigationStack: the shelf pushes nothing (Catalogs and sign-in bring their own), and a stack's hidden
         // bar stayed laid out under the reader, where a slide UIKit gave it held XCTest's count open (ShelfStackTests).
@@ -122,6 +126,7 @@ struct LibraryView: View, Equatable {
         ScrollViewReader { proxy in
         #if DEBUG
         let _ = ShelfBuilds.note()
+        let _ = readerLog.notice("probe shelf: content built at media \(CACurrentMediaTime(), privacy: .public)")
         #endif
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
