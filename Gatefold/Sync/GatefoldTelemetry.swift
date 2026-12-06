@@ -448,7 +448,7 @@ final class GatefoldTelemetry: @unchecked Sendable {
 
     /// A book's first page as he saw it: how long from his tap (or, behind the shelf, from the open) until it
     /// showed, and whether it had to be forced past a load that never finished.
-    static func openProperties(msToFirstPage: Int, behindShelf: Bool, forced: Bool) -> [String: Value] {
+    static func openProperties(msToFirstPage: Int, behindShelf: Bool, forced: Bool, webView: String? = nil) -> [String: Value] {
         ["ms_to_first_page": .int(msBucket(msToFirstPage)),
          "behind_shelf": .bool(behindShelf),
          "forced": .bool(forced)]
