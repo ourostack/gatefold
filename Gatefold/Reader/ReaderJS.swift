@@ -620,6 +620,39 @@ enum ReaderJS {
         return "window.gatefold ? window.gatefold.screenWords(\(dx), \(ids)) : null"
     }
 
+    /// Waits until the page's layout settles, and says why it waited and for how long ("<reason> <ms>"): "fonts" (its
+    /// fonts were still loading), "resize" (its width changed between frames, and was then the same across two), "still"
+    /// (nothing to wait for) or "cap" (`ms` passed first: a page that never settles can't hang the count). Waited on the
+    /// fonts' own promise and on animation frames, a layout pass each; nothing polls. A function body for
+    /// `callAsyncJavaScript`.
+    static let layoutSettles = """
+    const started = performance.now();
+    const se = document.scrollingElement;
+    const width = () => (se ? se.scrollWidth : 0);
+    const frame = () => new Promise((done) => requestAnimationFrame(() => done()));
+    let reason = 'still';
+    let over = false;
+    let timer = null;
+    const cap = new Promise((done) => { timer = setTimeout(() => done('cap'), ms); });
+    const settled = (async () => {
+      if (document.fonts && document.fonts.status === 'loading') { await document.fonts.ready; reason = 'fonts'; }
+      let last = width();
+      while (!over) {
+        await frame();
+        await frame();
+        const now = width();
+        if (now === last) return reason;
+        last = now;
+        if (reason === 'still') reason = 'resize';
+      }
+      return 'cap';
+    })();
+    const why = await Promise.race([settled, cap]);
+    over = true;
+    clearTimeout(timer);
+    return why + ' ' + Math.round(performance.now() - started);
+    """
+
     /// True once the page's own script sees itself scrolled to `x` (within half a point), false if it doesn't within
     /// `ms`: watched on the page's scroll events, nothing polls. A function body for `callAsyncJavaScript`. WebKit's
     /// scroll view can come back before the page hears of it: on main's iPad (run 46805826419) a laid-back page's scroll

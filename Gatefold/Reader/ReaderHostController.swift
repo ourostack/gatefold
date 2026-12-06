@@ -1000,6 +1000,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return came
     }
 
+    /// Waits until the page in view has settled (`ReaderJS.layoutSettles`), at most `capMs`, and says why it waited and
+    /// for how long; nil when no page in view answers.
+    func layoutSettles(capMs: Int) async -> String? {
+        guard let web = navigator.viewIfLoaded.flatMap({ Self.webViewOnScreen(in: $0) }) else { return nil }
+        return (try? await web.callAsyncJavaScript(ReaderJS.layoutSettles, arguments: ["ms": capMs], contentWorld: .page)) as? String
+    }
+
     func screenGeometry() async -> (href: String, geometry: ScreenPageGeometry)? {
         await Self.geometry(of: navigator, columns: columns)
     }

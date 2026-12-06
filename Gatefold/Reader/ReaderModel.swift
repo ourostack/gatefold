@@ -661,8 +661,10 @@ final class ReaderModel {
     }
 
     /// The beat, in ms, between the two looks that count the chapter in view: one taken while the web view still lays out
-    /// reads short (build 17, #22).
+    /// reads short (build 17, #22). Now only where the page can't say when it has settled (a test's page).
     static let secondLookAfterMs = 200
+    /// The longest the count waits for the page in view to settle before its second look (`ReaderJS.layoutSettles`).
+    static let settleCapMs = 1000
 
     /// Numbers the screen in view. A new layout (size, spread, type) starts from its own kept counts,
     /// or none, and counts the rest behind the page; `recount` restarts that after a reflow stopped it.
@@ -687,7 +689,15 @@ final class ReaderModel {
         guard keeper.reflowing == nil, let (href, geometry) = await page?.screenGeometry(), screenLayout == key, screenPages?.layout == key else { return }
         // The chapter in view counts too, once two looks agree (a web view still laying out reads short).
         if screenPages?.pages(of: href) == nil, geometry.isClean {
-            try? await Task.sleep(for: .milliseconds(Self.secondLookAfterMs))
+            // The second look once the page has settled (its fonts loaded, its width the same across a layout pass), not
+            // after a fixed beat that a slow page outlasts and a quick one waits out for nothing.
+            var waited = "\(Self.secondLookAfterMs) ms later"
+            if let why = await page?.layoutSettles(capMs: Self.settleCapMs) {
+                readerLog.notice("pages: the chapter in view settled for its second look: \(why, privacy: .public) ms")
+                waited = "once it settled (\(why) ms)"
+            } else {
+                try? await Task.sleep(for: .milliseconds(Self.secondLookAfterMs))
+            }
             let second = await page?.screenGeometry()
             if let (again, look) = second, again == href, look.columns == geometry.columns,
                keeper.reflowing == nil, screenPages?.layout == key {
@@ -697,7 +707,7 @@ final class ReaderModel {
                 // How often the second look disagrees, and how, says whether a wait for the page to settle would do
                 // better than a fixed beat.
                 let saw = second.map { $0.0 == href ? "\($0.1.columns) columns" : "another chapter" } ?? "no answer"
-                readerLog.notice("pages: the chapter in view read \(geometry.columns, privacy: .public) columns, then \(saw, privacy: .public) \(Self.secondLookAfterMs, privacy: .public) ms later; not counted")
+                readerLog.notice("pages: the chapter in view read \(geometry.columns, privacy: .public) columns, then \(saw, privacy: .public) \(waited, privacy: .public); not counted")
             }
         }
         guard screenPages?.layout == key else { return }

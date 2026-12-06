@@ -65,6 +65,10 @@ protocol ReaderPage: AnyObject {
     func promoteStandby(for locator: Locator, stillWanted: @escaping () -> Bool) async -> Bool
     /// The chapter on screen and where the screen is in its columns, for page numbers.
     func screenGeometry() async -> (href: String, geometry: ScreenPageGeometry)?
+    /// Waits until the page in view has settled (its fonts loaded, its width the same across a layout pass), at most
+    /// `capMs`, and says why it waited and for how long ("fonts 140", "resize 35", "still 17", "cap 1000"); nil when no
+    /// page answers.
+    func layoutSettles(capMs: Int) async -> String?
     /// Lays `hrefs` out out of sight, one by one, at the page's layout, and hands back each one's columns;
     /// `finished` once the count has ended by itself (not when stopped).
     func countPages(_ hrefs: [String], record: @escaping @MainActor (String, Int) -> Void, finished: @escaping @MainActor () -> Void)
@@ -126,6 +130,7 @@ extension ReaderPage {
         return await promoteStandby(for: locator)
     }
     func screenGeometry() async -> (href: String, geometry: ScreenPageGeometry)? { nil }
+    func layoutSettles(capMs: Int) async -> String? { nil }
     func screenNow() -> ScreenNow? { nil }
     func bringScreen(to place: Locator) async -> Bool { true }
     func checkReadiumAtOpenLift() async {}
