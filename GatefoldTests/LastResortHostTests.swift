@@ -658,6 +658,8 @@ import WebKit
         print("LASTRESORT late stylesheets: \(held) held, released at \(releasedAt)")
         try #require(held > 0, "the chapter's stylesheets were asked for while held")
         #expect(host.lastResortShown?.how == "its scripts")
+        #expect(releasedAt == "its layout's wait", "the page waited for its layout before its landing")
+        #expect(host.lastLayoutSettleForTest?.settled == true, "its layout settled on its stylesheets' load: \(host.lastLayoutSettleForTest.map { "\($0)" } ?? "no answer")")
         // Read once the page is laid out from its stylesheets.
         let web = try #require(host.webOnScreenForTest)
         let reply = try? await web.callAsyncJavaScript(ReaderJS.layoutSettled, arguments: ["ms": 5_000], contentWorld: .page)

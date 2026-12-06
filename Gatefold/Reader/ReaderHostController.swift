@@ -5706,6 +5706,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 && navigator.viewIfLoaded.flatMap({ Self.webViewOnScreen(in: $0) }) === web
         }
         let id = Self.anchorID(of: target)
+        // Landed and measured only once the page's layout has what it is laid out from (`ReaderJS.layoutSettled`): its
+        // load, its stylesheets and its fonts, heard on their events, never on frames, which a hidden page may not get.
+        // Measured before its stylesheets came, the check found his anchor on screen, and the page, laid out again as they
+        // came, was revealed with it 2 pages on (run 47676665399).
+        layoutSettleBeganForTest?()
+        let settle = await layoutSettles(web, within: LastResort.settleLimit)
+        let settleText = settle.map { $0.settled ? "settled in \($0.ms) ms" : "still owed \($0.waiting.joined(separator: ", ")) at its \($0.ms) ms limit; landed as it stands" } ?? "didn't answer; landed as it stands"
+        readerLog.notice("place: the last resort's page layout \(settleText, privacy: .public)")
+        lastLayoutSettleForTest = settle
+        guard current() else { return }
         var how = "its scripts"
         if let reached = await landByScript(web, target: target, id: id) {
             // The script scrolled the page in its own process; the scroll view follows on WebKit's next update, with the
@@ -5948,6 +5958,23 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // Down the page, WebKit's own scroll is the scroll view's below its top inset.
         let shownFrom = Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
         return LastResort.miss(box: at[2], pageScroll: at[3], shownFrom: shownFrom, pageWidth: Double(scroll.bounds.height))
+    }
+
+    /// Waits until the page's layout has its load, its stylesheets and its fonts (`ReaderJS.layoutSettled`), or `limit`.
+    /// Its answer, or nil when its scripts don't answer within half a second past that.
+    private func layoutSettles(_ web: WKWebView, within limit: Duration) async -> ReaderJS.LayoutSettle? {
+        if scriptsDeadForTest { return nil }
+        let ms = Int(limit / .milliseconds(1))
+        let once = AnswerOnce<ReaderJS.LayoutSettle>()
+        let deadline = Task { @MainActor in
+            try? await Task.sleep(for: limit + .milliseconds(500))
+            once.resume(nil)
+        }
+        defer { deadline.cancel() }
+        web.callAsyncJavaScript(ReaderJS.layoutSettled, arguments: ["ms": ms], in: nil, in: .page) { result in
+            once.resume(ReaderJS.settleAnswer(try? result.get()))
+        }
+        return await withCheckedContinuation { once.wait($0) }
     }
 
     /// Which side of a page last moved it: its scroll view (a native scroll) or its script (Readium's own scroll).
@@ -6262,6 +6289,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Tests: how many pages the landing itself (its script's or the estimate's) missed his anchor by, before the check
     /// scrolled a miss away; nil when unchecked.
     private(set) var lastLandingMissForTest: Int?
+    /// Tests: the last resort's page's wait for its layout to settle, as it ended (`layoutSettles`).
+    private(set) var lastLayoutSettleForTest: ReaderJS.LayoutSettle?
     /// Tests: called as the last resort reveals its page.
     var revealedForTest: (() -> Void)?
     /// Tests: called as the last resort's page begins its wait for its layout to settle, before its landing.

@@ -22,6 +22,10 @@ public enum LastResort {
     public static let bareAloneSignAfter: Duration = .seconds(1)
     /// How long the page's own scripts get to answer a landing before it is made natively.
     public static let scriptWait: Duration = .milliseconds(500)
+    /// How long the last resort's page gets for its layout to have its load, stylesheets and fonts before its script
+    /// lands and the check measures it. A page measured before its stylesheets came was laid out again once they did,
+    /// and his anchor was 2 pages on as revealed (run 47676665399). Past this it lands as it stands, and the log says so.
+    public static let settleLimit: Duration = .seconds(1)
     /// How many times the landing's check scrolls a miss away before the page is revealed. A re-measure that still
     /// misses is scrolled again: a late scroll from the page's process can undo the first (run 47660625696, revealed 9
     /// pages short after one move). Past this the page is revealed as it stands, and the log says so.
