@@ -3920,9 +3920,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // A scrolled book's taps turn nothing, so its map is never asked for.
         guard !isTurning, weakModel?.pageTurn != .scroll, let key = hitMapKey() else { return }
         hitMapRead = Task { [weak self] in
-            guard let self else { return }
-            let rects = await TurnZoneTaps.readHitMap(in: self.navigator.view, watch: self.pageMoveWatch)
-            guard !Task.isCancelled, !self.isTurning, self.hitMapKey() == key else { return }
+            guard let view = self?.navigator.view else { return }
+            let rects = await TurnZoneTaps.readHitMap(in: view, watch: self?.pageMoveWatch)
+            guard let self, !Task.isCancelled, !self.isTurning, self.hitMapKey() == key else { return }
             self.turnZoneTaps.bindWebViews(in: self.navigator.view)
             self.hitMap = rects.map { TurnZoneCatch.HitMap(key: key, rects: $0.map(\.rect)) }
             self.inBookLinks = rects?.filter(\.inBook).map(\.rect) ?? []
@@ -4435,9 +4435,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         guard let web = Self.webViewOnScreen(in: navigator.view) else { return true }
         let ms = max(0, Double(wait.components.seconds) * 1000 + Double(wait.components.attoseconds) / 1e15)
-        let back = try? await web.callAsyncJavaScript(ReaderJS.scrollComesBack, arguments: ["x": Double(lifted), "ms": ms],
-                                                      contentWorld: .page)
-        return (back as? Bool) ?? false
+        // The page's own deadline is `wait`; a suspended page keeps none (`PageCall`), so the call has a second past it.
+        let back = await PageCall.ask(web, ReaderJS.scrollComesBack, arguments: ["x": Double(lifted), "ms": ms],
+                                      within: wait + .seconds(1)) { $0 as? Bool }
+        return back ?? false
     }
 
     /// True once the web view's scroll view is back at `lifted`, false if it is not back within `layBackScrollWait`.
@@ -7921,7 +7922,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             let asked = web.superview
             // Scrolled off the file's first page: Readium has been to the place (before, the view
             // is still at its start). Then two frames, so the words at the place are painted.
-            let placed = try? await web.callAsyncJavaScript(
+            // A suspended page never answers (`PageCall`): two frames or 80 ms, with a second to spare.
+            let placed = await PageCall.ask(web,
                 """
                 if (!(window.readium && window.readium.link) || window.scrollX === 0) { return 0; }
                 await Promise.race([
@@ -7929,8 +7931,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     new Promise(r => setTimeout(r, 80))
                 ]);
                 return window.scrollX === 0 ? 0 : 1;
-                """, contentWorld: .page)
-            guard (placed as? NSNumber)?.intValue == 1, web.superview === asked, web.scrollView.alpha < 0.01 else { continue }
+                """, within: .seconds(1)) { ($0 as? NSNumber)?.intValue }
+            guard placed == 1, web.superview === asked, web.scrollView.alpha < 0.01 else { continue }
             web.scrollView.alpha = 1
             if let spread = web.superview { Self.stopSpinners(in: spread) }
             signMayChange()

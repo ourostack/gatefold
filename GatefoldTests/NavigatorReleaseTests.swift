@@ -338,8 +338,11 @@ import WebKit
         let alive = await releases.alive(leaving: 1)
         #expect(alive == 1, "\(alive) of \(releases.held.count) closed readers' web views are still alive\(starved)")
         #expect(EPUBNavigatorViewController.hasWarmWebView, "the last closed reader kept no web view for the next book")
-        let kept = releases.held.first { $0.web != nil }?.web
-        #expect(kept != nil && kept === EPUBNavigatorViewController.prewarmWebView(), "the one alive isn't the one kept for the next book")
+        do {
+            // Held only in here: the memory warning below must find nothing of the test's holding it.
+            let kept = releases.held.first { $0.web != nil }?.web
+            #expect(kept != nil && kept === EPUBNavigatorViewController.prewarmWebView(), "the one alive isn't the one kept for the next book")
+        }
         withExtendedLifetime(models) {}
         // Then the readers go, and with them the pictures that stood in for their pages: the web view kept for the next
         // book holds nothing of theirs.
