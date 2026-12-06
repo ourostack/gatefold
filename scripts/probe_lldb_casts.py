@@ -49,7 +49,14 @@ def mangled(frame, addr):
 def ext_census(debugger, target, process, out):
     bp = target.BreakpointCreateByRegex('tryCastToExtendedExistential')
     bp.SetScriptCallbackFunction(__name__ + '.on_ext'); bp.SetAutoContinue(False)
-    with open(out, 'a') as f: f.write('extended-existential breakpoint locations %d\n' % bp.GetNumLocations())
+    # The regex also finds the lambdas inside it (callback_fn<tryCastToExtendedExistential...>), whose registers are not
+    # its arguments (run 47606667881): keep only the function itself.
+    kept = []
+    for i in range(bp.GetNumLocations()):
+        loc = bp.GetLocationAtIndex(i); n = loc.GetAddress().GetSymbol().GetName() or ''
+        if n.startswith('tryCastToExtendedExistential('): kept.append(n[:60])
+        else: loc.SetEnabled(False)
+    with open(out, 'a') as f: f.write('extended-existential breakpoint locations %d, kept %d: %s\n' % (bp.GetNumLocations(), len(kept), kept))
     marker = os.environ.get('CASTS_READY')
     if marker: open(marker, 'w').write('ready\n')
     t0 = time.time()
