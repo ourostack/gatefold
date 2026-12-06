@@ -184,6 +184,40 @@ final class ViewAnimationLedgerTests: XCTestCase {
         return animation
     }
 
+    /// UIKit held a 0.2 s position animation open 14.3 s as a book opened at launch in main run 47661572439
+    /// (ContentsCloseUITests, job 146122607326), and 10.9 s in run 47642802987, and the census could say only "on no
+    /// layer": nothing named the view it had been on. One open whose layer is freed still names the views it was added
+    /// on, however many adds come after it.
+    func testAnOpenOneWhoseLayerIsFreedStillNamesItsViews() throws {
+        var held: CAAnimation?
+        autoreleasepool {
+            let bar = LedgerProbeBar(frame: CGRect(x: 0, y: 0, width: 100, height: 32))
+            let inner = UIView(frame: bar.bounds)
+            bar.addSubview(inner)
+            held = animation("position", 0.21, on: inner.layer, starts: 1, stops: 0)
+        }
+        let one = try XCTUnwrap(held)
+        defer { ViewAnimationLedger.forget(one) }
+        // The implicit transaction keeps a layer whose properties were set until it commits, so let it commit.
+        spin(until: { ViewAnimationLedger.layer(of: one)?.layer == nil })
+        XCTAssertNil(ViewAnimationLedger.layer(of: one)?.layer, "its layer is gone")
+        // More adds than the ledger keeps before it drops those whose layer is gone, each on a layer then freed. The
+        // animations are kept: a freed one's address, and so its place in the ledger, would go to the next.
+        var after: [CAAnimation] = []
+        for _ in 0..<4100 {
+            autoreleasepool {
+                let added = CABasicAnimation(keyPath: "opacity")
+                ViewAnimationLedger.added(added, to: CALayer(), key: "opacity")
+                after.append(added)
+            }
+        }
+        defer { after.forEach(ViewAnimationLedger.forget) }
+        let report = try XCTUnwrap(AnimationCensus.heldLong(over: 0), "it is held")
+        let line = try XCTUnwrap(report.components(separatedBy: "; ").first { $0.contains("position 0.21 s") }, report)
+        XCTAssertTrue(line.contains("UIView<LedgerProbeBar"), "it names the views it was on: \(line)")
+        XCTAssertTrue(line.contains("is gone"), "and says its layer is gone: \(line)")
+    }
+
     /// UIKit started one of its block animations twice, stopped it once and freed its layer, in the Search sheet in main
     /// runs 46643836298 and 46676547102 (gatefold#856): XCTest's count stayed one above none, and every tap after waited
     /// 60 s. The census loop tells XCTest of the stop it was owed, closes it, and writes it as put back, not held.
@@ -276,16 +310,66 @@ final class ViewAnimationLedgerTests: XCTestCase {
         XCTAssertTrue(verdict.report.contains("held XCTest's idle wait: position 0.34 s"), "it is the hold named: \(verdict.report)")
     }
 
-    /// One that never stopped before its layer went stays a hold: it never ran its course.
-    func testOneThatNeverStoppedBeforeItsLayerWentStaysAHold() throws {
+    /// One that started once and never stopped, whose layer was then freed, can't be moving: a freed layer draws
+    /// nothing, and it sends no stop. As a book opened at launch in main run 47661572439 (ContentsCloseUITests, job
+    /// 146122607326) a 0.2 s position animation sat open 14.3 s that way and failed the test. The census loop tells
+    /// XCTest of the stop it was owed, closes it, and writes it as put back, naming the views it was on: not a hold.
+    func testOneThatNeverStoppedWhoseLayerIsFreedIsPutBackAndNamed() throws {
         var never: CAAnimation?
-        autoreleasepool { never = animation("opacity", 0.33, on: CALayer(), starts: 1, stops: 0) }
+        autoreleasepool {
+            let bar = LedgerProbeBar(frame: CGRect(x: 0, y: 0, width: 100, height: 32))
+            let inner = UIView(frame: bar.bounds)
+            bar.addSubview(inner)
+            never = animation("opacity", 0.33, on: inner.layer, starts: 1, stops: 0)
+        }
         let one = try XCTUnwrap(never)
         defer { ViewAnimationLedger.forget(one) }
+        // The implicit transaction keeps a layer whose properties were set until it commits, so let it commit.
+        spin(until: { ViewAnimationLedger.layer(of: one)?.layer == nil })
+        XCTAssertNil(ViewAnimationLedger.layer(of: one)?.layer, "its layer is gone")
+        // Counted after the spin: the host app's own animations may stop while it runs (run 47693060881).
+        let before = ViewAnimationLedger.count
+        let (told, verdict) = try look(over: 0)
+        XCTAssertEqual(told, 1, "XCTest is told of the one stop it was owed")
+        XCTAssertEqual(ViewAnimationLedger.count, before - 1, "and the ledger's count drops by it")
+        XCTAssertEqual(open("opacity", 0.33), 0, "it is closed")
+        let held = verdict.report.split(separator: "\n").filter { $0.hasPrefix("held XCTest's idle wait: opacity 0.33 s") }
+        XCTAssertTrue(held.isEmpty, "a freed layer's animation is no hold: \(verdict.report)")
+        let back = verdict.report.split(separator: "\n").first { $0.contains("put it back: opacity 0.33 s") }.map(String.init) ?? ""
+        XCTAssertTrue(back.contains("started once, never stopped"), "it says it never stopped: \(verdict.report)")
+        XCTAssertTrue(back.contains("on UIView<LedgerProbeBar"), "it names the views it was on: \(verdict.report)")
+    }
+
+    /// One that started once and never stopped, still on a layer that lives, may still be moving: it stays a hold.
+    func testOneThatNeverStoppedStillOnALiveLayerStaysAHold() throws {
+        let layer = CALayer()
+        let added = CABasicAnimation(keyPath: "opacity")
+        added.duration = 0.36
+        layer.add(added, forKey: "opacity")
+        let onIt = try XCTUnwrap(layer.animation(forKey: "opacity"))
+        ViewAnimationLedger.added(onIt, to: layer, key: "opacity")
+        ViewAnimationLedger.started(onIt)
+        defer { ViewAnimationLedger.forget(onIt) }
+        let (told, verdict) = try look(over: 0)
+        XCTAssertEqual(told, 0, "XCTest is told nothing")
+        XCTAssertEqual(open("opacity", 0.36), 1, "it stays open")
+        XCTAssertFalse(verdict.passes, "it holds the test: \(verdict.report)")
+        XCTAssertTrue(verdict.report.contains("held XCTest's idle wait: opacity 0.36 s"), "it is the hold named: \(verdict.report)")
+        withExtendedLifetime(layer) {}
+    }
+
+    /// One the ledger saw start but never saw added to a layer isn't one whose layer is gone: the census can't say
+    /// where it is, so it stays a hold, and says the ledger saw no add for it rather than a bare "on no layer".
+    func testOneWithNoAddSeenStaysAHoldAndSaysSo() throws {
+        let unseen = CABasicAnimation(keyPath: "bounds")
+        unseen.duration = 0.39
+        ViewAnimationLedger.started(unseen)
+        defer { ViewAnimationLedger.forget(unseen) }
         let (told, verdict) = try look(over: 0)
         XCTAssertEqual(told, 0, "XCTest is told nothing")
         XCTAssertFalse(verdict.passes, "it holds the test: \(verdict.report)")
-        XCTAssertTrue(verdict.report.contains("held XCTest's idle wait: opacity 0.33 s"), "it is the hold named: \(verdict.report)")
+        let line = verdict.report.split(separator: "\n").first { $0.hasPrefix("held XCTest's idle wait: bounds 0.39 s") }.map(String.init) ?? ""
+        XCTAssertTrue(line.contains("on no layer (the ledger saw no add for it)"), "it says why it can't place it: \(verdict.report)")
     }
 
     /// One stranded for less than the look's wait isn't put back yet: its own stop may still be on its way.
@@ -313,3 +397,6 @@ final class ViewAnimationLedgerTests: XCTestCase {
         XCTAssertTrue(verdict.passes, "nothing was held: \(verdict.report)")
     }
 }
+
+/// A view with a name of its own, for the ledger to name.
+private final class LedgerProbeBar: UIView {}
