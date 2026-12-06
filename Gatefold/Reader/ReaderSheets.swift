@@ -60,6 +60,9 @@ struct ContentsSheet: View {
                 if tab == 0 {
                     ForEach(model.toc) { entry in
                         let current = entry.id == currentID
+                        #if DEBUG
+                        let _ = ContentsRowsBuilt.shared.note()
+                        #endif
                         Button {
                             Task { await model.go(to: entry) }
                             dismiss()
@@ -91,7 +94,10 @@ struct ContentsSheet: View {
                         .listRowBackground(Color.clear)
                         .accessibilityAddTraits(current ? .isSelected : [])
                         .accessibilityIdentifier(current ? "contents.current" : "contents.entry.\(entry.id)")
-                        .id(entry.id)
+                        // No `.id(entry.id)`: `ForEach` already names each row by its entry, which is what `scrollTo`
+                        // finds. An explicit id had the list build every row as the sheet came up, twice: 122 for
+                        // Pride and Prejudice's 61 entries, 800 for 400, and a 1.3 s hold in the long book (run
+                        // 47662117402). Without it the list builds the rows it shows, 84 in either (run 47663289841).
                     }
                 } else if tab == 2 {
                     HighlightRows(model: model) { dismiss() }
@@ -138,6 +144,9 @@ struct ContentsSheet: View {
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
+        #if DEBUG
+        .onDisappear { ContentsRowsBuilt.shared.reset() }
+        #endif
     }
 
     /// The tabs and Close, with nothing that scrolls beneath them: a pull down from here takes the sheet away.
@@ -173,10 +182,51 @@ struct ContentsSheet: View {
                 .accessibilityIdentifier("contents.touchesBegan")
                 .accessibilityValue(String(TouchCount.shared.began))
                 .allowsHitTesting(false)
+            ContentsRowsBuiltProbe()
         }
         #endif
     }
 }
+
+#if DEBUG
+/// UI tests: how many Contents rows the list has built since the sheet last closed (`ContentsOpenUITests`). A row is
+/// built when its body is worked out, for the screen or not. Noted as rows are built and shown a turn later, so the
+/// count never changes state in the middle of a view update.
+@MainActor @Observable
+final class ContentsRowsBuilt {
+    static let shared = ContentsRowsBuilt()
+    private(set) var shown = 0
+    @ObservationIgnored private var count = 0
+    @ObservationIgnored private var showing = false
+
+    func note() {
+        count += 1
+        guard !showing else { return }
+        showing = true
+        DispatchQueue.main.async { [self] in
+            showing = false
+            shown = count
+        }
+    }
+
+    func reset() {
+        count = 0
+        shown = 0
+    }
+}
+
+/// The marker for `ContentsRowsBuilt`: a view of its own, so the count changing updates only this.
+private struct ContentsRowsBuiltProbe: View {
+    var body: some View {
+        Text("rows built")
+            .font(.system(size: 1))
+            .opacity(0.01)
+            .accessibilityIdentifier("contents.rowsBuilt")
+            .accessibilityValue(String(ContentsRowsBuilt.shared.shown))
+            .allowsHitTesting(false)
+    }
+}
+#endif
 
 /// Smaller and larger text, unmistakably: a small A and a large A either side of the current size,
 /// in one capsule, the way Books does it.

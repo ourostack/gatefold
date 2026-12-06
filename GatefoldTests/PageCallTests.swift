@@ -103,6 +103,31 @@ struct PageCallTests {
         #expect(late == nil && Date().timeIntervalSince(asked) < 1, "a call asked after the end was sent")
     }
 
+    /// A call whose task is cancelled ends at once, not at its deadline: a newer read of the hit map cancels the one
+    /// before it, and in Real unfold at 0.12 (main run 47667449232) three reads asked while a chapter loaded each waited
+    /// out its 5 s deadline, and each logged that its page never answered, two of them reads nobody wanted any more.
+    @Test func aCallWhoseTaskIsCancelledEndsAtOnce() async throws {
+        let (web, loaded) = try await page()
+        defer { withExtendedLifetime((web, loaded)) {} }
+        let calls = PageCalls()
+        let call = Task { @MainActor in
+            await calls.ask("never", web, "await new Promise(() => {}); return 'never';", within: .seconds(30)) { $0 as? String }
+        }
+        await until(5) { calls.pending == 1 }
+        try #require(calls.pending == 1, "the call was asked")
+        let cancelled = Date()
+        call.cancel()
+        let answer = await call.value
+        let took = Date().timeIntervalSince(cancelled)
+        #expect(answer == nil)
+        #expect(took < 1, "the cancelled call ended \(took) s after its task was cancelled")
+        #expect(calls.pending == 0)
+        #expect(calls.deadlinesMissed == 0, "a cancelled call was counted as a page that never answered")
+        // The calls go on: a call asked after another's task was cancelled is still answered.
+        let answer2 = await calls.ask("yes", web, "return 'yes';", within: .seconds(5)) { $0 as? String }
+        #expect(answer2 == "yes")
+    }
+
     /// A page call pending on a reader as it closes ends at the close, not at its deadline, and frees the reader. Asked
     /// of a page of its own that never answers: the reader's page is handed on as it closes, and the warm page that
     /// replaces it ends the calls the reader asked of it (a suspended page's never end; WebKit suspends none in a test).
