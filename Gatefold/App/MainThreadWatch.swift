@@ -13,9 +13,12 @@ import GatefoldCore
 /// as still held at 1 s and every 5 s after, so a hold the app doesn't outlive (a test relaunching it)
 /// still shows. Pings go out on the 250 ms tick, so lengths read up to 250 ms short.
 ///
-/// While a ping is out, main's stack is sampled at 1 s and every 2 s after (up to 6 a hold) and logged
-/// as `main: sample` lines, so a hold names its work. A tick of the watch's own timer that comes a second
-/// or more late is logged too: then the whole process wasn't run (a loaded machine), not just main.
+/// While a ping is out, main's stack is sampled at the first tick 700 ms or more after it went (about 750 ms), and
+/// every 2 s after 1 s (up to 6 a hold), and logged as `main: sample` lines, so a hold names its work. The first
+/// sample is kept back until the hold reaches 1 s, and dropped if it doesn't, so only logged holds log samples. It
+/// used to wait for the tick that read 1 s, which often read 999 ms: a hold that ended before the next tick, 1.0 to
+/// 1.25 s, was logged with no sample. A tick of the watch's own timer that comes a second or more late is logged too:
+/// then the whole process wasn't run (a loaded machine), not just main.
 /// Debug builds only (UI tests run the Debug configuration, `project.yml`), and only in a UI-test launch.
 final class MainThreadWatch: @unchecked Sendable {
     // Everything below is touched only on `queue`, after `startIfUITest` hands it over.
@@ -23,8 +26,10 @@ final class MainThreadWatch: @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     private var outstanding: DispatchTime?
     private var nextStillHeldMark = MainThreadWatch.logAtMs
-    private var nextSampleMark = MainThreadWatch.logAtMs
+    private var nextSampleMark = MainThreadWatch.firstSampleMs
     private var samplesThisHold = 0
+    /// The hold's first sample, in `frames`, until the hold reaches `logAtMs`.
+    private var firstSample: Sample?
     private var samples = 0
     private var lastTick: DispatchTime?
     private var lastGapWasLate = false
@@ -47,6 +52,9 @@ final class MainThreadWatch: @unchecked Sendable {
 
     private static let shared = MainThreadWatch()
     private static let logAtMs = 1_000
+    /// Below the tick at about 750 ms by more than its jitter, so that tick takes the first sample: a hold that
+    /// reaches `logAtMs` is always still on then, and the tick at about 1 s may read 999 ms.
+    private static let firstSampleMs = 700
     private static let maxFrames = 64
     private static let framesPerLine = 3
     private static let stateBytes = 272
@@ -124,6 +132,7 @@ final class MainThreadWatch: @unchecked Sendable {
         let late = lastGapWasLate
         if let sent = outstanding {
             let waited = Self.ms(from: sent, to: now)
+            if waited >= Self.logAtMs { logFirstSample() }
             if waited >= nextStillHeldMark {
                 note("main: still held after \(waited) ms")
                 nextStillHeldMark = waited + 5_000
@@ -131,16 +140,17 @@ final class MainThreadWatch: @unchecked Sendable {
             // Not on a late tick: the process itself wasn't being run, and main's stack says nothing then.
             if waited >= nextSampleMark, samplesThisHold < 6, !late {
                 samplesThisHold += 1
-                samples += 1
-                logSample(number: samples, after: waited)
-                nextSampleMark = waited + 2_000
+                let sample = takeSample(after: waited)
+                if waited < Self.logAtMs { firstSample = sample } else { log(sample) }
+                nextSampleMark = max(waited, Self.logAtMs) + 2_000
             }
             return
         }
         outstanding = now
         nextStillHeldMark = Self.logAtMs
-        nextSampleMark = Self.logAtMs
+        nextSampleMark = Self.firstSampleMs
         samplesThisHold = 0
+        firstSample = nil
         DispatchQueue.main.async { [self] in
             let answered = DispatchTime.now()
             queue.async { self.answered(sent: now, at: answered) }
@@ -150,17 +160,42 @@ final class MainThreadWatch: @unchecked Sendable {
     private func answered(sent: DispatchTime, at answered: DispatchTime) {
         outstanding = nil
         let held = Self.ms(from: sent, to: answered)
-        if held >= Self.logAtMs { note("main: held \(held) ms") }
+        if held >= Self.logAtMs {
+            logFirstSample()
+            note("main: held \(held) ms")
+        }
+        firstSample = nil
+    }
+
+    private struct Sample {
+        let waited: Int
+        let frames: Int
+        let suspendedUs: UInt64
+        let resumed: Bool
+    }
+
+    /// Main's stack now, in `frames`, for `log`.
+    private func takeSample(after waited: Int) -> Sample {
+        let began = DispatchTime.now()
+        let (count, resumed) = sampleMain()
+        let suspendedUs = (DispatchTime.now().uptimeNanoseconds &- began.uptimeNanoseconds) / 1_000
+        return Sample(waited: waited, frames: count, suspendedUs: suspendedUs, resumed: resumed)
+    }
+
+    /// Logs the hold's first sample, kept back until the hold reached `logAtMs`, once.
+    private func logFirstSample() {
+        guard let sample = firstSample else { return }
+        firstSample = nil
+        log(sample)
     }
 
     /// Logs main's stack, innermost frame first, a few frames a line: each `image+0xoffset` (for `atos`
     /// against the build's products), then the nearest exported symbol and its offset when there is one.
     /// The suspend time is an upper bound: it includes the suspend and resume calls themselves.
-    private func logSample(number: Int, after waited: Int) {
-        let began = DispatchTime.now()
-        let (count, resumed) = sampleMain()
-        let suspendedUs = (DispatchTime.now().uptimeNanoseconds &- began.uptimeNanoseconds) / 1_000
-        note("main: sample \(number) at \(waited) ms: \(count) frames, main suspended at most \(suspendedUs) us\(resumed ? "" : "; resume failed")")
+    private func log(_ sample: Sample) {
+        samples += 1
+        let number = samples, waited = sample.waited, count = sample.frames
+        note("main: sample \(number) at \(waited) ms: \(count) frames, main suspended at most \(sample.suspendedUs) us\(sample.resumed ? "" : "; resume failed")")
         guard count > 0 else { return }
         let described = (0..<count).map { Self.describe(frames[$0], isReturn: $0 > 0) }
         var line = 0
