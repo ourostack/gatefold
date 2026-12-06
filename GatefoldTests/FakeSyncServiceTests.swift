@@ -1,5 +1,6 @@
 import Foundation
 import GatefoldCore
+import Observation
 import Testing
 @testable import Gatefold
 
@@ -66,6 +67,23 @@ import Testing
         #expect(moby?.remote?.totalProgression == 0.42)
         #expect(moby?.displayProgression == 0.42)
         #expect(store.state(of: moby!) == .cloudOnly)
+    }
+
+    /// The reader fetches the Cloud's place as a book opens. The same place again changes nothing on the shelf, so it
+    /// writes nothing there: each write of `books` builds the shelf's content again, beneath the open book
+    /// (ReopenPictureTurnUITests: main run 47623888326 counted 3 builds as the iPad turned, against a bar of 2).
+    @Test func theCloudsPlaceFetchedAgainUnchangedWritesNothing() async throws {
+        let (store, _) = makeStore()
+        await store.refresh()
+        let moby = try #require(store.books.first { $0.title == "Moby-Dick" })
+        _ = await store.remotePosition(for: moby)
+        let fetched = try #require(store.book(moby.id))
+        let wrote = WroteFlag()
+        withObservationTracking { _ = store.books } onChange: { wrote.value = true }
+        let again = await store.remotePosition(for: fetched)
+        #expect(again != nil)
+        let wroteBooks = wrote.value
+        #expect(!wroteBooks, "the Cloud's place fetched again, unchanged, wrote the shelf's books")
     }
 
     @Test func aSuccessfulRefreshStampsTheSyncAndRemembersTheInkPad() async throws {
@@ -406,4 +424,9 @@ import Testing
         #expect(model.needsReconnect == "reader@example.com")
         #expect(model.library.books.count == count)
     }
+}
+
+/// Set from an observation's change handler.
+private final class WroteFlag: @unchecked Sendable {
+    var value = false
 }
