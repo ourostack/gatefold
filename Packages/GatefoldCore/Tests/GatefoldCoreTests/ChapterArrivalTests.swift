@@ -54,6 +54,22 @@ struct ChapterArrivalTests {
         #expect(a.moved(look(30, next, nextDocument, documents: 1, words: true)) == .init(via: .turn, bucket: "<250ms", webView: .new))
     }
 
+    /// A chapter kept ready beside his (gatefold#1142) arrives in the web view that loaded it before he asked: its page
+    /// process was running and its document in, so it is neither new nor reused, though it has had one document.
+    @Test func aChapterKeptReadyBesideHimSaysSo() {
+        var a = ChapterArrival()
+        _ = a.ask(.turn, look: look(0, old, oldDocument, documents: 1, words: true), kept: [ObjectIdentifier(next)])
+        #expect(a.moved(look(30, next, nextDocument, documents: 1, words: true)) == .init(via: .turn, bucket: "<250ms", webView: .kept))
+    }
+
+    /// A web view kept beside him that isn't the one the chapter came in leaves the chapter's as it was.
+    @Test func aWebViewKeptElsewhereLeavesTheChaptersAsItWas() {
+        var a = ChapterArrival()
+        _ = a.ask(.jump, look: look(0, old, oldDocument, documents: 1, words: true), kept: [ObjectIdentifier(View())])
+        _ = a.moved(look(40, next, nil, documents: 0, words: false))
+        #expect(a.look(look(900, next, nextDocument, documents: 1, words: true)) == .init(via: .jump, bucket: "<1s", webView: .new))
+    }
+
     @Test func aTurnWithinTheChapterIsNotCounted() {
         var a = asked()
         #expect(a.moved(look(30, old, oldDocument, documents: 1, words: true)) == nil)

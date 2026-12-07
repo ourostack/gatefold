@@ -2107,19 +2107,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
     }
 
-    /// UI tests: which web view shows the page now (`ReaderModel.pageWebViewProbe`). Each web view is numbered as it is
-    /// first seen, by a tag it carries, never by its address, which a new web view can take over from a freed one. Its
-    /// documents count the chapters it has held, this one included: more than one, it held a chapter before.
+    /// UI tests: which web view shows the page now (`ReaderModel.pageWebViewProbe`), by `webViewNumber`. Its documents
+    /// count the chapters it has held, this one included.
     func notePageWebView() {
         guard let model = weakModel, let page = navigator.viewIfLoaded, let web = Self.webViewOnScreen(in: page) else { return }
-        let number: Int
-        if let seen = objc_getAssociatedObject(web, &Self.webViewNumberKey) as? Int {
-            number = seen
-        } else {
-            Self.webViewsSeen += 1
-            number = Self.webViewsSeen
-            objc_setAssociatedObject(web, &Self.webViewNumberKey, number, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-        }
+        let number = webViewNumber(web)
         let file = web.url?.lastPathComponent ?? "none"
         let list = web.backForwardList
         let documents = list.backList.count + (list.currentItem == nil ? 0 : 1)
@@ -2190,6 +2182,17 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     nonisolated(unsafe) private static var webViewNumberKey: UInt8 = 0
     private static var webViewsSeen = 0
+
+    /// UI tests: `web`'s number, given as it is first seen on the page or laid out beside it (`lookAtLoads`), by a tag it
+    /// carries, never by its address, which a new web view can take over from a freed one. How many have been seen so
+    /// far is `reader.webViewsSeen`: a web view numbered above it when he asked was made after he asked.
+    private func webViewNumber(_ web: WKWebView) -> Int {
+        if let seen = objc_getAssociatedObject(web, &Self.webViewNumberKey) as? Int { return seen }
+        Self.webViewsSeen += 1
+        objc_setAssociatedObject(web, &Self.webViewNumberKey, Self.webViewsSeen, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        markForTest("reader.webViewsSeen", "\(Self.webViewsSeen)")
+        return Self.webViewsSeen
+    }
 
     /// The web view on screen: the one most of the page's bounds show (Readium keeps its neighbours loaded beside it).
     private static func webViewOnScreen(in page: UIView) -> WKWebView? {
@@ -7028,7 +7031,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         arrivalWatch?.cancel()
         arrivalWatch = nil
         let ms = ReaderModel.ms(since: arrivalAsked)
-        let ended = arrival.ask(via, from: from, look: arrivalLook())
+        // The chapters kept ready beside his (gatefold#1142): a chapter that comes in one of these was in before he asked.
+        let look = arrivalLook()
+        let kept = Set(navigator.spreadLoads.filter { $0.isLoaded && ObjectIdentifier($0.webView) != look.view }
+            .map { ObjectIdentifier($0.webView) })
+        let ended = arrival.ask(via, from: from, look: look, kept: kept)
         sendArrival(ended, ms: ms)
         arrivalAsked = .now
     }
@@ -7265,6 +7272,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     @discardableResult
     private func lookAtLoads(of page: EPUBNavigatorViewController, into loads: inout ChapterLoads<Int>, as what: String) -> Bool {
         let laidOut = page.spreadLoads
+        if LaunchOptions.isUITest { laidOut.forEach { _ = webViewNumber($0.webView) } }
         let looks = laidOut.map { spread in
             let web = spread.webView, list = web.backForwardList
             return ChapterLoads<Int>.Look(

@@ -1,12 +1,13 @@
 import UIKit
 import XCTest
 
-/// A Contents jump to another chapter loads that chapter in a web view that held a chapter before, so its page process
-/// is already running: the old chapter's, or the one kept ready beside it (ourostack/swift-toolkit#46), which the page
-/// never showed. With a new web view for each chapter, the chapter waited on a cold page process before it was even
-/// asked for: on the iPad simulator, 0.9 to 1 s to launch it and 2.9 to 4.9 s more, and the jump arrived 4.5 to 7.9 s
-/// after it began (run 46342268336). Judged by how many documents the web view showing the page has held
-/// (`reader.pageWebView`), not by time; the time is printed for the record.
+/// A Contents jump to another chapter loads that chapter in a web view made before the jump, so its page process is
+/// already running: the old chapter's, or the one kept ready beside it (ourostack/swift-toolkit#46), which may hold the
+/// very chapter he jumps to. With a new web view for each chapter, the chapter waited on a cold page process before it
+/// was even asked for: on the iPad simulator, 0.9 to 1 s to launch it and 2.9 to 4.9 s more, and the jump arrived 4.5
+/// to 7.9 s after it began (run 46342268336). Judged by the web view showing the page (`reader.pageWebView`): numbered
+/// no higher than the web views seen on the page or beside it before the tap (`reader.webViewsSeen`). Not by time; the
+/// time is printed for the record.
 @MainActor
 final class ChapterJumpProcessUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -67,17 +68,18 @@ final class ChapterJumpProcessUITests: XCTestCase {
             let inView = rows.allElementsBoundByIndex.filter { window.insetBy(dx: 0, dy: 120).contains($0.frame) }
             guard let row = jump == 1 ? inView.last : inView.first else { XCTFail("a chapter row in view for jump \(jump)"); return }
             let was = webViewProbe
+            let seenBefore = Int((el("reader.webViewsSeen").value as? String) ?? "") ?? 0
             let tapped = Date()
             row.tap()
             let arrived = readsUntil(reads: 300) { webViewProbe != was && parts(webViewProbe)?.file != parts(was)?.file }
             let seconds = Date().timeIntervalSince(tapped)
             print("CHAPTERJUMP jump \(jump): \(was) -> \(webViewProbe), \(String(format: "%.1f", seconds)) s after the tap")
             XCTAssertTrue(arrived.ok, "jump \(jump) arrived in another chapter\(arrived.hung ? " (hang guard)" : "")")
-            // Since a chapter is kept ready beside his, a jump can land in that one's web view, which the page never
-            // showed, so it is numbered anew (run 47853488624: web view 1 -> 2, which the app reported as reused).
-            let landed = parts(webViewProbe)
-            XCTAssertGreaterThan(landed?.documents ?? 0, 1,
-                                 "jump \(jump) loaded in a web view that held a chapter before: \(webViewProbe)")
+            // The web view kept ready beside his may hold the chapter he jumps to, its only document (Duo, run
+            // 47859647557: h-8 to h-9 in web view 2, documents 1), so neither its number nor its documents tell.
+            let landed = Int(parts(webViewProbe)?.webView ?? "") ?? .max
+            XCTAssertLessThanOrEqual(landed, seenBefore,
+                                     "jump \(jump) loaded in a web view made after the tap, \(seenBefore) seen before it: \(webViewProbe)")
             _ = ReaderReads.settle(app, "jump \(jump)'s page") { print("CHAPTERJUMP \($0)") }
         }
     }
