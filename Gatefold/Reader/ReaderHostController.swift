@@ -1858,6 +1858,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// UI tests: `firstSpreadWarmth`, as `reader.warmPage`.
     func markWarmthForTest() {
         markForTest("reader.warmPage", firstSpreadWarmth)
+        // When his first page was ready, on the clock `reader.metalPipeline` reads ("at <s> s after launch"), so a
+        // test can say which came first, and by how much.
+        markForTest("reader.pageReadyAt", String(format: "%.1f", LaunchClock.sinceLaunch))
     }
 
     private static func firstWebView(in view: UIView) -> WKWebView? {
