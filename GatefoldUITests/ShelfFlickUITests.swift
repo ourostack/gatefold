@@ -57,29 +57,59 @@ final class ShelfFlickUITests: XCTestCase {
         judge("returning", returning, against: returningBar)
     }
 
-    /// Probe: the same launches with the behind-shelf pictures as before (`-GatefoldWarmPictureChecks`), each twice,
-    /// and a profile of each.
+    /// Probe: each launch twice against its no-warm bar; then a book tapped from the shelf at 1, 2 and 3 s after it
+    /// shows, with none opening behind it, so the tap may get the warm-up's web view before it loaded; then a profile of
+    /// fresh and returning.
     func testProbeTheShelfFlicksWithAndWithoutBehindShelfPictures() {
         let app = XCUIApplication()
-        let checks = ["-GatefoldWarmPictureChecks", "YES"]
         var bars: [String: [Flicked]] = [:], arms: [(String, Flicked)] = []
         for round in 1...2 {
             bars["fresh", default: []].append(launchAndFlick(app, "fresh, none behind \(round)", Self.common + Self.fresh + Self.noWarm))
             arms.append(("fresh", launchAndFlick(app, "fresh \(round)", Self.common + Self.fresh)))
             arms.append(("returning", launchAndFlick(app, "returning \(round)", Self.common, opensFirstWarm: true)))
             bars["returning", default: []].append(launchAndFlick(app, "returning, none behind \(round)", Self.common + Self.noWarm))
-            arms.append(("fresh checks", launchAndFlick(app, "fresh checks \(round)", Self.common + Self.fresh + checks)))
-            arms.append(("returning checks", launchAndFlick(app, "returning checks \(round)", Self.common + checks, opensFirstWarm: true)))
         }
+        for delay in [1.0, 2.0, 3.0, 1.0, 2.0, 3.0] { tapEarly(app, after: delay) }
         _ = launchAndFlick(app, "fresh profiled", Self.common + Self.fresh, profiled: true)
         _ = launchAndFlick(app, "returning profiled", Self.common, profiled: true)
         for (name, flicked) in arms {
-            let kind = name.hasPrefix("fresh") ? "fresh" : "returning"
-            for bar in bars[kind] ?? [] {
+            for bar in bars[name] ?? [] {
                 print(String(format: "SHELFPROBE %@ | longest %.0f vs %.0f | hitch %.0f vs %.0f", name, flicked.longestMs,
                              bar.longestMs, flicked.hitchMs, bar.hitchMs))
             }
         }
+    }
+
+    /// Probe: a returning launch with no book behind the shelf, Reading Now's first book tapped `after` seconds after
+    /// the shelf shows; its open timed by the app's frames, with where its web view came from (`reader.warmPage`).
+    private func tapEarly(_ app: XCUIApplication, after: TimeInterval) {
+        app.launchArguments = Self.common + Self.noWarm
+        app.launchEnvironment = clock.environment(profiles: false)
+        app.launch()
+        defer { app.terminate() }
+        let cover = app.descendants(matching: .any)["book.\(Self.firstWarm)"].firstMatch
+        guard cover.waitForExistence(timeout: 30) else {
+            XCTFail("early tap: \(Self.firstWarm) on the shelf")
+            return
+        }
+        let shown = Date()
+        let place = cover.frame
+        RunLoop.current.run(until: shown.addingTimeInterval(after))
+        let tapped = CACurrentMediaTime()
+        let times = clock.frames(tail: 6) {
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: place.midX, dy: place.midY)).tap()
+        }
+        let lift = app.descendants(matching: .any)["reader.openLiftAfter"].firstMatch
+        _ = lift.waitForExistence(timeout: 60)
+        let warm = app.descendants(matching: .any)["reader.warmPage"].firstMatch
+        _ = warm.waitForExistence(timeout: 30)
+        let since = (times ?? []).filter { $0 >= tapped }
+        let hitches = FrameHitches.analyze(times: since)
+        let gaps = zip(since, since.dropFirst()).filter { $1 - $0 > 0.05 }
+            .map { String(format: "%.0f@%.2f", ($1 - $0) * 1000, $0 - tapped) }
+        print(String(format: "SHELFTAP %.0f s | lift after %@ ms | web view %@ | longest %.0f ms at %.2f s | hitch %.0f ms | gaps over 50 ms: %@",
+                     after, (lift.value as? String) ?? "-",
+                     (warm.value as? String) ?? "-", hitches.longestMs, hitches.longestAt, hitches.hitchMs, gaps.joined(separator: " ")))
     }
 
     func judge(_ arm: String, _ flicked: Flicked, against bar: Flicked) {
