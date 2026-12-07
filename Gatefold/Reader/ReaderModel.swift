@@ -1207,7 +1207,11 @@ final class ReaderModel {
         // Shown with no restore under way: nothing pending to put the open's bare place back.
         if keeper.reflowing == nil { openedOnBarePlace = nil }
         if landingGuardPlace != nil { Task { [weak self] in await self?.guardLanding() } }
-        withAnimation(.easeOut(duration: 0.3)) { pageReady = true } completion: { [weak self] in self?.coverLifted = true }
+        withAnimation(.easeOut(duration: 0.3)) { pageReady = true } completion: { [weak self] in
+            self?.coverLifted = true
+            // Once the cover is off: the next chapter loads beside the page when no count is under way.
+            self?.host?.prepareNextChapter()
+        }
         host?.resumeIfUncovered(all: true)
         if LaunchOptions.isUITest { host?.notePageWebView() }
         if LaunchOptions.isUITest, let host {

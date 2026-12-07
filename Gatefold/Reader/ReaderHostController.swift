@@ -194,6 +194,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             // A recovered press's menu stands over the page it was on: a turn takes it.
             if isTurning { recoveredPress.giveWay() }
             if !isTurning { keepKeys() }
+            // Landed: the chapter on the side he turned to is the one kept ready.
+            if !isTurning { prepareNextChapter(forward: lastTurnForward) }
             // Mid-turn the page beneath is on its way: its links are read again once it has landed.
             if isTurning { hitMap = nil; hitMapRead?.cancel() } else { refreshHitMap() }
             // A tap's or swipe's turn is an animation interval MetricKit measures the hitches of (`TurnSignposts`).
@@ -266,6 +268,23 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         willSet { if isTurning, !newValue { lastTurnEnded = .now } }
     }
     private var lastTurnEnded: ContinuousClock.Instant?
+    /// The direction of his last turn: the chapter kept ready is on that side (`prepareNextChapter`).
+    private var lastTurnForward = true
+    /// Which chapter the navigator keeps loaded beside the page: nil none, true the one after, false the one before.
+    private var chapterReadyForward: Bool?
+
+    /// Keeps the chapter on the side he reads toward loaded beside the page, so a turn across a chapter's end finds it
+    /// ready. With none, the leaf lay flat over his old page for 1.4 s while the next chapter loaded into the page's web
+    /// view, against 0.3 s for a turn within a chapter (iPad probe 47744438975). One chapter, asked for once the page
+    /// shows and no count or turn is under way, so it never holds the open or a turn; a jump drops it, and the
+    /// navigator reports the page in view before it loads the new place's own (ourostack/swift-toolkit's preload).
+    func prepareNextChapter(forward: Bool = true) {
+        guard let model = weakModel, model.pageReady, !model.isClosed, !isTurning, counter == nil, !countPausedForTurns,
+              chapterReadyForward != forward else { return }
+        chapterReadyForward = forward
+        navigator.preload(previousPositions: forward ? 0 : 1, nextPositions: forward ? 1 : 0)
+        readerLog.notice("chapter ready: the one \(forward ? "after" : "before", privacy: .public) loads beside the page; the app's footprint \(MemoryFootprint.text(MemoryFootprint.appBytes()), privacy: .public)")
+    }
     /// Each pause of the count for a turn (`pauseCounting`): a resume that awaited past a later pause leaves that
     /// pause's counters to its own resume.
     private var pauseGeneration = 0
@@ -1749,6 +1768,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         stopCounters()
         dropPausedCounters("the count stopped")
         Self.countingTurns.done(self)
+        prepareNextChapter(forward: lastTurnForward)
     }
 
     /// Pauses the count for a turn, keeping its counters for the count to take up again on this layout. Retired, each
@@ -4578,6 +4598,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             (top, topFrame) = (await renderedSnapshot(afterChange: false), nil)
         }
         turnSignposts.endInterval("turn: picture the page", pictureTop)
+        lastTurnForward = forward
         readerLog.notice("turn: \(forward ? "forward" : "back", privacy: .public) page pictured at \(ReaderModel.ms(since: t0), privacy: .public) ms\(ready == nil ? "" : " (its leaf was ready)", privacy: .public)")
         curl.size = size
         curl.style = model.pageTurn == .fade ? .fade : .curl
