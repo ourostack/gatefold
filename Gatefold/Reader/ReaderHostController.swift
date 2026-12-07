@@ -287,6 +287,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard !LaunchOptions.noChapterKeptReady, let model = weakModel, model.pageReady, !model.isClosed, !isTurning, counter == nil, !countPausedForTurns,
               chapterReadyForward != forward else { return }
         chapterReadyForward = forward
+        keptChapterLoadForTest = .asked
+        markForTest("reader.keptChapter", "loading")
         navigator.preload(previousPositions: forward ? 0 : 1, nextPositions: forward ? 1 : 0)
         readerLog.notice("chapter ready: the one \(forward ? "after" : "before", privacy: .public) loads beside the page; the app's footprint \(MemoryFootprint.text(MemoryFootprint.appBytes()), privacy: .public)")
     }
@@ -6998,6 +7000,29 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         marker.accessibilityValue = value
     }
     private var testMarkers: [String: UIView] = [:]
+
+    /// UI tests: where the load of the chapter kept beside the page stands (`reader.keptChapter`): "loading" from the ask
+    /// (`prepareNextChapter`), then "shown" once Readium shows it (its spinner stopped), or how else it ended. The kept
+    /// chapter's spread is the first to begin after the ask: the page in view is already loaded.
+    private enum KeptChapterLoad { case none, asked, loading(Int) }
+    private var keptChapterLoadForTest = KeptChapterLoad.none
+
+    private func noteKeptChapterForTest(_ load: EPUBNavigatorViewController.SpreadLoad,
+                                        _ event: EPUBNavigatorViewController.SpreadLoadEvent) {
+        guard LaunchOptions.isUITest else { return }
+        switch (keptChapterLoadForTest, event) {
+        case (.asked, .began): keptChapterLoadForTest = .loading(load.id)
+        case (.loading(let id), .shown) where id == load.id:
+            keptChapterLoadForTest = .none
+            markForTest("reader.keptChapter", "shown")
+        case (.loading(let id), .spinnerStopped), (.loading(let id), .failed), (.loading(let id), .cleared),
+             (.loading(let id), .terminated):
+            guard id == load.id else { return }
+            keptChapterLoadForTest = .none
+            markForTest("reader.keptChapter", "ended: \(event)")
+        default: break
+        }
+    }
     /// UI tests: each page load's wait for its document request to reach the server, in ms (gatefold#94).
     private var requestWaitsForTest: [Int] = []
 
@@ -7525,6 +7550,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         signMayChange()
         let ms = ReaderModel.ms(since: loadsClock)
         noteShownWait(load, event, ms: ms)
+        noteKeptChapterForTest(load, event)
         switch event {
         case .began, .shown, .spinnerStopped: break
         // WebKit ended the page's web content process: it answers nothing more, so it is built again at once.

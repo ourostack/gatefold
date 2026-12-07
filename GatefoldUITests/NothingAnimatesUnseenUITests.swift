@@ -70,6 +70,40 @@ final class NothingAnimatesUnseenUITests: XCTestCase {
                           "a tap after the count waited on no animation (\(census))")
     }
 
+    /// The chapter kept loaded beside the page (`prepareNextChapter`, asked as the count ends) turns no spinner out of
+    /// sight while it loads, nor after. Its Readium spinner turned unseen for the whole of its load, 7.5 s in main run
+    /// 47898273044 (ipad-place-shelf), where the chapter's document request took 6.7 s to reach the server: a spinner
+    /// nobody sees still draws and spends the battery for as long as the load takes. Read on every census from the ask
+    /// until the kept chapter is shown (`reader.keptChapter`), then on a dozen more.
+    func testTheChapterKeptBesideThePageTurnsNoSpinnerWhileItLoads() {
+        app.launchArguments = common + ["-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31"]
+        app.launch()
+        XCTAssertTrue(el("reader.page").waitForExistence(timeout: 60), "the book opened")
+        awaitCount()
+        let kept = el("reader.keptChapter")
+        XCTAssertTrue(kept.waitForExistence(timeout: 30), "a chapter was asked for beside the page after the count")
+        var reads = 0, whileLoading = 0, spinning: [String] = []
+        var state = (kept.value as? String) ?? ""
+        while reads < 480, state == "loading" {
+            if AppGone.ended(app, "the kept chapter's load", read: reads) { break }
+            let now = census
+            let running = now.components(separatedBy: " running: ").dropFirst().first?.components(separatedBy: "; ") ?? []
+            let readiums = running.filter { $0.contains("(Readium's)") && $0.hasSuffix(" moving") }
+            print("ANIMATIONS while the kept chapter loads, read \(reads + 1): \(now)")
+            spinning += readiums.filter { !spinning.contains($0) }
+            whileLoading += 1
+            reads += 1
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+            state = (kept.value as? String) ?? ""
+        }
+        print("ANIMATIONS the kept chapter \(state) after \(whileLoading) reads while it loaded")
+        XCTAssertEqual(state, "shown", "the kept chapter was shown within \(reads) reads")
+        XCTAssertGreaterThan(whileLoading, 0, "the census was read at least once while the kept chapter loaded")
+        XCTAssertEqual(spinning, [], "nothing of Readium's moved out of sight while the kept chapter loaded")
+        let left = lasting("after the kept chapter loaded")
+        XCTAssertEqual(moving(left), [], "nothing keeps moving once the kept chapter is shown")
+    }
+
     /// On the shelf with nothing loading, nothing keeps moving: not the spinners of the books opened ahead of a tap,
     /// waiting behind the shelf, and a tap waits on no animation.
     func testNothingAnimatesOnTheShelfAtRest() {
