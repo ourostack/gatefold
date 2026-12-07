@@ -501,7 +501,7 @@ final class MetalCurlView: UIView {
         guard model.isActive, let renderer = MetalCurl.renderer, let top else { return }
         uploadBeneathIfNew(renderer)
         let finger = model.drawnFinger(at: time)
-        if CurlDrawn.probing { CurlDrawn.edge = Double(finger.x / max(1, model.size.width)) }
+        if CurlDrawn.probing { model.drawnEdge = Double(finger.x / max(1, model.size.width)) }
         // A renderer made again mid-curl (`MetalCurl.remakeWide`) draws into its own format.
         if metalLayer.pixelFormat != renderer.format { adopt(renderer) }
         guard let drawable = metalLayer.nextDrawable(), let commands = renderer.queue.makeCommandBuffer() else { return }

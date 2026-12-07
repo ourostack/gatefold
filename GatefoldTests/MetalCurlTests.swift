@@ -232,22 +232,103 @@ import UIKit
         #expect(m.flight == nil)
     }
 
-    /// A curl the Metal layer draws: `CurlOverlay` draws nothing, whatever the finger.
-    @Test func swiftUIDrawsNothingForAMetalCurl() {
-        let m = Self.curl()
-        m.drawnByMetal = true
-        CurlOverlay.metalMayDraw = true
-        defer { CurlOverlay.metalMayDraw = LaunchOptions.metalCurl }
-        let renderer = ImageRenderer(content: CurlOverlay(model: m).frame(width: Self.size.width, height: Self.size.height))
-        renderer.scale = 1
-        let image = renderer.cgImage
-        #expect(image == nil || TopFrameCheck.difference(image, Self.blank()).over1 == 0, "nothing drawn over the page")
-    }
-
     static func blank() -> CGImage? {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = false
         return UIGraphicsImageRenderer(size: size, format: format).image { _ in }.cgImage
+    }
+}
+
+extension MetalCurlTests {
+    /// `CurlOverlay` as the reader hosts it, and the switches it reads (`metalMayDraw`, `CurlDrawn.probing`), one test at
+    /// a time: a test that sets one back while another waits on SwiftUI would change what that one tests.
+    @MainActor @Suite(.serialized) struct OnScreen {
+        /// A curl the Metal layer draws: `CurlOverlay` draws nothing, whatever the finger.
+        @Test func swiftUIDrawsNothingForAMetalCurl() {
+            let m = MetalCurlTests.curl()
+            m.drawnByMetal = true
+            CurlOverlay.metalMayDraw = true
+            defer { CurlOverlay.metalMayDraw = LaunchOptions.metalCurl }
+            let renderer = ImageRenderer(content: CurlOverlay(model: m).frame(width: MetalCurlTests.size.width, height: MetalCurlTests.size.height))
+            renderer.scale = 1
+            let image = renderer.cgImage
+            #expect(image == nil || TopFrameCheck.difference(image, MetalCurlTests.blank()).over1 == 0, "nothing drawn over the page")
+        }
+
+        /// `CurlOverlay` on screen in a window, as the reader hosts it.
+        @MainActor final class Hosted {
+            let window: UIWindow
+            init(_ m: CurlModel) throws {
+                let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+                window = UIWindow(windowScene: scene)
+                window.frame = CGRect(origin: CGPoint(x: 0, y: 200), size: MetalCurlTests.size)
+                let host = UIHostingController(rootView: CurlOverlay(model: m))
+                host.view.backgroundColor = .clear
+                host.safeAreaRegions = []
+                window.rootViewController = host
+                window.isHidden = false
+            }
+            func close() { window.isHidden = true }
+            /// Waits up to a second for `done`, letting SwiftUI draw.
+            @discardableResult func waits(for done: () -> Bool) async -> Bool {
+                for _ in 0..<50 {
+                    window.rootViewController?.view.layoutIfNeeded()
+                    if done() { return true }
+                    try? await Task.sleep(for: .milliseconds(20))
+                }
+                return done()
+            }
+        }
+
+        /// A curl SwiftUI draws gives its leaf's edge as drawn (`LeafEdgeProbe`), which the judged turns read: a probe
+        /// SwiftUI never asks for its body says every frame of a SwiftUI turn was blank (probe run 47796891691: the curl
+        /// built 6 times, its edge taken none).
+        @Test func aSwiftUICurlGivesItsLeafsEdge() async throws {
+            CurlDrawn.probing = true
+            defer { CurlDrawn.probing = LaunchOptions.isUITest }
+            let m = MetalCurlTests.curl()
+            let hosted = try Hosted(m)
+            defer { hosted.close() }
+            let built = await hosted.waits { m.builtBySwiftUI > 0 }
+            #expect(built, "SwiftUI built the curl")
+            let first = await hosted.waits { m.drawnEdge != nil }
+            #expect(first, "the leaf's edge was taken")
+            #expect(m.drawnEdge == 1, "at the corner, the edge is the page's right side: \(String(describing: m.drawnEdge))")
+            m.finger = CGPoint(x: MetalCurlTests.size.width / 2, y: MetalCurlTests.size.height * 0.85)
+            let moved = await hosted.waits { m.drawnEdge == 0.5 }
+            #expect(moved, "the edge follows the finger: \(String(describing: m.drawnEdge))")
+        }
+
+        /// A turn SwiftUI draws after one the Metal layer drew still shows: a fade, or a curl whose leaf's texture couldn't
+        /// be made or that came while the pipeline is made again for another screen's colour. The overlay that drew nothing for the
+        /// Metal turn read nothing observed, so nothing told SwiftUI to draw it again.
+        @Test(arguments: [CurlModel.Style.curl, .fade])
+        func aSwiftUITurnAfterAMetalTurnIsDrawn(_ style: CurlModel.Style) async throws {
+            CurlOverlay.metalMayDraw = true
+            CurlDrawn.probing = true
+            defer { CurlOverlay.metalMayDraw = LaunchOptions.metalCurl; CurlDrawn.probing = LaunchOptions.isUITest }
+            let m = MetalCurlTests.curl()
+            m.isActive = false
+            let hosted = try Hosted(m)
+            defer { hosted.close() }
+            await hosted.waits { false }
+
+            // A Metal turn: the overlay draws nothing.
+            let top = m.top
+            m.drawnByMetal = true
+            m.isActive = true
+            await hosted.waits { false }
+            m.reset()
+            await hosted.waits { false }
+
+            // A SwiftUI turn: a fade, the likeliest after a Metal one in real reading, or a curl.
+            m.builtBySwiftUI = 0
+            m.style = style
+            m.top = top
+            m.isActive = true
+            let built = await hosted.waits { m.builtBySwiftUI > 0 }
+            #expect(built, "SwiftUI built the \(style) after the Metal turn")
+        }
     }
 }
