@@ -30,6 +30,8 @@ struct ReaderScreen: View {
     @State private var showAppearance = LaunchOptions.sheet == "appearance" || LaunchOptions.sheet == "customize"
     @State private var showContents = LaunchOptions.sheet == "contents"
     @State private var showSearch = LaunchOptions.sheet == "search"
+    /// Probe only: an empty sheet, the platform's own cost of a sheet.
+    @State private var showEmptyProbe = false
     /// A posture forced for screenshots and UI tests; nil follows the device.
     @State private var forced: Posture? = LaunchOptions.forcedPosture
     /// The unfold leaf: its angle about the spine, and how much of it shows.
@@ -365,6 +367,14 @@ struct ReaderScreen: View {
         .sheet(isPresented: $showContents) {
             ContentsSheet(model: model)
         }
+        .sheet(isPresented: $showEmptyProbe) {
+            Button("Close") { showEmptyProbe = false }
+                .accessibilityIdentifier("empty.close")
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .padding(20)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+        }
         .highlightLayer(model)
         .onChange(of: colorScheme, initial: true) { _, scheme in
             let dark = scheme == .dark
@@ -388,6 +398,7 @@ struct ReaderScreen: View {
                 model.host?.panelOpening()
                 showSearch = true
             case "appearance": showAppearance = true
+            case "empty": showEmptyProbe = true
             default: break
             }
         }

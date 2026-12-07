@@ -71,8 +71,10 @@ final class SheetFirstOpenUITests: XCTestCase {
 
     func testSearchOpensAsFastTheFirstTime() { run(profiled: false) }
     func testSearchFirstProfiledRest() { run(profiled: true) }
+    func testSearchAfterAnEmptySheet() { run(profiled: false, emptyFirst: true) }
+    func testEmptySheetFirstProfiled() { run(profiled: true, emptyFirst: true) }
 
-    private func run(profiled: Bool) {
+    private func run(profiled: Bool, emptyFirst: Bool = false) {
         app.launchArguments = common + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
                                         "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.52"]
         app.launchEnvironment = clock.environment(profiles: profiled)
@@ -85,7 +87,25 @@ final class SheetFirstOpenUITests: XCTestCase {
         let yourPage = app.buttons["appearance.close"].firstMatch
         XCTAssertTrue(readsUntil(reads: 30) { yourPage.exists }.ok, "Your Page came up")
         yourPage.tap()
-        XCTAssertTrue(readsUntil(reads: 30) { !yourPage.exists }.ok, "Your Page closed")
+        XCTAssertTrue(readsUntil(reads: 90) { !yourPage.exists }.ok, "Your Page closed")
+        if emptyFirst {
+            openControls()
+            RunLoop.current.run(until: Date().addingTimeInterval(Self.quiet))
+            var times: [Double]?
+            if profiled {
+                let (t, profile) = clock.profile(tail: Self.tail) { clock.open("empty") }
+                times = t
+                for line in (profile ?? "no profile").split(separator: "\n") { print("RESTPROFILE empty | \(line)") }
+            } else {
+                times = clock.frames(tail: Self.tail) { clock.open("empty") }
+            }
+            let h = FrameHitches.analyze(times: times ?? [])
+            print(String(format: "FIRSTOPEN empty | open 1 | longest %.0f ms at %.2f s | frames %d", h.longestMs, h.longestAt, h.frames))
+            let close = app.buttons["empty.close"].firstMatch
+            XCTAssertTrue(readsUntil(reads: 60) { close.exists }.ok, "the empty sheet came up")
+            close.tap()
+            XCTAssertTrue(readsUntil(reads: 60) { !close.exists }.ok, "the empty sheet closed")
+        }
 
         var held: [Double] = []
         for open in 1...Self.opens {

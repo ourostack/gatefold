@@ -252,8 +252,8 @@ public struct StackProfile: Equatable, Sendable {
         }
         for mark in marks {
             out.append("paths through \(mark)")
-            out += paths(through: mark).prefix(5).map {
-                "  \($0.samples) \(Int((Double($0.samples) * every * 1000).rounded())) ms \($0.frames.prefix(30).joined(separator: " < "))"
+            out += paths(through: mark).prefix(12).map {
+                "  \($0.samples) \(Int((Double($0.samples) * every * 1000).rounded())) ms \($0.frames.prefix(70).joined(separator: " < "))"
             }
         }
         for mark in inner {
