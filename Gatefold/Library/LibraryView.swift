@@ -848,6 +848,9 @@ struct CoverBoard: View {
         images[key] = image
         return image
     }
+
+    /// Red: not drawn yet.
+    static func drawn(scale: CGFloat, direction: LayoutDirection) -> UIImage { UIImage() }
 }
 
 /// Add's glass button, a squircle; beside the cover screen's reserved column, the account badge's size, so the two

@@ -462,22 +462,32 @@ struct GatefoldPlaceTelemetryTests {
         #expect(LaunchHoldWatch.launchKind(build: "121", now: 8_000, defaults: defaults) == .warm, "ran until 5,000")
     }
 
-    /// The launch's hold: only its bucket, whether the launch was cold or warm, how long from the process starting to
-    /// the first frame in `msBucket`'s steps (gatefold#1070), and whether iOS started the process ahead of him.
-    @Test func aLaunchHoldSendsOnlyItsBucketItsKindAndItsTimeToTheFirstFrame() {
-        let p = GatefoldTelemetry.launchHoldProperties(ms: 640, kind: .cold, toFirstFrameMs: 2_310, prewarmed: false)
-        #expect(Set(p.keys) == ["longest_hold", "launch", "to_first_frame", "prewarmed"])
+    /// The launch's hold: only its bucket, whether the launch was cold or warm, whether it opened to the shelf or into
+    /// a book, how long from the process starting to the first frame and to the shelf's covers drawn in `msBucket`'s
+    /// steps (gatefold#1070, #1131), and whether iOS started the process ahead of him.
+    @Test func aLaunchHoldSendsOnlyItsBucketItsKindAndItsTimes() {
+        let p = GatefoldTelemetry.launchHoldProperties(ms: 640, kind: .cold, opensTo: .shelf, toFirstFrameMs: 2_310,
+                                                       toCoversDrawnMs: 2_900, prewarmed: false)
+        #expect(Set(p.keys) == ["longest_hold", "launch", "opens_to", "to_first_frame", "to_covers_drawn", "prewarmed"])
         #expect(p["longest_hold"] == .string("<1s"))
         #expect(p["launch"] == .string("cold"))
+        #expect(p["opens_to"] == .string("shelf"))
         #expect(p["to_first_frame"] == .int(4000))
+        #expect(p["to_covers_drawn"] == .int(4000))
         #expect(p["prewarmed"] == .bool(false))
     }
 
-    /// A launch whose process start the kernel didn't give sends no time to its first frame.
-    @Test func aLaunchWithoutItsStartSendsNoTimeToTheFirstFrame() {
-        let p = GatefoldTelemetry.launchHoldProperties(ms: 90, kind: .warm, toFirstFrameMs: nil, prewarmed: true)
-        #expect(Set(p.keys) == ["longest_hold", "launch", "prewarmed"])
+    /// A launch whose process start the kernel didn't give sends no times; one into a book, whose shelf is under it,
+    /// sends no covers' time.
+    @Test func aLaunchWithoutItsStartOrIntoABookSendsNoTimeItCannotKnow() {
+        let p = GatefoldTelemetry.launchHoldProperties(ms: 90, kind: .warm, opensTo: .shelf, toFirstFrameMs: nil,
+                                                       toCoversDrawnMs: nil, prewarmed: true)
+        #expect(Set(p.keys) == ["longest_hold", "launch", "opens_to", "prewarmed"])
         #expect(p["prewarmed"] == .bool(true))
+        let book = GatefoldTelemetry.launchHoldProperties(ms: 90, kind: .cold, opensTo: .book, toFirstFrameMs: 1_200,
+                                                          toCoversDrawnMs: nil, prewarmed: false)
+        #expect(Set(book.keys) == ["longest_hold", "launch", "opens_to", "to_first_frame", "prewarmed"])
+        #expect(book["opens_to"] == .string("book"))
     }
 
     /// The reopen picture as he left (gatefold#850): how long its drawing held main, bucketed, and whether one was kept.

@@ -28,6 +28,9 @@ public struct LaunchHold: Sendable {
     /// would say more, but Apple lets nothing derived from it leave the device (required reason 35F9.1).
     public enum Kind: String, Sendable { case cold, warm }
 
+    /// What the launch opened to: the shelf, or a book reopened over it.
+    public enum Opens: String, Sendable { case shelf, book }
+
     private let firstFrame: Double
     private var last: Double
     private var longest = 0.0
@@ -65,6 +68,15 @@ public struct LaunchHold: Sendable {
         leftTheScreen = true
         isOver = true
     }
+
+    /// Red: not yet timed.
+    public private(set) var coversDrawnMs: Int?
+
+    /// Red: not yet recorded.
+    public mutating func coversDrawn(at seconds: Double) {}
+
+    /// Red: never drawn.
+    public static func coversDrawn(inView: some Collection<String>, settled: (String) -> Bool) -> Bool { false }
 
     /// The longest gap between frames so far, in milliseconds.
     public var longestMs: Int { Int((longest * 1_000).rounded()) }

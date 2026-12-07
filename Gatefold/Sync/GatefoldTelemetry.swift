@@ -280,7 +280,8 @@ final class GatefoldTelemetry: @unchecked Sendable {
     /// process starting to that first frame in `msBucket`'s steps, left out when the kernel didn't give the start, and
     /// whether iOS started the process ahead of him (a prewarm), whose time to the first frame includes the wait for
     /// his tap. A hold moved from after the first frame to before it (gatefold#1070) shows here. Nothing about the shelf.
-    static func launchHoldProperties(ms: Int, kind: LaunchHold.Kind, toFirstFrameMs: Int?, prewarmed: Bool) -> [String: Value] {
+    static func launchHoldProperties(ms: Int, kind: LaunchHold.Kind, opensTo: LaunchHold.Opens, toFirstFrameMs: Int?,
+                                     toCoversDrawnMs: Int?, prewarmed: Bool) -> [String: Value] {
         var p: [String: Value] = ["longest_hold": .string(LaunchHold.bucket(ms: ms)), "launch": .string(kind.rawValue),
                                   "prewarmed": .bool(prewarmed)]
         if let toFirstFrameMs { p["to_first_frame"] = .int(msBucket(toFirstFrameMs)) }
