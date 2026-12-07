@@ -732,6 +732,15 @@ final class ReaderModel {
         }
     }
 
+    #if DEBUG
+    /// A unit test's own: forgets the chapters counted at this layout, so the next count counts every chapter again,
+    /// however far the open's own count got first.
+    func forgetCountedChaptersForTest() {
+        guard let key = screenLayout else { return }
+        screenPages = ScreenPageMap(book: bookID, layout: key, readingOrder: readingOrderHrefs)
+    }
+    #endif
+
     private func startCounting() {
         // Never during a reflow: a second web view loading then holds up the reflow's own look at the
         // page and loses his place (a posture change on the Duo). The reflow's end starts it.

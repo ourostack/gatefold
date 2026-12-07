@@ -27,8 +27,11 @@ import UIKit
         defer { rig.model.close(); rig.window.isHidden = true }
         let host = rig.host
         // The open's count may already be under way: a count asked for now makes its counters afresh, watched from
-        // their start.
+        // their start. It counts every chapter again, not only those the open's count left: in an optimized build the
+        // open's count had 14 of its 16 chapters before the test asked, and the test's count made 2 counters for the
+        // last 2 (dispatch 47856900055: "the count made 2 counters and 2 counted a first chapter").
         host.stopCounting()
+        rig.model.forgetCountedChaptersForTest()
         let madeBefore = host.countersMadeForTest
         let madeIDsBefore = host.countersMadeIDsForTest.count
         let countedBefore = host.chaptersCountedForTest
