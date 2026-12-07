@@ -212,6 +212,17 @@ enum LaunchOptions {
         guard isUITest else { return nil }
         return defaults.string(forKey: "GatefoldWebWarmup").flatMap(WebWarmup.Start.init(rawValue:))
     }
+    /// Probe: the warm-up waits this many seconds after the first frame instead of the shelf's quiet.
+    static var warmAfter: Double? {
+        let seconds = isUITest ? defaults.double(forKey: "GatefoldWarmAfter") : 0
+        return seconds > 0 ? seconds : nil
+    }
+    /// Probe: each piece of the warm-up waits until main has been out of UIKit's tracking mode (a scroll's drag and
+    /// coast) this many seconds.
+    static var warmIdle: Double? {
+        let seconds = isUITest ? defaults.double(forKey: "GatefoldWarmIdle") : 0
+        return seconds > 0 ? seconds : nil
+    }
     /// UI tests only: an open doesn't wait for the warm page after its parse (`WebWarmup.untilUpForOpen`): its first
     /// spread takes the warm web view as it is. One arm of the measurement that chose the wait (gatefold#94).
     static var openTakesWarmEarly: Bool { isUITest && defaults.bool(forKey: "GatefoldOpenTakesWarmEarly") }

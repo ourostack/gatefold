@@ -265,12 +265,11 @@ final class MainThreadWatch: @unchecked Sendable {
     private static let profileEvery = 0.002
     /// System functions whose callers a profile lists (`StackProfile.paths`): a first-responder change (the keyboard's
     /// input views reload), the render server's synchronous snapshots, and SwiftUI rendering a layer on main.
-    private static let profilePaths = ["-[UIResponder becomeFirstResponder]", "takeSnapshotWithConfiguration",
-                                       "CARenderServerSnapshot (", "-[RBLayer display]"]
+    private static let profilePaths = ["__ulock_wait2", "mach_msg2_trap", "dlopen", "_CFBundleLoadExecutableAndReturnError"]
     /// What these ran, for a hold that is mostly the system's: whose layout, which keyboard restore, which observers.
-    private static let profileBeneath = ["-[UIView(CALayerDelegate) layoutSublayersOfLayer:]",
-                                         "-[UIKeyboardSceneDelegate _restoreInputViewsWithId:animated:]",
-                                         "-[NSNotificationCenter postNotificationName:object:userInfo:]"]
+    private static let profileBeneath = ["-[WKWebView initWithFrame:configuration:]", "createWebPage",
+                                         "-[WKContentView _commonInitializationWithProcessPool", "-[UIView(Hierarchy) insertSubview:atIndex:]",
+                                         "fetchDataRecordsOfTypes"]
     /// The parts a hold's time is split into (`StackProfile.parts`), the first that a sample's frames match: XCTest's
     /// own look, then the system's work a move sets off, then ours, then rendering by whose view. In this order a
     /// sample in our snapshot under a layout pass counts for the snapshot.
@@ -334,6 +333,78 @@ final class MainThreadWatch: @unchecked Sendable {
         for i in 0..<count { base[i] = sample[i] }
         profileDepths.append(count)
         profileTimes.append(CACurrentMediaTime())
+        sampleHolder(mainPC: count > 0 ? sample[0] : 0)
+    }
+
+    // MARK: Probe: who holds the lock main waits on
+
+    /// `__ulock_wait2`'s address: main's pc just past its trap means main is blocked on an unfair lock.
+    private static let ulockWait2: UInt = {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "__ulock_wait2") else { return 0 }
+        return UInt(bitPattern: symbol)
+    }()
+    private static let holderCapacity = 4_000
+    private var holderFrames: UnsafeMutablePointer<UInt>?
+    private var holderDepths: [Int] = []
+    private var holderTimes: [Double] = []
+    private var holderMisses = 0
+    private var ulockSamples = 0
+    private let holderRegisters: UnsafeMutableRawPointer = .allocate(byteCount: 272, alignment: 16)
+
+    /// When main is blocked in `__ulock_wait2`, its x2 is the lock's value: the owner's thread port with the
+    /// no-waiters bit cleared (libplatform's `OS_ULOCK_OWNER`). That thread's stack is sampled too.
+    private func sampleHolder(mainPC: UInt) {
+        #if arch(arm64)
+        guard Self.ulockWait2 != 0, mainPC >= Self.ulockWait2, mainPC < Self.ulockWait2 + 64 else { return }
+        ulockSamples += 1
+        let value = UInt32(truncatingIfNeeded: registers.load(fromByteOffset: 16, as: UInt64.self))
+        let owner = thread_act_t(value | 1)
+        guard owner != mainThread, holderDepths.count < Self.holderCapacity,
+              let pthread = pthread_from_mach_thread_np(owner) else { holderMisses += 1; return }
+        let top = UInt(bitPattern: pthread_get_stackaddr_np(pthread))
+        let low = top &- UInt(pthread_get_stacksize_np(pthread))
+        if holderFrames == nil { holderFrames = .allocate(capacity: Self.holderCapacity * Self.profileMaxFrames) }
+        guard let store = holderFrames else { return }
+        let frames = store + holderDepths.count * Self.profileMaxFrames
+        guard thread_suspend(owner) == KERN_SUCCESS else { holderMisses += 1; return }
+        var stateCount = Self.stateCount
+        var count = 0
+        if thread_get_state(owner, thread_state_flavor_t(ARM_THREAD_STATE64),
+                            holderRegisters.assumingMemoryBound(to: natural_t.self), &stateCount) == KERN_SUCCESS {
+            var fp = UInt(holderRegisters.load(fromByteOffset: 232, as: UInt64.self))
+            let sp = UInt(holderRegisters.load(fromByteOffset: 248, as: UInt64.self))
+            frames[0] = UInt(holderRegisters.load(fromByteOffset: 256, as: UInt64.self))
+            frames[1] = UInt(holderRegisters.load(fromByteOffset: 240, as: UInt64.self))
+            count = 2
+            let floor = max(low, sp)
+            while count < Self.profileMaxFrames, fp >= floor, fp <= top &- 16, fp % 16 == 0,
+                  let pair = UnsafePointer<UInt>(bitPattern: fp) {
+                let next = pair[0], back = pair[1]
+                guard back != 0 else { break }
+                frames[count] = back
+                count += 1
+                guard next > fp else { break }
+                fp = next
+            }
+        }
+        thread_resume(owner)
+        holderDepths.append(count)
+        holderTimes.append(CACurrentMediaTime())
+        #endif
+    }
+
+    private func holderText(name: (UInt, Bool) -> String) -> String {
+        guard let store = holderFrames else { return "lock holders: main blocked on an unfair lock in \(ulockSamples) samples, none sampled (\(holderMisses) missed)\n" }
+        let stacks = holderDepths.enumerated().map { sample, depth in
+            (0..<depth).map { name(store[sample * Self.profileMaxFrames + $0], $0 > 0) }
+        }
+        let text = "lock holders: main blocked on an unfair lock in \(ulockSamples) samples, \(stacks.count) holders sampled (\(holderMisses) missed)\n"
+            + StackProfile(samples: stacks, every: Self.profileEvery, times: holderTimes).text(top: 120, ours: "(Gatefold")
+        holderDepths = []
+        holderTimes = []
+        ulockSamples = 0
+        holderMisses = 0
+        return text
     }
 
     /// Tests only: ends the profile and hands `done`, on the watch's queue, the ms main spent in samples with a frame
@@ -350,9 +421,24 @@ final class MainThreadWatch: @unchecked Sendable {
     private func endProfile() -> String {
         let started = profileStarted.formatted(.iso8601.time(includingFractionalSeconds: true).timeZone(separator: .omitted))
         let (stacks, times) = endProfileStacks()
-        return "started \(started) UTC\n" + StackProfile(samples: stacks, every: Self.profileEvery, times: times)
-            .text(top: 80, ours: "(Gatefold", holds: 3, paths: Self.profilePaths, beneath: Self.profileBeneath,
-                  phases: Self.profilePhases)
+        var names: [UInt: String] = [:]
+        let holders = holderText { address, isReturn in
+            let lookup = isReturn && address > 0 ? address - 1 : address
+            if let known = names[lookup] { return known }
+            var info = Dl_info()
+            var found = "0x" + String(address, radix: 16)
+            if dladdr(UnsafeRawPointer(bitPattern: lookup), &info) != 0 {
+                let image = info.dli_fname.map { (String(cString: $0) as NSString).lastPathComponent } ?? "?"
+                found = info.dli_sname.map { "\(String(cString: $0)) (\(image))" }
+                    ?? "\(image)+0x" + String(lookup &- UInt(bitPattern: info.dli_fbase), radix: 16)
+            }
+            names[lookup] = found
+            return found
+        }
+        let first = times.first ?? 0
+        return "started \(started) UTC, media clock \(String(format: "%.3f", first))\n" + StackProfile(samples: stacks, every: Self.profileEvery, times: times)
+            .text(top: 80, ours: "(Gatefold", holds: 6, paths: Self.profilePaths, beneath: Self.profileBeneath,
+                  phases: Self.profilePhases) + "\n" + holders
     }
 
     /// Stops the profile and hands back its samples' stacks, each frame named `symbol (image)`, and their times.

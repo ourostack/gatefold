@@ -3,6 +3,7 @@ import OuroHX
 import ReadiumNavigator
 import ReadiumShared
 import SwiftUI
+import QuartzCore
 import WebKit
 
 @main
@@ -201,10 +202,15 @@ enum WebWarmup {
             startForOpen()
             return
         }
-        switch when {
-        case .none: return
-        case .launch: try? await Task.sleep(for: .milliseconds(600))
-        case .quiet: await MainQuiet.wait()
+        ScrollIdle.install()
+        if let after = LaunchOptions.warmAfter {
+            try? await Task.sleep(for: .seconds(after))
+        } else {
+            switch when {
+            case .none: return
+            case .launch: try? await Task.sleep(for: .milliseconds(600))
+            case .quiet: await MainQuiet.wait()
+            }
         }
         readerLog.notice("launch: web warm-up's turn (\(when.rawValue, privacy: .public)) at \(LaunchClock.sinceLaunch, privacy: .public) s after launch")
         // A unit test took the warm-up over (`forgetForTest`) before the launch's turn came: its runs are the test's.
@@ -251,7 +257,8 @@ enum WebWarmup {
         let began = Date()
         defer { readerLog.notice("launch: web warm-up took \(Date().timeIntervalSince(began), privacy: .public) s, a frame between its pieces") }
         let before = MemoryFootprint.appBytes()
-        let web = keep(mine)
+        await ScrollIdle.untilIdle("web view")
+        let web = ScrollIdle.piece("web view") { keep(mine) }
         // Its page process is its own and isn't counted here (CI reads it from the host); this is the app's side.
         readerLog.notice("launch: web warm-up kept a web view for the next book; the app's footprint \(MemoryFootprint.text(MemoryFootprint.appBytes()), privacy: .public), \(MemoryFootprint.text(MemoryFootprint.appBytes() - before), privacy: .public) of it since the web view")
         // A book that began to open meanwhile starts WebKit itself; the rest would only hold main and share the CPU
@@ -260,11 +267,15 @@ enum WebWarmup {
         if bookIsOpening || run != mine { return }
         // WebKit's network process, shared by every web view of the default store, the books' too: asked for its
         // records, it starts, off the main thread.
-        OwnLaunchWork.measure("web warm-up: network") {
-            WKWebsiteDataStore.default().fetchDataRecords(ofTypes: [WKWebsiteDataTypeCookies]) { _ in }
+        await ScrollIdle.untilIdle("network")
+        ScrollIdle.piece("network") {
+            OwnLaunchWork.measure("web warm-up: network") {
+                WKWebsiteDataStore.default().fetchDataRecords(ofTypes: [WKWebsiteDataTypeCookies]) { _ in }
+            }
         }
         await nextFrame()
         if bookIsOpening || run != mine { return }
+        await ScrollIdle.untilIdle("window")
         // A web view's first trip into a window loads WebKit's window-side services (Screen Time's page
         // controller among them) on the main thread; pay that here, not on the first open.
         putInWindow(web, mine)
@@ -289,13 +300,13 @@ enum WebWarmup {
     /// Into the key window, faint and untouchable, until its page is up: out of every window its page process is suspended.
     private static func putInWindow(_ web: UIView, _ mine: Int) {
         let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
-        OwnLaunchWork.measure("web warm-up: window") {
+        ScrollIdle.piece("window") { OwnLaunchWork.measure("web warm-up: window") {
             web.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
             web.alpha = 0.01
             web.isUserInteractionEnabled = false
             ReaderHostController.sealed(web, true)
             window?.insertSubview(web, at: 0)
-        }
+        } }
         // Then out again once its page is up, and kept: WebKit stays started. Out of every window its page process is
         // suspended, so it stays in until that process is through its start-up (`prewarmWebView(up:)`). Left in the
         // window, its scroll view re-insets in UIKit's animation each time the status bar shows or hides with the
@@ -306,7 +317,9 @@ enum WebWarmup {
             try? await Task.sleep(for: tripOutAfter)
             await untilThePageIsUp()
             guard !Task.isCancelled, run == mine, let window, web.superview === window else { return }
-            OwnLaunchWork.measure("web warm-up: out of the window") { web.removeFromSuperview() }
+            await ScrollIdle.untilIdle("out")
+            guard !Task.isCancelled, run == mine, web.superview === window else { return }
+            ScrollIdle.piece("out") { OwnLaunchWork.measure("web warm-up: out of the window") { web.removeFromSuperview() } }
         }
     }
 
@@ -943,3 +956,51 @@ enum SystemInsetInjector {
     }
 }
 #endif
+
+
+/// Probe: when main last ran a turn in UIKit's tracking mode (a scroll's drag, coast or bounce), each of the warm-up's
+/// pieces timed on the media clock, and with `LaunchOptions.warmIdle` each piece held until main has been out of
+/// tracking that long.
+@MainActor
+enum ScrollIdle {
+    nonisolated(unsafe) private static var lastTracking = 0.0
+    nonisolated(unsafe) private static var trackings = 0
+    nonisolated(unsafe) private static var inTracking = false
+    nonisolated(unsafe) private static var entered = 0.0
+    private static var observer: CFRunLoopObserver?
+
+    static func install() {
+        guard observer == nil else { return }
+        let o = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.allActivities.rawValue, true, 0) { _, activity in
+            let now = CACurrentMediaTime()
+            lastTracking = now
+            if activity == .entry, !inTracking { inTracking = true; entered = now; trackings += 1 }
+            if activity == .exit, inTracking {
+                inTracking = false
+                readerLog.notice("WARMPROBE tracking \(String(format: "%.3f to %.3f", entered, now), privacy: .public)")
+            }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), o, CFRunLoopMode(RunLoop.Mode.tracking.rawValue as CFString))
+        observer = o
+    }
+
+    static func untilIdle(_ name: String) async {
+        guard let quiet = LaunchOptions.warmIdle else { return }
+        let began = CACurrentMediaTime()
+        while RunLoop.main.currentMode == .tracking || CACurrentMediaTime() - lastTracking < quiet {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        let waited = CACurrentMediaTime() - began
+        readerLog.notice("WARMPROBE \(name, privacy: .public) waited \(String(format: "%.3f", waited), privacy: .public) s for the scroll to rest")
+    }
+
+    @discardableResult
+    static func piece<T>(_ name: String, _ work: () -> T) -> T {
+        let start = CACurrentMediaTime()
+        let mode = RunLoop.main.currentMode?.rawValue ?? "?"
+        let result = work()
+        let end = CACurrentMediaTime()
+        readerLog.notice("WARMPROBE piece \(name, privacy: .public) \(String(format: "%.3f to %.3f, %.0f ms", start, end, (end - start) * 1000), privacy: .public) mode \(mode, privacy: .public) last tracking \(String(format: "%.3f", lastTracking), privacy: .public)")
+        return result
+    }
+}
