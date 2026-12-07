@@ -285,10 +285,10 @@ struct GatefoldPlaceTelemetryTests {
         let defaults = try #require(UserDefaults(suiteName: "telemetry-turns-\(UUID().uuidString)"))
         let telemetry = GatefoldTelemetry(configuration: Self.config, defaults: defaults, send: { sent.requests.append($0) })
         var frames = TurnFrames()
-        telemetry.captureLater(frames.take(), sent: .left)
+        telemetry.captureLater(frames.take(), sent: .left, pipeline: .notMade)
         #expect(defaults.data(forKey: GatefoldTelemetry.deferredKey) == nil, "no turns, nothing kept")
         frames.add(.swipe, longestMs: 230)
-        telemetry.captureLater(frames.take(), sent: .left)
+        telemetry.captureLater(frames.take(), sent: .left, pipeline: .notMade)
         #expect(sent.requests.isEmpty)
 
         let nextLaunch = GatefoldTelemetry(configuration: Self.config, defaults: defaults, send: { sent.requests.append($0) })
@@ -724,14 +724,14 @@ struct GatefoldPlaceTelemetryTests {
         var frames = TurnFrames()
         frames.add(.tap, longestMs: 80)
         let p = GatefoldTelemetry.turnFramesProperties(frames.take(), sent: .left)
-        var keys: Set<String> = ["turns", "sent", "leaf_ready", "leaf_making", "leaf_absent",
+        var keys: Set<String> = ["turns", "sent", "curl_pipeline_format", "curl_pipeline_fallback", "leaf_ready", "leaf_making", "leaf_absent",
                                  "leaf_ms_lt25", "leaf_ms_25_50", "leaf_ms_50_100", "leaf_ms_ge100",
                                  "drawn_metal", "drawn_swiftui", "drawn_fade"]
         for kind in ["first", "tap", "swipe"] {
             for bucket in ["lt50", "50_100", "100_200", "200_400", "ge400"] { keys.insert("\(kind)_\(bucket)") }
         }
         #expect(Set(p.keys) == keys)
-        for (key, value) in p where key != "sent" {
+        for (key, value) in p where !["sent", "curl_pipeline_format", "curl_pipeline_fallback"].contains(key) {
             guard case .int = value else { Issue.record("\(key) is a count"); continue }
         }
     }
@@ -747,6 +747,26 @@ struct GatefoldPlaceTelemetryTests {
         let next = GatefoldTelemetry.turnFramesProperties(frames.take(), sent: .closed)
         #expect(next["first_curl_fallback"] == nil)
         #expect(Set(first.keys) == Set(next.keys).union(["first_curl_fallback"]))
+    }
+
+    /// Each summary says what the curl's pipeline was made into, and why it is 8-bit when the screen wanted extended
+    /// range: a device that renders none (CI's simulator, family Apple2), or Metal turning the extended-range one down.
+    /// Strings from a fixed set, nothing about the book.
+    @Test func aTurnSummarySaysWhatTheCurlsPipelineWasMadeInto() {
+        var frames = TurnFrames()
+        frames.add(.tap, longestMs: 30, drawn: .metal)
+        let unsupported = GatefoldTelemetry.turnFramesProperties(
+            frames.take(), sent: .closed, pipeline: CurlPipeline(format: "bgra8Unorm", fallback: .unsupported))
+        #expect(unsupported["curl_pipeline_format"] == .string("bgra8Unorm"))
+        #expect(unsupported["curl_pipeline_fallback"] == .string("unsupported"))
+        frames.add(.tap, longestMs: 30, drawn: .metal)
+        let wide = GatefoldTelemetry.turnFramesProperties(
+            frames.take(), sent: .closed, pipeline: CurlPipeline(format: "bgr10_xr", fallback: .none))
+        #expect(wide["curl_pipeline_format"] == .string("bgr10_xr"))
+        #expect(wide["curl_pipeline_fallback"] == .string("none"))
+        frames.add(.tap, longestMs: 900, drawn: .swiftui)
+        let early = GatefoldTelemetry.turnFramesProperties(frames.take(), sent: .left)
+        #expect(early["curl_pipeline_format"] == .string("none"), "a summary sent before the pipeline is made says so")
     }
 
     /// A day's turn hitches from MetricKit: the turns, their hitch and animation time in whole ms (hitch ms per second is

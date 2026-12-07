@@ -388,26 +388,32 @@ final class GatefoldTelemetry: @unchecked Sendable {
     /// bucket of longest frame, how many turns; how many began with their leaf ready, being made, or neither; the leaves
     /// pictured by main's time for each; how many turns the Metal layer drew, SwiftUI drew (before the Metal pipeline was
     /// made) or faded; the turns in all; and why it was sent. The summary holding the install's first curl also says
-    /// whether SwiftUI drew it (`first_curl_fallback`). Counts only, nothing about the book.
-    static func turnFramesProperties(_ counts: TurnFrames.Counts, sent: TurnFrames.Sent) -> [String: Value] {
+    /// whether SwiftUI drew it (`first_curl_fallback`). Each says what the Metal curl's pipeline was made into
+    /// (`curl_pipeline_format`: bgr10_xr, bgra8Unorm or none yet) and why it is 8-bit if the screen wanted more
+    /// (`curl_pipeline_fallback`: none, unsupported, or error when Metal turned the extended-range one down). Counts
+    /// only, nothing about the book.
+    static func turnFramesProperties(_ counts: TurnFrames.Counts, sent: TurnFrames.Sent,
+                                     pipeline: CurlPipeline = .notMade) -> [String: Value] {
         // Each turn's longest frame by kind, whether his turns began while their leaf was being pictured, and main's
         // time for each leaf (`TurnFrames.Counts.fields`).
         var p = counts.fields.mapValues { Value.int($0) }
         if let fellBack = counts.firstCurlFellBack { p["first_curl_fallback"] = .bool(fellBack) }
+        p["curl_pipeline_format"] = .string(pipeline.format)
+        p["curl_pipeline_fallback"] = .string(pipeline.fallback.rawValue)
         p["sent"] = .string(sent.rawValue)
         return p
     }
 
     /// Turns' longest frames, sent now (`turnFramesProperties`). Nothing when no turn is counted.
-    func capture(_ counts: TurnFrames.Counts, sent: TurnFrames.Sent) {
+    func capture(_ counts: TurnFrames.Counts, sent: TurnFrames.Sent, pipeline: CurlPipeline) {
         guard counts.turns > 0 else { return }
-        capture("gatefold_turn_frames", properties: Self.turnFramesProperties(counts, sent: sent))
+        capture("gatefold_turn_frames", properties: Self.turnFramesProperties(counts, sent: sent, pipeline: pipeline))
     }
 
     /// Turns' longest frames, kept for the next launch or return: he left the app, and iOS may end it before a send.
-    func captureLater(_ counts: TurnFrames.Counts, sent: TurnFrames.Sent) {
+    func captureLater(_ counts: TurnFrames.Counts, sent: TurnFrames.Sent, pipeline: CurlPipeline) {
         guard counts.turns > 0 else { return }
-        keep(Deferred(event: "gatefold_turn_frames", properties: Self.turnFramesProperties(counts, sent: sent)))
+        keep(Deferred(event: "gatefold_turn_frames", properties: Self.turnFramesProperties(counts, sent: sent, pipeline: pipeline)))
     }
 
     /// A day's turn hitches as MetricKit measured them (`TurnHitches`): the turns, their hitch and animation time in

@@ -445,7 +445,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if firstCurl { UserDefaults.standard.set(true, forKey: Self.curledOnThisInstallKey) }
         if let batch = turnFrames.add(input, longestMs: longestMs, leaf: turnLeaf, drawn: turnDrawn,
                                       firstCurlOfInstall: firstCurl) {
-            GatefoldTelemetry.shared.capture(batch, sent: .batch)
+            GatefoldTelemetry.shared.capture(batch, sent: .batch, pipeline: MetalCurl.pipeline)
         }
     }
     private var panStart: CGPoint = .zero
@@ -788,7 +788,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // A turn under way as the book closes isn't counted, and its watch stops here.
         turnInput = nil
         frames.stop(counting: false)
-        GatefoldTelemetry.shared.capture(turnFrames.take(), sent: .closed)
+        GatefoldTelemetry.shared.capture(turnFrames.take(), sent: .closed, pipeline: MetalCurl.pipeline)
         GatefoldTelemetry.shared.capture(longPresses.take(), sent: .closed)
         GatefoldTelemetry.shared.capture(serverWaits.take(), sent: .closed)
         GatefoldTelemetry.shared.capture(shownWaits.take(), sent: .closed)
@@ -7136,7 +7136,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     self.readyLeaf.drop(.background)
                     self.endArrival()
                     // Kept, not sent: iOS may end the app before a send finishes. Sent at the next launch or return.
-                    GatefoldTelemetry.shared.captureLater(self.turnFrames.take(), sent: .left)
+                    GatefoldTelemetry.shared.captureLater(self.turnFrames.take(), sent: .left, pipeline: MetalCurl.pipeline)
                     GatefoldTelemetry.shared.captureLater(self.longPresses.take(), sent: .left)
                     GatefoldTelemetry.shared.captureLater(self.serverWaits.take(), sent: .left)
                     GatefoldTelemetry.shared.captureLater(self.shownWaits.take(), sent: .left)

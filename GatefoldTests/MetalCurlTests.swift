@@ -128,7 +128,8 @@ import UIKit
     /// past sRGB through the turn, as SwiftUI's layer does. Display P3's reddest red, drawn through the on-screen
     /// pipeline and read back, is red above 1 and green and blue below 0 in extended sRGB. The control, an sRGB blue
     /// drawn the same way, reads back as itself, so the reading is right and the excess is the picture's.
-    @Test func onAP3ScreenAWideRedGetsPastSRGB() async throws {
+    /// Only on a device that renders extended range: CI's simulator (family Apple2) doesn't, so a device is its first run.
+    @Test(.enabled(if: MetalCurlRenderer.rendersWide)) func onAP3ScreenAWideRedGetsPastSRGB() async throws {
         #expect(MetalCurlRenderer.screenFormat(wideGamut: true) == .bgr10_xr)
         #expect(MetalCurlRenderer.screenFormat(wideGamut: false) == .bgra8Unorm)
         #expect(MetalCurlRenderer.colorspace(for: .bgr10_xr)?.name == CGColorSpace.extendedSRGB)
@@ -150,7 +151,7 @@ import UIKit
     /// screen, then a curl in a window on an sRGB screen (an external display, say), draws into the pipeline's
     /// extended-range format, with no mismatch, and keeps that pipeline. Only a P3 screen under an 8-bit pipeline has
     /// it made again, with SwiftUI drawing until it is.
-    @Test func aP3PipelineDrawsInItsOwnFormatOnAnSRGBScreen() async throws {
+    @Test(.enabled(if: MetalCurlRenderer.rendersWide)) func aP3PipelineDrawsInItsOwnFormatOnAnSRGBScreen() async throws {
         #expect(!MetalCurl.remakes(.bgr10_xr, forWideScreen: false), "an sRGB screen keeps a P3 pipeline")
         #expect(!MetalCurl.remakes(.bgr10_xr, forWideScreen: true))
         #expect(!MetalCurl.remakes(.bgra8Unorm, forWideScreen: false))
@@ -167,6 +168,14 @@ import UIKit
         let at = (x: Int(Self.size.width * 0.7 * Self.scale), y: Int(Self.size.height * 0.725 * Self.scale))
         let blue = try #require(Self.screenPixel(m, renderer: renderer, at: at), "the curl was drawn")
         #expect(abs(blue.x - 0.2) < 0.01 && abs(blue.y - 0.45) < 0.01 && abs(blue.z - 0.8) < 0.01, "drawn: \(blue)")
+    }
+
+    /// A device that renders no extended-range format is never asked for one: the pipeline into `bgr10_xr` isn't made,
+    /// and the app goes on. Asked anyway, Metal's check of the descriptor aborted every launch on CI's simulator (probe
+    /// runs 47751100451 and 47754290884), the throwing form too.
+    @Test(.enabled(if: !MetalCurlRenderer.rendersWide)) func aDeviceWithoutExtendedRangeIsNeverAskedForIt() async {
+        #expect(await MetalCurlRenderer.make(format: .bgr10_xr) == nil, "no extended-range pipeline on this device")
+        #expect(await MetalCurlRenderer.make() != nil, "the 8-bit one is made")
     }
 
     /// The first frame of `m`'s curl drawn into the renderer's screen format, as a drawable is, and its colour at `at`

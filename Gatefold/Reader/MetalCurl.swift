@@ -14,10 +14,35 @@ import UIKit
 /// goes. On CI's fresh simulator the pipeline took 25 to 40 s (#1059's verify, PR 2's probe runs 47644157215 and
 /// 47653573906). Started once launch had gone quiet, 20 to 23 s after launch there, it was made 15 to 25 s after his
 /// first page was ready, so his first turns would have been SwiftUI's; it starts at the first frame instead.
+/// What the curl's pipeline was made into, for the turn counts (`GatefoldTelemetry.turnFramesProperties`): its format,
+/// and whether it is 8-bit because the device can't render extended range or because Metal turned the extended-range
+/// one down. Counts only.
+struct CurlPipeline: Equatable, Sendable {
+    enum Fallback: String, Sendable {
+        /// Made in the format asked for.
+        case none
+        /// 8-bit, as the device renders no extended-range format (`MetalCurlRenderer.rendersWide`).
+        case unsupported
+        /// 8-bit, after the extended-range pipeline came back as an error.
+        case error
+    }
+    /// "bgr10_xr", "bgra8Unorm", or "none" before one is made.
+    var format: String
+    var fallback: Fallback
+    static let notMade = CurlPipeline(format: "none", fallback: .none)
+}
+
 @MainActor
 enum MetalCurl {
     /// The made pipeline, once it is; nil until then, or without the option.
-    private(set) static var renderer: MetalCurlRenderer?
+    private(set) static var renderer: MetalCurlRenderer? {
+        didSet {
+            guard let renderer else { return }
+            pipeline.format = renderer.format == MetalCurlRenderer.wideFormat ? "bgr10_xr" : "bgra8Unorm"
+        }
+    }
+    /// What the pipeline was made into, for the turn counts.
+    private(set) static var pipeline = CurlPipeline.notMade
     private static var preparing = false
     /// UI tests: how long the pipeline took, "<ms> ms at <s> s after launch" (`reader.metalPipeline`); nil until made.
     private(set) static var madeForTest: String?
@@ -67,10 +92,16 @@ enum MetalCurl {
         let checks = LaunchOptions.checksMetalCurl, began = ContinuousClock.now
         readerLog.notice("metal curl: the turn is on a P3 screen and the pipeline is 8-bit sRGB; it is made again in extended sRGB, and turns are SwiftUI's until it is")
         Task {
+            guard await Task.detached(priority: .utility, operation: { MetalCurlRenderer.rendersWide }).value else {
+                (wideFailed, remaking) = (true, false)
+                pipeline.fallback = .unsupported
+                readerLog.notice("metal curl: this device renders no extended-range format; the 8-bit pipeline stays")
+                return
+            }
             let made = await Task.detached(priority: .utility) {
                 await MetalCurlRenderer.make(format: MetalCurlRenderer.wideFormat, checks: checks)
             }.value
-            if let made { renderer = made } else { wideFailed = true }
+            if let made { renderer = made } else { wideFailed = true; pipeline.fallback = .error }
             remaking = false
             readerLog.notice("metal curl: the extended sRGB pipeline \(made == nil ? "was not made; the 8-bit one stays" : "made", privacy: .public) in \(ReaderModel.ms(since: began), privacy: .public) ms")
         }
@@ -93,10 +124,22 @@ enum MetalCurl {
             screens = windowScreens()
         }
         let wide = screens.contains { $0.traitCollection.displayGamut == .P3 }
-        let format = MetalCurlRenderer.screenFormat(wideGamut: wide), checks = LaunchOptions.checksMetalCurl
+        var format = MetalCurlRenderer.screenFormat(wideGamut: wide)
+        let checks = LaunchOptions.checksMetalCurl
+        // Only a device that renders into the extended-range formats is asked for one: Metal's check of the descriptor
+        // aborted the app on CI's simulator (family Apple2) in every launch of probe runs 47751100451 and 47754290884,
+        // the throwing form too, with API validation on.
+        if format != MetalCurlRenderer.pixelFormat,
+           !(await Task.detached(priority: .utility, operation: { MetalCurlRenderer.rendersWide }).value) {
+            format = MetalCurlRenderer.pixelFormat
+            wideFailed = true
+            pipeline.fallback = .unsupported
+            readerLog.notice("metal curl: a P3 screen, but this device renders no extended-range format; the pipeline is 8-bit sRGB")
+        }
         var made = await Task.detached(priority: .utility) { await MetalCurlRenderer.make(format: format, checks: checks) }.value
         if made == nil, format != MetalCurlRenderer.pixelFormat {
             wideFailed = true
+            pipeline.fallback = .error
             readerLog.notice("metal curl: the extended sRGB pipeline was not made; making the 8-bit one")
             made = await Task.detached(priority: .utility) { await MetalCurlRenderer.make(checks: checks) }.value
         }
@@ -215,6 +258,8 @@ final class MetalCurlRenderer: Sendable {
                     return c.resume(returning: nil)
                 }
                 readerLog.notice("metal curl: making the pipeline on \(device.name, privacy: .public), \(family(of: device), privacy: .public)")
+                // Never asked of a device that can't render into it: Metal's check aborts rather than throw (`prepare`).
+                if formats.contains(wideFormat), !rendersWide(on: device) { return c.resume(returning: nil) }
                 c.resume(returning: compile(formats, on: device).map { (device, queue, $0) })
             }
         }
@@ -222,6 +267,12 @@ final class MetalCurlRenderer: Sendable {
         return MetalCurlRenderer(device: device, queue: queue, format: format, pipeline: pipeline,
                                  checkPipeline: states.count > 1 ? states[1] : nil)
     }
+
+    /// Whether this device renders into the extended-range formats (`bgr10_xr`): Apple3 and later do, Apple2 doesn't
+    /// (Apple's Metal Feature Set Tables, 2026-10-23, page 15). CI's simulator reports Apple2.
+    nonisolated static var rendersWide: Bool { MTLCreateSystemDefaultDevice().map(rendersWide(on:)) ?? false }
+
+    nonisolated static func rendersWide(on device: MTLDevice) -> Bool { device.supportsFamily(.apple3) }
 
     /// The newest Apple GPU family `device` reports, for the log: Apple3 and later render into the extended-range
     /// formats, Apple2 doesn't (Apple's Metal Feature Set Tables, 2026-10-23, page 15).
