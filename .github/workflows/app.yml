@@ -82,6 +82,12 @@ on:
         description: Test this main commit instead of the branch's (red-main's verify run); empty tests the branch
         type: string
         default: ""
+      # The test build is optimized (see `build`); this builds it as Xcode's Debug does, to tell a test that depends on
+      # unoptimized code from a real failure.
+      unoptimized:
+        description: Build the app and its tests unoptimized, as Xcode's Debug does (optimized by default)
+        type: boolean
+        default: false
 
 # A newer push to a pull request cancels its older run. Main's pushes share one group, `main`, that never cancels the
 # run in progress: one runs, one waits, and a newer push replaces the waiting one, so main always tests its newest
@@ -625,12 +631,31 @@ jobs:
         timeout-minutes: 25
         env:
           TESTS: ${{ (needs.changes.outputs.native != 'false' || github.event_name == 'pull_request' && needs.changes.outputs.compile != 'false') }}
+          UNOPTIMIZED: ${{ github.event_name == 'workflow_dispatch' && inputs.unoptimized || false }}
         run: |
           set -o pipefail
+          # Release's code generation (optimized, whole module, no debug dylib) with Debug's test hooks, so the shards
+          # time the code a reader runs. Unoptimized only by hand (input `unoptimized`).
+          if [ "$UNOPTIMIZED" = true ]; then
+            set --
+          else
+            set -- SWIFT_OPTIMIZATION_LEVEL=-O SWIFT_COMPILATION_MODE=wholemodule GCC_OPTIMIZATION_LEVEL=s ENABLE_DEBUG_DYLIB=NO
+          fi
+          echo "::notice title=Test build::${*:-unoptimized (input unoptimized)}"
           xcodebuild build-for-testing -project Gatefold.xcodeproj -scheme Gatefold \
-            -destination 'generic/platform=iOS Simulator' ARCHS="$(uname -m)" \
+            -destination 'generic/platform=iOS Simulator' ARCHS="$(uname -m)" "$@" \
             -derivedDataPath "$RUNNER_TEMP/dd" 2>&1 | tee "$RUNNER_TEMP/build.log" | tail -60
           ls "$RUNNER_TEMP"/dd/Build/Products/*.xctestrun
+          # The build log says it was optimized: the app's module compiled -O as one whole module, and no debug dylib.
+          if [ "$UNOPTIMIZED" != true ]; then
+            app="$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/Gatefold.app"
+            # The app's swiftc line (one per build): Debug's reads "-module-name Gatefold -Onone ... -incremental".
+            swiftc=$(grep -- "-module-name Gatefold " "$RUNNER_TEMP/build.log" || :)
+            [[ "$swiftc" == *" -O "* && "$swiftc" == *" -whole-module-optimization"* ]] \
+              || { echo "::error title=Test build::The build log shows no -O whole-module compile of Gatefold"; exit 1; }
+            [ ! -e "$app/Gatefold.debug.dylib" ] \
+              || { echo "::error title=Test build::Gatefold.debug.dylib is in the app: ENABLE_DEBUG_DYLIB=NO didn't hold"; exit 1; }
+          fi
           # The merge queue's build only proves it compiles: no shard or unit test downloads it (`unit`'s `if`).
           if [ "$TESTS" = true ]; then tar -czf "$RUNNER_TEMP/products.tgz" -C "$RUNNER_TEMP/dd/Build" Products; fi
       - uses: actions/upload-artifact@v4
