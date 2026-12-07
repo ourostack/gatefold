@@ -574,7 +574,7 @@ struct HighlightCard: View {
         VStack(alignment: .leading, spacing: 18) {
             Text(item.provenance())
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.quiet)
                 .accessibilityIdentifier("highlight.provenance")
 
             Text(item.quote)
@@ -647,7 +647,7 @@ struct NoteEditor: View {
             VStack(alignment: .leading, spacing: 16) {
                 Text(draft.quote)
                     .font(.system(.callout, design: .serif))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.quiet)
                     .lineLimit(3)
                     .padding(.leading, 12)
                     .overlay(alignment: .leading) { Capsule(style: .continuous).fill(Color.ribbon.opacity(0.75)).frame(width: 3) }
@@ -658,7 +658,7 @@ struct NoteEditor: View {
                     .overlay(alignment: .topLeading) {
                         if draft.text.isEmpty {
                             Text("What did this make you think?")
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(.quiet)
                                 .padding(.top, 8)
                                 .padding(.leading, 5)
                                 .allowsHitTesting(false)
@@ -719,12 +719,12 @@ struct HighlightRows: View {
                         if let note = item.note {
                             Label(note, systemImage: "text.bubble")
                                 .font(.footnote)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.quiet)
                                 .lineLimit(2)
                         }
                         Text(item.provenance())
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.quiet)
                     }
                     .padding(.vertical, 4)
                 }

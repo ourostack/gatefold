@@ -78,7 +78,7 @@ struct ContentsSheet: View {
                                 if let n = model.screenPage(atTotal: entry.progression) {
                                     Text("\(n)")
                                         .font(.footnote.monospacedDigit())
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(.quiet)
                                 }
                             }
                         }
@@ -117,10 +117,10 @@ struct ContentsSheet: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(mark.title).font(.body)
                                 if let text = mark.anchor.text {
-                                    Text(PassageQuote.quoted(text, cut: true)).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                                    Text(PassageQuote.quoted(text, cut: true)).font(.footnote).foregroundStyle(.quiet).lineLimit(2)
                                 }
                                 Text((model.screenPage(atTotal: mark.totalProgression).map { "Page \($0) · " } ?? "") + mark.created.formatted(.relative(presentation: .named)))
-                                    .font(.caption).foregroundStyle(.secondary)
+                                    .font(.caption).foregroundStyle(.quiet)
                             }
                         }
                         .listRowBackground(Color.clear)
@@ -241,7 +241,7 @@ struct TextSizeControl: View {
             step(up: false)
             Text("\(Int((scale * 100).rounded()))%")
                 .font((large ? Font.subheadline : .footnote).monospacedDigit().weight(.medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.quiet)
                 .frame(minWidth: large ? 56 : 48)
                 .contentTransition(.numericText(value: scale))
                 .accessibilityHidden(true)

@@ -450,6 +450,55 @@ public struct Brand: Sendable {
     public static let dark = Brand(ribbon: 0x7FA6D6, onRibbon: 0x1C1C1E, paper: 0x000000, ink: 0xF5F5F7)
 }
 
+/// Quiet words: a page number, a caption, a search result's words around the match, when a bookmark was made. They are
+/// the primary ink, black by day and white by night, at an opacity over whatever is behind them, so they keep their
+/// step below the words they sit with on any glass. The system's `.secondary` read 2.9:1 to 3.9:1 on the reader's
+/// panels and 3.4:1 on the shelf, by day and by night (run 47721065393).
+///
+/// The opacity is the least that reads at 4.5:1 on the hardest place they were measured: Search's half-height glass,
+/// which shows the most of the page behind it (`QuietInk.measured`).
+public enum QuietInk {
+    public static let day = 0.6
+    public static let night = 0.65
+    /// Increase Contrast.
+    public static let dayIncreased = 0.75
+    public static let nightIncreased = 0.85
+    /// A field's prompt sits on the field's own fill, lighter than the glass by night.
+    public static let nightPrompt = 0.75
+
+    public static func opacity(dark: Bool, increased: Bool) -> Double {
+        dark ? (increased ? nightIncreased : night) : (increased ? dayIncreased : day)
+    }
+
+    /// The colour quiet words come out as over `background`, at `opacity` of black by day or white by night.
+    public static func ink(over background: UInt32, dark: Bool, opacity: Double) -> UInt32 {
+        let b = ThemePalette.components(background), ink = dark ? 1.0 : 0.0
+        func mix(_ c: Double) -> UInt32 { UInt32(((ink * opacity + c * (1 - opacity)) * 255).rounded()) }
+        return mix(b.r) << 16 | mix(b.g) << 8 | mix(b.b)
+    }
+
+    /// What quiet words were measured on, on CI's iPad (run 47721065393), each the colour most of its words sat on.
+    public static let measured: [(place: String, dark: Bool, background: UInt32)] = [
+        ("the shelf", false, 0xFFFFFF),
+        ("the shelf, under a cover's shadow", false, 0xEDEDED),
+        ("the shelf", true, 0x000000),
+        ("Contents, Bookmarks and Highlights", false, 0xF3F4F2),
+        ("Contents, Bookmarks and Highlights", true, 0x141912),
+        ("Search's results over Daylight's page", false, 0xDDDDDD),
+        ("Search's results over Fog's page", false, 0xD6D7D8),
+        ("Search's results over Sage's page", false, 0xD2D6D1),
+        ("Search's results over Dusk's page", true, 0x464648),
+        ("Search's results over Midnight's page", true, 0x313132),
+    ]
+
+    /// The fills a field's prompt was measured on (run 47721065393).
+    public static let promptFills: [(place: String, dark: Bool, background: UInt32)] = [
+        ("Search's field", false, 0xEEEEEE),
+        ("Search's field over Dusk's page", true, 0x5A5A5D),
+        ("Search's field over Midnight's page", true, 0x49494A),
+    ]
+}
+
 extension ThemePalette {
     /// WCAG 2 contrast ratio between two colours.
     public static func contrast(_ a: UInt32, _ b: UInt32) -> Double {

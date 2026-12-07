@@ -96,16 +96,25 @@ final class FirstTurnUITests: XCTestCase {
         return mark.exists ? mark.value as? String : nil
     }
 
-    /// A tap at the right edge, its frames logged through the turn and 2.5 s past it, then the page settled.
+    /// A tap at the right edge, its frames logged through the turn and 2.5 s past it, then the page settled. The turn
+    /// is judged by its own frames, from its start until it landed (`FrameHitches.turnFrames`): the log's tail holds
+    /// this test's own work after the landing, and its landing check's pictures on main once read as the turn's
+    /// longest frame (224 ms against the turn's own 185 ms, main run 47729087291).
     private func turn(_ what: String) -> FrameHitches? {
         let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5))
-        guard let times = clock.frames(tail: 2.5, during: { edge.tap() }) else {
+        guard let text = clock.log(tail: 2.5, during: { edge.tap() }) else {
             XCTFail("\(what): the app's frame log answered")
             return nil
         }
+        guard let times = FrameHitches.turnFrames(text) else {
+            XCTFail("\(what): the frame log saw the turn start and land within 2.5 s of the tap")
+            return nil
+        }
         let h = FrameHitches.analyze(times: times)
-        print(String(format: "FIRSTTURN %@ | %@ | longest %.0f ms at %.2f s | hitch %.0f ms | frames %d", device, what,
-                     h.longestMs, h.longestAt, h.hitchMs, h.frames))
+        let whole = FrameHitches.analyze(times: FrameHitches.parse(text).times)
+        print(String(format: "FIRSTTURN %@ | %@ | longest %.0f ms at %.2f s | hitch %.0f ms | frames %d | "
+                     + "over the whole log %.0f ms at %.2f s", device, what, h.longestMs, h.longestAt, h.hitchMs,
+                     h.frames, whole.longestMs, whole.longestAt))
         settle(what)
         return h
     }

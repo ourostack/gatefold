@@ -76,7 +76,33 @@ public struct FrameHitches: Equatable, Sendable {
                             longestAt: worst?.longestAt ?? 0)
     }
 
-    /// The frame log's text: `refresh <seconds>` (what the display link reported), then a frame time a line.
+    /// The frames of a log that are its turns': from the last frame at or before the first turn's start to the first
+    /// frame at or after the last turn's landing (`turn <began> <ended>` lines, which the app's frame log writes for
+    /// each turn it saw, in the frames' own clock), so a frame that began before the turn landed and ended after it
+    /// counts, and the log's tail past the landing doesn't. Nil when the log saw no turn.
+    public static func turnFrames(_ text: String) -> [Double]? {
+        let times = parse(text).times
+        let spans = turns(text)
+        guard let began = spans.map(\.lowerBound).min(), let ended = spans.map(\.upperBound).max() else { return nil }
+        let from = times.lastIndex { $0 <= began } ?? times.startIndex
+        let to = times.firstIndex { $0 >= ended } ?? (times.endIndex - 1)
+        guard from <= to, !times.isEmpty else { return [] }
+        return Array(times[from...to])
+    }
+
+    /// The turns a frame log marks, each from its start until it landed, in seconds of the frames' clock.
+    public static func turns(_ text: String) -> [ClosedRange<Double>] {
+        text.split(whereSeparator: \.isNewline).compactMap { line in
+            let parts = line.split(separator: " ")
+            guard parts.count == 3, parts[0] == "turn", let a = Double(parts[1]), let b = Double(parts[2]), a <= b else {
+                return nil
+            }
+            return a...b
+        }
+    }
+
+    /// The frame log's text: `refresh <seconds>` (what the display link reported), then a frame time a line, then a
+    /// `turn <began> <ended>` line for each turn the log saw (`turns`), which this skips.
     public static func parse(_ text: String) -> (refresh: Double?, times: [Double]) {
         var refresh: Double?, times: [Double] = []
         for line in text.split(whereSeparator: \.isNewline) {

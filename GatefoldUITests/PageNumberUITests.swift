@@ -62,7 +62,9 @@ final class PageNumberUITests: XCTestCase {
             let now = numbers
             if now == shown { same += 1 } else { shown = now; same = 0 }
             // The quiet reads count only from the ready report: the numbers under the cover can be an earlier guess.
-            if readyAt == nil, (ready.value as? String) == "1" { readyAt = read; same = 0 }
+            // The reader isn't there at all while a reopen waits for its warm page (#1111), and a value read of a
+            // missing element fails the test at once rather than waiting (main run 47729087291): not there is not ready.
+            if readyAt == nil, ready.exists, (ready.value as? String) == "1" { readyAt = read; same = 0 }
             if readyAt != nil, !shown.isEmpty, same >= Self.quietReads {
                 print("REOPEN round 1: numbers ready at read \(readyAt ?? -1), numbers settled at read \(read)")
                 return shown

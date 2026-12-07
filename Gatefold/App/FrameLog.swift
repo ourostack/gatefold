@@ -17,7 +17,9 @@ import UIKit
 /// The names are `FrameLogNames` (GatefoldCore). The test passes a directory it can read in `GATEFOLD_FRAME_LOG_DIR`
 /// (a simulator app reaches the runner's temporary directory). On start the app writes `started` there; on stop it
 /// writes `frames.txt`: the refresh the display link reported, then one frame time a line, in seconds of
-/// `CACurrentMediaTime`. Debug builds in a UI-test launch only.
+/// `CACurrentMediaTime`, then `turn <began> <ended>` for each page turn that ended while it ran, in the same seconds
+/// (`noteTurn`), so a test can judge a turn by its own frames (`FrameHitches.turnFrames`). Debug builds in a UI-test
+/// launch only.
 @MainActor
 final class FrameLog: NSObject {
     static let directoryVariable = FrameLogNames.directoryVariable
@@ -36,6 +38,7 @@ final class FrameLog: NSObject {
     private let profiles: Bool
     private var link: CADisplayLink?
     private var times: [CFTimeInterval] = []
+    private var turns: [(began: CFTimeInterval, ended: CFTimeInterval)] = []
     private var refresh: CFTimeInterval = 0
 
     private init(directory: URL, profiles: Bool) {
@@ -61,9 +64,16 @@ final class FrameLog: NSObject {
     fileprivate static func begin() { shared?.begin() }
     fileprivate static func end() { shared?.end() }
 
+    /// A page turn's span, from its start until it landed (`FrameWatch`), kept while a log runs.
+    static func noteTurn(began: CFTimeInterval, ended: CFTimeInterval) {
+        guard let shared, shared.link != nil else { return }
+        shared.turns.append((began, ended))
+    }
+
     private func begin() {
         link?.invalidate()
         times = []
+        turns = []
         times.reserveCapacity(4096)
         let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
         link.add(to: .main, forMode: .common)
@@ -82,17 +92,20 @@ final class FrameLog: NSObject {
         guard let link else { return }
         link.invalidate()
         self.link = nil
-        let text = Self.text(refresh: refresh, times: times)
+        let text = Self.text(refresh: refresh, times: times, turns: turns)
         times = []
+        turns = []
         try? Data(text.utf8).write(to: directory.appendingPathComponent(Self.framesFile), options: .atomic)
         guard profiles else { return }
         let profile = directory.appendingPathComponent(FrameLogNames.profileFile)
         MainThreadWatch.profileStop { text in try? Data(text.utf8).write(to: profile, options: .atomic) }
     }
 
-    /// The file's text: `refresh <seconds>`, then a frame time a line.
-    nonisolated static func text(refresh: CFTimeInterval, times: [CFTimeInterval]) -> String {
-        (["refresh \(refresh)"] + times.map { String($0) }).joined(separator: "\n") + "\n"
+    /// The file's text: `refresh <seconds>`, then a frame time a line, then `turn <began> <ended>` a turn.
+    nonisolated static func text(refresh: CFTimeInterval, times: [CFTimeInterval],
+                                 turns: [(began: CFTimeInterval, ended: CFTimeInterval)] = []) -> String {
+        (["refresh \(refresh)"] + times.map { String($0) } + turns.map { "turn \($0.began) \($0.ended)" })
+            .joined(separator: "\n") + "\n"
     }
 }
 

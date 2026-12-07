@@ -1145,12 +1145,17 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// How long a landing's scroll view is given to reach its spread once put there.
     private static let landingScreenWait: Duration = .seconds(2)
 
-    /// What each web view's scroll view was last found to agree with: the document it held and the length both had then.
-    /// Cleared by a new document and by any change of the scroll view's content size, each of which asks the page again
-    /// (KVO; nothing polls), so a reused web view's scroll view is never taken at a size from its page before.
+    /// What each web view's scroll view was last found to agree with: the document it held and the length both had then,
+    /// each way its pages can run (across, its width; down, its height). Cleared by a new document and by any change of
+    /// the scroll view's content size, each of which asks the page again (KVO; nothing polls), so a reused web view's
+    /// scroll view is never taken at a size from its page before. Kept apart by the way they were measured: in Scroll,
+    /// the late look's wait for the page's width noted the 1376 pt width as agreed, and the next read compared the
+    /// scroll view's 31648 pt height with it. The screen read nil until the page was asked again, 1 s a look, and two
+    /// such looks took the restore past the reflow's 12 s watchdog: the switch to Scroll never settled (main run
+    /// 47742408817).
     private final class DocumentSize {
         weak var web: WKWebView?
-        var agreed: (url: URL, length: CGFloat)?
+        var agreed: [Bool: (url: URL, length: CGFloat)] = [:]
         var watches: [NSKeyValueObservation] = []
         var asking = false
         var askAgain = false
@@ -1159,8 +1164,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var documentSizes: [ObjectIdentifier: DocumentSize] = [:]
 
     /// The length of `web`'s scroll view's content the way its pages run: across, its width; down (scroll mode), its height.
-    private func contentLength(_ web: WKWebView) -> CGFloat {
-        pagesRunAcross ? web.scrollView.contentSize.width : web.scrollView.contentSize.height
+    private func contentLength(_ web: WKWebView, across: Bool) -> CGFloat {
+        across ? web.scrollView.contentSize.width : web.scrollView.contentSize.height
     }
 
     /// True once `web`'s scroll view's content has been found as long as the document it holds now (its URL), and hasn't
@@ -1168,8 +1173,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// have the size of the page it held before, a one-page cover's, after its new document loaded (gatefold#1097). Read
     /// at once with no script; the asking is in the background, and the next read has its answer.
     func scrollViewHasItsDocumentsSize(_ web: WKWebView) -> Bool {
-        let size = documentSize(of: web)
-        if let agreed = size.agreed, agreed.url == web.url, abs(contentLength(web) - agreed.length) < 1 { return true }
+        let size = documentSize(of: web), across = pagesRunAcross
+        if let agreed = size.agreed[across], agreed.url == web.url, abs(contentLength(web, across: across) - agreed.length) < 1 {
+            return true
+        }
         askDocumentsSize(size)
         return false
     }
@@ -1181,7 +1188,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let size = DocumentSize(web)
         let changed: @MainActor () -> Void = { [weak self, weak size] in
             guard let self, let size else { return }
-            size.agreed = nil
+            size.agreed = [:]
             self.askDocumentsSize(size)
         }
         size.watches = [
@@ -1197,7 +1204,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard !size.asking else { size.askAgain = true; return }
         guard let web = size.web, let url = web.url else { return }
         size.asking = true
-        let script = pagesRunAcross
+        let across = pagesRunAcross
+        let script = across
             ? "document.scrollingElement ? document.scrollingElement.scrollWidth : -1"
             : "document.scrollingElement ? document.scrollingElement.scrollHeight : -1"
         web.evaluateJavaScript(script) { [weak self, weak size] result, _ in
@@ -1205,8 +1213,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 guard let self, let size else { return }
                 size.asking = false
                 if let page = (result as? NSNumber)?.doubleValue, page > 0, let web = size.web, web.url == url,
-                   abs(Double(self.contentLength(web)) - page) < 1 {
-                    size.agreed = (url, self.contentLength(web))
+                   abs(Double(self.contentLength(web, across: across)) - page) < 1 {
+                    size.agreed[across] = (url, self.contentLength(web, across: across))
                 }
                 if size.askAgain {
                     size.askAgain = false
@@ -1253,7 +1261,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         let agreed: @MainActor () -> Void = { [weak self] in
             guard let self, let url = web.url else { return }
-            self.documentSize(of: web).agreed = (url, CGFloat(length()))
+            self.documentSize(of: web).agreed[across] = (url, CGFloat(length()))
         }
         // A page that doesn't answer is taken as it is, as before; one whose scroll view has its length is noted as agreed.
         guard let first = await pageLength() else { return true }
@@ -1456,6 +1464,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let firstChapters = opening
         let made = kept + fresh
         countersMadeForTest += fresh.count
+        fresh.forEach(noteMadeForTest)
         guard !made.isEmpty else { Self.countingTurns.done(self); finished(); return }
         let workers = Counters(made)
         // The page's own bands (`navigatorContentInset`): without them a tablet counter laid its words out
@@ -1504,6 +1513,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                             guard let fresh = try? Self.makeNavigator(publication: self.publication, at: nil, preferences: self.preferences) else { return }
                             readerLog.notice("pages: a counter stopped answering in \(link.url().removingFragment().string, privacy: .public) while the others answered \(pulse.answers, privacy: .public) times; a fresh one takes its place")
                             self.countersMadeForTest += 1
+                            self.noteMadeForTest(fresh)
                             self.place(fresh, insets)
                             workers.navigators = workers.navigators.map { $0 === counting ? fresh : $0 }
                             Self.stopLoading(counting.view)
@@ -1855,12 +1865,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return "\(origin.rawValue), \(loaded ? "loaded first" : "taken before it loaded")"
     }
 
-    /// UI tests: `firstSpreadWarmth`, as `reader.warmPage`.
+    /// UI tests: `firstSpreadWarmth`, as `reader.warmPage`, and how long after the book's parse the reader came up, in
+    /// ms, as `reader.upAfterParse` (`ReaderModel.upAfterParseMs`).
     func markWarmthForTest() {
         markForTest("reader.warmPage", firstSpreadWarmth)
         // When his first page was ready, on the clock `reader.metalPipeline` reads ("at <s> s after launch"), so a
         // test can say which came first, and by how much.
         markForTest("reader.pageReadyAt", String(format: "%.1f", LaunchClock.sinceLaunch))
+        if let ms = weakModel?.upAfterParseMs { markForTest("reader.upAfterParse", "\(ms)") }
     }
 
     private static func firstWebView(in view: UIView) -> WKWebView? {
@@ -6729,6 +6741,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Tests: chapters counted, and each counter's web views' content processes as it counted its first chapter.
     private(set) var chaptersCountedForTest = 0
     private(set) var firstChapterProcessesForTest: [ObjectIdentifier: Set<Int32>] = [:]
+    /// Tests: each counter made, in order, by identity. A count's counters are let go as it ends, so a test reads what
+    /// they did from these and `firstChapterProcessesForTest`, which outlive them, not from the counters it holds now.
+    private(set) var countersMadeIDsForTest: [ObjectIdentifier] = []
+    private func noteMadeForTest(_ counting: EPUBNavigatorViewController) {
+        let id = ObjectIdentifier(counting)
+        countersMadeIDsForTest.append(id)
+        // A counter let go frees its identity for the next one made: its first chapter is its own.
+        firstChapterProcessesForTest[id] = nil
+    }
     private func noteCountedForTest(by counting: EPUBNavigatorViewController) {
         chaptersCountedForTest += 1
         let id = ObjectIdentifier(counting)
@@ -9766,6 +9787,8 @@ final class FrameWatch: NSObject {
 
     private var last: CFTimeInterval = 0
     private var began: CFTimeInterval = 0
+    /// When the turn started (`start`), for the UI tests' frame log (`FrameLog.noteTurn`).
+    private var turnBegan: CFTimeInterval = 0
     private var frames = 0, late = 0
     private var worst: CFTimeInterval = 0
     /// The frames since `markFinish`: the turn's finish, once it let go of its veil.
@@ -9782,6 +9805,7 @@ final class FrameWatch: NSObject {
         finish = nil; finishWorst = 0
         capped = false; finishOnly = false
         run()
+        turnBegan = began
     }
 
     private func run() {
@@ -9833,6 +9857,9 @@ final class FrameWatch: NSObject {
         guard let link else { return nil }
         link.invalidate()
         self.link = nil
+        #if DEBUG
+        FrameLog.noteTurn(began: turnBegan, ended: CACurrentMediaTime())
+        #endif
         if finishOnly {
             finishOnly = false
             readerLog.notice("turn frames: past the cap; its finish \(self.finish?.frames ?? 0, privacy: .public) frames, \(self.finish?.late ?? 0, privacy: .public) late, worst \(self.finish?.worstMs ?? 0, privacy: .public) ms, not counted")

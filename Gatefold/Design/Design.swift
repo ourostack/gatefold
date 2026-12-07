@@ -32,6 +32,29 @@ extension Color {
     }
 }
 
+/// Quiet words (`QuietInk`): black by day and white by night at the least opacity that reads at 4.5:1 on every panel's
+/// glass and on the shelf, and more under Increase Contrast. In place of `.secondary`, which read 2.9:1 to 3.9:1 there.
+struct QuietStyle: ShapeStyle {
+    func resolve(in environment: EnvironmentValues) -> some ShapeStyle {
+        let dark = environment.colorScheme == .dark
+        return (dark ? Color.white : Color.black)
+            .opacity(QuietInk.opacity(dark: dark, increased: environment.colorSchemeContrast == .increased))
+    }
+}
+
+extension ShapeStyle where Self == QuietStyle {
+    static var quiet: QuietStyle { QuietStyle() }
+}
+
+extension UIColor {
+    /// A field's prompt in quiet words: on the field's own fill, which is lighter than the glass by night.
+    static let quietPrompt = UIColor { traits in
+        let dark = traits.userInterfaceStyle == .dark, high = traits.accessibilityContrast == .high
+        let opacity = dark ? (high ? QuietInk.nightIncreased : QuietInk.nightPrompt) : QuietInk.opacity(dark: false, increased: high)
+        return UIColor(white: dark ? 1 : 0, alpha: opacity)
+    }
+}
+
 extension ReaderTheme {
     var background: Color { Color(hex: palette.background) }
     var text: Color { Color(hex: palette.text) }
@@ -579,6 +602,22 @@ enum LaunchOptions {
     /// README; probe run 47407105810).
     static var quietTurns: Int { isUITest ? max(0, defaults.integer(forKey: "GatefoldQuietTurns")) : 0 }
     static var theme: ReaderTheme? { defaults.string(forKey: "GatefoldTheme").flatMap(ReaderTheme.init(rawValue:)) }
+    /// UI tests: the app as if the system were set dark or light (`-GatefoldInterfaceStyle dark`), on its windows, as
+    /// Settings would set it. `XCUIDevice.appearance` never reached the app on CI: the shelf stayed light (run 47721065393).
+    static var interfaceStyle: UIUserInterfaceStyle? {
+        guard isUITest else { return nil }
+        switch defaults.string(forKey: "GatefoldInterfaceStyle") {
+        case "dark": return .dark
+        case "light": return .light
+        default: return nil
+        }
+    }
+    @MainActor static func applyInterfaceStyle() {
+        guard let style = interfaceStyle else { return }
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+            for window in scene.windows { window.overrideUserInterfaceStyle = style }
+        }
+    }
     /// UI tests: a turn's picture kept as its web view gave it is checked against the same picture drawn again, once per
     /// theme (`reader.wholePageCheck`, gatefold#991).
     static var checksWholePage: Bool { isUITest && defaults.bool(forKey: "GatefoldCheckWholePage") }
