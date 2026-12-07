@@ -9670,6 +9670,8 @@ final class FrameWatch: NSObject {
 
     private var last: CFTimeInterval = 0
     private var began: CFTimeInterval = 0
+    /// When the turn started (`start`), for the UI tests' frame log (`FrameLog.noteTurn`).
+    private var turnBegan: CFTimeInterval = 0
     private var frames = 0, late = 0
     private var worst: CFTimeInterval = 0
     /// The frames since `markFinish`: the turn's finish, once it let go of its veil.
@@ -9686,6 +9688,7 @@ final class FrameWatch: NSObject {
         finish = nil; finishWorst = 0
         capped = false; finishOnly = false
         run()
+        turnBegan = began
     }
 
     private func run() {
@@ -9737,6 +9740,9 @@ final class FrameWatch: NSObject {
         guard let link else { return nil }
         link.invalidate()
         self.link = nil
+        #if DEBUG
+        FrameLog.noteTurn(began: turnBegan, ended: CACurrentMediaTime())
+        #endif
         if finishOnly {
             finishOnly = false
             readerLog.notice("turn frames: past the cap; its finish \(self.finish?.frames ?? 0, privacy: .public) frames, \(self.finish?.late ?? 0, privacy: .public) late, worst \(self.finish?.worstMs ?? 0, privacy: .public) ms, not counted")
