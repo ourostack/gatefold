@@ -21,11 +21,25 @@ enum ViewAnimationLedger {
     nonisolated(unsafe) private static var installed = false
     /// The layer each UIKit block's animation was added to, under which key, and the views it was on then (`views`),
     /// so one held on a layer that has left every window, or is gone, can still say which it is.
-    nonisolated(unsafe) private static var addedTo: [ObjectIdentifier: (layer: WeakLayer, key: String, views: [AnyClass])] = [:]
+    nonisolated(unsafe) private static var addedTo:
+        [ObjectIdentifier: (layer: WeakLayer, key: String, views: [AnyClass], block: WeakObject)] = [:]
+    /// The UIKit block state (`UIViewAnimationState`) each open animation started through, held weakly. A stop that
+    /// comes for another copy of an animation from the same block is paired to it by this (`pairCopy`).
+    nonisolated(unsafe) private static var startedBy: [ObjectIdentifier: WeakObject] = [:]
+    /// For each open one the ledger saw start but never saw added: what else its block had added as it started, so a
+    /// hold on it names the views its block was moving.
+    nonisolated(unsafe) private static var blockOf: [ObjectIdentifier: String] = [:]
+    /// What the ledger has to say that isn't a hold, for the census loop to log and write (`reportHolds`).
+    nonisolated(unsafe) private static var notes: [String] = []
 
     private final class WeakLayer {
         weak var layer: CALayer?
         init(_ layer: CALayer) { self.layer = layer }
+    }
+
+    private final class WeakObject {
+        weak var object: AnyObject?
+        init(_ object: AnyObject?) { self.object = object }
     }
 
     /// The class XCTest counts by, if UIKit still has it.
@@ -115,6 +129,10 @@ enum ViewAnimationLedger {
     @MainActor
     static func reportHolds(over seconds: CFTimeInterval, to holds: HoldsFile?, last: inout String,
                             lastAt: inout CFTimeInterval) {
+        for line in takeNotes() {
+            readerLog.notice("xctest ledger: \(line, privacy: .public)")
+            holds?.write(IdleHolds.notePrefix + line)
+        }
         for line in balanceStranded(over: seconds) {
             readerLog.notice("xctest hold balanced: \(line, privacy: .public)")
             holds?.write(IdleHolds.balancedPrefix + line)
@@ -165,7 +183,7 @@ enum ViewAnimationLedger {
             typealias Start = @convention(c) (AnyObject, Selector, CAAnimation) -> Void
             let original = unsafeBitCast(method_getImplementation(method), to: Start.self)
             let start: @convention(block) (AnyObject, CAAnimation) -> Void = { me, animation in
-                started(animation)
+                started(animation, by: me)
                 original(me, startSelector, animation)
             }
             method_setImplementation(method, imp_implementationWithBlock(start))
@@ -188,7 +206,7 @@ enum ViewAnimationLedger {
             typealias Stop = @convention(c) (AnyObject, Selector, CAAnimation, Bool) -> Void
             let original = unsafeBitCast(method_getImplementation(method), to: Stop.self)
             let stop: @convention(block) (AnyObject, CAAnimation, Bool) -> Void = { me, animation, finished in
-                stopped(animation)
+                stopped(animation, by: me)
                 original(me, stopSelector, animation, finished)
             }
             method_setImplementation(method, imp_implementationWithBlock(stop))
@@ -196,13 +214,16 @@ enum ViewAnimationLedger {
     }
 
     /// What the swizzles call for each start and stop; a unit test calls them itself.
+    /// `by`: the UIKit block state it came through (the swizzled delegate), if any.
     /// `at`: when it started, a media time (`CACurrentMediaTime`), for a unit test's own.
-    static func started(_ animation: CAAnimation, at: CFTimeInterval = CACurrentMediaTime()) {
-        note(animation, open: true, at: at)
+    static func started(_ animation: CAAnimation, by block: AnyObject? = nil, at: CFTimeInterval = CACurrentMediaTime()) {
+        note(animation, open: true, by: block, at: at)
     }
-    static func stopped(_ animation: CAAnimation) { note(animation, open: false, at: CACurrentMediaTime()) }
+    static func stopped(_ animation: CAAnimation, by block: AnyObject? = nil) {
+        note(animation, open: false, by: block, at: CACurrentMediaTime())
+    }
 
-    private static func note(_ animation: CAAnimation, open isOpen: Bool, at: CFTimeInterval) {
+    private static func note(_ animation: CAAnimation, open isOpen: Bool, by block: AnyObject?, at: CFTimeInterval) {
         lock.lock()
         defer { lock.unlock() }
         let id = ObjectIdentifier(animation)
@@ -211,17 +232,101 @@ enum ViewAnimationLedger {
             var entry = open[id] ?? (animation, at, 0, 0)
             entry.starts += 1
             open[id] = entry
+            if let block, startedBy[id]?.object == nil { startedBy[id] = WeakObject(block) }
+            if let block, addedTo[id] == nil, blockOf[id] == nil { blockOf[id] = blockAdds(block) }
             return
         }
         counted = max(0, counted - 1)
-        guard var entry = open[id] else { return }
+        guard var entry = open[id] else {
+            pairCopy(animation, by: block, at: at)
+            return
+        }
         entry.stops += 1
         if entry.stops >= entry.starts {
-            open[id] = nil
-            addedTo[id] = nil
+            close(id)
         } else {
             open[id] = entry
         }
+    }
+
+    /// Drops an open one and all the ledger keeps for it. Under the lock.
+    private static func close(_ id: ObjectIdentifier) {
+        open[id] = nil
+        addedTo[id] = nil
+        startedBy[id] = nil
+        blockOf[id] = nil
+    }
+
+    /// A stop for an animation the ledger never saw start, from a block that has an open one it never saw added, with
+    /// the same key path and values: UIKit started one copy of the animation and stopped another. XCTest's count, one
+    /// number, came back to none, while the ledger kept the started copy open, and every UI test after it failed on a
+    /// hold that held nothing: "position 0.20 s from {0, -32} to {0, 0} additive" as a book opened on the iPad (main
+    /// runs 47800162626 and 47661572439, PR run 47642802987), with XCTest's waits for idle 6.7 s at most. Closed only when
+    /// exactly one open animation of that block could take the stop and it has no add; when two could (two views in
+    /// one block moving alike), neither is closed, as one may truly be stranded. Under the lock.
+    private static func pairCopy(_ stop: CAAnimation, by block: AnyObject?, at: CFTimeInterval) {
+        guard let block else { return }
+        let signature = describe(stop)
+        let takers = open.filter { id, entry in
+            startedBy[id]?.object === block && entry.starts > entry.stops && entry.since <= at
+                && describe(entry.animation) == signature
+        }
+        guard !takers.isEmpty else { return }
+        let stopsOn = addedTo[ObjectIdentifier(stop)].map { ", the stopped copy on \(names($0.views)) key \($0.key)" } ?? ""
+        let blockAdded = { (id: ObjectIdentifier) in blockOf[id].map { ", its block added \($0)" } ?? "" }
+        guard takers.count == 1, let only = takers.first, addedTo[only.key] == nil else {
+            let each = takers.sorted { $0.value.since < $1.value.since }.map { id, entry in
+                "open \(String(format: "%.1f", at - entry.since)) s "
+                    + (addedTo[id].map { "on \(names($0.views)) key \($0.key)" } ?? "with no add\(blockAdded(id))")
+            }
+            notes.append("a stop for a copy \(takers.count) open one\(takers.count == 1 ? "" : "s") of its block could take: \(signature)\(stopsOn); "
+                + each.joined(separator: "; ") + "; closed none, as one may still be stranded")
+            return
+        }
+        let (id, entry) = (only.key, only.value)
+        notes.append("started one copy and stopped another: \(signature) open \(String(format: "%.1f", at - entry.since)) s"
+            + "\(blockAdded(id))\(stopsOn); paired and closed")
+        var paired = entry
+        paired.stops += 1
+        if paired.stops >= paired.starts { close(id) } else { open[id] = paired }
+    }
+
+    /// What `block` has added, by key and view: "opacity on UIView<UINavigationBar". Under the lock.
+    private static func blockAdds(_ block: AnyObject) -> String? {
+        let others = addedTo.values.filter { $0.block.object === block }.map { "\($0.key) on \(names($0.views))" }.sorted()
+        return others.isEmpty ? nil : others.joined(separator: ", ")
+    }
+
+    /// The ledger's lines since it was last asked, oldest first.
+    static func takeNotes() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        defer { notes = [] }
+        return notes
+    }
+
+    /// For an open one with no add: what its block added as it started, if anything.
+    static func block(of animation: CAAnimation) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return blockOf[ObjectIdentifier(animation)]
+    }
+
+    /// An animation's key path, duration and values: "position 0.20 s from NSPoint: {0, -32} to NSPoint: {0, 0} additive".
+    static func describe(_ animation: CAAnimation) -> String {
+        let key = (animation as? CAPropertyAnimation)?.keyPath ?? String(describing: type(of: animation))
+        var values = ""
+        if let basic = animation as? CABasicAnimation {
+            let from = basic.fromValue.map { "\($0)" } ?? "nil"
+            let to = basic.toValue.map { "\($0)" } ?? "nil"
+            values = " from \(from) to \(to)\(basic.isAdditive ? " additive" : "")"
+        }
+        return "\(key) \(String(format: "%.2f", animation.duration)) s\(values)"
+    }
+
+    private static func names(_ classes: [AnyClass]) -> String {
+        classes.isEmpty ? "no view"
+            : classes.map { String(describing: $0).components(separatedBy: "<").first ?? "?" }.joined(separator: "<")
     }
 
     private static func noteAdded(_ animation: CAAnimation, to layer: CALayer, key: String) {
@@ -230,7 +335,7 @@ enum ViewAnimationLedger {
         // One replaced before it starts never stops; drop those whose layer is gone, now and then, but never one still
         // open: that is the one a hold must name (main run 47661572439 could say only "on no layer").
         if addedTo.count > 4000 { addedTo = addedTo.filter { $0.value.layer.layer != nil || open[$0.key] != nil } }
-        addedTo[ObjectIdentifier(animation)] = (WeakLayer(layer), key, views(of: layer))
+        addedTo[ObjectIdentifier(animation)] = (WeakLayer(layer), key, views(of: layer), WeakObject(animation.delegate.map { $0 as AnyObject }))
     }
 
     /// The classes of the view whose layer this is and two above it, kept as classes: names are made only for a hold.
@@ -250,7 +355,7 @@ enum ViewAnimationLedger {
         lock.lock()
         defer { lock.unlock() }
         guard let classes = addedTo[ObjectIdentifier(animation)]?.views, !classes.isEmpty else { return nil }
-        return classes.map { String(describing: $0).components(separatedBy: "<").first ?? "?" }.joined(separator: "<")
+        return names(classes)
     }
 
     /// The layer an open animation was added to (nil once it is gone) and its key, if a UIKit block added it.
@@ -272,8 +377,7 @@ enum ViewAnimationLedger {
         lock.lock()
         defer { lock.unlock() }
         if let entry = open[ObjectIdentifier(animation)] { counted = max(0, counted - (entry.starts - entry.stops)) }
-        open[ObjectIdentifier(animation)] = nil
-        addedTo[ObjectIdentifier(animation)] = nil
+        close(ObjectIdentifier(animation))
     }
 
     /// The open ones, oldest first, each with how long it has been open.
@@ -348,8 +452,7 @@ enum ViewAnimationLedger {
         let id = ObjectIdentifier(stranded.animation)
         guard let entry = open[id] else { return }
         counted = max(0, counted - (entry.starts - entry.stops))
-        open[id] = nil
-        addedTo[id] = nil
+        close(id)
         balancedCount += 1
     }
 
@@ -492,7 +595,10 @@ enum AnimationCensus {
     /// windows (taken off its superlayer, or in a tree no scene window holds), else "on no layer".
     private static func outside(_ animation: CAAnimation) -> String {
         // Open ones keep their add, so none means the add swizzle never saw it (not a layer since freed).
-        guard let (layer, key) = ViewAnimationLedger.layer(of: animation) else { return "on no layer (the ledger saw no add for it)" }
+        guard let (layer, key) = ViewAnimationLedger.layer(of: animation) else {
+            return "on no layer (the ledger saw no add for it)"
+                + (ViewAnimationLedger.block(of: animation).map { ", its block added \($0)" } ?? "")
+        }
         guard let layer else {
             return "on no layer (its layer, key \(key)\(ViewAnimationLedger.views(of: animation).map { ", on \($0)," } ?? ""), is gone)"
         }
@@ -527,16 +633,7 @@ enum AnimationCensus {
         if let mask = layer.mask { collect(mask, into: &ids) }
     }
 
-    static func describe(_ animation: CAAnimation) -> String {
-        let key = (animation as? CAPropertyAnimation)?.keyPath ?? String(describing: type(of: animation))
-        var values = ""
-        if let basic = animation as? CABasicAnimation {
-            let from = basic.fromValue.map { "\($0)" } ?? "nil"
-            let to = basic.toValue.map { "\($0)" } ?? "nil"
-            values = " from \(from) to \(to)\(basic.isAdditive ? " additive" : "")"
-        }
-        return "\(key) \(String(format: "%.2f", animation.duration)) s\(values)"
-    }
+    static func describe(_ animation: CAAnimation) -> String { ViewAnimationLedger.describe(animation) }
 
     private static func walk(_ layer: CALayer, in window: UIWindow, seen: Bool, speed: Float, into found: inout [String]) {
         let seen = seen && !layer.isHidden && layer.opacity > 0.01
