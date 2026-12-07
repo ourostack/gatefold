@@ -52,8 +52,8 @@ struct GatefoldApp: App {
                 .task { await app.start() }
                 .task {
                     LaunchClock.firstFrame(); OwnLaunchWork.firstFrame()
-                    // The Metal curl's pipeline (gatefold#1048), made off main once launch is quiet.
-                    if LaunchOptions.metalCurl { Task { await MetalCurl.prepareWhenQuiet() } }
+                    // The Metal curl's pipeline (gatefold#1048), made off main from the first frame.
+                    if LaunchOptions.metalCurl { Task { await MetalCurl.prepare() } }
                     await WebWarmup.startUnlessABookOpens(bookAsked: app.openBookID != nil)
                 }
                 #if DEBUG

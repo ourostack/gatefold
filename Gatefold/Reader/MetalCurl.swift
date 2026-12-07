@@ -8,10 +8,12 @@ import UIKit
 /// a turn on CI's iPad, though only the shader's arguments change. Here the turn's pictures go up as textures once, and
 /// a display link that runs only while a curl shows has the GPU draw each frame from them: main only sets the finger.
 ///
-/// The pipeline is made off main once launch has gone quiet (`prepareWhenQuiet`), never at the first turn: #1047
-/// measured 490 to 1040 ms of RenderBox pipeline compiles on main in the first SwiftUI curl. A turn that comes before
-/// it is made is drawn by SwiftUI, and the turn counts say so (`TurnFrames.Drawn`): once none is, SwiftUI's curl goes.
-/// On CI's fresh simulator the pipeline took 27 to 40 s (#1059's verify, PR 2's probe run 47644157215).
+/// The pipeline is made off main from the app's first frame (`prepare`), at utility priority, never at the first turn:
+/// #1047 measured 490 to 1040 ms of RenderBox pipeline compiles on main in the first SwiftUI curl. A turn that comes
+/// before it is made is drawn by SwiftUI, and the turn counts say so (`TurnFrames.Drawn`): once none is, SwiftUI's curl
+/// goes. On CI's fresh simulator the pipeline took 25 to 40 s (#1059's verify, PR 2's probe runs 47644157215 and
+/// 47653573906). Started once launch had gone quiet, 20 to 23 s after launch there, it was made 15 to 25 s after his
+/// first page was ready, so his first turns would have been SwiftUI's; it starts at the first frame instead.
 @MainActor
 enum MetalCurl {
     /// The made pipeline, once it is; nil until then, or without the option.
@@ -58,7 +60,7 @@ enum MetalCurl {
     private static var wideFailed = false
 
     /// Makes the pipeline again into extended range, off main at utility priority, as the first one is made; the
-    /// renderer is swapped once it is. A launch with no window yet made an 8-bit one (`prepareWhenQuiet`).
+    /// renderer is swapped once it is. A launch with no window yet made an 8-bit one (`prepare`).
     private static func remakeWide() {
         guard !remaking else { return }
         remaking = true
@@ -74,11 +76,11 @@ enum MetalCurl {
         }
     }
 
-    /// Makes the device, its library and the curl's pipeline off main, once launch has gone quiet (`MainQuiet`).
-    static func prepareWhenQuiet() async {
+    /// Makes the device, its library and the curl's pipeline off main, from the first frame: at utility priority, so the
+    /// compile yields to the open, and not waiting for launch to go quiet, which put it past his first page.
+    static func prepare() async {
         guard LaunchOptions.metalCurl, !preparing else { return }
         preparing = true
-        await MainQuiet.wait()
         let began = ContinuousClock.now
         // The screen's gamut, from a window scene's screen, so the first compile is already in the screen's format: one
         // made before it would be 8-bit, and a P3 screen would have it made again at its first turn, two cold compiles

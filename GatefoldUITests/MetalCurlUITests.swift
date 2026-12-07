@@ -116,7 +116,7 @@ final class MetalCurlUITests: XCTestCase {
     }
 
     /// A tap, the reader's own 3 turns, 2 swipes forward and 1 back: every turn drawn on Metal, the first included (its
-    /// pipeline made off main once launch went quiet), and no RenderBox layer displayed on main while a curl showed.
+    /// pipeline made off main from the first frame), and no RenderBox layer displayed on main while a curl showed.
     func testEveryTurnIsDrawnOnMetalWithNoRenderBoxDisplay() {
         launch(["-GatefoldRBTurnProbe", "YES", "-GatefoldQuietTurns", "3"])
         el("reader.page").coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
