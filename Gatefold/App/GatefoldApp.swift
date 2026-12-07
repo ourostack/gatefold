@@ -15,6 +15,7 @@ struct GatefoldApp: App {
         // paper: a Midnight reopen in light mode flashes light paper. The app can't theme that screen;
         // it can only reach its own first (already Midnight) frame sooner, so the time is logged.
         let entered = LaunchClock.sinceLaunch
+        let enteredCPU = CPUClock.launchText()
         _ = QuickLookLink.keep()
         #if DEBUG
         if LaunchOptions.clearMetalCache { ShaderCache.clearForUITest() }
@@ -34,7 +35,7 @@ struct GatefoldApp: App {
         let model = AppModel()
         _app = State(initialValue: model)
         ActionHandlers.bind(to: model)
-        readerLog.notice("launch: app entered \(entered, privacy: .public) s after the process started; model ready at \(LaunchClock.sinceLaunch, privacy: .public) s")
+        readerLog.notice("launch: app entered \(entered, privacy: .public) s after the process started (\(enteredCPU, privacy: .public)); model ready at \(LaunchClock.sinceLaunch, privacy: .public) s")
     }
 
     var body: some Scene {
@@ -151,7 +152,7 @@ enum LaunchClock {
         let seconds = processStarted.map { Date().timeIntervalSince($0) }
         LaunchHoldWatch.firstFrame(toFirstFrameMs: seconds.map { Int(($0 * 1_000).rounded()) })
         guard let seconds else { return }
-        readerLog.notice("launch: first frame \(seconds, privacy: .public) s after the process started")
+        readerLog.notice("launch: first frame \(seconds, privacy: .public) s after the process started (\(CPUClock.launchText(), privacy: .public))")
     }
 }
 
