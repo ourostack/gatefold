@@ -128,6 +128,9 @@ final class CurlModel {
 @MainActor enum CurlDrawn {
     static let probing = LaunchOptions.isUITest
     static var edge: Double?
+    /// UI tests: how many times the overlay built a SwiftUI curl, and how many times its leaf's edge was taken
+    /// (`LeafEdgeProbe`), so a turn whose edge never came says which of the two didn't happen.
+    static var built = 0, probed = 0
 }
 
 /// Takes the leaf's edge as SwiftUI draws it, each frame of its animation, not the value it animates to.
@@ -140,7 +143,7 @@ nonisolated private struct LeafEdgeProbe: ViewModifier, Animatable {
     }
 
     @MainActor func body(content: Content) -> some View {
-        if on { CurlDrawn.edge = edge }
+        if on { CurlDrawn.edge = edge; CurlDrawn.probed += 1 }
         return content
     }
 }
@@ -175,6 +178,7 @@ struct CurlOverlay: View {
                 case .fade:
                     page(top).opacity(1 - model.fade)
                 case .curl:
+                    let _ = CurlDrawn.probing ? CurlDrawn.built += 1 : ()
                     curl(top: top, beneath: model.beneath, size: size)
                         .modifier(LeafEdgeProbe(edge: Double(model.finger.x / max(1, size.width)), on: CurlDrawn.probing))
                 }

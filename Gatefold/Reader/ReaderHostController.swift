@@ -402,6 +402,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         frames.add(.turn)
         judgedTurn = (frames, turnDrawn?.rawValue ?? "none", 0, nil)
         CurlDrawn.edge = nil
+        CurlDrawn.built = 0
+        CurlDrawn.probed = 0
         var leafSeen = false, flatAfter = 0
         let watch = TurnFrameWatch { [weak self] in
             guard let self, !self.closed, self.judgedTurn != nil else { return nil }
@@ -430,7 +432,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         judgedTurn = nil
         let f = t.frames
         let verdict = "\(t.drawn) \(f.whole ? "whole" : "not whole") first \(t.firstEdge.map { String(format: "%.2f", $0) } ?? "none") undrawn \(t.undrawn) stood \(f.longestStand) back \(f.framesBack) finished \(f.finished)\(unfinished ? " unfinished" : "")"
-        readerLog.notice("turn judged: \(verdict, privacy: .public); frames: \(f.sequence, privacy: .public)")
+        readerLog.notice("turn judged: \(verdict, privacy: .public); frames: \(f.sequence, privacy: .public); SwiftUI built its curl \(CurlDrawn.built, privacy: .public) times and took its leaf's edge \(CurlDrawn.probed, privacy: .public) times")
         turnsJudged.append(verdict)
         markForTest("reader.turnsJudged", turnsJudged.joined(separator: " | "))
     }
