@@ -222,6 +222,9 @@ enum LaunchOptions {
     static var warmAfterTouch: Bool { isUITest && defaults.bool(forKey: "GatefoldWarmAfterTouch") }
     /// Probe: the warm-up's web view waits in the window inside a box the focus system finds nothing in.
     static var warmQuiet: Bool { isUITest && defaults.bool(forKey: "GatefoldWarmQuiet") }
+    /// Probe: the focus update the warm-up's web view asks for as it goes into the window, run at once: "inside" the
+    /// window piece, right after the insert, or "after" it, on main's next turn, once the insert is committed.
+    static var warmFocusNow: String? { isUITest ? defaults.string(forKey: "GatefoldWarmFocusNow") : nil }
     static var warmPool: Bool { isUITest && defaults.bool(forKey: "GatefoldWarmPool") }
     /// Probe: each piece of the warm-up waits until main has been out of UIKit's tracking mode (a scroll's drag and
     /// coast) this many seconds.

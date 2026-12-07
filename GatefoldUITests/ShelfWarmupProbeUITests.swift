@@ -33,10 +33,14 @@ final class ShelfWarmupProbeUITests: XCTestCase {
         let none = ["-GatefoldWebWarmup", "none"]
         // The web view waits in the window inside a box the focus system finds nothing in (`FocusQuietBox`).
         let quiet = rest + ["-GatefoldWarmQuiet", "YES"]
+        // The focus update its insert asks for, run at once at rest: inside the window piece, or on main's next turn.
+        let inside = rest + ["-GatefoldWarmFocusNow", "inside"]
+        let after = rest + ["-GatefoldWarmFocusNow", "after"]
+        _ = quiet
         let arms: [(name: String, args: [String], profiled: Bool)] = [
-            ("install", rest, false), ("rest", rest, false), ("quiet", quiet, false), ("none", none, false),
-            ("rest", rest, false), ("quiet", quiet, false), ("rest", rest, false), ("quiet", quiet, false),
-            ("quiet profiled", quiet, true),
+            ("install", rest, false), ("rest", rest, false), ("inside", inside, false), ("after", after, false),
+            ("none", none, false), ("rest", rest, false), ("inside", inside, false), ("after", after, false),
+            ("rest", rest, false), ("inside", inside, false), ("after", after, false),
         ]
         let app = XCUIApplication()
         let warmup = clock.directory.appendingPathComponent("warmup.txt")

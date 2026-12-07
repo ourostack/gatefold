@@ -332,7 +332,13 @@ enum WebWarmup {
             } else {
                 window?.insertSubview(web, at: 0)
             }
+            if LaunchOptions.warmFocusNow == "inside", let window { UIFocusSystem.focusSystem(for: window)?.updateFocusIfNeeded() }
         } }
+        if LaunchOptions.warmFocusNow == "after", let window {
+            DispatchQueue.main.async {
+                ScrollIdle.piece("focus") { UIFocusSystem.focusSystem(for: window)?.updateFocusIfNeeded() }
+            }
+        }
         // Then out again once its page is up, and kept: WebKit stays started. Out of every window its page process is
         // suspended, so it stays in until that process is through its start-up (`prewarmWebView(up:)`). Left in the
         // window, its scroll view re-insets in UIKit's animation each time the status bar shows or hides with the
