@@ -14,7 +14,7 @@ run-name: ${{ github.event.inputs.sha && format('Verify {0}', github.event.input
 #
 # Two tiers (gatefold#39, #198). A pull request that changes the app runs the build, the unit tests and GatefoldCore,
 # and no UI shard (`changes` sets `native=false` on a pull request and in the merge queue): UI shards run on a pull
-# request only when it changes what App's macOS jobs run. The unit tests' job first launches the app once with no
+# request only when it changes what App's macOS jobs run. The unit tests' job then launches the app once with no
 # XCTest, as Real unfold does, opens a book and fails on a crash (scripts/ci-launch-check.sh): #1141 crashed every
 # launch, ran no UI test before it merged, and main's run 47858750721 lost all 61 shards to it. The guards `changes`
 # names for a change (`fired`; the lists are the Gatefold agent's) pick its shards only on such a pull request. Main
@@ -2479,28 +2479,22 @@ jobs:
           echo "XCTESTRUN=$(ls "$RUNNER_TEMP"/dd/Build/Products/*.xctestrun | head -1)" >> "$GITHUB_ENV"
       - name: The iPhone Duo finished booting
         # 1200 s for the boot, the check's listings, and 920 s for one fresh device when the first boot left room
-        # (gatefold#71; the sums are in scripts/ci-simulator.py at BOOT_ATTEMPT).
+        # (gatefold#71; the sums are in scripts/ci-simulator.py at BOOT_ATTEMPT). When it finished, for the launch check's
+        # log (SIM_READY_AT).
+        id: booted
         timeout-minutes: 30
         env:
           CI_SIMULATOR_BUDGET: "1740" # the step's 30 min less one: it ends with its own message, never killed
-        run: python3 -I scripts/ci-simulator.py wait gatefold-duo "iPhone Duo" 1200
-      - name: The app launches with no XCTest, opens a book and doesn't crash
-        # A pull request runs no UI shard, so this is its one launch of the app: the way Real unfold launches it
-        # (`simctl launch -GatefoldUITest YES`), into a book. It fails on a crash report since the launch or the app
-        # gone; a slow open that keeps running passes. #1141 crashed every open and merged (main run 47858750721).
-        # About a minute; the unit tests still run when it fails, and start from a fresh install.
-        id: launchcheck
-        timeout-minutes: 4
-        run: sh scripts/ci-launch-check.sh "$UDID" "$(ls -d "$RUNNER_TEMP"/dd/Build/Products/*-iphonesimulator/Gatefold.app | head -1)" "$RUNNER_TEMP/launch-check" 150
+        run: |
+          python3 -I scripts/ci-simulator.py wait gatefold-duo "iPhone Duo" 1200
+          echo "SIM_READY_AT=$(date +%s)" >> "$GITHUB_ENV"
       - id: left_unit
-        if: ${{ !cancelled() && (success() || steps.launchcheck.outcome == 'failure') }}
         uses: ./.github/actions/time-left
         with:
           limit: "58" # the job's timeout-minutes
           boot: "30" # the simulator wait step's timeout-minutes
       - name: Unit tests
         id: tests
-        if: ${{ !cancelled() && (success() || steps.launchcheck.outcome == 'failure') }}
         timeout-minutes: ${{ fromJSON(steps.left_unit.outputs.minutes) }}
         env:
           STEP_UNTIL: ${{ steps.left_unit.outputs.until }}
@@ -2510,6 +2504,16 @@ jobs:
             -destination "$DESTINATION" \
             -only-testing:GatefoldTests \
             -resultBundlePath "$RUNNER_TEMP/unit.xcresult" 2>&1 | tee "$RUNNER_TEMP/unit.log" | tail -200
+      - name: The app launches with no XCTest, opens a book and doesn't crash
+        # A pull request runs no UI shard, so this is its one launch of the app: the way Real unfold launches it
+        # (`simctl launch -GatefoldUITest YES`, -GatefoldReset YES), into a book. It fails on a crash report since the
+        # launch or the app gone; a slow open that keeps running passes. #1141 crashed every open and merged (main run
+        # 47858750721). After the unit tests, whatever they did: their host is this app, already installed, and an
+        # install of its own took 70 to 81 s (runs 47891750754, 47882793065). It installs only when the app is missing.
+        id: launchcheck
+        if: ${{ !cancelled() && steps.booted.outcome == 'success' }}
+        timeout-minutes: 4
+        run: sh scripts/ci-launch-check.sh "$UDID" "$(ls -d "$RUNNER_TEMP"/dd/Build/Products/*-iphonesimulator/Gatefold.app | head -1)" "$RUNNER_TEMP/launch-check" 150
       # The test runner never started, for a reason in the machine (scripts/ci-bootstrap.py; gatefold#135): main's App
       # run 46238422178 (job 141273691229) failed here on "Mach error -308 - (ipc/mig) server died" as GatefoldTests
       # launched, and nothing ran it again, so TestFlight waited. `unit-retry` runs the job once more on a fresh runner;
