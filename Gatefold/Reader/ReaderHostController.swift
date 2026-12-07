@@ -9122,7 +9122,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// a shared 2 s to answer (verify run 47154069849). A page still hidden at `showLimit` isn't asked (`shown` false),
     /// and the reveal falls back. After the load, the wait is at most `showLimit` + `deadline`.
     static func askReadyOnceLoaded(_ webs: [WKWebView], loadLimit: Duration, showLimit: Duration = readyShowLimit,
-                                   deadline: Duration) async -> ReadyAsk {
+                                   deadline: Duration,
+                                   notYetLoaded: @escaping @MainActor (WKWebView) -> Bool = { _ in false }) async -> ReadyAsk {
         let started = CACurrentMediaTime()
         let loaded = await waitForLoads(webs, limit: loadLimit)
         let loadMs = Int(((CACurrentMediaTime() - started) * 1000).rounded())
