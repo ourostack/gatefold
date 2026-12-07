@@ -142,14 +142,16 @@ import WebKit
         var second: UIView? = UIView()
         releases.watch([first!, second!])
         first = nil
-        #expect(await releases.alive(leaving: 1) == 1, "the first wait didn't see the first release")
+        let afterTheFirst = await releases.alive(leaving: 1)
+        #expect(afterTheFirst == 1, "the first wait didn't see the first release")
         // Held only by this task, which lets go 200 ms after the second wait begins.
         Task { @MainActor [second] in
             try? await Task.sleep(for: .milliseconds(200))
             withExtendedLifetime(second) {}
         }
         second = nil
-        #expect(await releases.alive(hangGuard: .seconds(10)) == 0, "the second wait returned before the release that came 200 ms later")
+        let afterTheSecond = await releases.alive(hangGuard: .seconds(10))
+        #expect(afterTheSecond == 0, "the second wait returned before the release that came 200 ms later")
     }
 
     @Test func retiredNavigatorsLetGoOfTheirWebViews() async throws {
