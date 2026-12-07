@@ -198,6 +198,9 @@ enum LaunchOptions {
     /// UI tests only: the app's Metal shader cache is cleared before anything draws, as after an install, so the curl's
     /// pipelines are built again (`ShaderCache`, `FirstTurnUITests`).
     static var clearMetalCache: Bool { isUITest && defaults.bool(forKey: "GatefoldClearMetalCache") }
+    /// Probe only: the curl's pipeline waits for launch to go quiet before compiling, as before PR 2 started it at the
+    /// first frame, so a probe can compare the two (`-GatefoldPipelineWhenQuiet`).
+    static var pipelineWhenQuiet: Bool { isUITest && defaults.bool(forKey: "GatefoldPipelineWhenQuiet") }
     /// UI tests only: a name for this launch in the log's launch lines.
     static var launchLabel: String? { isUITest ? defaults.string(forKey: "GatefoldLaunchLabel") : nil }
     /// ` (launch <label>)`, or nothing.

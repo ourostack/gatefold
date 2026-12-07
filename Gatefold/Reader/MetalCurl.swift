@@ -81,6 +81,7 @@ enum MetalCurl {
     static func prepare() async {
         guard LaunchOptions.metalCurl, !preparing else { return }
         preparing = true
+        if LaunchOptions.pipelineWhenQuiet { await MainQuiet.wait() }
         let began = ContinuousClock.now
         // The screen's gamut, from a window scene's screen, so the first compile is already in the screen's format: one
         // made before it would be 8-bit, and a P3 screen would have it made again at its first turn, two cold compiles
