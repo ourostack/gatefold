@@ -685,18 +685,20 @@ final class ReaderModel {
         }
         // Mid-reflow the web view is between layouts; the reflow's end numbers the page.
         guard keeper.reflowing == nil, let (href, geometry) = await page?.screenGeometry(), screenLayout == key, screenPages?.layout == key else { return }
-        // The chapter in view counts too, once two looks agree (a web view still laying out reads short).
-        if screenPages?.pages(of: href) == nil, geometry.isClean {
-            try? await Task.sleep(for: .milliseconds(200))
-            if let (again, second) = await page?.screenGeometry(), again == href, second.columns == geometry.columns,
-               keeper.reflowing == nil, screenPages?.layout == key {
-                screenPages?.record(href: href, geometry: second)
-                if let map = screenPages { pageStore.save(map) }
-            }
+        // The chapter in view counts too, from its layout once that has its load, its stylesheets and its fonts
+        // (`ReaderPage.layoutSettled`), looked at again then: a web view measured before they came reads short, however
+        // many looks agree, and two looks 200 ms apart kept that short count for the layout.
+        var looked = geometry
+        if screenPages?.pages(of: href) == nil, geometry.isClean, await page?.layoutSettled(within: LastResort.settleLimit) == true,
+           let (again, settled) = await page?.screenGeometry(), again == href, settled.isClean,
+           keeper.reflowing == nil, screenPages?.layout == key {
+            screenPages?.record(href: href, geometry: settled)
+            if let map = screenPages { pageStore.save(map) }
+            looked = settled
         }
         guard screenPages?.layout == key else { return }
-        lastGeometry = (href, geometry)
-        screenNumbers = screenPages?.screen(href: href, geometry: geometry)
+        lastGeometry = (href, looked)
+        screenNumbers = screenPages?.screen(href: href, geometry: looked)
         // A count kept from before, or the chapter in view just counted, can be the last piece the slip needed.
         recountAheadSlip()
         if screenNumbers == nil {
