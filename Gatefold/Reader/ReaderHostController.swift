@@ -9053,7 +9053,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     func askPageReady(why: String, deadline: Duration = .seconds(2)) async -> Bool {
         let started = CACurrentMediaTime()
         let webs = visibleWebViews()
-        let ask = await Self.askReadyOnceLoaded(webs, loadLimit: Self.readyLoadLimit, deadline: deadline)
+        // A spread whose own load has yet to commit is still loading (`waitForLoads`).
+        let ask = await Self.askReadyOnceLoaded(webs, loadLimit: Self.readyLoadLimit, deadline: deadline) { [weak self] web in
+            self?.navigator.spreadLoads.first { $0.webView === web }?.committed == false
+        }
         let ms = Int(((CACurrentMediaTime() - started) * 1000).rounded())
         let load = "\(ask.loadMs) ms of it for the page's load\(ask.loaded ? "" : ", still loading when asked"), \(ask.hiddenMs) ms for Readium to show it\(ask.shown ? "" : ", still hidden at the deadline")"
         let judged: PageReady.Outcome = ask.shown ? PageReady.judge(asked: ask.asked, answers: ask.answers, timedOut: ask.timedOut)
@@ -9106,7 +9109,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                                    deadline: Duration,
                                    notYetLoaded: @escaping @MainActor (WKWebView) -> Bool = { _ in false }) async -> ReadyAsk {
         let started = CACurrentMediaTime()
-        let loaded = await waitForLoads(webs, limit: loadLimit)
+        let loaded = await waitForLoads(webs, limit: loadLimit, notYetLoaded: notYetLoaded)
         let loadMs = Int(((CACurrentMediaTime() - started) * 1000).rounded())
         let loadEnded = CACurrentMediaTime()
         let shown = await waitForShown(webs, limit: showLimit)
@@ -9151,8 +9154,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     }
 
     /// Waits until none of `webs` is loading, as heard from `isLoading`, at most `limit`; whether they all finished.
-    static func waitForLoads(_ webs: [WKWebView], limit: Duration) async -> Bool {
-        let anyLoading: @MainActor () -> Bool = { webs.contains { $0.isLoading } }
+    /// A web view `notYetLoaded` names is loading too, whatever WebKit says: a spread whose own load has yet to commit
+    /// (`SpreadLoad.committed`) shows nothing of its document, and WebKit says a web view handed on before its page
+    /// loaded isn't loading while its chapter's request is still on its way (probe run 47917929639). That isn't heard,
+    /// so it is looked at every 100 ms while it holds the wait.
+    static func waitForLoads(_ webs: [WKWebView], limit: Duration,
+                             notYetLoaded: @escaping @MainActor (WKWebView) -> Bool = { _ in false }) async -> Bool {
+        let anyLoading: @MainActor () -> Bool = { webs.contains { $0.isLoading || notYetLoaded($0) } }
         guard anyLoading() else { return true }
         let once = AnswerOnce<Bool>()
         let watches = webs.map { web in
@@ -9161,12 +9169,19 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             }
         }
         if !anyLoading() { once.resume(true) }
+        let looks = Task { @MainActor in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                if !anyLoading() { once.resume(true) }
+            }
+        }
         let timer = Task { @MainActor in
             try? await Task.sleep(for: limit)
             once.resume(false)
         }
         let done = await withCheckedContinuation { once.wait($0) } ?? false
         timer.cancel()
+        looks.cancel()
         watches.forEach { $0.invalidate() }
         return done
     }
