@@ -530,6 +530,51 @@ struct GatefoldPlaceTelemetryTests {
         #expect(p["first_since_launch"] == .bool(false))
     }
 
+    /// A sheet's open (gatefold#1122): which sheet, its longest hold's bucket, and whether it was the first of its sheet
+    /// and the first sheet of the launch. Nothing about the book or the sheet's words.
+    @Test func aSheetsOpenSendsOnlyItsSheetHoldAndPlaceInTheLaunch() {
+        let p = GatefoldTelemetry.sheetOpenProperties(sheet: .search, longestMs: 320, firstOfSheet: true, firstSheet: false)
+        #expect(Set(p.keys) == ["sheet", "longest_hold", "first_of_sheet", "first_sheet"])
+        #expect(p["sheet"] == .string("search"))
+        #expect(p["longest_hold"] == .string("300_500"))
+        #expect(p["first_of_sheet"] == .bool(true))
+        #expect(p["first_sheet"] == .bool(false))
+    }
+
+    /// Each sheet goes by a fixed name, never a title or words from it.
+    @Test func everySheetHasAFixedName() {
+        #expect(ReaderSheet.allCases.map(\.rawValue)
+            == ["search", "contents", "your_page", "highlight", "note", "sign_in"])
+    }
+
+    /// The open is sent as `gatefold_sheet_open`, with only its own properties and those every event carries (the build,
+    /// the system's version and the kind of device): no string in it but a fixed name, a bucket or those.
+    @Test func aSheetsOpenIsSentWithNothingElse() throws {
+        let sent = Box()
+        let defaults = try #require(UserDefaults(suiteName: "telemetry-test-\(UUID().uuidString)"))
+        let telemetry = GatefoldTelemetry(configuration: .init(apiKey: "phc_test", captureURL: URL(string: "https://example.invalid/e/")!),
+                                          defaults: defaults, send: { sent.requests.append($0) })
+        telemetry.captureSheetOpen(.contents, longestMs: 41, firstOfSheet: false, firstSheet: false)
+        #expect(sent.requests.count == 1)
+        let body = try #require(sent.requests.first?.httpBody)
+        let json = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+        #expect(json["event"] as? String == "gatefold_sheet_open")
+        let props = try #require(json["properties"] as? [String: Any])
+        let common: Set<String> = ["app", "app_version", "app_build", "os_version", "device_class",
+                                   "$process_person_profile", "$geoip_disable"]
+        #expect(Set(props.keys) == common.union(["sheet", "longest_hold", "first_of_sheet", "first_sheet"]))
+        #expect(props["sheet"] as? String == "contents")
+        #expect(props["longest_hold"] as? String == "lt50")
+    }
+
+    /// Without a configuration (DEBUG builds, UI tests, the fake Cloud) nothing is sent.
+    @Test func aSheetsOpenIsNotSentWithoutAConfiguration() {
+        let sent = Box()
+        let telemetry = GatefoldTelemetry(configuration: nil, send: { _ in sent.count += 1 })
+        telemetry.captureSheetOpen(.search, longestMs: 300, firstOfSheet: true, firstSheet: true)
+        #expect(sent.count == 0)
+    }
+
     /// The page count's time (gatefold#832): in wide steps, with its chapters, its counters, whether it finished and
     /// whether it gave way to his turns. Nothing about the book.
     @Test func thePageCountSendsOnlyItsTimeInSteps() {
