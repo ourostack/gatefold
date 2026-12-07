@@ -180,10 +180,11 @@ enum ViewAnimationLedger {
         installed = true
         let startSelector = NSSelectorFromString("animationDidStart:")
         if let method = class_getInstanceMethod(state, startSelector) {
-            typealias Start = @convention(c) (AnyObject, Selector, CAAnimation) -> Void
+            // The animation is optional: UIKit's block state can be told of one with none (see the stop's).
+            typealias Start = @convention(c) (AnyObject, Selector, CAAnimation?) -> Void
             let original = unsafeBitCast(method_getImplementation(method), to: Start.self)
-            let start: @convention(block) (AnyObject, CAAnimation) -> Void = { me, animation in
-                started(animation, by: me)
+            let start: @convention(block) (AnyObject, CAAnimation?) -> Void = { me, animation in
+                if let animation { started(animation, by: me) }
                 original(me, startSelector, animation)
             }
             method_setImplementation(method, imp_implementationWithBlock(start))
@@ -203,10 +204,13 @@ enum ViewAnimationLedger {
         }
         let stopSelector = NSSelectorFromString("animationDidStop:finished:")
         if let method = class_getInstanceMethod(state, stopSelector) {
-            typealias Stop = @convention(c) (AnyObject, Selector, CAAnimation, Bool) -> Void
+            // iOS 27's AnimationKit stops one with no animation, as a book opens: described as a stop for a copy, the
+            // null crashed the app (SIGSEGV at 0x0 in `describe`, every place of main's unfold run 47867574167). A
+            // stop with none is passed on to UIKit and noted nowhere.
+            typealias Stop = @convention(c) (AnyObject, Selector, CAAnimation?, Bool) -> Void
             let original = unsafeBitCast(method_getImplementation(method), to: Stop.self)
-            let stop: @convention(block) (AnyObject, CAAnimation, Bool) -> Void = { me, animation, finished in
-                stopped(animation, by: me)
+            let stop: @convention(block) (AnyObject, CAAnimation?, Bool) -> Void = { me, animation, finished in
+                if let animation { stopped(animation, by: me) }
                 original(me, stopSelector, animation, finished)
             }
             method_setImplementation(method, imp_implementationWithBlock(stop))
