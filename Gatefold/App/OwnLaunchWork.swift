@@ -24,6 +24,9 @@ final class OwnLaunchWork {
     /// `ms|samples N|first <frames>`, the frames the first such sample's innermost, `<` between them.
     private(set) var mainDecode: String?
     @ObservationIgnored private var work = LaunchWork()
+    /// Our own work before the first frame so far (`LaunchWork.ownMsBeforeFirstFrame`): whole once the first frame is
+    /// in, as each of its pieces started before it. Sent with the launch's hold (`LaunchHoldWatch`).
+    var ownMsBeforeFirstFrame: Int { work.ownMsBeforeFirstFrame }
     @ObservationIgnored private var closing = false
     @ObservationIgnored private var closed = false
     /// The pieces running now, outermost first: a piece inside another is named for it and counted in it.
