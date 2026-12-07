@@ -394,6 +394,7 @@ struct ReaderScreen: View {
                 showSearch = true
             case "appearance": showAppearance = true
             case "plain": showPlainSheet = true
+            case "lookups": LookupProbe.write()
             default: break
             }
         }

@@ -76,6 +76,27 @@ final class SheetFirstOpenUITests: XCTestCase {
     func testYourPageFirst2() { run(plainFirst: false) }
     func testYourPageFirst3() { run(plainFirst: false) }
     func testYourPageFirst4() { run(plainFirst: false) }
+    func testLookups1() { lookups() }
+    func testLookups2() { lookups() }
+    func testLookups3() { lookups() }
+
+    /// Probe: the runtime's conformance lookups timed in the app before Search ever opens, then Search's opens.
+    private func lookups() {
+        app.launchArguments = common + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
+                                        "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.52"]
+        app.launchEnvironment = clock.environment()
+        app.launch()
+        _ = ReaderReads.settle(app, "the opened page") { print("FIRSTOPEN \($0)") }
+        openControls()
+        RunLoop.current.run(until: Date().addingTimeInterval(Self.quiet))
+        let file = clock.directory.appendingPathComponent("lookups.txt")
+        try? FileManager.default.removeItem(at: file)
+        clock.open("lookups")
+        XCTAssertTrue(readsUntil(reads: 50) { FileManager.default.fileExists(atPath: file.path) }.ok, "the lookups were written")
+        let text = (try? String(contentsOf: file, encoding: .utf8)) ?? "none"
+        for line in text.split(separator: "\n") { print(line) }
+    }
+
     func testProfiled1() { run(plainFirst: true, profiled: true) }
     func testProfiled2() { run(plainFirst: true, profiled: true) }
     func testProfiled3() { run(plainFirst: true, profiled: true) }
