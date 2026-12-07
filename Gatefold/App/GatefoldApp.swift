@@ -53,7 +53,8 @@ struct GatefoldApp: App {
                 .task { await app.start() }
                 .task { LaunchOptions.applyInterfaceStyle() }
                 .task {
-                    LaunchClock.firstFrame(); OwnLaunchWork.firstFrame()
+                    LaunchClock.firstFrame(opensTo: app.openBookID == nil ? .shelf : .book) { [app] in app.coversDrawn }
+                    OwnLaunchWork.firstFrame()
                     // UI tests (`-GatefoldMetalCurl`, gatefold#1048): the Metal curl's pipeline, made once launch is quiet.
                     if LaunchOptions.metalCurl { Task { await MetalCurl.prepareWhenQuiet() } }
                     await WebWarmup.startUnlessABookOpens()
@@ -146,11 +147,13 @@ enum LaunchClock {
     /// Seconds since the process started, for the log.
     static var sinceLaunch: Double { processStarted.map { Date().timeIntervalSince($0) } ?? -1 }
 
-    static func firstFrame() {
+    /// The first frame is up, opening to the shelf or into a book; `coversDrawn` says whether the shelf's covers are.
+    static func firstFrame(opensTo: LaunchHold.Opens, coversDrawn: @escaping @MainActor () -> Bool) {
         guard !logged else { return }
         logged = true
         let seconds = processStarted.map { Date().timeIntervalSince($0) }
-        LaunchHoldWatch.firstFrame(toFirstFrameMs: seconds.map { Int(($0 * 1_000).rounded()) })
+        LaunchHoldWatch.firstFrame(toFirstFrameMs: seconds.map { Int(($0 * 1_000).rounded()) }, opensTo: opensTo,
+                                   coversDrawn: coversDrawn)
         guard let seconds else { return }
         readerLog.notice("launch: first frame \(seconds, privacy: .public) s after the process started (\(CPUClock.launchText(), privacy: .public))")
     }

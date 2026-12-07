@@ -808,9 +808,15 @@ struct CoverView: View {
 /// renders of the same iPhone shelf where a caption lay over it, whether the composited cover cast it (Screenshots run
 /// 47529574699: 13 pixels under two covers) or a board of its shape did (run 47538584713: 630 pixels under one). The
 /// board is the shelf's own paper, so the cover's antialiased edge shows the same colour over it as over the shelf.
-/// With this board (by day), and also in the dark without it, the first page turn showed no RenderBox pipeline compile
-/// (probe runs 47554494967, 47558845171); before #1045 it compiled 490 to 1040 ms (gatefold#1047). Why the dark is
-/// clean is unknown. A curl drawn with Metal of its own removes the dependency (gatefold#1048).
+/// With the board drawn by `ImageRenderer` (by day), and also in the dark without it, the first page turn showed no
+/// RenderBox pipeline compile (probe runs 47554494967, 47558845171); before #1045 it compiled 490 to 1040 ms
+/// (gatefold#1047). Why the dark is clean is unknown. A curl drawn with Metal of its own removes the dependency
+/// (gatefold#1048).
+///
+/// Drawn with Core Graphics, as the reopen picture is (`ReopenSnapshot`): `ImageRenderer`'s first use made RenderBox's
+/// Metal device on main as the shelf first drew, 26 to 46 ms of the launch on CI's iPad, and its board took 4 to 12 ms
+/// more against 2 to 6 ms here (probe runs 47790216475, 47795514416, gatefold#1131). `CoverBoardTests` holds its pixels
+/// to the board `ImageRenderer` drew.
 struct CoverBoard: View {
     /// Room for the halo around the board: its tail reaches 31 pt below and 23 pt to the sides.
     static let reach: CGFloat = 36
@@ -830,27 +836,47 @@ struct CoverBoard: View {
     private static let cap = reach + corner
     @MainActor private static var images: [String: UIImage] = [:]
 
+    /// The two shadows under the board, as SwiftUI's `.shadow` took them: opacity, radius and y offset, in points.
+    private static let shadows: [(opacity: CGFloat, radius: CGFloat, y: CGFloat)] = [(0.10, 1, 1), (0.12, 12, 8)]
+
     /// A board two corners and a sliver across, in the halo's room, at the screen's scale.
     @MainActor static func image(scale: CGFloat, direction: LayoutDirection) -> UIImage {
         let key = "\(scale) \(direction)"
         if let image = images[key] { return image }
-        let side = corner * 2 + 2
-        let board = CoverShape().fill(Color.paper)
-            .shadow(color: .black.opacity(0.10), radius: 1, x: 0, y: 1)
-            .shadow(color: .black.opacity(0.12), radius: 12, x: 0, y: 8)
-            .frame(width: side, height: side)
-            .padding(reach)
-            .environment(\.colorScheme, .light)
-            .environment(\.layoutDirection, direction)
-        let renderer = ImageRenderer(content: board)
-        renderer.scale = scale
-        let image = renderer.uiImage ?? UIImage()
+        let image = drawn(scale: scale, direction: direction)
         images[key] = image
         return image
     }
 
-    /// Red: not drawn yet.
-    static func drawn(scale: CGFloat, direction: LayoutDirection) -> UIImage { UIImage() }
+    /// The board drawn: the cover's shape in the day's paper, under each shadow in turn. A SwiftUI shadow of radius r
+    /// is a Core Graphics blur of 2r. In a right-to-left layout SwiftUI mirrored the shape, so this does too.
+    static func drawn(scale: CGFloat, direction: LayoutDirection) -> UIImage {
+        let side = corner * 2 + 2
+        let size = CGSize(width: side + reach * 2, height: side + reach * 2)
+        let format = UIGraphicsImageRendererFormat.preferred()
+        format.scale = scale
+        format.opaque = false
+        // 8 bits a channel in sRGB, as `ImageRenderer` drew it: white paper and black shadows need no wider range.
+        format.preferredRange = .standard
+        let paper = UIColor(Color.paper).resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+        return UIGraphicsImageRenderer(size: size, format: format).image { context in
+            let cg = context.cgContext
+            if direction == .rightToLeft {
+                cg.translateBy(x: size.width, y: 0)
+                cg.scaleBy(x: -1, y: 1)
+            }
+            let path = CoverShape().path(in: CGRect(x: reach, y: reach, width: side, height: side)).cgPath
+            for shadow in shadows {
+                cg.saveGState()
+                cg.setShadow(offset: CGSize(width: 0, height: shadow.y), blur: shadow.radius * 2,
+                             color: UIColor.black.withAlphaComponent(shadow.opacity).cgColor)
+                cg.addPath(path)
+                cg.setFillColor(paper.cgColor)
+                cg.fillPath()
+                cg.restoreGState()
+            }
+        }
+    }
 }
 
 /// Add's glass button, a squircle; beside the cover screen's reserved column, the account badge's size, so the two
