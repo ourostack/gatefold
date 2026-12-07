@@ -153,6 +153,46 @@ final class RelaidPage: ReaderPage {
         model.close()
     }
 
+    /// The scroll view as it is (`screenAsItIs`) can still have the width of the document a reused or handed-on web view
+    /// held before (gatefold#1097). That width never reads as his words' page laid out again: the check compares only a
+    /// screen on the document his words were read on (`laidOutSinceWordsRead`'s path check). Here Readium reports the
+    /// next chapter's page at the same offset, with the scroll view still the width of a document before: his words were
+    /// before that page, so they are read again from it (gatefold#143), not kept and put back.
+    @Test func aWidthLeftFromAnotherDocumentIsNotHisPageLaidOutAgain() async throws {
+        let sync = StubSync()
+        await sync.setLibrary(.success([ReaderSyncTests.frankenstein]))
+        await sync.setRemote(nil)
+        let app = AppModel(sync: sync, libraryRoot: URL.temporaryDirectory.appending(path: "relaid-other-\(UUID().uuidString)"))
+        await app.library.refresh()
+        let publication = try await ReaderSyncTests.publication()
+        let book = try #require(app.library.book(ReaderSyncTests.frankenstein.fastHash))
+        let href = try #require(AnyURL(string: publication.readingOrder[10].url().string))
+        let nextHref = try #require(AnyURL(string: publication.readingOrder[11].url().string))
+        let start = Locator(href: href, mediaType: .xhtml, locations: .init(progression: 0.05, totalProgression: 0.29))
+        let his = Locator(href: href, mediaType: .xhtml, locations: .init(progression: 0.162162, totalProgression: 0.30))
+        let nextChapter = Locator(href: nextHref, mediaType: .xhtml, locations: .init(progression: 0.2, totalProgression: 0.33))
+        let page = RelaidPage(at: start, words: "the words at the start of the chapter")
+        let model = ReaderModel(book: book, publication: publication, app: app, page: page)
+        await model.load()
+        await model.locationDidChange(start)
+        page.words = Self.hisWords
+        page.currentLocation = his
+        model.noteInteraction()
+        await model.locationDidChange(his)
+        try #require(model.keeper.anchor?.text == ReaderJS.normalize(Self.hisWords), "his words were read on his page")
+        // The next chapter in a web view whose scroll view still has a one-page document's width, at the same offset.
+        page.putBackLeaves = (Self.hisWords, his)
+        page.width = 466
+        page.sizePending = true
+        page.words = Self.nextWords
+        page.currentLocation = nextChapter
+        await model.locationDidChange(nextChapter)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(page.putBacks.isEmpty, "a width from another document read as his page laid out again: his words were put back \(page.putBacks.count) times")
+        #expect(model.keeper.anchor?.text == ReaderJS.normalize(Self.nextWords), "his words survived onto the next chapter's page: \(model.keeper.anchor?.text ?? "none")")
+        model.close()
+    }
+
     /// The other way a page is laid out again: #911's head on ipad-rotate-midturn (run 46840992142, job 143329392014,
     /// `testATurnBackIntoAChapterWhoseParagraphsComeLateLandsOnItsLastSpread` at :462). A turn back into a chapter whose
     /// paragraphs came late read his words on the page the chapter's half-laid end left on screen (19264 of 36464 pt);
