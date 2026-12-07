@@ -717,7 +717,7 @@ struct BookTile: View {
             }
         }
         .font(.caption)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(.quiet)
         .lineLimit(1)
         .contentTransition(.opacity)
         .animation(.easeOut(duration: 0.2), value: state)
@@ -886,7 +886,9 @@ private struct PendingCover: View {
                     .multilineTextAlignment(.center)
                     .lineLimit(3)
                     .minimumScaleFactor(0.7)
-                    .foregroundStyle(Color.ink.opacity(0.38))
+                    // Quiet, not faint: until the jacket comes this is the only title the book shows (at 38 % ink
+                    // it read about 2:1).
+                    .foregroundStyle(.quiet)
                 Rectangle().fill(Color.ink.opacity(0.18)).frame(width: 22, height: 1)
             }
             .padding(10)
@@ -1123,7 +1125,7 @@ private struct SyncStatusLine: View {
                 HStack(spacing: 8) {
                     Image(systemName: "key.fill").foregroundStyle(.orange)
                     Text("PocketBook Cloud would like you to sign in again.")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.quiet)
                     Button("Sign In") { reconnecting = true }
                         .fontWeight(.semibold)
                         .tint(.ribbon)
@@ -1147,7 +1149,7 @@ private struct SyncStatusLine: View {
             } else if !app.library.placesReachEReader, app.account != nil {
                 // Never "In step" over a place the e-reader didn't get.
                 Label(LibraryStore.placesNotSentLine, systemImage: "exclamationmark.icloud")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.quiet)
                     .accessibilityIdentifier("library.placesNotSent")
             } else if let health {
                 // Relative times tick over on their own ("just now" becomes "1 min ago").
@@ -1158,7 +1160,7 @@ private struct SyncStatusLine: View {
                     } icon: {
                         icon(health)
                     }
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.quiet)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(health.text(now: context.date))
                     .accessibilityIdentifier("library.syncHealth")
@@ -1237,7 +1239,7 @@ struct FinishedColophon: View {
             if !book.author.isEmpty {
                 Text(book.author)
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.quiet)
                     .lineLimit(2)
             }
             Rectangle()

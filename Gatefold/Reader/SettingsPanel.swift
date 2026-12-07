@@ -135,7 +135,7 @@ struct SettingsPanel: View {
                 Image(systemName: "sun.max").accessibilityHidden(true)
             }
             .font(.system(size: 15))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.quiet)
 
             let narrow = width < 500
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: narrow ? 3 : 6), spacing: 10) {
@@ -153,7 +153,7 @@ struct SettingsPanel: View {
                 let pair = SettingsPanel.dayAndNight(prefs)
                 Text("\(pair.day.displayName) while the sun's up, \(pair.night.displayName) once it sets")
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.quiet)
                     .frame(maxWidth: .infinity)
             }
 
@@ -477,15 +477,15 @@ struct SearchSheet: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             // The last few words before the match, so the match shows in the first lines.
-                            (Text(SearchSnippet.lead(locator.text.before ?? "")).foregroundStyle(.secondary)
+                            (Text(SearchSnippet.lead(locator.text.before ?? "")).foregroundStyle(.quiet)
                              + Text(locator.text.highlight ?? "").bold()
-                             + Text(locator.text.after ?? "").foregroundStyle(.secondary))
+                             + Text(locator.text.after ?? "").foregroundStyle(.quiet))
                                 .font(.subheadline)
                                 .lineLimit(3)
                             if let n = model.screenPage(atTotal: locator.locations.totalProgression ?? 0) {
                                 Text("Page \(n)")
                                     .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.quiet)
                             }
                         }
                     }
@@ -543,7 +543,8 @@ private struct SearchWordsField: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UISearchTextField {
         let field = UISearchTextField()
-        field.placeholder = prompt
+        // The prompt in quiet words: the field's own grey read 1.5:1 to 1.9:1 by night (run 47721065393).
+        field.attributedPlaceholder = NSAttributedString(string: prompt, attributes: [.foregroundColor: UIColor.quietPrompt])
         field.returnKeyType = .search
         // While it holds words, editing or not, as the search bar's did: he empties it after Return put the keys away.
         field.clearButtonMode = .always
