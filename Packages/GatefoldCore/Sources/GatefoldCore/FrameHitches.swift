@@ -133,7 +133,7 @@ public enum FrameLogNames {
     /// The reader's sheets a test can open by notification, so that XCTest never reads the app while the open is
     /// timed: tapping a button, even by its point, has XCTest describe the app's screen on main first, which a profile
     /// of Contents' open counted as 343 to 457 ms of each open's holds (probe run 47674427561).
-    public static let sheets = ["contents", "search", "appearance"]
+    public static let sheets = ["contents", "search", "appearance", "plain"]
     /// The Darwin notification that opens `sheet`, as its button would.
     public static func openNotification(_ sheet: String) -> String { "bot.ouro.gatefold.frames.open.\(sheet)" }
 }

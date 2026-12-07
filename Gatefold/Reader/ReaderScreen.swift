@@ -30,6 +30,11 @@ struct ReaderScreen: View {
     @State private var showAppearance = LaunchOptions.sheet == "appearance" || LaunchOptions.sheet == "customize"
     @State private var showContents = LaunchOptions.sheet == "contents"
     @State private var showSearch = LaunchOptions.sheet == "search"
+    #if DEBUG
+    /// UI tests only: a sheet with nothing in it, which a test opens first so the launch's first presentation, a cost
+    /// every sheet's first open shares, is paid before the sheet it times (`SheetFirstOpenUITests`).
+    @State private var showPlainSheet = false
+    #endif
     /// A posture forced for screenshots and UI tests; nil follows the device.
     @State private var forced: Posture? = LaunchOptions.forcedPosture
     /// The unfold leaf: its angle about the spine, and how much of it shows.
@@ -388,8 +393,15 @@ struct ReaderScreen: View {
                 model.host?.panelOpening()
                 showSearch = true
             case "appearance": showAppearance = true
+            case "plain": showPlainSheet = true
             default: break
             }
+        }
+        .sheet(isPresented: $showPlainSheet) {
+            Button("Close") { showPlainSheet = false }
+                .accessibilityIdentifier("plain.close")
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .padding(20)
         }
         .task { await turnPostureOnTimer() }
         #endif

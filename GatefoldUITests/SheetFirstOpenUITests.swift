@@ -8,8 +8,11 @@ import XCTest
 /// conformance lookups alone, none in the repeat's.
 ///
 /// The first sheet of a launch, any sheet, costs more than the next: an empty sheet took 264 ms the first time and 107
-/// and 110 ms after (probe run 47706892448). That cost is the presentation's, not Search's, so Your Page opens once
-/// before Search does, and Search's first open is held to its repeats.
+/// and 110 ms after (probe run 47706892448). That cost is the presentation's, not Search's, so a plain sheet with nothing
+/// in it (`plain`, in debug builds only) opens and closes before Search does, and Search's first open is held to its
+/// repeats. Your Page can't take that cost: it is a panel over the page, not a sheet, so with it first Search was still
+/// the launch's first sheet and paid for both: its first open came 54 to 197 ms over its slowest repeat in six runs,
+/// and 4 ms after an empty sheet (probe run 47749083507).
 ///
 /// Each open is timed by the app's frame clock (`FrameLog`), opened by notification so nothing of XCTest's is timed,
 /// after the reader has been quiet a few seconds, as when he has read a while before he searches.
@@ -78,11 +81,11 @@ final class SheetFirstOpenUITests: XCTestCase {
 
         // The launch's first sheet, so Search's first open pays only for Search.
         openControls()
-        clock.open("appearance")
-        let yourPage = app.buttons["appearance.close"].firstMatch
-        XCTAssertTrue(readsUntil(reads: 30) { yourPage.exists }.ok, "Your Page came up")
-        yourPage.tap()
-        XCTAssertTrue(readsUntil(reads: 30) { !yourPage.exists }.ok, "Your Page closed")
+        clock.open("plain")
+        let plain = app.buttons["plain.close"].firstMatch
+        XCTAssertTrue(readsUntil(reads: 30) { plain.exists }.ok, "the plain sheet came up")
+        plain.tap()
+        XCTAssertTrue(readsUntil(reads: 30) { !plain.exists }.ok, "the plain sheet closed")
 
         var held: [Double] = []
         for open in 1...Self.opens {
