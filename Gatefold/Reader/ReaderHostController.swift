@@ -350,6 +350,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var unansweredCounted = Set<Int>()
     /// Page loads whose request hadn't reached the server when they stood still, counted in `serverWaits` once each.
     private var unreachedCounted = Set<Int>()
+    /// How long each chapter's page took from its load's start until it was shown, counted for telemetry (gatefold#94).
+    private var shownWaits = ShownWaits()
 
     private func noteTurnFrames(_ longestMs: Int?) {
         defer { turnInput = nil; turnLeaf = .absent }
@@ -689,6 +691,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         GatefoldTelemetry.shared.capture(turnFrames.take(), sent: .closed)
         GatefoldTelemetry.shared.capture(longPresses.take(), sent: .closed)
         GatefoldTelemetry.shared.capture(serverWaits.take(), sent: .closed)
+        GatefoldTelemetry.shared.capture(shownWaits.take(), sent: .closed)
         refusedJumps.drop(.closed)
         GatefoldTelemetry.shared.capture(refusedJumpCounts.take(), sent: .closed)
         endArrival()
@@ -1632,6 +1635,22 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// `shownSpanLate`, whose span goes unread only at the watchdog.
     func spanOnScreenNow(of named: Locator) -> ClosedRange<Double>? {
         LaunchOptions.shownPageAtHisPlace ? nil : spanOnScreen(of: named)
+    }
+
+    /// Where the first spread's web view came from (Readium's `firstSpreadWebView`), and for a warm-up's web view whether
+    /// its warm page loaded before the spread took it (`WebWarmup.loadedItsPageFirst`): "made_ahead, loaded first"
+    /// means the book's first request went to a page process through its start-up that had loaded QuickLook. A web view
+    /// handed on from the book before is past both (gatefold#1084).
+    var firstSpreadWarmth: String {
+        guard let origin = navigator.firstSpreadWebView else { return "unknown" }
+        guard origin == .madeAhead else { return origin.rawValue }
+        let loaded = Self.webViews(in: navigator.view).contains(where: WebWarmup.loadedItsPageFirst)
+        return "\(origin.rawValue), \(loaded ? "loaded first" : "taken before it loaded")"
+    }
+
+    /// UI tests: `firstSpreadWarmth`, as `reader.warmPage`.
+    func markWarmthForTest() {
+        markForTest("reader.warmPage", firstSpreadWarmth)
     }
 
     private static func firstWebView(in view: UIView) -> WKWebView? {
@@ -6902,6 +6921,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     GatefoldTelemetry.shared.captureLater(self.turnFrames.take(), sent: .left)
                     GatefoldTelemetry.shared.captureLater(self.longPresses.take(), sent: .left)
                     GatefoldTelemetry.shared.captureLater(self.serverWaits.take(), sent: .left)
+                    GatefoldTelemetry.shared.captureLater(self.shownWaits.take(), sent: .left)
                     GatefoldTelemetry.shared.captureLater(self.refusedJumpCounts.take(), sent: .left)
                 }
             },
@@ -7073,6 +7093,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         lookSoon()
         signMayChange()
         let ms = ReaderModel.ms(since: loadsClock)
+        noteShownWait(load, event, ms: ms)
         switch event {
         case .began, .shown, .spinnerStopped: break
         // WebKit ended the page's web content process: it answers nothing more, so it is built again at once.
@@ -7090,6 +7111,23 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         case .loaded: endStalled(load.id, .loaded, ms: ms)
         case .failed: endStalled(load.id, .failed, ms: ms)
         case .cleared: endStalled(load.id, .gone, ms: ms)
+        }
+    }
+
+    /// A page load's wait from its start until it was shown, counted by whether it was its web view's first document
+    /// (`ShownWaits`): a turn's crossing into the next chapter loads in the web view handed on from the spread before.
+    private func noteShownWait(_ load: EPUBNavigatorViewController.SpreadLoad, _ event: EPUBNavigatorViewController.SpreadLoadEvent,
+                               ms: Int) {
+        let id = load.id
+        switch event {
+        // Its web view's documents as it begins, as `ChapterLoads` judges a first one.
+        case .began:
+            let list = load.webView.backForwardList
+            shownWaits.began(id, kind: list.currentItem == nil && list.backList.isEmpty ? .first : .later, ms: ms)
+        case .shown:
+            if let batch = shownWaits.shown(id, ms: ms) { GatefoldTelemetry.shared.capture(batch, sent: .batch) }
+        case .cleared, .failed, .terminated: shownWaits.ended(id)
+        case .requested, .answered, .loaded, .spinnerStopped: break
         }
     }
 
