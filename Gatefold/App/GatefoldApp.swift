@@ -206,6 +206,9 @@ enum WebWarmup {
         #if DEBUG
         FocusProbe.installIfAsked()
         #endif
+        if LaunchOptions.warmAfterTouch {
+            while !ScrollIdle.touched { try? await Task.sleep(for: .milliseconds(50)) }
+        }
         if let after = LaunchOptions.warmAfter {
             try? await Task.sleep(for: .seconds(after))
         } else {
@@ -989,6 +992,8 @@ enum ScrollIdle {
 
     nonisolated(unsafe) private static var lastTracking = 0.0
     nonisolated(unsafe) private static var trackings = 0
+    /// Whether the shelf has been touched (tracked) yet in this launch.
+    static var touched: Bool { trackings > 0 }
     nonisolated(unsafe) private static var inTracking = false
     nonisolated(unsafe) private static var entered = 0.0
     private static var observer: CFRunLoopObserver?

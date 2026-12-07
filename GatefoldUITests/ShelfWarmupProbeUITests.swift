@@ -2,9 +2,10 @@ import GatefoldCore
 import QuartzCore
 import XCTest
 
-/// Probe: the shelf flicked with a reader's rhythm from the moment it shows, through the web warm-up as it starts on
-/// its own (no hold), each of its pieces held until the shelf has rested a second, WebKit's process pool a piece of its
-/// own; then a book opened from the shelf. Against the same with no warm-up at all, the first open's cost without it.
+/// Probe: the shelf flicked with a reader's rhythm from the moment it shows, through the web warm-up, whose turn waits
+/// for the shelf's first touch, each of its pieces held until the shelf has rested a second, WebKit's process pool a
+/// piece of its own; then a book opened from the shelf, no book of Reading Now open behind it, so the open is the
+/// launch's first. One launch is profiled. Against the same with no warm-up at all, the first open's cost without it.
 /// The app writes each tracking span (a drag and its deceleration) and each piece to `warmup.txt` beside its frame
 /// log; a piece that starts inside a span or inside one of the test's drags is a failure. Focus requests made by each
 /// piece are logged with their callers.
@@ -13,7 +14,7 @@ final class ShelfWarmupProbeUITests: XCTestCase {
     private let clock = FrameClock()
     private let base = ["-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES",
                         "-GatefoldSignedIn", "YES", "-GatefoldNoLatency", "YES", "-GatefoldReset", "YES",
-                        "-GatefoldDownloadAll", "YES"]
+                        "-GatefoldDownloadAll", "YES", "-GatefoldNoWarmReaders", "YES"]
     private static let book = "gutenberg-pride-and-prejudice"
 
     /// A reader's flicks: down or up the shelf by a quarter of the screen at `speed` points a second, released moving,
@@ -28,23 +29,30 @@ final class ShelfWarmupProbeUITests: XCTestCase {
     func testFlickTheShelfThroughTheWarmupThenOpenABook() {
         continueAfterFailure = true
         XCUIDevice.shared.orientation = .portrait
-        let rest = ["-GatefoldWarmIdle", "1", "-GatefoldWarmPool", "YES"]
+        let rest = ["-GatefoldWarmIdle", "1", "-GatefoldWarmPool", "YES", "-GatefoldWarmAfterTouch", "YES"]
         let none = ["-GatefoldWebWarmup", "none"]
-        let arms: [(name: String, args: [String])] = [
-            ("install", rest), ("none", none), ("rest", rest), ("none", none), ("rest", rest), ("none", none),
-            ("rest", rest),
+        let arms: [(name: String, args: [String], profiled: Bool)] = [
+            ("install", rest, false), ("none", none, false), ("rest", rest, false), ("none", none, false),
+            ("rest", rest, false), ("none", none, false), ("rest", rest, false), ("rest profiled", rest, true),
         ]
         let app = XCUIApplication()
         let warmup = clock.directory.appendingPathComponent("warmup.txt")
         for arm in arms {
             try? FileManager.default.removeItem(at: warmup)
             app.launchArguments = base + arm.args
-            app.launchEnvironment = clock.environment().merging(["GATEFOLD_FOCUS_PROBE": "1"]) { $1 }
+            app.launchEnvironment = clock.environment(profiles: arm.profiled).merging(["GATEFOLD_FOCUS_PROBE": "1"]) { $1 }
             app.launch()
             let grid = app.descendants(matching: .any)["library.grid"].firstMatch
             XCTAssertTrue(grid.waitForExistence(timeout: 30), "\(arm.name): the shelf")
             var drags: [(Double, Double)] = []
-            let times = clock.frames(tail: 1) { drags = flick(app) }
+            var times: [Double]?
+            if arm.profiled {
+                let got = clock.profile(tail: 1) { drags = flick(app) }
+                times = got.times
+                for line in (got.profile ?? "").split(separator: "\n") { print("WARMPROFILE \(arm.name) | \(line)") }
+            } else {
+                times = clock.frames(tail: 1) { drags = flick(app) }
+            }
             let lines = (try? String(contentsOf: warmup, encoding: .utf8)) ?? ""
             judge(arm.name, times: times, drags: drags, lines: lines)
             open(app, arm.name)

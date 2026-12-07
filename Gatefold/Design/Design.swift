@@ -218,6 +218,8 @@ enum LaunchOptions {
         return seconds > 0 ? seconds : nil
     }
     /// Probe: the warm-up makes WebKit's process pool, a piece of its own, before its web view.
+    /// Probe: the web warm-up's turn waits for the shelf's first touch (`ScrollIdle.touched`).
+    static var warmAfterTouch: Bool { isUITest && defaults.bool(forKey: "GatefoldWarmAfterTouch") }
     static var warmPool: Bool { isUITest && defaults.bool(forKey: "GatefoldWarmPool") }
     /// Probe: each piece of the warm-up waits until main has been out of UIKit's tracking mode (a scroll's drag and
     /// coast) this many seconds.
