@@ -445,8 +445,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         defer { turnInput = nil; turnLeaf = .absent; turnDrawn = nil }
         guard let input = turnInput, let longestMs else { return }
         let curled = turnDrawn == .metal || turnDrawn == .swiftui
-        let firstCurl = curled && !UserDefaults.standard.bool(forKey: Self.curledOnThisInstallKey)
-        if firstCurl { UserDefaults.standard.set(true, forKey: Self.curledOnThisInstallKey) }
+        // Kept in the library's store: the app's own for his library, and a store of each test's own for a test's, which
+        // run in parallel (gatefold#989; dispatch 47803835480's UnfoldRestoreHostTests curled and wrote the app's).
+        let settings = weakModel?.librarySettings
+        let firstCurl = curled && settings.map { !$0.bool(forKey: Self.curledOnThisInstallKey) } == true
+        if firstCurl { settings?.set(true, forKey: Self.curledOnThisInstallKey) }
         if let batch = turnFrames.add(input, longestMs: longestMs, leaf: turnLeaf, drawn: turnDrawn,
                                       firstCurlOfInstall: firstCurl) {
             GatefoldTelemetry.shared.capture(batch, sent: .batch, pipeline: MetalCurl.pipeline)
