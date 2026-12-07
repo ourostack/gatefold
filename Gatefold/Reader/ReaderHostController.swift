@@ -1755,22 +1755,6 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         LaunchOptions.shownPageAtHisPlace ? nil : spanOnScreen(of: named)
     }
 
-    /// Where the first spread's web view came from (Readium's `firstSpreadWebView`), and for a warm-up's web view whether
-    /// its warm page loaded before the spread took it (`WebWarmup.loadedItsPageFirst`): "made_ahead, loaded first"
-    /// means the book's first request went to a page process through its start-up that had loaded QuickLook. A web view
-    /// handed on from the book before is past both (gatefold#1084).
-    var firstSpreadWarmth: String {
-        guard let origin = navigator.firstSpreadWebView else { return "unknown" }
-        guard origin == .madeAhead else { return origin.rawValue }
-        let loaded = Self.webViews(in: navigator.view).contains(where: WebWarmup.loadedItsPageFirst)
-        return "\(origin.rawValue), \(loaded ? "loaded first" : "taken before it loaded")"
-    }
-
-    /// UI tests: `firstSpreadWarmth`, as `reader.warmPage`.
-    func markWarmthForTest() {
-        markForTest("reader.warmPage", firstSpreadWarmth)
-    }
-
     private static func firstWebView(in view: UIView) -> WKWebView? {
         if let web = view as? WKWebView { return web }
         for sub in view.subviews { if let web = firstWebView(in: sub) { return web } }
