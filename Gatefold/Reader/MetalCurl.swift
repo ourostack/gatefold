@@ -203,9 +203,11 @@ final class MetalCurlRenderer: Sendable {
     /// probe run 47644157215), and that launch's first page showed no words for 200 reads meanwhile.
     nonisolated private static let asking = DispatchQueue(label: "Page curl pipeline", qos: .utility)
 
-    /// With the completion-handler form of `makeRenderPipelineState`, asked from `asking`, so the compile never waits on
-    /// the caller's thread and runs at utility priority. Into `format` on screen; with `checks` (the pixel check, UI
-    /// tests only) also into 8-bit sRGB when `format` is another.
+    /// Made on `asking`, so the compile never waits on the caller's thread and runs at utility priority, with the
+    /// throwing `makeRenderPipelineState`: a descriptor the device rejects comes back as an error, and the caller makes
+    /// the 8-bit pipeline instead. The completion-handler form aborted the app on one: CI's simulator, asked for the
+    /// extended-range pipeline, crashed every launch of probe run 47751100451 in Metal's descriptor check. Into `format`
+    /// on screen; with `checks` (the pixel check, UI tests only) also into 8-bit sRGB when `format` is another.
     nonisolated static func make(format: MTLPixelFormat = pixelFormat, checks: Bool = false) async -> MetalCurlRenderer? {
         let formats = checks && format != pixelFormat ? [format, pixelFormat] : [format]
         let made: (MTLDevice, MTLCommandQueue, [MTLRenderPipelineState])? = await withCheckedContinuation { c in
@@ -213,7 +215,8 @@ final class MetalCurlRenderer: Sendable {
                 guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
                     return c.resume(returning: nil)
                 }
-                compile(formats[...], on: device, made: []) { states in c.resume(returning: states.map { (device, queue, $0) }) }
+                readerLog.notice("metal curl: making the pipeline on \(device.name, privacy: .public), \(family(of: device), privacy: .public)")
+                c.resume(returning: compile(formats, on: device).map { (device, queue, $0) })
             }
         }
         guard let (device, queue, states) = made, let pipeline = states.first else { return nil }
@@ -221,16 +224,27 @@ final class MetalCurlRenderer: Sendable {
                                  checkPipeline: states.count > 1 ? states[1] : nil)
     }
 
-    /// Each format's pipeline in turn, then `then` with them all, or nil if one wasn't made.
-    nonisolated private static func compile(_ formats: ArraySlice<MTLPixelFormat>, on device: MTLDevice, made: [MTLRenderPipelineState],
-                                            then: @escaping @Sendable ([MTLRenderPipelineState]?) -> Void) {
-        guard let format = formats.first else { return then(made) }
-        guard let descriptor = descriptor(on: device, format: format) else { return then(nil) }
-        device.makeRenderPipelineState(descriptor: descriptor) { state, error in
-            if let error { readerLog.notice("metal curl: the pipeline into \(format.rawValue, privacy: .public) failed: \(error.localizedDescription, privacy: .public)") }
-            guard let state else { return then(nil) }
-            compile(formats.dropFirst(), on: device, made: made + [state], then: then)
+    /// The newest Apple GPU family `device` reports, for the log: Apple3 and later render into the extended-range
+    /// formats, Apple2 doesn't (Apple's Metal Feature Set Tables, 2026-10-23, page 15).
+    nonisolated static func family(of device: MTLDevice) -> String {
+        let families: [(MTLGPUFamily, String)] = [(.apple9, "Apple9"), (.apple8, "Apple8"), (.apple7, "Apple7"), (.apple6, "Apple6"),
+                                                  (.apple5, "Apple5"), (.apple4, "Apple4"), (.apple3, "Apple3"), (.apple2, "Apple2")]
+        return families.first { device.supportsFamily($0.0) }.map { "family \($0.1)" } ?? "no Apple family"
+    }
+
+    /// Each format's pipeline in turn, or nil if one wasn't made.
+    nonisolated private static func compile(_ formats: [MTLPixelFormat], on device: MTLDevice) -> [MTLRenderPipelineState]? {
+        var made: [MTLRenderPipelineState] = []
+        for format in formats {
+            guard let descriptor = descriptor(on: device, format: format) else { return nil }
+            do {
+                made.append(try device.makeRenderPipelineState(descriptor: descriptor))
+            } catch {
+                readerLog.notice("metal curl: the pipeline into \(format.rawValue, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+                return nil
+            }
         }
+        return made
     }
 
     /// A picture as a texture, off main, holding what the SwiftUI curl's layer holds: 8-bit sRGB for an sRGB picture, and
