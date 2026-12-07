@@ -83,7 +83,7 @@ enum FocusProbe {
             requests.append((label, start, stack))
             if requests.count > 6 { requests.removeFirst(requests.count - 6) }
             // Each request its own line, its own frames only: os_log cuts a line at 1024 bytes.
-            guard start <= logUntil, requestsLogged < 120 else { return }
+            guard start <= logUntil, requestsLogged < 400 else { return }
             requestsLogged += 1
             log.notice("FOCUSPROBE request \(label, privacy: .public) at \(String(format: "%.3f", start), privacy: .public): \(names(stack), privacy: .public)")
         }

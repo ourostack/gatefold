@@ -253,7 +253,12 @@ enum WebWarmup {
         endPageWaits()
         view?.removeFromSuperview()
         view = nil
+        quietBox?.removeFromSuperview()
+        quietBox = nil
     }
+
+    /// Probe (`warmQuiet`): the box the web view waits in, in the window.
+    private static var quietBox: UIView?
 
     /// Each run of the warm-up: one forgotten (`forgetForTest`) makes no piece after it.
     private static var run = 0
@@ -317,7 +322,16 @@ enum WebWarmup {
             web.alpha = 0.01
             web.isUserInteractionEnabled = false
             ReaderHostController.sealed(web, true)
-            window?.insertSubview(web, at: 0)
+            if LaunchOptions.warmQuiet {
+                // Probe: inside a box the focus system finds nothing in, so its search skips the web view.
+                let box = FocusQuietBox(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+                box.isUserInteractionEnabled = false
+                box.addSubview(web)
+                quietBox = box
+                window?.insertSubview(box, at: 0)
+            } else {
+                window?.insertSubview(web, at: 0)
+            }
         } }
         // Then out again once its page is up, and kept: WebKit stays started. Out of every window its page process is
         // suspended, so it stays in until that process is through its start-up (`prewarmWebView(up:)`). Left in the
@@ -328,10 +342,16 @@ enum WebWarmup {
         tripOut = Task { @MainActor in
             try? await Task.sleep(for: tripOutAfter)
             await untilThePageIsUp()
-            guard !Task.isCancelled, run == mine, let window, web.superview === window else { return }
+            // In the window itself, or in the quiet box in it (`warmQuiet`); a box a book has emptied goes too.
+            let holder: UIView? = quietBox ?? window
+            if let box = quietBox, web.superview !== box { box.removeFromSuperview(); quietBox = nil }
+            guard !Task.isCancelled, run == mine, let window, let holder, web.superview === holder,
+                  holder === window || holder.superview === window else { return }
             await ScrollIdle.untilIdle("out")
-            guard !Task.isCancelled, run == mine, web.superview === window else { return }
-            ScrollIdle.piece("out") { OwnLaunchWork.measure("web warm-up: out of the window") { web.removeFromSuperview() } }
+            guard !Task.isCancelled, run == mine, web.superview === holder else { return }
+            ScrollIdle.piece("out") { OwnLaunchWork.measure("web warm-up: out of the window") {
+                if holder === window { web.removeFromSuperview() } else { holder.removeFromSuperview(); web.removeFromSuperview(); quietBox = nil }
+            } }
         }
     }
 
@@ -1038,7 +1058,8 @@ enum ScrollIdle {
         let end = CACurrentMediaTime()
         #if DEBUG
         let requests = FocusProbe.requestCount - requestsBefore
-        FocusProbe.logUntil = end + 0.3
+        // From the window piece on, until the trip out has been gone 0.3 s.
+        FocusProbe.logUntil = name == "window" ? .infinity : end + 0.3
         #else
         let requests = 0
         #endif
@@ -1046,5 +1067,22 @@ enum ScrollIdle {
         readerLog.notice("WARMPROBE piece \(name, privacy: .public) made \(requests, privacy: .public) focus requests")
         readerLog.notice("WARMPROBE piece \(name, privacy: .public) \(String(format: "%.3f to %.3f, %.0f ms", start, end, (end - start) * 1000), privacy: .public) mode \(mode, privacy: .public) last tracking \(String(format: "%.3f", lastTracking), privacy: .public)")
         return result
+    }
+}
+
+/// Probe: a box in which the focus system finds nothing to focus, so its search for the deepest preferred item skips
+/// what it holds (the warm-up's web view while it waits in the window).
+final class FocusQuietBox: UIView {
+    override var canBecomeFocused: Bool { false }
+    override var preferredFocusEnvironments: [any UIFocusEnvironment] { [] }
+    override func focusItems(in rect: CGRect) -> [any UIFocusItem] { [] }
+
+    /// A book that takes the web view takes it out of the box; the empty box then leaves the window too.
+    override func willRemoveSubview(_ subview: UIView) {
+        super.willRemoveSubview(subview)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, subviews.isEmpty, superview != nil else { return }
+            removeFromSuperview()
+        }
     }
 }

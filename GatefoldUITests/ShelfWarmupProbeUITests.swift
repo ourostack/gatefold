@@ -31,9 +31,12 @@ final class ShelfWarmupProbeUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         let rest = ["-GatefoldWarmIdle", "1", "-GatefoldWarmPool", "YES", "-GatefoldWarmAfterTouch", "YES"]
         let none = ["-GatefoldWebWarmup", "none"]
+        // The web view waits in the window inside a box the focus system finds nothing in (`FocusQuietBox`).
+        let quiet = rest + ["-GatefoldWarmQuiet", "YES"]
         let arms: [(name: String, args: [String], profiled: Bool)] = [
-            ("install", rest, false), ("none", none, false), ("rest", rest, false), ("none", none, false),
-            ("rest", rest, false), ("none", none, false), ("rest", rest, false), ("rest profiled", rest, true),
+            ("install", rest, false), ("rest", rest, false), ("quiet", quiet, false), ("none", none, false),
+            ("rest", rest, false), ("quiet", quiet, false), ("rest", rest, false), ("quiet", quiet, false),
+            ("quiet profiled", quiet, true),
         ]
         let app = XCUIApplication()
         let warmup = clock.directory.appendingPathComponent("warmup.txt")
@@ -58,6 +61,47 @@ final class ShelfWarmupProbeUITests: XCTestCase {
             open(app, arm.name)
             print("WARMFILE \(arm.name) | " + ((try? String(contentsOf: warmup, encoding: .utf8)) ?? "")
                 .split(separator: "\n").joined(separator: " ; "))
+            app.terminate()
+        }
+    }
+
+    /// Probe: the same flicks from the moment the shelf shows, with the app as it ships: Reading Now's books open
+    /// behind the shelf (up to three, one after another) and the web warm-up runs as it does. "fresh" is a fresh
+    /// install's stand-in (`-GatefoldReset`, every book downloading); "returning" launches again with those books on the
+    /// device, as a reader's every launch. A profiled launch of each says what holds main.
+    func testFlickTheShelfWhileReadingNowOpens() {
+        continueAfterFailure = true
+        XCUIDevice.shared.orientation = .portrait
+        let common = ["-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES",
+                      "-GatefoldSignedIn", "YES", "-GatefoldNoLatency", "YES"]
+        let fresh = ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES"]
+        let arms: [(name: String, args: [String], profiled: Bool)] = [
+            ("fresh", fresh, false), ("returning", [], false), ("fresh profiled", fresh, true),
+            ("returning profiled", [], true), ("fresh", fresh, false), ("returning", [], false),
+        ]
+        let app = XCUIApplication()
+        for arm in arms {
+            app.launchArguments = common + arm.args
+            app.launchEnvironment = clock.environment(profiles: arm.profiled)
+            app.launch()
+            let grid = app.descendants(matching: .any)["library.grid"].firstMatch
+            XCTAssertTrue(grid.waitForExistence(timeout: 30), "\(arm.name): the shelf")
+            var drags: [(Double, Double)] = []
+            var times: [Double]?
+            if arm.profiled {
+                let got = clock.profile(tail: 1) { drags = flick(app) }
+                times = got.times
+                for line in (got.profile ?? "").split(separator: "\n") { print("WARMPROFILE \(arm.name) | \(line)") }
+            } else {
+                times = clock.frames(tail: 1) { drags = flick(app) }
+            }
+            judge(arm.name, times: times, drags: drags, lines: "")
+            // Every book downloaded and Reading Now's opened before the next launch, which finds them on the device.
+            let cover = app.descendants(matching: .any)["book.\(Self.book)"].firstMatch
+            for _ in 0..<300 where !(cover.exists && ((cover.value as? String) ?? "").contains("ready")) {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(10))
             app.terminate()
         }
     }
@@ -89,6 +133,14 @@ final class ShelfWarmupProbeUITests: XCTestCase {
             if f.first == "track", f.count >= 3, let a = Double(f[1]), let b = Double(f[2]) { tracks.append((a, b)) }
             if f.first == "piece", f.count >= 5, let a = Double(f[2]), let b = Double(f[3]) { pieces.append((f[1], a, b, f[4])) }
         }
+        // Focus updates of 15 ms or more (`FocusProbe`), each said to be in motion or at rest.
+        let holds = lines.split(separator: "\n").map { $0.split(separator: " ").map(String.init) }
+            .filter { $0.first == "focus" && $0.count >= 3 }.compactMap { f -> String? in
+                guard let at = Double(f[1]) else { return nil }
+                let moving = tracks.contains { at >= $0.0 && at <= $0.1 } || drags.contains { at >= $0.0 && at <= $0.1 }
+                return "\(f[2]) ms at \(String(format: "%.3f", at)) \(moving ? "in motion" : "at rest")"
+            }
+        print("WARMFOCUS \(arm) | \(holds.joined(separator: "; "))")
         print(String(format: "WARMSCROLL %@ | flicks %d from %.3f to %.3f | longest %.0f ms at %.2f s | hitch %.0f ms in %.1f s | frames %d | spans %d",
                      arm, drags.count, first.0, last.1, hitches.longestMs, hitches.longestAt, hitches.hitchMs,
                      hitches.seconds, hitches.frames, tracks.count))
