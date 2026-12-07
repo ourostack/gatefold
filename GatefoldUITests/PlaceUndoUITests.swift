@@ -382,7 +382,7 @@ final class PlaceUndoUITests: XCTestCase {
     /// counted from the tap, where reads after XCUITest's tap start only once the app has gone idle.
     private func turnWait() -> (turn: Int, looks: Int, crossed: Bool) {
         let parts = ((el("reader.turnWait").value as? String) ?? "").split(separator: " ").compactMap { Int($0) }
-        return parts.count == 3 ? (parts[0], parts[1], parts[2] == 1) : (0, -1, false)
+        return parts.count >= 3 ? (parts[0], parts[1], parts[2] == 1) : (0, -1, false)
     }
 
     private func looks(ofTurnAfter turn: Int) -> (looks: Int, crossed: Bool) {

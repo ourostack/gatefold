@@ -4518,6 +4518,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // columns; caught halfway it ghosts).
         let pictureBeneath = turnSignposts.beginInterval("turn: picture the page beneath", id: turnPost)
         let beneath = await turnBeneathPicture(wholeBecause: curl.isSpread ? "a spread" : nil)
+        // From the tap to the page beneath pictured: until then the leaf lies flat over the page he turned.
+        let beneathMs = ReaderModel.ms(since: t0)
         curl.beneathFrame = beneath.frame
         curl.beneath = beneath.image
         if turnDrawnByMetal, LaunchOptions.checksMetalCurl { checkMetalCurl("the page beneath") }
@@ -4530,7 +4532,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let crossed = navigator.currentLocation?.href.string.split(separator: "#").first != chapterBefore
         turnsPictured += 1
         readerLog.notice("turn: \(self.turnsPictured, privacy: .public) waited \(self.lastSnapshotLooks, privacy: .public) looks for the page beneath, \(crossed ? "into another chapter" : "within the chapter", privacy: .public)")
-        if LaunchOptions.isUITest { weakModel?.turnWaitProbe = "\(turnsPictured) \(lastSnapshotLooks) \(crossed ? 1 : 0)" }
+        if LaunchOptions.isUITest { weakModel?.turnWaitProbe = "\(turnsPictured) \(lastSnapshotLooks) \(crossed ? 1 : 0) \(beneathMs)" }
         #if DEBUG
         if ProcessInfo.processInfo.environment["GATEFOLD_DUMP_SNAPSHOTS"] != nil || UserDefaults.standard.bool(forKey: "GatefoldDumpSnapshots") {
             let dir = URL.temporaryDirectory
