@@ -91,7 +91,9 @@ final class HitchUITests: XCTestCase {
                                : (forward ? "turn forward (tap)" : "turn back (tap)")
             if let h { record(name, h) }
             if let wait = turnWait(after: turn) {
-                if crossed, wait.crossed { crossingsMs.append(wait.ms) } else if !crossed, !wait.crossed { within.append(wait.ms) }
+                // A crossing by the file it shows: onto a chapter kept ready, the page paints before the navigator names
+                // its chapter, and the app's own judgement (`wait.crossed`) can still name the one before (probe 47775632225).
+                if crossed { crossingsMs.append(wait.ms) } else if !wait.crossed { within.append(wait.ms) }
             }
             if crossed { crossings += 1 }
         }

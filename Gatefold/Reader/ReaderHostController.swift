@@ -4679,7 +4679,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         turnSignposts.endInterval("turn: picture the page beneath", pictureBeneath)
         beneathFrames = lastSnapshotFrames
         // Counted from the tap, not after it: a test's tap waits for the app to go idle, which hides the wait.
-        // Judged once the page beneath has painted, when the navigator reports the chapter it shows.
+        // Judged once the page beneath has painted, when the navigator mostly reports the chapter it shows: onto a
+        // chapter kept ready (`prepareNextChapter`) the page can paint first, so tests judge a crossing by the file shown.
         let crossed = navigator.currentLocation?.href.string.split(separator: "#").first != chapterBefore
         turnsPictured += 1
         readerLog.notice("turn: \(self.turnsPictured, privacy: .public) waited \(self.lastSnapshotLooks, privacy: .public) looks for the page beneath, \(crossed ? "into another chapter" : "within the chapter", privacy: .public)")
