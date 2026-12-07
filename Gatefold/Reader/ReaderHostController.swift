@@ -511,7 +511,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
         wire(navigator)
         model.host = self
-        model.marginsFollowLayout() // a layout measured before the host was here (gatefold#302)
+        model.hostIsHere() // a layout measured before the host was here (gatefold#302)
     }
 
     /// Taps, keys and touches on the page in view come here.

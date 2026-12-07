@@ -2863,6 +2863,19 @@ final class ReaderModel {
         }
     }
 
+    /// The host has loaded its view and taken its place as `host`. It was made with the opening's one column, and a
+    /// layout that came before now, with the reader up while the host waited for the warm page (`hostWaits`), reached
+    /// no host: an iPad reopened in landscape had its spread laid out by Readium's guess, with no rotation reflow and
+    /// so no restore, and his words on the right page (main run 47765021677). Its column change is made now, as it
+    /// was when the layout came after the host.
+    func hostIsHere() {
+        if layout.columns != .one {
+            applyPreferences(reflow: true)
+        } else {
+            marginsFollowLayout()
+        }
+    }
+
     /// The page opens laid out for the placeholder layout's width, a phone's, before the screen is measured. Its
     /// margins keep a share of the page's width, and that share and Readium's gutter step at a few widths, so kept,
     /// an iPad's portrait page was read with a phone's margins (while the page count used the iPad's) until its
