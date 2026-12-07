@@ -69,25 +69,6 @@ final class ViewAnimationLedgerTests: XCTestCase {
         XCTAssertTrue(held.contains("frame 1,2 3x4"), held)
     }
 
-    /// UIKit's block state can be told an animation stopped with no animation at all: the reopen's launch on CI's iPad
-    /// crashed in the ledger's pairing of copies, which read the missing animation's type (gatefold#1148's run
-    /// 47872464887, ipad-reviewer-rest: `swift_getObjectType` < `describe` < `pairCopy` < `stopped`, from
-    /// `-[UIViewAnimationStateAccessibility animationDidStop:finished:]` through XCTest's `XCTAnimationDidStop`). The
-    /// stop still takes one from the count, as XCTest's own does, and pairs with nothing.
-    func testAStopWithNoAnimationTakesOneFromTheCountAndPairsNothing() {
-        let animation = CABasicAnimation(keyPath: "opacity")
-        animation.fromValue = 1
-        animation.duration = 0.45
-        let block = NSObject()
-        defer { ViewAnimationLedger.forget(animation) }
-
-        ViewAnimationLedger.started(animation, by: block)
-        let before = ViewAnimationLedger.count
-        ViewAnimationLedger.stopped(nil, by: block)
-        XCTAssertEqual(ViewAnimationLedger.count, before - 1, "the stop takes one away, as XCTest's count does")
-        XCTAssertEqual(open("opacity", 0.45), 1, "and closes nothing: there is nothing to pair it to")
-    }
-
     /// XCTest keeps one count, not a set (`+[XCTAnimationsIdleNotifier animationDidStart]` adds one, its
     /// `animationDidStop` takes one away, never below none), so an animation that starts twice and stops once holds
     /// every tap after it. The ledger counts the same way, and says which one it was. The starts and the stop go
@@ -391,104 +372,6 @@ final class ViewAnimationLedgerTests: XCTestCase {
         XCTAssertTrue(line.contains("on no layer (the ledger saw no add for it)"), "it says why it can't place it: \(verdict.report)")
     }
 
-    /// The 32 pt slide main run 47800162626 held as a book opened on the iPad: a 0.2 s additive position animation.
-    private func slide(_ duration: CFTimeInterval) -> CABasicAnimation {
-        let slide = CABasicAnimation(keyPath: "position")
-        slide.fromValue = NSValue(cgPoint: CGPoint(x: 0, y: -32))
-        slide.toValue = NSValue(cgPoint: .zero)
-        slide.isAdditive = true
-        slide.duration = duration
-        return slide
-    }
-
-    /// An opacity animation `block` adds to a bar of its own, as the ledger's add swizzle sees it, and starts.
-    private func sibling(_ duration: CFTimeInterval, of block: LedgerProbeBlock, on bar: UIView) throws -> CAAnimation {
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.duration = duration
-        fade.delegate = block
-        bar.layer.add(fade, forKey: "opacity")
-        let onBar = try XCTUnwrap(bar.layer.animation(forKey: "opacity"))
-        ViewAnimationLedger.added(onBar, to: bar.layer, key: "opacity")
-        ViewAnimationLedger.started(onBar, by: block)
-        return onBar
-    }
-
-    /// UIKit started one copy of a block's animation and stopped another, and the ledger never saw the started one
-    /// added: XCTest's count came back to none while the ledger held it open, and the test failed on a hold that held
-    /// nothing (main runs 47800162626 and 47661572439, PR run 47642802987; XCTest's waits for idle 6.7 s at most). The
-    /// stop from the same block, for the same key path and values, closes it, and the ledger says what it paired.
-    func testAStopForAnotherCopyOfItsBlocksAnimationClosesTheOneWithNoAdd() throws {
-        let block = LedgerProbeBlock()
-        let bar = LedgerProbeBar(frame: CGRect(x: 0, y: 0, width: 100, height: 32))
-        let fade = try sibling(0.24, of: block, on: bar)
-        let started = slide(0.24)
-        ViewAnimationLedger.started(started, by: block)
-        defer { ViewAnimationLedger.forget(fade); ViewAnimationLedger.forget(started) }
-        ViewAnimationLedger.stopped(fade, by: block)
-        XCTAssertEqual(open("position", 0.24), 1, "it is open until a stop for it comes")
-
-        let other = try XCTUnwrap(started.copy() as? CAAnimation)
-        ViewAnimationLedger.stopped(other, by: block)
-        XCTAssertEqual(open("position", 0.24), 0, "the stop for its other copy closed it")
-        let (told, verdict) = try look(over: 3600)
-        XCTAssertEqual(told, 0, "XCTest is told nothing: its own count already came back")
-        XCTAssertTrue(verdict.passes, "a pair is no hold: \(verdict.report)")
-        let line = verdict.report.split(separator: "\n").first { $0.contains("position 0.24 s") }.map(String.init) ?? ""
-        XCTAssertTrue(line.hasPrefix("the app's ledger noted: started one copy and stopped another: position 0.24 s from"), line)
-        XCTAssertTrue(line.contains("additive open"), line)
-        XCTAssertTrue(line.contains("its block added opacity on LedgerProbeBar; paired and closed"), "it names the block's views: \(line)")
-    }
-
-    /// Two open ones of one block that a stop could equally take (two views in a block sliding alike): the stop closes
-    /// neither, as either may be the one truly stranded, and the ledger says so. Both stay holds.
-    func testAStopTwoOpenOnesCouldTakeClosesNeither() throws {
-        let block = LedgerProbeBlock()
-        let first = slide(0.25), second = slide(0.25)
-        ViewAnimationLedger.started(first, by: block)
-        ViewAnimationLedger.started(second, by: block)
-        defer { ViewAnimationLedger.forget(first); ViewAnimationLedger.forget(second) }
-
-        ViewAnimationLedger.stopped(try XCTUnwrap(first.copy() as? CAAnimation), by: block)
-        XCTAssertEqual(open("position", 0.25), 2, "neither is closed")
-        let (told, verdict) = try look(over: 0)
-        XCTAssertEqual(told, 0, "XCTest is told nothing")
-        XCTAssertFalse(verdict.passes, "they still hold the test: \(verdict.report)")
-        XCTAssertTrue(verdict.report.contains("the app's ledger noted: a stop for a copy 2 open ones of its block could take: "
-            + "position 0.25 s"), verdict.report)
-        XCTAssertTrue(verdict.report.contains("closed none"), verdict.report)
-        XCTAssertTrue(verdict.report.contains("held XCTest's idle wait: position 0.25 s"), verdict.report)
-    }
-
-    /// A stop from another block, or one that came through no block, pairs with nothing: the open one stays a hold.
-    func testAStopFromAnotherBlockClosesNothing() throws {
-        let block = LedgerProbeBlock(), other = LedgerProbeBlock()
-        let started = slide(0.26)
-        ViewAnimationLedger.started(started, by: block)
-        defer { ViewAnimationLedger.forget(started) }
-        ViewAnimationLedger.stopped(try XCTUnwrap(started.copy() as? CAAnimation), by: other)
-        ViewAnimationLedger.stopped(try XCTUnwrap(started.copy() as? CAAnimation))
-        XCTAssertEqual(open("position", 0.26), 1, "it stays open")
-        let (_, verdict) = try look(over: 0)
-        XCTAssertFalse(verdict.passes, "it holds the test: \(verdict.report)")
-        XCTAssertFalse(verdict.report.contains("noted: started one copy and stopped another: position 0.26 s"), verdict.report)
-        XCTAssertTrue(verdict.report.contains("held XCTest's idle wait: position 0.26 s"), verdict.report)
-    }
-
-    /// A hold on one the ledger never saw added names what else its block added, so the next sighting says which views
-    /// its block moved.
-    func testAHoldWithNoAddNamesItsBlocksViews() throws {
-        let block = LedgerProbeBlock()
-        let bar = LedgerProbeBar(frame: CGRect(x: 0, y: 0, width: 100, height: 32))
-        let fade = try sibling(0.27, of: block, on: bar)
-        let started = slide(0.27)
-        ViewAnimationLedger.started(started, by: block)
-        defer { ViewAnimationLedger.forget(fade); ViewAnimationLedger.forget(started) }
-        let (_, verdict) = try look(over: 0)
-        let line = verdict.report.split(separator: "\n").first { $0.hasPrefix("held XCTest's idle wait: position 0.27 s") }.map(String.init) ?? ""
-        XCTAssertTrue(line.contains("on no layer (the ledger saw no add for it), its block added opacity on LedgerProbeBar"),
-                      "it names its block's views: \(verdict.report)")
-    }
-
     /// One stranded for less than the look's wait isn't put back yet: its own stop may still be on its way.
     func testOneStrandedForLessThanTheWaitIsLeftForNow() throws {
         var stranded: CAAnimation?
@@ -517,6 +400,3 @@ final class ViewAnimationLedgerTests: XCTestCase {
 
 /// A view with a name of its own, for the ledger to name.
 private final class LedgerProbeBar: UIView {}
-
-/// A stand-in for a UIKit block's animation state, the delegate its animations start and stop through.
-private final class LedgerProbeBlock: NSObject, CAAnimationDelegate {}

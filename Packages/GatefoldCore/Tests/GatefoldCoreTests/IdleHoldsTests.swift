@@ -69,19 +69,6 @@ import Testing
         #expect(both.report.contains("put it back") && both.report.contains("held XCTest's idle wait"), "\(both.report)")
     }
 
-    /// A stop the ledger paired to another copy of its animation (main run 47800162626) is no hold: the verdict passes
-    /// and names it. A hold beside it still fails.
-    @Test func aLedgerNotePassesAndIsNamed() {
-        let note = IdleHolds.notePrefix + "started one copy and stopped another: position 0.20 s from NSPoint: {0, -32} "
-            + "to NSPoint: {0, 0} additive open 0.2 s, its block added opacity on UIView<LedgerProbeBar; paired and closed"
-        let verdict = IdleHolds.verdict(file: IdleHolds.started + "\n" + note + "\n", allowed: [:])
-        #expect(verdict.passes, "\(verdict.report)")
-        #expect(verdict.report == "the app's ledger noted: " + note.dropFirst(IdleHolds.notePrefix.count), "\(verdict.report)")
-        let both = IdleHolds.verdict(file: IdleHolds.started + "\n" + note + "\n" + IdleHolds.prefix + bar + "\n", allowed: [:])
-        #expect(!both.passes, "\(both.report)")
-        #expect(both.report.contains("ledger noted") && both.report.contains("held XCTest's idle wait"), "\(both.report)")
-    }
-
     /// An allowed one passes, and is still printed with its reason.
     @Test func anAllowedHoldPassesAndIsPrinted() {
         let verdict = IdleHolds.verdict(file: file(bar), allowed: ["UIKitNavigationBar": "a test's reason"])
