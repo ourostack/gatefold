@@ -1,12 +1,12 @@
 import UIKit
 import XCTest
 
-/// A Contents jump to another chapter loads that chapter in the web view the old chapter was in, so its page process is
-/// already running. With a new web view for each chapter, the chapter waited on a cold page process before it was even
+/// A Contents jump to another chapter loads that chapter in a web view that held a chapter before, so its page process
+/// is already running: the old chapter's, or the one kept ready beside it (ourostack/swift-toolkit#46), which the page
+/// never showed. With a new web view for each chapter, the chapter waited on a cold page process before it was even
 /// asked for: on the iPad simulator, 0.9 to 1 s to launch it and 2.9 to 4.9 s more, and the jump arrived 4.5 to 7.9 s
-/// after it began (run 46342268336). Judged by which web view shows the page (`reader.pageWebView`), not by time; the
-/// time is printed for the record. The web view is the one shown just before the tap: a reflow can replace the page's
-/// navigator after the open, and with it the web view.
+/// after it began (run 46342268336). Judged by how many documents the web view showing the page has held
+/// (`reader.pageWebView`), not by time; the time is printed for the record.
 @MainActor
 final class ChapterJumpProcessUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -32,10 +32,12 @@ final class ChapterJumpProcessUITests: XCTestCase {
         return (false, reads, false)
     }
 
-    /// "<file> in web view <n>" split in two.
-    private func parts(_ probe: String) -> (file: String, webView: String)? {
+    /// "<file> in web view <n>, documents <k>" split in three.
+    private func parts(_ probe: String) -> (file: String, webView: String, documents: Int)? {
         let halves = probe.components(separatedBy: " in web view ")
-        return halves.count == 2 ? (halves[0], halves[1]) : nil
+        let view = halves.count == 2 ? halves[1].components(separatedBy: ", documents ") : []
+        guard view.count == 2, let documents = Int(view[1]) else { return nil }
+        return (halves[0], view[0], documents)
     }
 
     func testAJumpToAnotherChapterKeepsItsWebView() {
@@ -71,8 +73,11 @@ final class ChapterJumpProcessUITests: XCTestCase {
             let seconds = Date().timeIntervalSince(tapped)
             print("CHAPTERJUMP jump \(jump): \(was) -> \(webViewProbe), \(String(format: "%.1f", seconds)) s after the tap")
             XCTAssertTrue(arrived.ok, "jump \(jump) arrived in another chapter\(arrived.hung ? " (hang guard)" : "")")
-            XCTAssertEqual(parts(webViewProbe)?.webView, parts(was)?.webView,
-                           "jump \(jump) to \(parts(webViewProbe)?.file ?? "?") kept the web view of the chapter it left")
+            // Since a chapter is kept ready beside his, a jump can land in that one's web view, which the page never
+            // showed, so it is numbered anew (run 47853488624: web view 1 -> 2, which the app reported as reused).
+            let landed = parts(webViewProbe)
+            XCTAssertGreaterThan(landed?.documents ?? 0, 1,
+                                 "jump \(jump) loaded in a web view that held a chapter before: \(webViewProbe)")
             _ = ReaderReads.settle(app, "jump \(jump)'s page") { print("CHAPTERJUMP \($0)") }
         }
     }

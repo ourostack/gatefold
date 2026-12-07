@@ -1789,9 +1789,10 @@ final class ReaderModel {
     /// onto a page without the match (gatefold#653).
     private(set) var jumpLandingProbe = ""
 
-    /// UI tests (`reader.pageWebView`): the page's file and which web view shows it, numbered as each is first seen, as
-    /// the page first showed and as each jump arrived. A jump to another chapter that kept its web view kept its page
-    /// process, already running; a new web view waited seconds on a cold one (run 46342268336).
+    /// UI tests (`reader.pageWebView`): the page's file, which web view shows it, numbered as each is first seen, and
+    /// how many documents that web view has held, as the page first showed and as each jump arrived. A jump to another
+    /// chapter in a web view that held one before kept its page process, already running; a new web view waited
+    /// seconds on a cold one (run 46342268336).
     var pageWebViewProbe = ""
 
     private func watchUnderline() {
