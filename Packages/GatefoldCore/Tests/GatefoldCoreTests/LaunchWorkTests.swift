@@ -148,6 +148,77 @@ struct LaunchWorkTests {
     }
 }
 
+/// Our own work before the first frame: from the app entering to the first frame, the launch's work that is ours, held
+/// to 50 ms (`beforeBarMs`). The time to the first frame on CI is mostly the test harness's (XCUITest's accessibility
+/// start, CI's log stream), so the bar is on our own pieces, not on the whole time.
+struct LaunchWorkBeforeTheFirstFrameTests {
+    @Test func workBeforeTheFirstFrameIsListedInTheOrderItRan() {
+        var work = LaunchWork()
+        work.did("model", from: 9.9, to: 9.93, cpu: 0.02, load: 1, cpus: 4)
+        work.did("app init", from: 9.8, to: 9.81, cpu: 0.01, load: 1, cpus: 4)
+        work.firstFrame(at: 10.0)
+        #expect(work.beforeFirstFrame.map(\.name) == ["app init", "model"])
+        #expect(work.beforeFirstFrame.map(\.atMs) == [-200, -100])
+        #expect(work.ownMsBeforeFirstFrame == 40, "wall time with CPUs to spare")
+    }
+
+    /// Short of CPUs, as CI's runner is through a launch, a piece counts its CPU time: the rest is main waiting for one.
+    @Test func shortOfCPUsAPieceCountsItsCPUTime() {
+        var work = LaunchWork()
+        work.did("model", from: 9.9, to: 9.99, cpu: 0.02, load: 40, cpus: 3)
+        work.firstFrame(at: 10.0)
+        #expect(work.ownMsBeforeFirstFrame == 20)
+    }
+
+    /// A piece run inside another is listed for its share, and counted once, in the one around it.
+    @Test func aPieceInsideAnotherCountsOnce() {
+        var work = LaunchWork()
+        work.did("model > book opener", from: 9.91, to: 9.94, within: true)
+        work.did("model", from: 9.9, to: 9.95)
+        work.firstFrame(at: 10.0)
+        #expect(work.ownMsBeforeFirstFrame == 50)
+        #expect(work.beforeFirstFrame.map(\.name) == ["model", "model > book opener"])
+    }
+
+    /// Only the part before the first frame counts here; the part after counts against the shelf's bar.
+    @Test func aPieceAcrossTheFirstFrameCountsItsPartBefore() {
+        var work = LaunchWork()
+        work.did("across", from: 9.96, to: 10.04, cpu: 0.08, load: 1, cpus: 4)
+        work.firstFrame(at: 10.0)
+        #expect(work.beforeFirstFrame == [.init(name: "across", atMs: -40, ms: 40, cpuMs: 40, load: 1, cpus: 4)])
+        #expect(work.pieces.map(\.ms) == [40])
+    }
+
+    @Test func fiftyMillisecondsIsWithinTheBarAndFiftyOneIsNot() {
+        var work = LaunchWork()
+        work.did("model", from: 9.0, to: 9.05)
+        work.firstFrame(at: 10.0)
+        #expect(work.isWithinBarBeforeFirstFrame)
+        work.did("more", from: 9.1, to: 9.101)
+        #expect(work.ownMsBeforeFirstFrame == 51)
+        #expect(!work.isWithinBarBeforeFirstFrame)
+    }
+
+    /// Before the first frame is known nothing is before it.
+    @Test func nothingIsBeforeAFirstFrameNotYetShown() {
+        var work = LaunchWork()
+        work.did("model", from: 9.0, to: 9.05)
+        #expect(work.beforeFirstFrame.isEmpty)
+        #expect(work.ownMsBeforeFirstFrame == 0)
+    }
+
+    /// The marker's text: what counts, then each piece in the order it ran, `name:wall/cpu load L/N@-ms before`.
+    @Test func beforeTextGivesTheCountThenEachPiece() {
+        var work = LaunchWork()
+        work.did("app init", from: 9.8, to: 9.81)
+        work.did("model > library", from: 9.905, to: 9.91, cpu: 0.004, load: 40, cpus: 3, within: true)
+        work.did("model", from: 9.9, to: 9.93, cpu: 0.02, load: 40, cpus: 3)
+        work.firstFrame(at: 10.0)
+        #expect(work.beforeText == "30|app init:10@-200, model:30/20 load 40.0/3@-100, model > library:5/4 load 40.0/3@-95")
+        #expect(LaunchWork().beforeText == "0|none")
+    }
+}
+
 /// The web warm-up waits for the shelf to go quiet after the first frame: main ran under 100 ms of the last 500 ms.
 struct ShelfQuietTests {
     @Test func aShelfThatRanLittleIsQuietHalfASecondAfterTheFirstFrame() {

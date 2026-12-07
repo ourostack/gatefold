@@ -8,7 +8,7 @@ import UIKit
 /// Opens EPUB files with Readium.
 @MainActor
 final class BookOpener {
-    static let shared = BookOpener()
+    static let shared = OwnLaunchWork.measure("book opener") { BookOpener() }
 
     /// UI tests only (`LaunchOptions.lateLayout`): set once his first turn has landed; chapters served after it lay
     /// out late. Read on Readium's thread as each chapter is served.
@@ -109,7 +109,9 @@ final class BookOpener {
     private let lateParagraphs = LaunchOptions.lateParagraphs
     private let launchLabel = LaunchOptions.launchLabelSuffix
 
-    private let httpClient = DefaultHTTPClient()
+    private let httpClient = OnFirstUseHTTPClient()
+    /// Tests: whether Readium's HTTP client has been made.
+    var httpClientIsMade: Bool { httpClient.isMade }
     private lazy var assetRetriever = AssetRetriever(httpClient: httpClient)
     private lazy var opener = PublicationOpener(
         parser: DefaultPublicationParser(
@@ -278,6 +280,35 @@ final class BookOpener {
             author: publication.metadata.authors.map(\.name).joined(separator: ", "),
             cover: cover
         )
+    }
+}
+
+/// Readium's HTTP client, made the first time Readium asks for something over the network, which an EPUB on the device
+/// never does. Made up front, its user agent and URL session held main 78 ms of CI's iPad's launch (probe run
+/// 47801915042), before the first frame of a reopen. Made off main, it is given a user agent that doesn't ask
+/// `UIDevice`.
+final class OnFirstUseHTTPClient: HTTPClient, @unchecked Sendable {
+    private let client = OSAllocatedUnfairLock<DefaultHTTPClient?>(uncheckedState: nil)
+    /// Tests: whether the client has been made.
+    var isMade: Bool { client.withLockUnchecked { $0 != nil } }
+
+    func stream(request: any HTTPRequestConvertible,
+                consume: @escaping (Data, Double?) -> HTTPResult<Void>) async -> HTTPResult<HTTPResponse> {
+        let made = client.withLockUnchecked { client in
+            if let client { return client }
+            let new = DefaultHTTPClient(userAgent: Self.userAgent)
+            client = new
+            return new
+        }
+        return await made.stream(request: request, consume: consume)
+    }
+
+    /// `Gatefold/1.0 iOS/26.1`: the app and the system, as Readium's own names them.
+    static var userAgent: String {
+        let info = Bundle.main.infoDictionary
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        return "\(info?["CFBundleName"] as? String ?? "Gatefold")/\(info?["CFBundleShortVersionString"] as? String ?? "0") "
+            + "iOS/\(version.majorVersion).\(version.minorVersion)"
     }
 }
 
