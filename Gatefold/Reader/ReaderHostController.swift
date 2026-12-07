@@ -274,6 +274,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var lastTurnForward = true
     /// Which chapter the navigator keeps loaded beside the page: nil none, true the one after, false the one before.
     private var chapterReadyForward: Bool?
+    /// The first chapter kept beside the page after the open, whose request's wait is counted apart (`ServerWaits
+    /// .openNeighbour(ms:)`, gatefold#94): no web view of the reader's own has a running page process for it to reuse.
+    private enum OpenNeighbour {
+        /// Asked for while these loads were laid out; its own is the first one after them off the screen.
+        case asked(before: Set<Int>)
+        case seen(Int)
+        case counted
+    }
+    /// Nil until the first chapter kept beside the page is asked for.
+    private var openNeighbour: OpenNeighbour?
 
     /// Keeps the chapter beside the nearer end of the one he's in loaded beside the page, so a turn across that end finds
     /// it ready. With none, the leaf lay flat over his old page for 1.4 s while the next chapter loaded into the page's
@@ -297,6 +307,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
            publication.readingOrder.indices.contains(index + (forward ? 1 : -1)) {
             loseLoadMessages(of: Self.fileName(publication.readingOrder[index + (forward ? 1 : -1)].href))
         }
+        if openNeighbour == nil { openNeighbour = .asked(before: Set(navigator.spreadLoads.map(\.id))) }
         navigator.preload(previousPositions: forward ? 0 : 1, nextPositions: forward ? 1 : 0)
         readerLog.notice("chapter ready: the one \(forward ? "after" : "before", privacy: .public) loads beside the page; the app's footprint \(MemoryFootprint.text(MemoryFootprint.appBytes()), privacy: .public)")
     }
@@ -7460,8 +7471,19 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         let events = loads.look(looks, ms: ReaderModel.ms(since: loadsClock))
         if what == Self.pageLoads {
+            if case let .asked(before) = openNeighbour {
+                let shown = page.viewIfLoaded.flatMap { Self.webViewOnScreen(in: $0) }
+                if let load = laidOut.first(where: { !before.contains($0.id) && $0.webView !== shown }) {
+                    openNeighbour = .seen(load.id)
+                }
+            }
             for event in events where event.what == .requestReached {
                 let kind: ServerWaits.Kind = loads.isFirstDocument(event.id) == false ? .later : .first
+                if case let .seen(id) = openNeighbour, id == event.id {
+                    openNeighbour = .counted
+                    serverWaits.openNeighbour(ms: event.ms)
+                    readerLog.notice("chapter load: load \(id, privacy: .public) is the open's first chapter kept beside the page, counted apart (gatefold#94)")
+                }
                 if let batch = serverWaits.add(kind, ms: event.ms) { GatefoldTelemetry.shared.capture(batch, sent: .batch) }
             }
             // A request at the server that stands still unanswered, counted once a load by how far the server got.

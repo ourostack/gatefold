@@ -362,7 +362,8 @@ final class GatefoldTelemetry: @unchecked Sendable {
     /// chapter requests reached the server in each bucket after their load was first seen; the loads in all; and why it
     /// was sent. Then the requests that stood still unanswered at the server, by how far the server got with each
     /// (`unanswered_<stage>`), and of those how many WebKit stopped (`unanswered_stopped`, gatefold#94); and the loads
-    /// whose request hadn't reached the server when they stood still, by kind (`unreached_<kind>`). Counts only,
+    /// whose request hadn't reached the server when they stood still, by kind (`unreached_<kind>`). And the wait of the
+    /// chapter kept beside the page after an open, apart (`open_neighbour_<bucket>`, gatefold#94). Counts only,
     /// nothing about the book.
     static func serverWaitsProperties(_ counts: ServerWaits.Counts, sent: TurnFrames.Sent) -> [String: Value] {
         var p: [String: Value] = ["loads": .int(counts.loads), "sent": .string(sent.rawValue)]
@@ -374,6 +375,7 @@ final class GatefoldTelemetry: @unchecked Sendable {
         for stage in RequestServe.Stage.allCases { p["unanswered_\(stage.rawValue)"] = .int(counts.unanswered(stage)) }
         p["unanswered_stopped"] = .int(counts.unansweredStopped)
         for kind in ServerWaits.Kind.allCases { p["unreached_\(kind.rawValue)"] = .int(counts.unreached(kind)) }
+        for bucket in ServerWaits.Bucket.allCases { p["open_neighbour_\(bucket.rawValue)"] = .int(counts.openNeighbour(bucket)) }
         return p
     }
 
