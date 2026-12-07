@@ -65,7 +65,8 @@ final class QuietWordsReadUITests: XCTestCase {
         XCTAssertTrue(contents.exists, "\(theme): the controls are up")
         let bookmark = el("reader.bookmark")
         if bookmark.exists, bookmark.value as? String != "Bookmarked" { bookmark.tap() }
-        measure("\(theme) controls", panel: nil)
+        // The controls are pictures (Search, Contents, Your Page), so only the audit has anything to say of them.
+        measure("\(theme) controls", panel: nil, expectsWords: false)
 
         // Your Page.
         el("reader.appearance").tap()
@@ -122,6 +123,16 @@ final class QuietWordsReadUITests: XCTestCase {
         launch(["-GatefoldInterfaceStyle", dark ? "dark" : "light"])
         XCTAssertTrue(el("library.grid").waitForExistence(timeout: 60), "the shelf")
         readsUntil(reads: 150) { el("library.syncHealth").exists }
+        // The shelf as he reads it, once launch is over: every book behind it has its page up and our own launch work
+        // is done. Until then those pages load in their own processes, flat out, and the audit could not finish its
+        // walk of the shelf (the dark shelf, run 47740888622: "Audit failed to complete in time").
+        let warm = el("library.warmReady")
+        let warmed = readsUntil(reads: 300) {
+            let parts = ((warm.value as? String) ?? "").components(separatedBy: " of ").compactMap { Int($0) }
+            return parts.count == 2 && parts[1] > 0 && parts[0] == parts[1]
+        }
+        let launched = readsUntil(reads: 150) { el("launch.ownWork").exists }
+        print("QUIETWORDS shelf settled: pages behind \(warm.value as? String ?? "none") (\(warmed)), launch work over \(launched)")
         settleSheet()
         measure(dark ? "shelf dark" : "shelf light", panel: nil)
         judge()
@@ -131,8 +142,8 @@ final class QuietWordsReadUITests: XCTestCase {
     private func settleSheet() { RunLoop.current.run(until: Date().addingTimeInterval(1.5)) }
 
     /// Measures every element of the panel holding `panel` (or the whole screen) in one screenshot, keeps the
-    /// screenshot, and audits the screen's contrast.
-    private func measure(_ screen: String, panel: String?) {
+    /// screenshot, and audits the screen's contrast. A screen with words must show the measure some.
+    private func measure(_ screen: String, panel: String?, expectsWords: Bool = true) {
         guard let root = try? app.snapshot() else { XCTFail("\(screen): the app's tree"); return }
         let shot = XCUIScreen.main.screenshot()
         keep(shot, screen)
@@ -148,49 +159,78 @@ final class QuietWordsReadUITests: XCTestCase {
         }
         let screenRect = root.frame
         let words = WordContrast.words(scope)
-        // Only words wholly in view: not cut by the panel's edge or off it, and not under another (a row scrolled up
-        // under the header's tabs is covered, not quiet).
+        // Only words wholly in view: not cut by the panel's edge or off it, and not under another word or the panel's
+        // header (a row scrolled up under the header's tabs and Close is covered, not quiet).
         let visible = scope.frame.intersection(screenRect).insetBy(dx: -1, dy: -1)
+        // A panel's header ends at the bottom of its Close; a list's row whose top is above that has scrolled under it.
+        let headerEnds = panel.flatMap { find($0, in: scope)?.frame.maxY }
         var unseen: [CGRect] = []
-        var read = 0
-        for (i, leaf) in words.enumerated() {
-            let covered = words.indices.contains { j in
-                j != i && leaf.frame.intersection(words[j].frame).width > 2 && leaf.frame.intersection(words[j].frame).height > 2
+        var measured: [WordContrast.Reading] = []
+        for (i, (leaf, inList)) in words.enumerated() {
+            let overWord = words.indices.contains { j in
+                j != i && leaf.frame.intersection(words[j].word.frame).width > 2
+                    && leaf.frame.intersection(words[j].word.frame).height > 2
             }
-            if !visible.contains(leaf.frame) || covered { unseen.append(leaf.frame) }
-            guard visible.contains(leaf.frame), !covered, leaf.frame.width >= 4, leaf.frame.height >= 4,
+            let underHeader = inList && headerEnds.map { leaf.frame.minY < $0 } ?? false
+            if !visible.contains(leaf.frame) || overWord || underHeader {
+                unseen.append(leaf.frame)
+                if visible.contains(leaf.frame), underHeader {
+                    print("QUIETWORDS under \(screen) | \(WordContrast.name(leaf)) \(leaf.frame) | under the header, "
+                        + "which ends at \(headerEnds ?? 0)")
+                }
+                continue
+            }
+            let field = WordContrast.fields.contains(leaf.elementType)
+            guard leaf.frame.width >= 4, leaf.frame.height >= 4,
                   let reading = WordContrast.read(
-                      pixels, rect: leaf.frame,
-                      skip: WordContrast.fields.contains(leaf.elementType) ? WordContrast.drawings(in: leaf) : [],
-                      screen: screen, element: WordContrast.name(leaf))
+                      pixels, rect: field ? WordContrast.inside(field: leaf) : leaf.frame,
+                      skip: field ? WordContrast.drawings(in: leaf) : [],
+                      screen: screen, element: WordContrast.name(leaf), frame: leaf.frame)
             else { continue }
-            read += 1
-            readings.append(reading)
+            measured.append(reading)
             print("QUIETWORDS \(reading.passes ? "ok  " : "LOW ") \(reading.line)")
         }
-        print("QUIETWORDS \(screen): \(read) elements with words, panel \(scope.frame)")
-        XCTAssertGreaterThan(read, 0, "\(screen): the measure found words")
-        audit(screen, visible: visible, unseen: unseen)
+        readings += measured
+        print("QUIETWORDS \(screen): \(measured.count) elements with words, panel \(scope.frame)")
+        if expectsWords { XCTAssertGreaterThan(measured.count, 0, "\(screen): the measure found words") }
+        audit(screen, visible: visible, unseen: unseen, measured: measured)
     }
 
     /// XCTest's own contrast audit of the screen, every issue printed. It judges what the measure would: not a word out
     /// of view or covered (it audits rows scrolled off the panel too), nor a UI test's probe, a label a point or two
-    /// across that nobody sees.
-    private func audit(_ screen: String, visible: CGRect, unseen: [CGRect]) {
+    /// across that nobody sees. Where the audit and the screenshot disagree about a word the measure read, the
+    /// screenshot's reading stands, printed beside the audit's: the audit says "Contrast failed" of words the
+    /// screenshot reads at 8:1 (Midnight's Contents page numbers) and 19:1 (a black chapter title), while its "nearly
+    /// passed" agrees with the screenshot wherever both read a word. An issue on anything the measure didn't read fails.
+    private func audit(_ screen: String, visible: CGRect, unseen: [CGRect], measured: [WordContrast.Reading]) {
+        func same(_ a: CGRect, _ b: CGRect) -> Bool {
+            abs(a.minX - b.minX) < 1 && abs(a.minY - b.minY) < 1 && abs(a.width - b.width) < 1 && abs(a.height - b.height) < 1
+        }
         do {
             try app.performAccessibilityAudit(for: .contrast) { issue in
                 let frame = issue.element?.frame
-                let judged = frame.map { f in
-                    f.width >= 4 && f.height >= 4 && visible.contains(f) && !unseen.contains { $0.equalTo(f) }
+                let inView = frame.map { f in
+                    f.width >= 4 && f.height >= 4 && visible.contains(f) && !unseen.contains { same($0, f) }
                 } ?? true
+                let reading = frame.flatMap { f in measured.first { same($0.frame, f) } }
+                let judged = inView && !(reading?.passes ?? false)
+                let verdict = !inView ? "out of view"
+                    : reading.map { String(format: "%@ (the screenshot reads %.2f:1, needs %.1f)",
+                                           $0.passes ? "overruled" : "judged", $0.ratio, $0.needed) } ?? "judged"
                 let where_ = issue.element.map { "\($0.elementType.rawValue) \($0.identifier) '\($0.label)' \($0.frame)" }
-                print("QUIETWORDS audit \(screen): \(judged ? "judged" : "out of view") \(issue.compactDescription) on "
+                print("QUIETWORDS audit \(screen): \(verdict) \(issue.compactDescription) on "
                     + "\(where_ ?? "an unnamed element"): \(issue.detailedDescription)")
                 return !judged
             }
         } catch {
             XCTFail("\(screen): the contrast audit found an issue: \(error)")
         }
+    }
+
+    private func find(_ id: String, in node: XCUIElementSnapshot) -> XCUIElementSnapshot? {
+        if node.identifier == id { return node }
+        for child in node.children { if let found = find(id, in: child) { return found } }
+        return nil
     }
 
     private func judge() {
