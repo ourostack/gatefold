@@ -1110,14 +1110,24 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// that spread, while the scroll view stayed at 6880 for as long as he stayed (main run 46709687455). The script's
     /// answer is the web content's; the scroll view's is the screen's. Watched on `contentOffset` (KVO), as a brush's
     /// lay-back is (gatefold#855), with nothing polled. A move on a page he can see is held behind a picture of it.
+    /// A screen that can't be read is no screen that came: a change of the scroll view's size between its width
+    /// agreeing with the page's and the read clears the agreement (KVO), and the read came back nil. It returned true
+    /// with the scroll view never moved, at 0 of 13940 pt (PR run 47817842620, gatefold#1140). It waits for the
+    /// agreement again instead (`screenWhenSized`, on KVO, nothing polled), and says false if the screen still can't be
+    /// read.
     func bringScreen(to place: Locator) async -> Bool {
         // Put on a spread by the page's own width only (gatefold#1079).
         await screenTakesThePagesWidth()
         #if DEBUG
         afterTheScreenTookThePagesWidthForTest?()
         #endif
-        guard let progression = place.locations.progression, let screen = screenNow(),
-              let scroll = Self.webViewOnScreen(in: navigator.view)?.scrollView else { return true }
+        guard let progression = place.locations.progression else { return true }
+        var read = screenNow()
+        if read == nil { read = await screenWhenSized(within: Self.landingScreenWait) }
+        guard let screen = read, let scroll = Self.webViewOnScreen(in: navigator.view)?.scrollView else {
+            readerLog.notice("screen: bringScreen read no screen once the scroll view took the page's width, nor within \(Self.landingScreenWait, privacy: .public); it never came")
+            return false
+        }
         guard ScreenPageGeometry.document(screen.path, isChapter: place.href.string) else { return false }
         // His words' spread is the one that holds them, on its left page or its right (`ScreenPageGeometry.holds`).
         let shows: @MainActor () -> Bool = { [weak self] in
