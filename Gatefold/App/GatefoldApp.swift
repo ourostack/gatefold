@@ -16,7 +16,7 @@ struct GatefoldApp: App {
         // it can only reach its own first (already Midnight) frame sooner, so the time is logged.
         let entered = LaunchClock.sinceLaunch
         let enteredCPU = CPUClock.launchText()
-        _ = QuickLookLink.keep()
+        OwnLaunchWork.measure("app init: Quick Look") { _ = QuickLookLink.keep() }
         #if DEBUG
         if LaunchOptions.clearMetalCache { ShaderCache.clearForUITest() }
         MainThreadWatch.startIfUITest()
@@ -27,15 +27,25 @@ struct GatefoldApp: App {
         FrameLog.startIfAsked()
         if let seconds = LaunchOptions.endsAfterSeconds { EndItself.after(seconds) }
         #endif
-        // Readium's own log lines (its end hold's stops among them) go to the reader log.
-        ReadiumLog.enable()
-        // Counts-only download telemetry (TestFlight and release builds only), each report saying phone, pad or foldable.
-        GatefoldTelemetry.shared.learnDeviceClass()
-        GatefoldTelemetry.shared.start()
-        let model = AppModel()
+        // Our own work before the first frame is measured in pieces (`OwnLaunchWork`), held together to 50 ms; the test
+        // harness's work above is not ours. Readium's log and the telemetry wait for the first frame (`afterFirstFrame`).
+        let model = OwnLaunchWork.measure("app init: model") { AppModel() }
         _app = State(initialValue: model)
-        ActionHandlers.bind(to: model)
+        OwnLaunchWork.measure("app init: actions") { ActionHandlers.bind(to: model) }
         readerLog.notice("launch: app entered \(entered, privacy: .public) s after the process started (\(enteredCPU, privacy: .public)); model ready at \(LaunchClock.sinceLaunch, privacy: .public) s")
+    }
+
+    /// What the first frame doesn't need, once it is up: Readium logs only as a book is read, and nothing is reported
+    /// before the shelf is up. Before the first frame they took 40 and 30 ms of CI's iPad's launch (probe run 47801915042).
+    @MainActor private static func afterFirstFrame() async {
+        await Task.yield()
+        // Readium's own log lines (its end hold's stops among them) go to the reader log.
+        OwnLaunchWork.measure("after the first frame: Readium log") { ReadiumLog.enable() }
+        // Counts-only download telemetry (TestFlight and release builds only), each report saying phone, pad or foldable.
+        OwnLaunchWork.measure("after the first frame: telemetry") {
+            GatefoldTelemetry.shared.learnDeviceClass()
+            GatefoldTelemetry.shared.start()
+        }
     }
 
     var body: some Scene {
@@ -57,6 +67,7 @@ struct GatefoldApp: App {
                     OwnLaunchWork.firstFrame()
                     // The Metal curl's pipeline (gatefold#1048), made off main from the first frame.
                     if LaunchOptions.metalCurl { Task { await MetalCurl.prepare() } }
+                    await Self.afterFirstFrame()
                     await WebWarmup.startUnlessABookOpens(bookAsked: app.openBookID != nil)
                 }
                 #if DEBUG
@@ -529,6 +540,17 @@ struct RootView: View {
                     .font(.system(size: 1))
                     .opacity(0.01)
                     .accessibilityIdentifier("launch.ownWork")
+                    .accessibilityValue(told)
+                    .allowsHitTesting(false)
+            }
+        }
+        // UI tests only: our own work before the first frame, once the 5 s after it are over (`OwnLaunchWork`).
+        .overlay(alignment: .topLeading) {
+            if LaunchOptions.isUITest, let told = OwnLaunchWork.shared.toldBefore {
+                Text("own work before")
+                    .font(.system(size: 1))
+                    .opacity(0.01)
+                    .accessibilityIdentifier("launch.ownWorkBefore")
                     .accessibilityValue(told)
                     .allowsHitTesting(false)
             }
