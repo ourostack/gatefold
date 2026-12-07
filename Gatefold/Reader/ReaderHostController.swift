@@ -1365,6 +1365,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let firstChapters = opening
         let made = kept + fresh
         countersMadeForTest += fresh.count
+        fresh.forEach(noteMadeForTest)
         guard !made.isEmpty else { Self.countingTurns.done(self); finished(); return }
         let workers = Counters(made)
         // The page's own bands (`navigatorContentInset`): without them a tablet counter laid its words out
@@ -1413,6 +1414,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                             guard let fresh = try? Self.makeNavigator(publication: self.publication, at: nil, preferences: self.preferences) else { return }
                             readerLog.notice("pages: a counter stopped answering in \(link.url().removingFragment().string, privacy: .public) while the others answered \(pulse.answers, privacy: .public) times; a fresh one takes its place")
                             self.countersMadeForTest += 1
+                            self.noteMadeForTest(fresh)
                             self.place(fresh, insets)
                             workers.navigators = workers.navigators.map { $0 === counting ? fresh : $0 }
                             Self.stopLoading(counting.view)
@@ -6633,6 +6635,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Tests: chapters counted, and each counter's web views' content processes as it counted its first chapter.
     private(set) var chaptersCountedForTest = 0
     private(set) var firstChapterProcessesForTest: [ObjectIdentifier: Set<Int32>] = [:]
+    /// Tests: each counter made, in order, by identity. A count's counters are let go as it ends, so a test reads what
+    /// they did from these and `firstChapterProcessesForTest`, which outlive them, not from the counters it holds now.
+    private(set) var countersMadeIDsForTest: [ObjectIdentifier] = []
+    private func noteMadeForTest(_ counting: EPUBNavigatorViewController) {
+        let id = ObjectIdentifier(counting)
+        countersMadeIDsForTest.append(id)
+        // A counter let go frees its identity for the next one made: its first chapter is its own.
+        firstChapterProcessesForTest[id] = nil
+    }
     private func noteCountedForTest(by counting: EPUBNavigatorViewController) {
         chaptersCountedForTest += 1
         let id = ObjectIdentifier(counting)

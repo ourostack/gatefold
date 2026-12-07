@@ -30,21 +30,26 @@ import UIKit
         // their start.
         host.stopCounting()
         let madeBefore = host.countersMadeForTest
+        let madeIDsBefore = host.countersMadeIDsForTest.count
         let countedBefore = host.chaptersCountedForTest
         try #require(host.counterProcessesForTest.isEmpty, "no counter is left from the open's count")
         await rig.model.refreshScreenNumbers(recount: true)
         // Every process a counter shows from its start until each counter has counted its first chapter, looked at
-        // every 20 ms: a web view lives at least as long as its file's load, hundreds of ms.
+        // every 20 ms: a web view lives at least as long as its file's load, hundreds of ms. Waited on by what the count
+        // recorded, which outlives its counters: a count of 3 chapters with 3 counters lets them go as its last chapter
+        // is counted, and a wait on the counters it still held never saw them all at their first chapter (App run
+        // 47715240032: "the count made 3 counters and 0 counted a first chapter (3 chapters counted)").
         var seen: Set<Int32> = []
         let until = ContinuousClock.now + .seconds(90)
         while ContinuousClock.now < until {
             seen.formUnion(host.counterProcessesForTest)
-            let counters = host.counterProcessesByCounterForTest.keys
-            if !counters.isEmpty, counters.allSatisfy({ host.firstChapterProcessesForTest[$0] != nil }) { break }
+            let made = host.countersMadeIDsForTest.dropFirst(madeIDsBefore)
+            if !made.isEmpty, made.allSatisfy({ host.firstChapterProcessesForTest[$0] != nil }) { break }
+            if !host.countingForTest, host.chaptersCountedForTest > countedBefore { break }
             try await Task.sleep(for: .milliseconds(20))
         }
         let made = host.countersMadeForTest - madeBefore
-        let counters = Set(host.counterProcessesByCounterForTest.keys)
+        let counters = Set(host.countersMadeIDsForTest.dropFirst(madeIDsBefore))
         let atFirstChapter = host.firstChapterProcessesForTest.filter { counters.contains($0.key) }
         try #require(made == 3 && atFirstChapter.count == 3,
                      "the count made \(made) counters and \(atFirstChapter.count) counted a first chapter (\(host.chaptersCountedForTest - countedBefore) chapters counted)")
