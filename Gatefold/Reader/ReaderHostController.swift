@@ -408,14 +408,38 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// fade).
     private var turnsDrawnForTest: [TurnFrames.Drawn: Int] = [:]
     /// UI tests (`-GatefoldJudgeTurns`): the turn under way's frames, and each judged turn so far.
-    private var judgedTurn: (frames: DeferredSwipeFrames, drawn: String, undrawn: Int, firstEdge: Double?)?
+    private var judgedTurn: JudgedTurn?
     private var judgedTurnWatch: TurnFrameWatch?
     private var turnsJudged: [String] = []
+    /// Each judged turn's number, so a frame's commit read after its turn has ended is never counted in the next.
+    private var judgedTurnSerial = 0
+
+    /// UI tests: one judged turn's frames so far.
+    private struct JudgedTurn {
+        var frames: DeferredSwipeFrames
+        var drawn: String
+        /// Frames committed with the curl showing and no leaf drawn.
+        var undrawn = 0
+        /// Ticks that saw no leaf drawn whose frame's commit drew it: the tick ran first, and the frame showed the leaf.
+        var drawnAtCommit = 0
+        /// Ticks with no leaf drawn whose frame hasn't committed yet: counted as undrawn if the turn ends first.
+        var waiting = 0
+        var firstEdge: Double?
+        /// What each undrawn frame showed, once read.
+        var seen: [String] = []
+        /// Whether the turn has sent the move beneath: the page under the overlay may be the one it turns to.
+        var moveSent = false
+    }
 
     /// UI tests: records each display frame of this turn, from its curl showing until it has landed, as a deferred
     /// swipe's are (`DeferredSwipeFrames`), then says in `reader.turnsJudged` what drew it, whether its frames were whole,
     /// its first leaf's edge (a curl that starts mid-page jumped) and the frames its curl showed with no renderer having
     /// drawn its leaf (blank). Each frame's edge is the one drawn (`CurlModel.drawnEdge`), by Metal or SwiftUI.
+    ///
+    /// A display link's tick runs before its frame's commit, where SwiftUI builds what changed. So a tick that sees no leaf
+    /// drawn is judged at that commit (`judgeUndrawnTick`): drawn there, its frame showed the leaf; not drawn, the frame
+    /// is undrawn, and what the screen showed is read from the screen (main run 47844143883 counted 1 such frame on a
+    /// SwiftUI turn, with nothing to say which).
     private func judgeTurn(forward: Bool) {
         // A turn still being judged when the next begins is said as it stands, never dropped: its frames say why it
         // didn't end (probe run 47786619729 lost a SwiftUI turn's verdict this way).
@@ -424,7 +448,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         var frames = DeferredSwipeFrames(forward: forward)
         frames.add(.lift)
         frames.add(.turn)
-        judgedTurn = (frames, turnDrawn?.rawValue ?? "none", 0, nil)
+        judgedTurnSerial += 1
+        judgedTurn = JudgedTurn(frames: frames, drawn: turnDrawn?.rawValue ?? "none")
         curl.drawnEdge = nil
         curl.builtBySwiftUI = 0
         var leafSeen = false, flatAfter = 0
@@ -436,7 +461,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     self.judgedTurn?.frames.add(.leaf(edge))
                     leafSeen = true
                 } else {
-                    self.judgedTurn?.undrawn += 1
+                    self.judgeUndrawnTick()
                 }
             } else {
                 self.judgedTurn?.frames.add(.flat)
@@ -454,10 +479,87 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard let t = judgedTurn else { return }
         judgedTurn = nil
         let f = t.frames
-        let verdict = "\(t.drawn) \(f.whole ? "whole" : "not whole") first \(t.firstEdge.map { String(format: "%.2f", $0) } ?? "none") undrawn \(t.undrawn) stood \(f.longestStand) back \(f.framesBack) finished \(f.finished)\(unfinished ? " unfinished" : "")"
+        // A tick whose frame hasn't committed yet is counted as undrawn: nothing says its frame showed the leaf.
+        let undrawn = t.undrawn + t.waiting
+        let seen = t.seen + Array(repeating: "its frame not yet committed", count: t.waiting)
+        let verdict = "\(t.drawn) \(f.whole ? "whole" : "not whole") first \(t.firstEdge.map { String(format: "%.2f", $0) } ?? "none") undrawn \(undrawn) stood \(f.longestStand) back \(f.framesBack) finished \(f.finished)\(unfinished ? " unfinished" : "") ticks before the leaf's commit \(t.drawnAtCommit)\(seen.isEmpty ? "" : " (undrawn: \(seen.joined(separator: "; ")))")"
         readerLog.notice("turn judged: \(verdict, privacy: .public); frames: \(f.sequence, privacy: .public); SwiftUI built it \(self.curl.builtBySwiftUI, privacy: .public) times")
         turnsJudged.append(verdict)
         markForTest("reader.turnsJudged", turnsJudged.joined(separator: " | "))
+    }
+
+    /// UI tests: a judge's tick saw the curl showing with no leaf drawn. The tick runs before its frame's commit, so the
+    /// frame is judged after that commit (a run loop observer after Core Animation's): a leaf drawn by then was in the frame,
+    /// and none drawn means the frame went to the screen with the curl showing and no leaf. That frame's screen is read:
+    /// whether the page under the overlay was shown or hidden, whether the move beneath had been sent, how many times
+    /// SwiftUI had built the curl, and its pixels against the leaf's (`undrawnFrameSeen`).
+    private func judgeUndrawnTick() {
+        guard judgedTurn != nil else { return }
+        judgedTurn?.waiting += 1
+        let serial = judgedTurnSerial
+        // Core Animation commits main's changes as the run loop is about to wait, at order 2,000,000: one run later than that
+        // on the same pass sees what this tick's frame committed.
+        let after = CFRunLoopObserverCreateWithHandler(kCFAllocatorDefault, CFRunLoopActivity.beforeWaiting.rawValue, false,
+                                                       2_000_001) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.undrawnTickCommitted(serial: serial) }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), after, .commonModes)
+    }
+
+    private func undrawnTickCommitted(serial: Int) {
+        guard !closed, serial == judgedTurnSerial, var t = judgedTurn, t.waiting > 0 else { return }
+        t.waiting -= 1
+        if let edge = curl.drawnEdge {
+            t.drawnAtCommit += 1
+            if t.firstEdge == nil { t.firstEdge = edge }
+            t.frames.add(.leaf(edge))
+            judgedTurn = t
+            return
+        }
+        t.undrawn += 1
+        let page = navigator.view!
+        let shown = page.alpha > 0.01 && !page.isHidden && page.window != nil
+        let state = "SwiftUI built it \(curl.builtBySwiftUI) times, move \(t.moveSent ? "sent" : "not sent"), page \(shown ? "shown" : String(format: "hidden (alpha %.2f)", page.alpha))"
+        // The screen is copied for a turn's first undrawn frame only, after its judgement is taken: the copy holds main,
+        // so a second read could make a later frame late and judge the read, not the turn.
+        let reads = t.undrawn == 1
+        judgedTurn = t
+        guard reads else {
+            let seen = "\(state), the screen not read (read once a turn)"
+            readerLog.notice("turn judged: a frame committed with the curl showing and no leaf drawn: \(seen, privacy: .public)")
+            judgedTurn?.seen.append(seen)
+            return
+        }
+        // Read after the run loop's pass, never in its observer: copying the screen renders it.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.closed else { return }
+            // A leaf drawn by the time the screen is read was drawn in a later commit, which the copy may show.
+            let seen = "\(state), the screen \(self.undrawnFrameSeen())\(self.curl.drawnEdge == nil ? "" : " (read after a later commit drew the leaf)")"
+            readerLog.notice("turn judged: a frame committed with the curl showing and no leaf drawn: \(seen, privacy: .public)")
+            if serial == self.judgedTurnSerial { self.judgedTurn?.seen.append(seen) }
+        }
+    }
+
+    /// UI tests: the screen as last drawn (`drawHierarchy`, at 1x), over the page, against the leaf: the leaf's page as it
+    /// was ("as the leaf"), paper alone or one colour ("bare"), or something else, with the 24x32 signatures' difference.
+    private func undrawnFrameSeen() -> String {
+        guard let window = view.window, let page = navigator.view, let top = curl.top else { return "unread (no window or leaf)" }
+        // The leaf is the whole page, or the web view's own picture where it sits on the page (`topFrame`).
+        let onPage = curl.topFrame ?? page.bounds
+        let rect = page.convert(onPage, to: window)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let shot = UIGraphicsImageRenderer(size: rect.size, format: format).image { _ in
+            _ = window.drawHierarchy(in: CGRect(origin: CGPoint(x: -rect.minX, y: -rect.minY), size: window.bounds.size),
+                                     afterScreenUpdates: false)
+        }
+        guard let screen = PageSignature(shot), let leaf = PageSignature(top) else { return "unread (no signature)" }
+        let paper = PageSignature.rgb(UIColor(curl.paper))
+        let difference = screen.differences(from: leaf)
+        if screen.matches(leaf) { return "as the leaf (\(difference))" }
+        if screen.isBare(paper: paper) { return "bare, mean grey \(Int(screen.mean)) (\(difference))" }
+        return "unlike the leaf (\(difference))"
     }
 
     /// Set once this install has curled a page, so the counts mark its first curl alone
@@ -4666,6 +4768,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             readerLog.notice("turn: the page it reaches read before it moves: \(reached == nil ? "none" : reached?.text.highlight != nil ? "its words" : "the next chapter's start", privacy: .public)\(known != nil ? " (read as the page sat still)" : "", privacy: .public)")
         }
         let moveBeneath = turnSignposts.beginInterval("turn: move beneath", id: turnPost)
+        judgedTurn?.moveSent = true
         let moved = await arrivalTurn {
             forward
                 ? await self.navigator.goForward(options: .init(animated: false))

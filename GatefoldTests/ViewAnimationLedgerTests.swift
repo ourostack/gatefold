@@ -69,6 +69,25 @@ final class ViewAnimationLedgerTests: XCTestCase {
         XCTAssertTrue(held.contains("frame 1,2 3x4"), held)
     }
 
+    /// UIKit's block state can be told an animation stopped with no animation at all: the reopen's launch on CI's iPad
+    /// crashed in the ledger's pairing of copies, which read the missing animation's type (gatefold#1148's run
+    /// 47872464887, ipad-reviewer-rest: `swift_getObjectType` < `describe` < `pairCopy` < `stopped`, from
+    /// `-[UIViewAnimationStateAccessibility animationDidStop:finished:]` through XCTest's `XCTAnimationDidStop`). The
+    /// stop still takes one from the count, as XCTest's own does, and pairs with nothing.
+    func testAStopWithNoAnimationTakesOneFromTheCountAndPairsNothing() {
+        let animation = CABasicAnimation(keyPath: "opacity")
+        animation.fromValue = 1
+        animation.duration = 0.45
+        let block = NSObject()
+        defer { ViewAnimationLedger.forget(animation) }
+
+        ViewAnimationLedger.started(animation, by: block)
+        let before = ViewAnimationLedger.count
+        ViewAnimationLedger.stopped(nil, by: block)
+        XCTAssertEqual(ViewAnimationLedger.count, before - 1, "the stop takes one away, as XCTest's count does")
+        XCTAssertEqual(open("opacity", 0.45), 1, "and closes nothing: there is nothing to pair it to")
+    }
+
     /// XCTest keeps one count, not a set (`+[XCTAnimationsIdleNotifier animationDidStart]` adds one, its
     /// `animationDidStop` takes one away, never below none), so an animation that starts twice and stops once holds
     /// every tap after it. The ledger counts the same way, and says which one it was. The starts and the stop go
