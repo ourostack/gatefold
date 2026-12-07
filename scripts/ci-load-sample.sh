@@ -58,6 +58,13 @@ while :; do
     printf "runnable threads (* in the simulator):"
     sort -rn "$tmp/top" 2>/dev/null | head -8 | awk '{ $1 = $1; printf " %s,", $0 }' | sed 's/,$//'
     echo
+    # The reader's CPU time so far: the app under test and each web content process, so a stretch of reading can be
+    # costed from two samples' difference (gatefold#94: a web view waiting in the window keeps its page process busy?).
+    for p in $(pgrep -x Gatefold) $(pgrep -x com.apple.WebKit.WebContent); do ps -o pid=,time=,comm= -p "$p"; done | awk '
+      { n = split($2, t, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + t[i]
+        c = $3; sub(/.*\//, "", c); sub(/^com\.apple\.WebKit\./, "", c)
+        out = out sprintf("%s%s %d %.2f s", sep, c, $1, s); sep = ", " }
+      END { printf "reader cpu time: %s\n", NR ? out : "none" }'
     : > "$tmp/top"
   } >> "$out" 2>&1
   sleep "$every"
