@@ -1,0 +1,4 @@
+main|iPad Pro 13-inch|ipad-place-jumps
+main|iPhone Duo|duo-scroll
+iPad Pro 13-inch	300	# an estimate until CI has run it: a launch, then three switches to Scroll and back, each to 12 s before the fix
+iPhone Duo	240	# an estimate until CI has run it
