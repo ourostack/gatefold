@@ -520,8 +520,17 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let page = navigator.view!
         let shown = page.alpha > 0.01 && !page.isHidden && page.window != nil
         let state = "SwiftUI built it \(curl.builtBySwiftUI) times, move \(t.moveSent ? "sent" : "not sent"), page \(shown ? "shown" : String(format: "hidden (alpha %.2f)", page.alpha))"
+        // The screen is copied for a turn's first undrawn frame only, after its judgement is taken: the copy holds main,
+        // so a second read could make a later frame late and judge the read, not the turn.
+        let reads = t.undrawn == 1
         judgedTurn = t
-        // Read after the commit handlers have run, never inside one: copying the screen renders it.
+        guard reads else {
+            let seen = "\(state), the screen not read (read once a turn)"
+            readerLog.notice("turn judged: a frame committed with the curl showing and no leaf drawn: \(seen, privacy: .public)")
+            judgedTurn?.seen.append(seen)
+            return
+        }
+        // Read after the run loop's pass, never in its observer: copying the screen renders it.
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.closed else { return }
             // A leaf drawn by the time the screen is read was drawn in a later commit, which the copy may show.
