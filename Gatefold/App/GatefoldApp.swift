@@ -55,7 +55,7 @@ struct GatefoldApp: App {
                     LaunchClock.firstFrame(); OwnLaunchWork.firstFrame()
                     // UI tests (`-GatefoldMetalCurl`, gatefold#1048): the Metal curl's pipeline, made once launch is quiet.
                     if LaunchOptions.metalCurl { Task { await MetalCurl.prepareWhenQuiet() } }
-                    await WebWarmup.startUnlessABookOpens(bookAsked: app.openBookID != nil)
+                    await WebWarmup.startUnlessABookOpens()
                 }
                 #if DEBUG
                 .task { LaunchMarkRenderer.renderIfAsked() }
@@ -186,17 +186,10 @@ enum WebWarmup {
     /// none now (`start`).
     static var when: Start { LaunchOptions.webWarmup ?? .quiet }
 
-    /// Starts WebKit after the first frame (`when`), unless a book has already begun to or `GatefoldNoWarm` is set. A
-    /// launch that opens a book (`bookAsked`: one asked for, or the one he was reading) starts it at once, for that book
-    /// (`startForOpen`).
-    static func startUnlessABookOpens(bookAsked: Bool) async {
+    /// Starts WebKit after the first frame (`when`), unless a book has already begun to or `GatefoldNoWarm` is set.
+    static func startUnlessABookOpens() async {
         if LaunchOptions.noWarm { return }
         let when = when
-        if bookAsked, when != .none {
-            readerLog.notice("launch: web warm-up starts at once, for the book the launch opens")
-            startForOpen()
-            return
-        }
         switch when {
         case .none: return
         case .launch: try? await Task.sleep(for: .milliseconds(600))
@@ -247,7 +240,11 @@ enum WebWarmup {
         let began = Date()
         defer { readerLog.notice("launch: web warm-up took \(Date().timeIntervalSince(began), privacy: .public) s, a frame between its pieces") }
         let before = MemoryFootprint.appBytes()
-        let web = keep(mine)
+        let made = Date()
+        let web = OwnLaunchWork.measure("web warm-up: web view") {
+            EPUBNavigatorViewController.prewarmWebView { pageUp(mine, made: made) }
+        }
+        view = web
         // Its page process is its own and isn't counted here (CI reads it from the host); this is the app's side.
         readerLog.notice("launch: web warm-up kept a web view for the next book; the app's footprint \(MemoryFootprint.text(MemoryFootprint.appBytes()), privacy: .public), \(MemoryFootprint.text(MemoryFootprint.appBytes() - before), privacy: .public) of it since the web view")
         // A book that began to open meanwhile starts WebKit itself; the rest would only hold main and share the CPU
@@ -263,27 +260,6 @@ enum WebWarmup {
         if bookIsOpening || run != mine { return }
         // A web view's first trip into a window loads WebKit's window-side services (Screen Time's page
         // controller among them) on the main thread; pay that here, not on the first open.
-        putInWindow(web, mine)
-    }
-
-    /// Makes the web view Readium keeps for the next navigator's first spread, for the run `mine`.
-    private static func keep(_ mine: Int) -> UIView {
-        made += 1
-        let mineMade = made
-        pageIsUp = false
-        let at = Date()
-        let web = OwnLaunchWork.measure("web warm-up: web view") {
-            EPUBNavigatorViewController.prewarmWebView { pageUp(mine, mineMade, made: at) }
-        }
-        view = web
-        return web
-    }
-
-    /// Web views the warm-up has made (`keep`): only the newest one's page being up counts.
-    private static var made = 0
-
-    /// Into the key window, faint and untouchable, until its page is up: out of every window its page process is suspended.
-    private static func putInWindow(_ web: UIView, _ mine: Int) {
         let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
         OwnLaunchWork.measure("web warm-up: window") {
             web.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
@@ -297,7 +273,6 @@ enum WebWarmup {
         // window, its scroll view re-insets in UIKit's animation each time the status bar shows or hides with the
         // reader's controls, and a UI test's taps wait on those animations (one that never stopped held every tap after
         // it 60 s). A book that opened meanwhile took it into its page: it stays there.
-        tripOut?.cancel()
         tripOut = Task { @MainActor in
             try? await Task.sleep(for: tripOutAfter)
             await untilThePageIsUp()
@@ -310,98 +285,28 @@ enum WebWarmup {
     /// start-up, or can't get through it, or a book took the web view first.
     private(set) static var pageIsUp = false
     /// The trip out, waiting for the page (`untilThePageIsUp`).
-    private static var pageWaiters: [@MainActor () -> Void] = []
+    private static var pageWaiters: [CheckedContinuation<Void, Never>] = []
 
     /// The page of the run `mine` is up: its trip out may go.
-    private static func pageUp(_ mine: Int, _ mineMade: Int, made: Date) {
-        guard run == mine, mineMade == self.made, !pageIsUp else { return }
+    private static func pageUp(_ mine: Int, made: Date) {
+        guard run == mine, !pageIsUp else { return }
         pageIsUp = true
-        // Readium says the page is up when it loaded, and also when a book took the web view or it was let go before
-        // that. Still loading, it hadn't loaded: the book's first request then waits on the process's start-up and on its
-        // first XHTML page's load of QuickLook, as a new web view's does (gatefold#94).
-        let loaded = (view as? WKWebView).map { !$0.isLoading } ?? false
-        if loaded, let view { loadedFirst.add(view) }
-        readerLog.notice("launch: web warm-up's page \(loaded ? "loaded" : "didn't load before a book took its web view or it was let go", privacy: .public), \(Date().timeIntervalSince(made), privacy: .public) s after it was made")
+        readerLog.notice("launch: web warm-up's page is up, or a book took its web view, \(Date().timeIntervalSince(made), privacy: .public) s after it was made")
         endPageWaits()
     }
-
-    /// Web views whose warm page loaded before a book took them: their page process is through its start-up and has
-    /// loaded QuickLook, which WebKit loads at the first XHTML page in each process, 0.5 to 1.9 s on its main thread on
-    /// CI (gatefold#94, #1070).
-    private static let loadedFirst = NSHashTable<UIView>.weakObjects()
-
-    /// Whether `web` is a warm-up's web view whose warm page loaded before a book took it.
-    static func loadedItsPageFirst(_ web: UIView) -> Bool { loadedFirst.contains(web) }
 
     private static func endPageWaits() {
         let waiters = pageWaiters
         pageWaiters = []
         for waiter in waiters {
-            waiter()
+            waiter.resume()
         }
     }
 
     /// Returns once the page is up, or at once when it is or the caller's task was cancelled. `forgetForTest` ends it too.
     private static func untilThePageIsUp() async {
         if pageIsUp || Task.isCancelled { return }
-        await withCheckedContinuation { continuation in pageWaiters.append { continuation.resume() } }
-    }
-
-    /// A book opens that no warm reader holds: its first spread should load in a page process that is through its
-    /// start-up and has loaded QuickLook, as the warm page's XHTML load does. A new process at the open paid both in the
-    /// 5 to 6 s from the open to the first page on CI, QuickLook 0.5 to 1.9 s of it (gatefold#94, probe run
-    /// 47703029979). So a web view is kept now when none is, and one the warm-up kept is put in the window if it isn't
-    /// up: there is no quiet shelf to wait for, and out of every window its page process is suspended. Not when
-    /// `GatefoldNoWarm` or `GatefoldWebWarmup none` measure an open with no warm-up.
-    static func startForOpen() {
-        if LaunchOptions.noWarm || when == .none { return }
-        if EPUBNavigatorViewController.hasWarmWebView {
-            // Handed on from the book before (`ReaderHostController.parkHandedOn`), its process is past both already.
-            guard !pageIsUp, let web = view, web === EPUBNavigatorViewController.prewarmWebView(), web.window == nil else { return }
-            readerLog.notice("open: the web warm-up's web view goes into the window for the open")
-            putInWindow(web, run)
-            return
-        }
-        readerLog.notice("open: web warm-up starts for the open at \(LaunchClock.sinceLaunch, privacy: .public) s after launch")
-        let web = keep(run)
-        OwnLaunchWork.measure("web warm-up: network") {
-            WKWebsiteDataStore.default().fetchDataRecords(ofTypes: [WKWebsiteDataTypeCookies]) { _ in }
-        }
-        putInWindow(web, run)
-    }
-
-    /// Whether an open's first spread would wait for the warm page (`untilUpForOpen`): the warm-up's web view is the one
-    /// kept and its page isn't up. Not one handed on from the book before, which is past its start-up already.
-    static var openWaits: Bool {
-        guard !pageIsUp, let web = view, EPUBNavigatorViewController.hasWarmWebView else { return false }
-        return web === EPUBNavigatorViewController.prewarmWebView()
-    }
-
-    /// Returns once the warm-up's kept web view has its page up, or after `limit`; at once when none of the warm-up's is
-    /// kept or its page is up. How long it waited, in milliseconds.
-    static func untilUpForOpen(limit: Duration) async -> Int {
-        let began = Date()
-        guard openWaits else { return 0 }
-        final class Once {
-            var continuation: CheckedContinuation<Void, Never>?
-            func resume() { continuation?.resume(); continuation = nil }
-        }
-        await withCheckedContinuation { continuation in
-            let once = Once()
-            once.continuation = continuation
-            pageWaiters.append { once.resume() }
-            Task { @MainActor in
-                try? await Task.sleep(for: limit)
-                once.resume()
-            }
-        }
-        return Int(Date().timeIntervalSince(began) * 1000)
-    }
-
-    /// Whether the warm-up's newest web view's page loaded before a book took it or it was let go; nil until it is up.
-    static var newestLoaded: Bool? {
-        guard pageIsUp, let view else { return nil }
-        return loadedFirst.contains(view)
+        await withCheckedContinuation { pageWaiters.append($0) }
     }
 
     /// The web view's trip out of the window, `tripOutAfter` after its trip in and once its page is up: its run's,
@@ -732,9 +637,6 @@ struct RootView: View {
         }
     }
 
-    /// The longest an open waits for the warm page after the parse (`WebWarmup.untilUpForOpen`).
-    static let warmPageWait: Duration = .seconds(8)
-
     /// False when the book can't be opened now (another is opening, or its file is gone).
     @discardableResult
     private func open(_ book: LibraryBook) -> Bool {
@@ -772,14 +674,6 @@ struct RootView: View {
             return true
         }
         WebWarmup.bookIsOpening = true
-        // The books waiting open behind the shelf close now (`warmKeys` has none while a book opens), before the open's
-        // warm-up: the first of them hands its web view on, its page process through its start-up and QuickLook, and the
-        // warm-up then has none to start. Started first, the warm-up took the one kept slot, and a book tapped while
-        // others warmed waited 4 to 6 s for a new process's page (main run 47729087291, duo-reviewer-numbers).
-        for model in warm { model.close() }
-        warm.removeAll()
-        // Its page process starts beside the parse, unless one is kept or under way already.
-        WebWarmup.startForOpen()
         // A book not open behind the shelf: how long its first chapter takes to be asked of it.
         BookOpener.tapped()
         // Its start and its end, so an open that hangs in the parse is told from one that never began (gatefold#432).
@@ -788,17 +682,9 @@ struct RootView: View {
             defer { opening = false }
             do {
                 let publication = try await BookOpener.shared.open(url)
-                let parsed = Date()
                 readerLog.notice("open: parsed after \(Date().timeIntervalSince(asked), privacy: .public) s")
-                // The reader comes up now, over the shelf with its cover; its host is made once the warm page is up, so
-                // its first spread's request goes to a page process through its start-up that has loaded QuickLook
-                // (`WebWarmup.startForOpen`). Waiting for it before making the reader left the shelf standing still for
-                // 3.7 s after the parse (main run 47729087291). The cap is for a process that never comes up: its first
-                // spread then takes the web view as it is.
-                let hostWaits = !LaunchOptions.openTakesWarmEarly && WebWarmup.openWaits
-                let model = ReaderModel(book: book, publication: publication, app: app, hostWaits: hostWaits)
+                let model = ReaderModel(book: book, publication: publication, app: app)
                 model.askedAt = asked
-                model.parsedAt = parsed
                 if book.id == app.reopenBookID {
                     // Reopening: no zoom from the shelf; the reader comes up over his page's picture.
                     app.reopenBookID = nil
@@ -821,17 +707,8 @@ struct RootView: View {
                     model.zoomsFromCover = app.zoomsFromCover(book.id)
                     reader = model
                 }
-                model.shownAt = Date()
                 app.activeReader = model
                 app.openBookID = book.id
-                if hostWaits {
-                    // Apart from the open: a book closed or tapped meanwhile isn't held off by this wait.
-                    Task {
-                        let waited = await WebWarmup.untilUpForOpen(limit: Self.warmPageWait)
-                        readerLog.notice("open: the host waited \(waited, privacy: .public) ms after the parse for the warm page (loaded \(WebWarmup.newestLoaded.map(String.init) ?? "not yet", privacy: .public)), the reader up meanwhile")
-                        model.hostMayLoad()
-                    }
-                }
             } catch {
                 readerLog.notice("open: \(book.id, privacy: .public) failed after \(Date().timeIntervalSince(asked), privacy: .public) s: \(String(describing: type(of: error)), privacy: .public)")
                 openError = FriendlyError.message(for: error)
