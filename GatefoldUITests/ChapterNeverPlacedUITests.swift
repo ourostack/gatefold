@@ -59,11 +59,14 @@ final class ChapterNeverPlacedUITests: XCTestCase {
         return all == 0 ? 0 : Double(dark) / Double(all)
     }
 
+    /// With no chapter kept ready: since #1142 the chapter after his (h-9, which holds XXXVII to XL) is kept loaded
+    /// beside the page, so the jump landed in it at once and loaded nothing that could be lost (main run 47887912628).
     func testAJumpsChapterThatNeverPlacesIsReloadedAndShown() {
         app.launchArguments = [
             "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES",
             "-GatefoldSignedIn", "YES", "-GatefoldAllowReopen", "YES", "-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
             "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.52", "-GatefoldLoseChapterLoad", "YES",
+            "-GatefoldNoChapterKeptReady", "YES",
             // The reload's scroll view is at its file's head after it is put on the anchor, as on main's Duo (job
             // 143287943078): the swap must still show the anchor.
             "-GatefoldStandbyScrollAtHead", "YES",
