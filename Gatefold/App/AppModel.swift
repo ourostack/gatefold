@@ -43,6 +43,13 @@ final class AppModel {
         let count = coversInView[id, default: 0] + (shown ? 1 : -1)
         coversInView[id] = count > 0 ? count : nil
     }
+    /// Whether every cover in view on the shelf shows its jacket, or its typeset cover when the book has none
+    /// (`LaunchHold.coversDrawn`): for the launch's telemetry (`LaunchHoldWatch`).
+    var coversDrawn: Bool {
+        LaunchHold.coversDrawn(inView: coversInView.keys) { id in
+            library.cover(id: id) != nil || library.book(id).map(library.isCoverless) ?? true
+        }
+    }
     /// Whether a reader opened now for this book zooms from its cover.
     func zoomsFromCover(_ id: String) -> Bool { coversInView[id, default: 0] > 0 }
     @ObservationIgnored private var lastForegroundRefresh = Date.distantPast
