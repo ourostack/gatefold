@@ -40,6 +40,7 @@ final class MetalCurlUITests: XCTestCase {
     private func waitForLandings(_ n: Int) {
         var reads = 0
         while (counts("reader.turnLandings").first ?? 0) < n, reads < 600 {
+            if AppGone.ended(app, "the turns landing", read: reads) { break }
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
             reads += 1
         }

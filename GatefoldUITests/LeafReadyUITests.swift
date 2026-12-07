@@ -39,6 +39,7 @@ final class LeafReadyUITests: XCTestCase {
     private func waitForLandings(_ n: Int) {
         var reads = 0
         while (counts("reader.turnLandings").first ?? 0) < n, reads < 600 {
+            if AppGone.ended(app, "the turns landing", read: reads) { break }
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
             reads += 1
         }
@@ -73,6 +74,7 @@ final class LeafReadyUITests: XCTestCase {
         launch(["-GatefoldLateImage", "YES"])
         var reads = 0
         while (el("reader.lateImage").value as? String) != "arrived", reads < 150 {
+            if AppGone.ended(app, "the late image", read: reads) { break }
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
             reads += 1
         }

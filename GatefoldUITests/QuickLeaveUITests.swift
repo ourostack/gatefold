@@ -32,6 +32,7 @@ final class QuickLeaveUITests: XCTestCase {
     private func reads(_ limit: Int, hangGuard: TimeInterval = 900, until done: () -> Bool) -> Bool {
         let hung = Date().addingTimeInterval(hangGuard)
         for _ in 0..<limit {
+            if AppGone.ended(app, "reads") { return false }
             if done() { return true }
             if Date() > hung { return false }
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))

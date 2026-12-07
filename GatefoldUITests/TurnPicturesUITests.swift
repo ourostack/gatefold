@@ -46,6 +46,7 @@ final class TurnPicturesUITests: XCTestCase {
         // Then judged in reads, never seconds: a starved runner's turns take longer (gatefold#166).
         var reads = 0
         while (counts("reader.turnLandings").first ?? 0) < quiet + 1, reads < 600 {
+            if AppGone.ended(app, "the turns landing", read: reads) { break }
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
             reads += 1
         }
@@ -76,6 +77,7 @@ final class TurnPicturesUITests: XCTestCase {
             // Judged in reads, never seconds: a starved runner's queries take seconds (gatefold#166).
             var reads = 0
             while (counts("reader.turnLandings").first ?? 0) < turn, reads < 600 {
+                if AppGone.ended(app, "the turns landing", read: reads) { break }
                 RunLoop.current.run(until: Date().addingTimeInterval(0.2))
                 reads += 1
             }
@@ -136,6 +138,7 @@ final class TurnPicturesUITests: XCTestCase {
                 page.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
                 var reads = 0
                 while (counts("reader.turnLandings").first ?? 0) < turn, reads < 600 {
+                    if AppGone.ended(app, "the turns landing", read: reads) { break }
                     RunLoop.current.run(until: Date().addingTimeInterval(0.2))
                     reads += 1
                 }
@@ -157,6 +160,7 @@ final class TurnPicturesUITests: XCTestCase {
         let filmed = el("reader.turnFilmstrip")
         var reads = 0
         while counts("reader.turnFilmstrip").first ?? 0 < turn, reads < 100 {
+            if AppGone.ended(app, "the turns' filmstrip", read: reads) { break }
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
             reads += 1
         }
