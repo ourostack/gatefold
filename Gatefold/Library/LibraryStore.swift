@@ -72,12 +72,16 @@ final class LibraryStore {
     init(sync: any SyncService, root: URL = LibraryStore.defaultRoot) {
         self.sync = sync
         self.root = root
-        self.settings = Self.settings(for: root)
-        try? FileManager.default.createDirectory(at: booksDir, withIntermediateDirectories: true)
-        try? FileManager.default.createDirectory(at: coversDir, withIntermediateDirectories: true)
+        self.settings = OwnLaunchWork.measure("settings") { Self.settings(for: root) }
+        OwnLaunchWork.measure("folders") {
+            try? FileManager.default.createDirectory(at: booksDir, withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: coversDir, withIntermediateDirectories: true)
+        }
         load()
-        if let data = try? Data(contentsOf: placesNotSentURL), let saved = try? JSONDecoder().decode([String].self, from: data) {
-            placesNotSent = Set(saved)
+        OwnLaunchWork.measure("places not sent") {
+            if let data = try? Data(contentsOf: placesNotSentURL), let saved = try? JSONDecoder().decode([String].self, from: data) {
+                placesNotSent = Set(saved)
+            }
         }
     }
 
@@ -881,18 +885,32 @@ final class LibraryStore {
     // MARK: Persistence
 
     private func load() {
-        lastSynced = settings.object(forKey: Self.lastSyncedKey) as? Date
-        IndexWrites.waitForWrites()
-        guard let data = try? Data(contentsOf: indexURL),
-              let saved = try? JSONDecoder().decode([LibraryBook].self, from: data) else { return }
-        books = saved.map { book in
-            var b = book
-            if let name = b.fileName, !FileManager.default.fileExists(atPath: booksDir.appending(path: name).path) {
-                b.fileName = nil
+        lastSynced = OwnLaunchWork.measure("last synced") { settings.object(forKey: Self.lastSyncedKey) as? Date }
+        OwnLaunchWork.measure("index writes") { IndexWrites.waitForWrites() }
+        guard let data = OwnLaunchWork.measure("index read", { try? Data(contentsOf: indexURL) }) else { return }
+        // Probe: the first decode of a launch against a second of the same bytes, to tell a one-time cost (Codable
+        // conformances and type metadata, GatefoldCloud's among them) from the decode itself.
+        guard let saved = OwnLaunchWork.measure("index decode", { try? JSONDecoder().decode([LibraryBook].self, from: data) }) else { return }
+        if LaunchOptions.isUITest {
+            // After the first frame, not counted in the launch: the same bytes decoded again, warm.
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(3))
+                let start = CACurrentMediaTime(), cpu = OwnLaunchWork.threadCPU()
+                _ = try? JSONDecoder().decode([LibraryBook].self, from: data)
+                readerLog.notice("launch: library index decoded again, warm: \(Int((CACurrentMediaTime() - start) * 1000), privacy: .public) ms, \(Int((OwnLaunchWork.threadCPU() - cpu) * 1000), privacy: .public) ms of CPU")
             }
-            return b
+            readerLog.notice("launch: library index \(data.count, privacy: .public) bytes, \(saved.count, privacy: .public) books, \(saved.filter { $0.cloud != nil }.count, privacy: .public) with a Cloud record, \(saved.filter { $0.locatorJSON != nil }.count, privacy: .public) with a place")
         }
-        readCovers()
+        books = OwnLaunchWork.measure("files on device") {
+            saved.map { book in
+                var b = book
+                if let name = b.fileName, !FileManager.default.fileExists(atPath: booksDir.appending(path: name).path) {
+                    b.fileName = nil
+                }
+                return b
+            }
+        }
+        OwnLaunchWork.measure("covers") { readCovers() }
     }
 
     /// The longer side a cover is read at: the 600 by 900 it is saved at (`prepared`), never more. The shelf draws it
