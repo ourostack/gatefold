@@ -393,6 +393,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// its first leaf's edge (a curl that starts mid-page jumped) and the frames its curl showed with no renderer having
     /// drawn its leaf (blank). Each frame's edge is the one drawn (`CurlDrawn.edge`), by Metal or SwiftUI.
     private func judgeTurn(forward: Bool) {
+        // A turn still being judged when the next begins is said as it stands, never dropped: its frames say why it
+        // didn't end (probe run 47786619729 lost a SwiftUI turn's verdict this way).
+        if judgedTurn != nil { endJudgedTurn(unfinished: true) }
         judgedTurnWatch?.stop()
         var frames = DeferredSwipeFrames(forward: forward)
         frames.add(.lift)
@@ -420,13 +423,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         watch.start()
     }
 
-    private func endJudgedTurn() {
+    private func endJudgedTurn(unfinished: Bool = false) {
         judgedTurnWatch?.stop()
         judgedTurnWatch = nil
         guard let t = judgedTurn else { return }
         judgedTurn = nil
         let f = t.frames
-        let verdict = "\(t.drawn) \(f.whole ? "whole" : "not whole") first \(t.firstEdge.map { String(format: "%.2f", $0) } ?? "none") undrawn \(t.undrawn) stood \(f.longestStand) back \(f.framesBack) finished \(f.finished)"
+        let verdict = "\(t.drawn) \(f.whole ? "whole" : "not whole") first \(t.firstEdge.map { String(format: "%.2f", $0) } ?? "none") undrawn \(t.undrawn) stood \(f.longestStand) back \(f.framesBack) finished \(f.finished)\(unfinished ? " unfinished" : "")"
         readerLog.notice("turn judged: \(verdict, privacy: .public); frames: \(f.sequence, privacy: .public)")
         turnsJudged.append(verdict)
         markForTest("reader.turnsJudged", turnsJudged.joined(separator: " | "))
