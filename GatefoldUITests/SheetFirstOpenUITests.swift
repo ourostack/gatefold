@@ -158,6 +158,10 @@ final class SheetFirstOpenUITests: XCTestCase {
             let close = app.buttons[closeID].firstMatch
             let up = readsUntil(reads: 30) { close.exists }
             XCTAssertTrue(up.ok, "open \(open): Search came up\(up.hung ? " (hang guard)" : "")")
+            if sheet == "contents" {
+                let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'contents.entry.'")).count
+                print("FIRSTOPEN contents | open \(open) | his chapter shown \(el("contents.current").exists) | other rows \(rows)")
+            }
             close.tap()
             let gone = readsUntil(reads: 30) { !close.exists }
             XCTAssertTrue(gone.ok, "open \(open): Search closed")

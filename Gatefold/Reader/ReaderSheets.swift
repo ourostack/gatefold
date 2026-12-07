@@ -48,6 +48,13 @@ struct ContentsSheet: View {
     let model: ReaderModel
     @Environment(\.dismiss) private var dismiss
     @State private var tab = 0
+    @State private var position: ScrollPosition
+
+    init(model: ReaderModel) {
+        self.model = model
+        _position = State(initialValue: model.currentTOCEntryID.map { ScrollPosition(id: $0, anchor: .center) }
+                          ?? ScrollPosition(idType: Int.self))
+    }
 
     var body: some View {
         // The model keeps the current entry (`CurrentContentsEntry`); each row asking it to work the entry out again
@@ -55,51 +62,65 @@ struct ContentsSheet: View {
         let currentID = model.currentTOCEntryID
         VStack(spacing: 0) {
             header
-            ScrollViewReader { scroller in
-            List {
-                if tab == 0 {
-                    ForEach(model.toc) { entry in
-                        let current = entry.id == currentID
-                        #if DEBUG
-                        let _ = ContentsRowsBuilt.shared.note()
-                        #endif
-                        Button {
-                            Task { await model.go(to: entry) }
-                            dismiss()
-                        } label: {
-                            HStack {
-                                Text(entry.title)
-                                    .font(entry.level == 0 ? .body : .subheadline)
-                                    .foregroundStyle(current ? Color.ribbon : .primary)
-                                    .fontWeight(current ? .semibold : .regular)
-                                    .padding(.leading, CGFloat(entry.level) * 16)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Spacer()
-                                if let n = model.screenPage(atTotal: entry.progression) {
-                                    Text("\(n)")
-                                        .font(.footnote.monospacedDigit())
-                                        .foregroundStyle(.secondary)
+            if tab == 0 {
+                // Probe: a lazy stack in a scroll view, opened at his chapter by its first layout.
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(model.toc) { entry in
+                          VStack(spacing: 0) {
+                            let current = entry.id == currentID
+                            #if DEBUG
+                            let _ = ContentsRowsBuilt.shared.note()
+                            #endif
+                            Button {
+                                Task { await model.go(to: entry) }
+                                dismiss()
+                            } label: {
+                                HStack {
+                                    Text(entry.title)
+                                        .font(entry.level == 0 ? .body : .subheadline)
+                                        .foregroundStyle(current ? Color.ribbon : .primary)
+                                        .fontWeight(current ? .semibold : .regular)
+                                        .padding(.leading, CGFloat(entry.level) * 16)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Spacer()
+                                    if let n = model.screenPage(atTotal: entry.progression) {
+                                        Text("\(n)")
+                                            .font(.footnote.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                             }
-                        }
-                        // The ribbon marks where you are, the way a bookmark sits in a printed contents page.
-                        .overlay(alignment: .leading) {
-                            if current {
-                                RibbonShape().fill(Color.ribbon)
-                                    .frame(width: 6, height: 22)
-                                    .offset(x: -14)
-                                    .accessibilityHidden(true)
+                            // The ribbon marks where you are, the way a bookmark sits in a printed contents page.
+                            .overlay(alignment: .leading) {
+                                if current {
+                                    RibbonShape().fill(Color.ribbon)
+                                        .frame(width: 6, height: 22)
+                                        .offset(x: -14)
+                                        .accessibilityHidden(true)
+                                }
                             }
+                            .accessibilityAddTraits(current ? .isSelected : [])
+                            .accessibilityIdentifier(current ? "contents.current" : "contents.entry.\(entry.id)")
+                            .buttonStyle(.plain)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 11)
+                            Divider().padding(.leading, 20)
+                          }
                         }
-                        .listRowBackground(Color.clear)
-                        .accessibilityAddTraits(current ? .isSelected : [])
-                        .accessibilityIdentifier(current ? "contents.current" : "contents.entry.\(entry.id)")
-                        // No `.id(entry.id)`: `ForEach` already names each row by its entry, which is what `scrollTo`
-                        // finds. An explicit id had the list build every row as the sheet came up, twice: 122 for
-                        // Pride and Prejudice's 61 entries, 800 for 400, and a 1.3 s hold in the long book (run
-                        // 47662117402). Without it the list builds the rows it shows, 84 in either (run 47663289841).
                     }
-                } else if tab == 2 {
+                    .scrollTargetLayout()
+                }
+                .scrollPosition($position, anchor: .center)
+                .onScrollPhaseChange { old, new, context in
+                    let lifted = old == .interacting && new != .interacting
+                    let g = context.geometry
+                    if ContentsPull.closes(fingerLifted: lifted, offset: g.contentOffset.y, insetTop: g.contentInsets.top) { dismiss() }
+                }
+            } else {
+            ScrollViewReader { scroller in
+            List {
+                if tab == 2 {
                     HighlightRows(model: model) { dismiss() }
                 } else if model.bookmarks.items.isEmpty {
                     ContentUnavailableView(
@@ -141,6 +162,7 @@ struct ContentsSheet: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            }
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
