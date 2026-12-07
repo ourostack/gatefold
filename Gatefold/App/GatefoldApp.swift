@@ -28,18 +28,24 @@ struct GatefoldApp: App {
         if let seconds = LaunchOptions.endsAfterSeconds { EndItself.after(seconds) }
         #endif
         // Our own work before the first frame is measured in pieces (`OwnLaunchWork`), held together to 50 ms; the test
-        // harness's work above is not ours.
-        // Readium's own log lines (its end hold's stops among them) go to the reader log.
-        OwnLaunchWork.measure("app init: Readium log") { ReadiumLog.enable() }
-        // Counts-only download telemetry (TestFlight and release builds only), each report saying phone, pad or foldable.
-        OwnLaunchWork.measure("app init: telemetry") {
-            GatefoldTelemetry.shared.learnDeviceClass()
-            GatefoldTelemetry.shared.start()
-        }
+        // harness's work above is not ours. Readium's log and the telemetry wait for the first frame (`afterFirstFrame`).
         let model = OwnLaunchWork.measure("app init: model") { AppModel() }
         _app = State(initialValue: model)
         OwnLaunchWork.measure("app init: actions") { ActionHandlers.bind(to: model) }
         readerLog.notice("launch: app entered \(entered, privacy: .public) s after the process started (\(enteredCPU, privacy: .public)); model ready at \(LaunchClock.sinceLaunch, privacy: .public) s")
+    }
+
+    /// What the first frame doesn't need, once it is up: Readium logs only as a book is read, and nothing is reported
+    /// before the shelf is up. Before the first frame they took 40 and 30 ms of CI's iPad's launch (probe run 47801915042).
+    @MainActor private static func afterFirstFrame() async {
+        await Task.yield()
+        // Readium's own log lines (its end hold's stops among them) go to the reader log.
+        OwnLaunchWork.measure("after the first frame: Readium log") { ReadiumLog.enable() }
+        // Counts-only download telemetry (TestFlight and release builds only), each report saying phone, pad or foldable.
+        OwnLaunchWork.measure("after the first frame: telemetry") {
+            GatefoldTelemetry.shared.learnDeviceClass()
+            GatefoldTelemetry.shared.start()
+        }
     }
 
     var body: some Scene {
@@ -59,6 +65,7 @@ struct GatefoldApp: App {
                 .task {
                     LaunchClock.firstFrame(opensTo: app.openBookID == nil ? .shelf : .book) { [app] in app.coversDrawn }
                     OwnLaunchWork.firstFrame()
+                    await Self.afterFirstFrame()
                     // The Metal curl's pipeline (gatefold#1048), made off main from the first frame.
                     if LaunchOptions.metalCurl { Task { await MetalCurl.prepare() } }
                     await WebWarmup.startUnlessABookOpens(bookAsked: app.openBookID != nil)
