@@ -16,7 +16,8 @@ final class ColdLaunchProbeUITests: XCTestCase {
             app.launchEnvironment = launch >= 3 ? ["GATEFOLD_COLD_PROBE": "1"] : [:]
             app.launch()
             print("COLDLAUNCH launch \(launch) up")
-            Thread.sleep(forTimeInterval: 10)
+            // A profiled launch symbolicates its samples after its 5 s window: give it time to log them.
+            Thread.sleep(forTimeInterval: launch >= 3 ? 45 : 10)
             XCTAssertTrue(app.descendants(matching: .any)["library.grid"].firstMatch.waitForExistence(timeout: 30), "launch \(launch): the shelf")
             app.terminate()
             Thread.sleep(forTimeInterval: 2)

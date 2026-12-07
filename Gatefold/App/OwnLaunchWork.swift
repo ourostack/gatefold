@@ -78,6 +78,7 @@ final class OwnLaunchWork {
         // UIImage(contentsOfFile:) is decoded there by RenderBox as the shelf first draws it.
         if LaunchOptions.launchProfile, ProcessInfo.processInfo.environment["GATEFOLD_COLD_PROBE"] == "1" {
             // Probe only: the whole profile, from the app entered to 5 s after the first frame.
+            readerLog.notice("LAUNCHPROFILE stopping")
             MainThreadWatch.profileStop { text in
                 for (n, line) in text.split(separator: "\n").enumerated() {
                     readerLog.notice("LAUNCHPROFILE \(n, privacy: .public) | \(String(line.prefix(900)), privacy: .public)")
