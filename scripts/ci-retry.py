@@ -58,7 +58,16 @@ no app process (`launch_hung`): ci-within.py stops it 90 s on with "The app neve
 have waited for it until the step's limit, 37 and 47 min in App jobs 142073107496 and 141332681399 (the 7 days to
 2026-12-01), or 6 min into a test step whose runner never started. Its other errors must be exit codes, the result
 bundle's "Testing was canceled" or a line saying no app code ran. A launch that hangs again on its retry is bad: one
-that repeats is the test's or the app's (probe run 46591457255's Duo dwt hung in each of its attempts). A shard or
+that repeats is the test's or the app's (probe run 46591457255's Duo dwt hung in each of its attempts). A failed
+shard is retried once too when XCUITest lost its accessibility connection (`ax_lost`): "Failed to get list of active
+applications: Accessibility error Unknown kAXError" is XCUITest's, not the app's, and main's App run 47667449232 failed
+duo-sheets on it alone (job 146160977811). Its other errors must be exit codes or the result bundle's "Testing was
+canceled": an assertion, a failed test case or a crash beside it keeps it red. A failed
+shard is retried once too when its SpringBoard never went idle (`springboard_sick`): ci-within.py stops it at its third
+of XCUITest's waits for SpringBoard to run out, with "SpringBoard never went idle", where main's App run 47641022752 lost
+a minute on each of 119 waits in ipad-taps-rest until it was cancelled 3 h 7 min into its tests. Its other errors must be exit codes,
+the result bundle's "Testing was canceled", or a starved runner's words (a query that timed out, #363's "Failed to
+terminate"): an assertion beside it keeps it red. A shard or
 place whose runner was lost ("The hosted runner lost
 communication with the server", with no other error but exit codes) is retried like a cancelled one, once: main's
 Real unfold run 46419964540 failed 0.12 that way and nothing retried it. So is one whose runner couldn't reach GitHub
@@ -152,10 +161,43 @@ def launch_hung(annotations):
     out of time beside it keeps it failed. Its retry is a new job (app.yml's `retry-*`), so a fresh runner and a new
     simulator: never the one whose launch hung."""
     errors = [a for a in annotations if a.get("annotation_level") == "failure"]
-    hung = lambda a: a.get("title") == LAUNCH_HUNG_TITLE and NO_PROCESS.search(a.get("message", ""))
+    # ci-within.py's line leads with its title (an untitled `::error::`, the only kind ui-tests.yml's grep lets through);
+    # a titled one is read too.
+    hung = lambda a: ((a.get("title") == LAUNCH_HUNG_TITLE or a.get("message", "").startswith(LAUNCH_HUNG_TITLE + ": "))
+                      and NO_PROCESS.search(a.get("message", "")))
     # Beside a step that never started its runner, ui-tests.yml's own "No test started ... No app code ran" may stand.
     beside = lambda m: FAULTS.EXIT_CODE.search(m) or CANCELED.search(m) or NO_APP_CODE.search(m)
     return any(hung(a) for a in errors) and all(hung(a) or beside(a.get("message", "")) for a in errors)
+
+
+# ci-within.py's line for a shard whose SpringBoard never went idle (its SPRINGBOARD_TITLE).
+SPRINGBOARD_TITLE = "SpringBoard never went idle"
+SPRINGBOARD_LINE = re.compile(r"^SpringBoard never went idle: \d+ of XCUITest's \d+ waits for SpringBoard on this runner ran out")
+
+
+def springboard_sick(annotations):
+    """`annotations` of one failed job. True when ci-within.py stopped it because SpringBoard never went idle, and every
+    other error is a step's exit code, the result bundle's "Testing was canceled", or a starved runner's words for a test
+    (a slow SpringBoard slows XCUITest's queries too): an assertion, a failed test case, a crash or a job out of time
+    beside it keeps it failed. Retried as a new job, on a fresh runner."""
+    errors = [a for a in annotations if a.get("annotation_level") == "failure"]
+    sick = lambda a: SPRINGBOARD_LINE.search(a.get("message", ""))
+    beside = lambda m: FAULTS.EXIT_CODE.search(m) or CANCELED.search(m) or FAULTS.fault(m, FAULTS.STARVED)
+    return any(sick(a) for a in errors) and all(sick(a) or beside(a.get("message", "")) for a in errors)
+
+
+# XCUITest's words when it loses its accessibility connection to the simulator (ci-runner-faults.py's MARKS).
+AX_LOST = re.compile(r"^Failed to get list of active applications: Accessibility error\b")
+
+
+def ax_lost(annotations):
+    """`annotations` of one failed shard. True when XCUITest lost its accessibility connection ("Failed to get list of
+    active applications: Accessibility error ...") and every other error is a step's exit code or the result bundle's
+    "Testing was canceled": an assertion, a failed test case or a crash beside it keeps it failed. Retried as a new job,
+    on a fresh runner."""
+    errors = [a.get("message", "") for a in annotations if a.get("annotation_level") == "failure"]
+    return (any(AX_LOST.search(m) for m in errors)
+            and all(AX_LOST.search(m) or FAULTS.EXIT_CODE.search(m) or CANCELED.search(m) for m in errors))
 
 
 # A Real unfold place whose first launch found the simulator shut down, before any unfold began: no app code ran, so it
@@ -397,12 +439,12 @@ def real_places(text):
 
 
 def classify(jobs, prefixes, group=None):
-    """`jobs`: [{name, conclusion, starved?, no_app_code?, launch_hung?, log_empty?, sim_lost?, ax_crashed?, shut_down?, log_lost?, hub_lost?, host_crashed?,
+    """`jobs`: [{name, conclusion, starved?, no_app_code?, launch_hung?, springboard_sick?, ax_lost?, log_empty?, sim_lost?, ax_crashed?, shut_down?, log_lost?, hub_lost?, host_crashed?,
     lost_runner?, failed_test?}] of one run (`starved`, `no_app_code`, `launch_hung`, `log_empty`, `sim_lost`, `shut_down`, `log_lost`,
     `lost_runner`: a failed job's annotations pass that test; `failed_test`: a cancelled job's or a lost one's log passes
     `failed_test`, and such a shard counts as failed). Returns ({job id: "ok" | "bad"}, [shards to retry]): a cancelled
-    shard or place, one whose runner was lost, a failed shard that is starved, ran no app code, whose launch hung or
-    whose app log stream gave nothing while its tests ran, or a failed place whose
+    shard or place, one whose runner was lost, a failed shard that is starved, ran no app code, whose launch hung, whose
+    SpringBoard never went idle, whose XCUITest lost its accessibility connection (`ax_lost`) or whose app log stream gave nothing while its tests ran, or a failed place whose
     simulator had shut down before any unfold, whose log stream died for good, whose DeviceHub lost a control it had
     pressed (`hub_lost`), or whose simulator's launch host
     crashed under it after unfolds began (`host_crashed`, from its annotations and its log); with
@@ -420,6 +462,8 @@ def classify(jobs, prefixes, group=None):
                 continue
             again = cancelled or lost or (j["conclusion"] == "failure" and (j.get("starved") is True or j.get("no_app_code") is True
                                                                           or j.get("launch_hung") is True
+                                                                          or j.get("springboard_sick") is True
+                                                                          or j.get("ax_lost") is True
                                                                           or (m["inner"] == "Tests" and (j.get("log_empty") is True
                                                                                                          or j.get("sim_lost") is True
                                                                                                          or j.get("ax_crashed") is True))
@@ -701,7 +745,7 @@ def gh_lines(path, jq):
 
 def gh_jobs(run_id):
     """The run's latest jobs; every failed job gets `lost_runner`, and a shard's first try that failed also gets
-    `starved`, `no_app_code`, `launch_hung`, `log_empty`, `sim_lost` and `ax_crashed`, from its annotations (needs checks: read). A lost shard or place gets `failed_test`
+    `starved`, `no_app_code`, `launch_hung`, `springboard_sick`, `ax_lost`, `log_empty`, `sim_lost` and `ax_crashed`, from its annotations (needs checks: read). A lost shard or place gets `failed_test`
     from its log."""
     jobs = gh_lines(f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/jobs?filter=latest", ".jobs[]|{id, name, conclusion}|tojson")
     for j in jobs:
@@ -716,6 +760,8 @@ def gh_jobs(run_id):
                 j["starved"] = starved(annotations)
                 j["no_app_code"] = no_app_code(annotations)
                 j["launch_hung"] = launch_hung(annotations)
+                j["springboard_sick"] = springboard_sick(annotations)
+                j["ax_lost"] = ax_lost(annotations)
                 j["log_empty"] = log_empty(annotations)
                 j["sim_lost"] = sim_lost(annotations)
                 j["ax_crashed"] = ax_crashed(annotations)
@@ -824,6 +870,8 @@ def main(mode):
                                    if j.get("lost_runner") else "its runner couldn't reach GitHub" if j.get("unreachable")
                                    else "no app code ran" if j.get("no_app_code")
                                    else "its launch made no app process" if j.get("launch_hung")
+                                   else "SpringBoard never went idle: the runner, not the app" if j.get("springboard_sick")
+                                   else "XCUITest lost its accessibility connection: the runner, not the app" if j.get("ax_lost")
                                    else "the simulator had shut down before any unfold" if j.get("shut_down")
                                    else "its app log stream died for good" if j.get("log_lost")
                                    else "DeviceHub lost a control it had pressed" if j.get("hub_lost")
@@ -1042,6 +1090,8 @@ def selftest():
     ]
     check(launch_hung(never), "a launch that never made an app process, stopped by ci-within: retried")
     check(launch_hung(never[1:]), "its warning is not an error")
+    untitled = {**never[3], "title": "", "message": "The app never launched: " + never[3]["message"]}
+    check(launch_hung(never[:3] + [untitled]), "the untitled line ci-within.py now prints, its title leading: retried")
     check(not launch_hung(never[:3]), "the shard's own cancel without ci-within's line: not this")
     stopped = {"annotation_level": "failure", "title": "", "message": "Still running 33 min 13 s in: stopping it so "
                "its results can be written and uploaded (gatefold#126)"}
@@ -1089,6 +1139,45 @@ def selftest():
     check(r[0]["duo"] == "bad", "one whose launch hung again on its retry is bad: a hang that repeats is the app's")
     r = classify([h("Duo", "duo-justify", False), j("Retry (duo-justify) / Tests", "success")], prefixes, "duo")
     check(r[0]["duo"] == "bad" and r[1] == [], "a failed shard whose launch didn't hang is never retried for it")
+    # A shard whose SpringBoard never went idle, as ci-within.py would have stopped main's App run 47641022752's
+    # ipad-taps-rest (job 146064119226) at its third miss, about 6 min into its tests, not cancelled by hand 3 h 7 min in.
+    sick = [
+        never[0],
+        {"annotation_level": "failure", "title": "FineTuneTapUITests/testFineTuneShowsEveryWordWhole()", "message": "Testing was canceled"},
+        {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 122."},
+        {"annotation_level": "failure", "title": "", "message": "SpringBoard never went idle: 3 of XCUITest's 5 waits for "
+         "SpringBoard on this runner ran out at 60 s (\"App animations complete notification not "
+         "received\"), so each of its steps lost a minute. The runner, not the app: SpringBoard is the simulator's, and the "
+         "app's own waits are not counted. Stopped; the shard runs once more, on a fresh runner (scripts/ci-within.py)"},
+    ]
+    check(springboard_sick(sick), "a shard stopped for a SpringBoard that never went idle: retried")
+    query = {**sick[1], "title": "FineTuneTapUITests/testAQuickTouchChangesEverySwitchOnceInLandscape()",
+             "message": "Timed out while evaluating UI query."}
+    check(springboard_sick(sick + [query]), "...with a query that timed out beside it, a slow SpringBoard's: retried")
+    check(not springboard_sick(sick[:3]), "the shard's own cancel without ci-within's line: not this")
+    check(not springboard_sick(sick + [assertion]), "...but an assertion beside it: not retried")
+    check(not springboard_sick(sick + [failed_case]), "...or a test case that failed: not retried")
+    check(not springboard_sick(sick + [crash]), "...or an app crash: not retried")
+    check(not springboard_sick(sick + [late]), "...or a job out of time: not retried")
+    check(not springboard_sick(sick[:3] + [{**sick[3], "message": sick[3]["message"].split(": ", 1)[1]}]),
+          "its words without the title that leads them: not this")
+    check(not launch_hung(sick) and not springboard_sick(never), "a hung launch and a sick SpringBoard are told apart")
+    answers["annotations"] = sick
+    globals()["gh_lines"] = lambda path, jq: answers["jobs" if "/jobs?" in path else "annotations"]
+    try:
+        got = gh_jobs(1)
+    finally:
+        globals()["gh_lines"] = real
+    check(got[0].get("springboard_sick") is True and got[0].get("launch_hung") is False,
+          f"gh_jobs reads a sick SpringBoard from a failed shard's annotations: {got}")
+    b = lambda p, name, v: {**t(p, name, "failure"), "springboard_sick": v}
+    r = classify([b("Duo", "duo-justify", True), t("Duo", "b", "success")], prefixes, "duo")
+    check(r == ({**{k: "ok" for k in prefixes}, "duo": "bad"}, ["duo-justify"]),
+          f"a shard whose SpringBoard never went idle is planned for retry, and is bad until it passes: {r}")
+    r = classify([b("Duo", "duo-justify", True), j("Retry (duo-justify) / Tests", "success")], prefixes)
+    check(r == ({k: "ok" for k in prefixes}, ["duo-justify"]), f"one that passed its retry is ok, never an app red: {r}")
+    r = classify([b("Duo", "duo-justify", True), j("Retry (duo-justify) / Tests", "failure")], prefixes)
+    check(r[0]["duo"] == "bad", "one whose retry failed too is bad")
     # A shard cancelled after a test had failed (main's run 46354781409 at 30d4fa79, ipad-rotate-midturn, job
     # 141637903358): RotationMidTransitionUITests.swift:462 failed at 05:16, then GitHub cancelled the job from outside
     # at 05:23:54, 18 min into its 97-min step. Its annotations kept only "The operation was canceled.", and it was
@@ -1385,6 +1474,26 @@ def selftest():
     check(not ax_crashed(ax + [not_nil]), "an assertion beside the accessibility crash keeps it red")
     check(not ax_crashed(ax[:2] + [exit65]), "the app crashed with no accessibility line: the app's own, red")
     check(not ax_crashed([exit65]), "an exit code alone: not this")
+    # Main's App run 47667449232, duo-sheets (job 146160977811): its annotations as they were.
+    sheets = "SheetDismissPlaceUITests/testClosingContentsAfterScrollingKeepsThePage()"
+    lost = [{"annotation_level": "failure", "title": sheets,
+             "message": "Failed to get list of active applications: Accessibility error Unknown kAXError (text withheld)"},
+            exit65]
+    check(ax_lost(lost), "job 146160977811: XCUITest's lost accessibility connection and an exit code: retried")
+    check(ax_lost(lost + [{"annotation_level": "failure", "title": "", "message": "Testing was canceled"}]),
+          "...with the result bundle's \"Testing was canceled\": retried")
+    check(not ax_lost(lost + [not_nil]), "an assertion beside the lost connection keeps it red")
+    check(not ax_lost(lost + [ax[0]]), "...or the app's crash beside it: red")
+    check(not ax_lost([exit65]), "an exit code alone: not this")
+    check(not ax_lost([{**lost[0], "annotation_level": "warning"}, exit65]), "the words only as a warning: not this")
+    check(not ax_lost([{**lost[0], "message": "XCTAssertTrue failed: Failed to get list of active applications: "
+                        "Accessibility error"}, exit65]), "the words inside an assertion's message: not this")
+    check(not ax_crashed(lost) and not ax_lost(ax), "Apple's accessibility crash and a lost connection are told apart")
+    r = classify([{**t("Duo", "duo-sheets", "failure"), "ax_lost": True}], prefixes, "duo")
+    check(r[1] == ["duo-sheets"], f"a shard whose XCUITest lost its accessibility connection is planned for retry: {r}")
+    r = classify([{**t("Duo", "duo-sheets", "failure"), "ax_lost": True},
+                  {**j("Retry (duo-sheets) / Tests", "failure"), "ax_lost": True}], prefixes, "duo")
+    check(r[0]["duo"] == "bad", f"a retry that lost it again is bad: one retry only: {r}")
     r = classify([{**t("iPad reviewer", "ipad-reviewer-reopen", "failure"), "ax_crashed": True}], prefixes, "ipad-reviewer")
     check(r[1] == ["ipad-reviewer-reopen"], f"a shard Apple's accessibility code crashed is planned for retry: {r}")
     r = classify([sl("ipad-place-scroll-stalled", True),

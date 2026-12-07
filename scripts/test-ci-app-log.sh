@@ -17,7 +17,10 @@ fails=0
 # Fake xcrun. `simctl spawn <udid> log stream ...` prints the lines the "app" appends to $FAKE/app.log from its start on.
 # It aborts as simctl did when $FAKE/die appears, at its start while $FAKE/refuse exists, and prints nothing (but runs)
 # while $FAKE/silent exists. With $FAKE/stuck at its start it ignores SIGTERM, as job 144026158352's simctl did; with
-# $FAKE/stuck-once, only this start does, and it prints nothing (the file goes). Each start is counted in $FAKE/starts.
+# $FAKE/stuck-once, only this start does, and it prints nothing (the file goes). Each start is counted in $FAKE/starts,
+# and each stream that has begun reading in $FAKE/reading; $FAKE/at holds the bytes of the app's log it has read, printed
+# or not. The cases wait on these and on what ci-app-log.sh writes, never on a sleep: on a busy runner a fixed 0.8 s
+# wasn't long enough for a restart (#1104's merge run 47689787022, case 3).
 cat > "$work/bin/xcrun" <<'FAKE'
 #!/usr/bin/env bash
 case "$*" in
@@ -33,13 +36,15 @@ case "$*" in
     [ ! -f "$FAKE/refuse" ] || abort
     touch "$FAKE/app.log"
     seen="$(wc -c < "$FAKE/app.log" | tr -d ' ')"
+    at() { echo "$seen" > "$FAKE/at.$$" && mv "$FAKE/at.$$" "$FAKE/at"; }
+    at; echo x >> "$FAKE/reading"
     while :; do
       if [ -f "$FAKE/die" ]; then rm -f "$FAKE/die"; abort; fi
       size="$(wc -c < "$FAKE/app.log" | tr -d ' ')"
       if [ ! -f "$FAKE/silent" ] && [ "$mute" = no ] && [ "$size" -gt "$seen" ]; then
         tail -c +"$((seen + 1))" "$FAKE/app.log" | head -c "$((size - seen))"
       fi
-      seen=$size
+      [ "$size" = "$seen" ] || { seen=$size; at; }
       sleep 0.05
     done ;;
   *) echo "fake xcrun: unexpected: $*" >&2; exit 1 ;;
@@ -52,18 +57,53 @@ expect() {  # expect CASE WHAT ACTUAL WANTED
   else echo "FAIL $1: $2: got [$3], wanted [$4]"; fails=$((fails + 1)); fi
 }
 count() { [ -f "$1" ] || { echo 0; return; }; grep -cE -- "$2" "$1" | tr -d ' '; }  # count FILE REGEX: lines matching
+lines() { if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else echo 0; fi; }
+# What a case's stream and keeper have done so far, for a wait that ran out.
+seen() {
+  printf 'starts %s, streams reading %s, read %s of %s bytes, reader.log %s lines, notes [%s]' \
+    "$(lines "$work/$1/fake/starts")" "$(lines "$work/$1/fake/reading")" "$(cat "$work/$1/fake/at" 2>/dev/null || echo none)" \
+    "$(wc -c < "$work/$1/fake/app.log" 2>/dev/null | tr -d ' ')" "$(lines "$work/$1/reader.log")" \
+    "$(sed 's/^[0-9:]* //' "$work/$1/app-log.err" 2>/dev/null | tr '\n' ';')"
+}
+# until_ CASE WHAT CONDITION: waits for CONDITION (eval'd), looking every 0.05 s, at most 30 s, a hang guard: nothing
+# healthy takes that long. At the limit the case fails, saying what it waited for and what it saw.
+until_() {
+  local name="$1" what="$2"
+  for _ in $(seq 600); do eval "$3" && return 0; sleep 0.05; done
+  echo "FAIL $name: waited 30 s for $what; saw $(seen "$name")"; fails=$((fails + 1)); return 1
+}
 
-# The app logs a reader line and a runningboardd line, as the shard's tests make it.
-say() { printf '%s\n' "2026-12-02 11:43:2$2.000 Df Gatefold[9302:932a] [bot.ouro.gatefold:reader] open: page $2" \
-  "2026-12-02 11:43:2$2.001 Df runningboardd[34:9a] [com.apple.runningboard:process] Terminating bot.ouro.gatefold: exit" \
-  >> "$work/$1/fake/app.log"; sleep 0.4; }
+# restarted CASE PID: the keeper has restarted the stream that was PID, and the new one is reading. The keeper records
+# the new stream's pid only once the restart has settled, so a close after this finds it back in its loop.
+restarted() {
+  # shellcheck disable=SC2034 # read by the condition, eval'd inside until_
+  local was="$2"
+  until_ "$1" "the stream's restart" \
+    '[ "$(lines "$work/$1/fake/reading")" -ge 2 ] && [ "$(cat "$work/$1/.app-log-stream.pid" 2>/dev/null)" != "$was" ]'
+}
+# The app logs a reader line and a runningboardd line, as the shard's tests make it, and goes on once both are split
+# into their logs (or, from a silent stream, once it has read them).
+say() {
+  local page="$2"  # the conditions below are eval'd inside until_, where $2 is its own
+  printf '%s\n' "2026-12-02 11:43:2$2.000 Df Gatefold[9302:932a] [bot.ouro.gatefold:reader] open: page $2" \
+    "2026-12-02 11:43:2$2.001 Df runningboardd[34:9a] [com.apple.runningboard:process] Terminating bot.ouro.gatefold: exit" \
+    >> "$work/$1/fake/app.log"
+  if [ -f "$work/$1/fake/silent" ]; then
+    until_ "$1" "the stream to read page $page" \
+      '[ "$(cat "$work/$1/fake/at" 2>/dev/null || echo 0)" -ge "$(wc -c < "$work/$1/fake/app.log" | tr -d " ")" ]'
+  else
+    until_ "$1" "page $page in reader.log and rb.log" \
+      '[ "$(count "$work/$1/reader.log" "open: page $page$")" -ge 1 ] && [ "$(count "$work/$1/rb.log" "11:43:2$page\.001")" -ge 1 ]'
+  fi
+}
 # A shard: its folder, the stream started as ui-tests.yml starts it, then the case's steps, then the close.
 begin() {
   mkdir -p "$work/$1/fake"
   (cd "$work/$1" && FAKE="$work/$1/fake" PATH="$work/bin:$PATH" LOG_STREAM_SETTLE=0.3 \
     APP_LOG_FIRST_LINE_WITHIN="${FIRST_LINE_WITHIN:-180}" \
-    nohup sh "$here/ci-app-log.sh" U-1 "$work/$1" > /dev/null 2>&1 &)
-  sleep 0.6
+    nohup sh "$here/ci-app-log.sh" U-1 "$work/$1" > /dev/null 2>&1 &) 2> /dev/null  # with the subshell's job notices
+  until_ "$1" "the keeper and its stream reading" \
+    '[ -s "$work/$1/.app-log.pid" ] && [ -s "$work/$1/.app-log-stream.pid" ] && [ "$(lines "$work/$1/fake/reading")" -ge 1 ]'
 }
 close() { FAKE="$work/$1/fake" sh "$here/ci-app-log.sh" --close "$work/$1" > "$work/$1/closed" 2>&1; }
 check() {  # check NAME TESTS: ui.log says TESTS ran (or none, if empty), then --check; its output in said, code in code
@@ -104,7 +144,9 @@ expect silent "names it, with the stream's own record" \
 # words, and the app's lines after it are kept.
 begin dies
 say dies 1
-touch "$work/dies/fake/die"; sleep 0.8
+first="$(cat "$work/dies/.app-log-stream.pid")"
+touch "$work/dies/fake/die"
+restarted dies "$first"
 say dies 2
 close dies
 check dies 9
@@ -118,7 +160,8 @@ expect dies "the check passes" "$(cat "$work/dies/code")" 0
 # 4. A stream that won't come back stops after APP_LOG_RESTARTS (3) restarts, and says so; with no line read, the
 # check names the last word.
 begin refuses
-touch "$work/refuses/fake/refuse" "$work/refuses/fake/die"; sleep 3
+touch "$work/refuses/fake/refuse" "$work/refuses/fake/die"
+until_ refuses "the keeper giving up" '[ "$(count "$work/refuses/app-log.err" "after 3 restarts; no more$")" -ge 1 ]'
 close refuses
 check refuses 4
 expect refuses "four starts, then no more" "$(grep -c "" "$work/refuses/fake/starts")" 4
@@ -146,7 +189,7 @@ expect stuck "the check names it" \
 # again (job 144026158352's rerun took about 60 Mac-min).
 mkdir -p "$work/early/fake"; touch "$work/early/fake/stuck-once"
 FIRST_LINE_WITHIN=1 begin early
-sleep 1.5
+restarted early "$(cat "$work/early/.app-log-stream.pid")"
 say early 1; say early 2
 close early
 check early 9
@@ -163,8 +206,9 @@ expect healthy "not counted as stuck" "$(note healthy "stuck at its start")" 0
 # 7. The keeper (ci-app-log.sh itself) is gone before the close, with its stream, and noted nothing: the close says so.
 begin orphaned
 say orphaned 1
-keeper="$(cat "$work/orphaned/.app-log.pid")"
-{ pkill -KILL -P "$keeper"; kill -KILL "$keeper" "$(cat "$work/orphaned/.app-log-stream.pid")"; } 2>/dev/null; sleep 0.3
+keeper="$(cat "$work/orphaned/.app-log.pid")" orphan="$(cat "$work/orphaned/.app-log-stream.pid")"
+{ pkill -KILL -P "$keeper"; kill -KILL "$keeper" "$orphan"; } 2>/dev/null
+until_ orphaned "the keeper and its stream gone" '! kill -0 "$keeper" 2>/dev/null && ! kill -0 "$orphan" 2>/dev/null'
 close orphaned
 expect orphaned "noted, last" "$(tail -1 "$work/orphaned/app-log.err" | grep -cE "^[0-9:]{8} the app's log stream and its keeper had ended without a note$" | tr -d ' ')" 1
 expect healthy "a close that went as planned notes no such thing" "$(note healthy "the app's log stream (was stuck|and its keeper)")" 0

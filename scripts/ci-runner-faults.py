@@ -44,7 +44,13 @@ MARKS = [
     ("the simulator's runtime disk disappeared", re.compile(r"The simulator's runtime disk disappeared")),
     # gatefold#695: ci-crashes.sh's line for a crash in Apple's AXBinaryMonitor on its own queue, with no app frame.
     ("Apple's accessibility code crashed", re.compile(r"Apple's accessibility code crashed, not the app")),
+    # ci-within.py's line for a shard whose SpringBoard never went idle (main's run 47641022752, ipad-taps-rest).
+    ("SpringBoard never went idle", re.compile(r"SpringBoard never went idle: \d+ of XCUITest's")),
     ("the iOS simulator runtime was missing", re.compile(r"simulator runtime is not available\. runtime path not found")),
+    # XCUITest lost its accessibility connection to the simulator mid-test, not the app: main's App run 47667449232,
+    # duo-sheets (job 146160977811), SheetDismissPlaceUITests failed on it alone, with exit 65.
+    ("XCUITest lost its accessibility connection",
+     re.compile(r"Failed to get list of active applications: Accessibility error")),
 ]
 
 # Further words a whole job log can show (ci-requeue.py), each seen on a merge-queue run that a person re-enqueued.
@@ -173,6 +179,13 @@ def selftest():
         ("##[error]Gatefold-2026-11-28-190032.ips: Apple's accessibility code (AXBinaryMonitor) crashed on its own "
          "queue, with no app frame. Apple's accessibility code crashed, not the app; rerun it (gatefold#695).",
          "Apple's accessibility code crashed"),
+        ("##[error]SpringBoard never went idle: 3 of XCUITest's 5 waits for SpringBoard on this runner ran out at 60 s",
+         "SpringBoard never went idle"),
+        ("##[error]App animations complete notification not received, will attempt to continue.", None),
+        # Main's App run 47667449232, duo-sheets (job 146160977811), as ci-failures.py annotated it.
+        ("##[error]Failed to get list of active applications: Accessibility error Unknown kAXError (text withheld)",
+         "XCUITest lost its accessibility connection"),
+        ("##[error]Failed to get matching snapshot: Application bot.ouro.gatefold is not running", None),
         # #632's run 46579994536, duo-place-finetune (job 142411994393): simctl aborted listing the runtimes, as boot
         # began.
         ("2026-12-01T06:54:15.0753740Z ci-simulator start failed: CalledProcessError(-6, ['xcrun', 'simctl', 'list', "

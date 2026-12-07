@@ -16,6 +16,12 @@ import WebKit
     private let began = Date()
     private var starved: String { ProcessLog.starvedNote(since: began) }
 
+    /// A weak hold on any object, to say which of a closed reader's parts outlive it.
+    private final class Weakly {
+        weak var object: AnyObject?
+        init(_ object: AnyObject?) { self.object = object }
+    }
+
     private final class Held {
         weak var web: UIView?
         init(_ web: UIView) { self.web = web }
@@ -39,22 +45,27 @@ import WebKit
         init() { (events, signal) = AsyncStream<Void>.makeStream() }
 
         func watch(_ webs: [UIView]) {
-            for web in webs {
+            // A web view a reader took from the one closed before it (gatefold#1084) is watched once.
+            for web in webs where !held.contains(where: { $0.web === web }) {
                 held.append(Held(web))
                 objc_setAssociatedObject(web, Self.key, Gone(signal), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
             }
         }
 
-        /// How many watched web views are still alive once every one has been freed, or once `hangGuard`
-        /// has passed with some still held (only so a leak fails rather than hangs).
-        func alive(hangGuard: Duration = .seconds(120)) async -> Int {
+        /// Releases heard so far, across calls to `alive`.
+        private var gone = 0
+
+        /// How many watched web views are still alive once all but `leaving` of them have been freed, or once
+        /// `hangGuard` has passed with more still held (only so a leak fails rather than hangs).
+        func alive(leaving: Int = 0, hangGuard: Duration = .seconds(120)) async -> Int {
             let signal = self.signal
             let guardTask = Task { try? await Task.sleep(for: hangGuard); signal.finish() }
             defer { guardTask.cancel() }
-            var gone = 0
-            for await _ in events {
-                gone += 1
-                if gone >= held.count { break }
+            if gone < held.count - leaving {
+                for await _ in events {
+                    gone += 1
+                    if gone >= held.count - leaving { break }
+                }
             }
             return held.filter { $0.web != nil }.count
         }
@@ -242,6 +253,11 @@ import WebKit
         let pictures = Releases()
         // Kept alive to the end, so the web views go because the close retired them, not because the model did.
         var models: [ReaderModel?] = []
+        // Each closed reader's parts, held weakly, so a leak says which part outlived it.
+        var parts: [(String, Weakly)] = []
+        func outliving() -> String {
+            parts.filter { $0.1.object != nil }.map(\.0).joined(separator: ", ")
+        }
         for round in 0..<3 {
             let app = AppModel(sync: FakeSyncService(), libraryRoot: URL.temporaryDirectory.appending(path: "release-\(UUID().uuidString)"))
             let cloud = CloudBook(fastHash: "release-\(round)", name: "pride-and-prejudice.epub", title: "Pride and Prejudice")
@@ -305,6 +321,8 @@ import WebKit
             let picture = try #require(host.closePicture, "the closed reader shows a picture of its page")
             #expect(host.view.subviews.last === picture, "over everything the reader draws")
             pictures.watch([picture])
+            parts += [("host \(round)", Weakly(host)), ("navigator \(round)", Weakly(host.navigator)),
+                      ("model \(round)", Weakly(model)), ("host view \(round)", Weakly(host.view))]
             // Retired by the close itself, at once and with the reader still on screen: not by a view
             // lifecycle call (which came after the removal in CI run 42513920212), nor by the model going away.
             #expect(host.navigator.parent == nil, "the closed reader's navigator is retired")
@@ -315,13 +333,26 @@ import WebKit
             models.append(model)
             model = nil
         }
-        let alive = await releases.alive()
-        #expect(alive == 0, "\(alive) of \(releases.held.count) closed readers' web views are still alive\(starved)")
+        // All but one: the last closed reader handed its page's web view on to the next book's first spread, and
+        // Readium keeps it until a book takes it (gatefold#1084). Each round's reader took the one before's.
+        let alive = await releases.alive(leaving: 1)
+        #expect(alive == 1, "\(alive) of \(releases.held.count) closed readers' web views are still alive\(starved)")
+        #expect(EPUBNavigatorViewController.hasWarmWebView, "the last closed reader kept no web view for the next book")
+        do {
+            // Held only in here: the memory warning below must find nothing of the test's holding it.
+            let kept = releases.held.first { $0.web != nil }?.web
+            #expect(kept != nil && kept === EPUBNavigatorViewController.prewarmWebView(), "the one alive isn't the one kept for the next book")
+        }
         withExtendedLifetime(models) {}
-        // Then the readers go, and with them the pictures that stood in for their pages.
+        // Then the readers go, and with them the pictures that stood in for their pages: the web view kept for the next
+        // book holds nothing of theirs.
         try #require(!pictures.held.isEmpty, "a closed reader on screen put a picture in its page's place")
         models.removeAll()
         let pictured = await pictures.alive()
-        #expect(pictured == 0, "\(pictured) of \(pictures.held.count) close pictures outlived their readers")
+        #expect(pictured == 0, "\(pictured) of \(pictures.held.count) close pictures outlived their readers; alive: \(outliving())")
+        // And the kept one goes on a memory warning.
+        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        let left = await releases.alive()
+        #expect(left == 0, "a memory warning left \(left) closed readers' web views alive (a web view kept: \(EPUBNavigatorViewController.hasWarmWebView)); alive: \(outliving())\(starved)")
     }
 }

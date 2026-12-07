@@ -55,6 +55,47 @@ final class BookOpener {
         }
         return slowChaptersHeld > count
     }
+    #if DEBUG
+    /// Tests only: while held, each stylesheet WebKit asks of a book (`.css`) waits until `releaseStylesheets()`, or 60 s.
+    /// A page laid out before its stylesheets came is laid out again once they do (run 47676665399).
+    nonisolated private static let stylesheetHold = OSAllocatedUnfairLock<(on: Bool, asked: Int, waits: [CheckedContinuation<Void, Never>])>(
+        initialState: (false, 0, []))
+    /// Tests only: the stylesheets asked for from now on wait until `releaseStylesheets()`.
+    nonisolated static func holdStylesheets() { stylesheetHold.withLock { $0.on = true; $0.asked = 0 } }
+    /// Tests only: every held stylesheet is served, and none is held from now on.
+    nonisolated static func releaseStylesheets() {
+        let waits = stylesheetHold.withLock { s -> [CheckedContinuation<Void, Never>] in
+            s.on = false
+            defer { s.waits = [] }
+            return s.waits
+        }
+        waits.forEach { $0.resume() }
+    }
+    /// Tests only: how many stylesheets were held since `holdStylesheets()`.
+    nonisolated static var stylesheetsHeld: Int { stylesheetHold.withLock { $0.asked } }
+    nonisolated fileprivate static var holdsStylesheets: Bool { stylesheetHold.withLock { $0.on } }
+    nonisolated fileprivate static func waitOutStylesheetHold(_ path: String) async {
+        await withCheckedContinuation { (wait: CheckedContinuation<Void, Never>) in
+            let held = stylesheetHold.withLock { s -> Bool in
+                guard s.on else { return false }
+                s.asked += 1
+                s.waits.append(wait)
+                return true
+            }
+            guard held else { wait.resume(); return }
+            readerLog.notice("UI test: the stylesheet \(path, privacy: .public) is held")
+            Task {
+                try? await Task.sleep(for: .seconds(60))
+                let late = stylesheetHold.withLock { s -> [CheckedContinuation<Void, Never>] in
+                    defer { s.waits = [] }
+                    return s.waits
+                }
+                late.forEach { $0.resume() }
+            }
+        }
+    }
+    #endif
+
     nonisolated private static func noteSlowChapterHeld() {
         let due = slowChapterHolds.withLock { s -> [CheckedContinuation<Void, Never>] in
             s.count += 1
@@ -93,6 +134,15 @@ final class BookOpener {
             }
             // Gatefold's own few lines of CSS in every chapter (see `BookStyle`).
             container = container.map { href, resource in
+                #if DEBUG
+                if href.string.hasSuffix(".css"), BookOpener.holdsStylesheets, !BookOpener.appReading.get() {
+                    let path = href.string
+                    return resource.mapAsString { css in
+                        await BookOpener.waitOutStylesheetHold(path)
+                        return css
+                    }
+                }
+                #endif
                 guard BookStyle.applies(toPath: href.string) else { return resource }
                 let path = href.normalized.string
                 return resource.mapAsString { html in

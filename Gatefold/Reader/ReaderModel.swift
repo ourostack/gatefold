@@ -787,6 +787,7 @@ final class ReaderModel {
             return TOCEntry(id: i, title: k.title, level: e.level, link: e.link, progression: e.progression, placedInFile: e.placedInFile)
         }
         if toc.isEmpty { toc = entries }
+        if let count = LaunchOptions.syntheticContents { toc = Self.synthetic(toc, count: count) }
         readerLog.notice("open: cleaned after \(Date().timeIntervalSince(self.openedAt), privacy: .public) s")
         storyEnd = BookEnd.backMatter(in: raw)
         readingOrderHrefs = publication.readingOrder.map { $0.url().removingFragment().string }
@@ -976,10 +977,12 @@ final class ReaderModel {
             }
             revealing = false
             guard !pageReady, !isClosed else { return }
-            readerLog.notice("first page ready after \(Date().timeIntervalSince(self.isWarming ? self.openedAt : self.askedAt), privacy: .public) s\(self.isWarming ? " (behind the shelf)" : "", privacy: .public)")
+            let webView = host?.navigator.firstSpreadWebView?.rawValue
+            readerLog.notice("first page ready after \(Date().timeIntervalSince(self.isWarming ? self.openedAt : self.askedAt), privacy: .public) s\(self.isWarming ? " (behind the shelf)" : "", privacy: .public); its web view \(self.host?.firstSpreadWarmth ?? "unknown", privacy: .public)")
+            host?.markWarmthForTest()
             GatefoldTelemetry.shared.capture("gatefold_open", properties: GatefoldTelemetry.openProperties(
                 msToFirstPage: Int(Date().timeIntervalSince(self.isWarming ? self.openedAt : self.askedAt) * 1000),
-                behindShelf: self.isWarming, forced: false))
+                behindShelf: self.isWarming, forced: false, webView: webView))
             showPage()
         }
     }
@@ -1208,6 +1211,11 @@ final class ReaderModel {
             // Long enough for the page's first paint to be the one that stays (two equal pictures of
             // it in a row); 400 ms here only made the picture stand longer.
             try? await Task.sleep(for: .milliseconds(100))
+            if let hold = LaunchOptions.holdReopenPicture {
+                readerLog.notice("UI test: the reopen picture is held \(hold, privacy: .public) s (GatefoldHoldReopenPicture)")
+                let until = Date().addingTimeInterval(hold)
+                while Date() < until, app.reopenQueuedTurn == nil, !isClosed { try? await Task.sleep(for: .milliseconds(50)) }
+            }
             await host?.waitForSettledPage(why: "the reopen picture lifts")
             // A reflow under way still moves the page (an iPad relaunched in landscape lays out in
             // portrait first, then rotates): the picture stays until it has placed his words. Build 15
@@ -1303,11 +1311,32 @@ final class ReaderModel {
             }
             await holdForOpenPlace()
             guard !pageReady, !isClosed else { return }
-            readerLog.notice("first page forced ready after \(Date().timeIntervalSince(self.openedAt), privacy: .public) s")
+            let webView = host?.navigator.firstSpreadWebView?.rawValue
+            readerLog.notice("first page forced ready after \(Date().timeIntervalSince(self.openedAt), privacy: .public) s; its web view \(self.host?.firstSpreadWarmth ?? "unknown", privacy: .public)")
+            host?.markWarmthForTest()
             GatefoldTelemetry.shared.capture("gatefold_open", properties: GatefoldTelemetry.openProperties(
-                msToFirstPage: Int(Date().timeIntervalSince(self.openedAt) * 1000), behindShelf: self.isWarming, forced: true))
+                msToFirstPage: Int(Date().timeIntervalSince(self.openedAt) * 1000), behindShelf: self.isWarming, forced: true,
+                webView: webView))
             showPage(forced: true)
         }
+    }
+
+    /// UI tests only (`LaunchOptions.syntheticContents`): `toc` grown to `count` entries, each chapter followed by
+    /// sections a level below it, at its place.
+    static func synthetic(_ toc: [TOCEntry], count: Int) -> [TOCEntry] {
+        guard !toc.isEmpty, count > toc.count else { return toc }
+        let extra = count - toc.count
+        var grown: [TOCEntry] = []
+        for (i, entry) in toc.enumerated() {
+            grown.append(TOCEntry(id: grown.count, title: entry.title, level: entry.level, link: entry.link,
+                                  progression: entry.progression, placedInFile: entry.placedInFile))
+            let sections = extra / toc.count + (i < extra % toc.count ? 1 : 0)
+            for k in 0..<sections {
+                grown.append(TOCEntry(id: grown.count, title: "Section \(k + 2)", level: entry.level + 1, link: entry.link,
+                                      progression: entry.progression, placedInFile: entry.placedInFile))
+            }
+        }
+        return grown
     }
 
     /// Moves each contents entry that names a place inside its file (`ch.xhtml#ch8`) from the file's first

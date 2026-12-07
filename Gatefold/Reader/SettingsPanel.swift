@@ -449,6 +449,12 @@ enum SearchClose {
 }
 
 /// Search in the book: matches as you type, each with a little of the text around it; tap one to go there.
+///
+/// Its title, field and Close sit in a header above the list, as Contents' do, never in a navigation stack's bar. Built
+/// in a `NavigationStack` with `.searchable` and a toolbar, its first open in a launch held the screen 520 to 903 ms on
+/// CI's iPad and its repeats 132 to 289 ms (probe run 47688605866): the stack, its search drawer and its toolbar are
+/// SwiftUI types the reader builds nowhere else, and the first build of each looks up its protocol conformances, 204 ms
+/// of main in a profile of the first open. Search pushes nothing, so it needs none of them.
 struct SearchSheet: View {
     let model: ReaderModel
     @Environment(\.dismiss) private var dismiss
@@ -457,7 +463,8 @@ struct SearchSheet: View {
     @State private var searching = false
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            header
             List {
                 if !query.isEmpty, !searching, results.isEmpty {
                     ContentUnavailableView.search(text: query)
@@ -490,20 +497,31 @@ struct SearchSheet: View {
             }
             .listStyle(.plain)
             .overlay { if searching && results.isEmpty { ProgressView() } }
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Words in this book")
-            .task(id: query) { await search() }
-            .navigationTitle("Search")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                // Closed the way every panel over the page is: an X at the top trailing corner, never Done.
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(role: .close) { SearchClose.close(dismiss, host: model.host) }
-                        .accessibilityLabel("Close")
-                        .accessibilityIdentifier("search.close")
+        }
+        .task(id: query) { await search() }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    /// The title and Close, then the field: nothing scrolls beneath them.
+    private var header: some View {
+        VStack(spacing: 12) {
+            ZStack {
+                Text("Search")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                HStack {
+                    Spacer()
+                    PanelCloseButton(id: "search.close") { SearchClose.close(dismiss, host: model.host) }
                 }
             }
+            // As tall as the search bar it replaces.
+            SearchWordsField(text: $query, prompt: "Words in this book")
+                .frame(height: 44)
         }
-        .presentationDetents([.medium, .large])
+        .padding(.horizontal, 16)
+        .padding(.top, 20)
+        .padding(.bottom, 8)
     }
 
     private func search() async {
@@ -514,5 +532,47 @@ struct SearchSheet: View {
         searching = true
         defer { searching = false }
         results = await model.search(q, limit: 60)
+    }
+}
+
+/// The system's search field, without a search controller: a magnifier, the prompt, and a clear button while it holds
+/// words. Return ends editing.
+private struct SearchWordsField: UIViewRepresentable {
+    @Binding var text: String
+    let prompt: String
+
+    func makeUIView(context: Context) -> UISearchTextField {
+        let field = UISearchTextField()
+        field.placeholder = prompt
+        field.returnKeyType = .search
+        // While it holds words, editing or not, as the search bar's did: he empties it after Return put the keys away.
+        field.clearButtonMode = .always
+        field.delegate = context.coordinator
+        field.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // A search field to VoiceOver, as the one in a search bar is: outside a bar, UIKit's says it is a text field.
+        field.accessibilityTraits.insert(.searchField)
+        return field
+    }
+
+    func updateUIView(_ field: UISearchTextField, context: Context) {
+        context.coordinator.text = $text
+        if field.text != text { field.text = text }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var text: Binding<String>
+
+        init(text: Binding<String>) { self.text = text }
+
+        @objc func changed(_ field: UITextField) { text.wrappedValue = field.text ?? "" }
+
+        func textFieldShouldReturn(_ field: UITextField) -> Bool {
+            field.resignFirstResponder()
+            return false
+        }
     }
 }

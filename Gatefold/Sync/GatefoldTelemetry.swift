@@ -359,6 +359,31 @@ final class GatefoldTelemetry: @unchecked Sendable {
         keep(Deferred(event: "gatefold_server_waits", properties: Self.serverWaitsProperties(counts, sent: sent)))
     }
 
+    /// A chapter page's waits from its load's start until it was shown (`ShownWaits`, gatefold#94): for a web view's
+    /// first document and a later one, such as a turn's crossing into the next chapter, how many loads in each bucket;
+    /// the loads in all; and why it was sent. Counts only, nothing about the book.
+    static func shownWaitsProperties(_ counts: ShownWaits.Counts, sent: TurnFrames.Sent) -> [String: Value] {
+        var p: [String: Value] = ["loads": .int(counts.loads), "sent": .string(sent.rawValue)]
+        for kind in ServerWaits.Kind.allCases {
+            for bucket in ServerWaits.Bucket.allCases {
+                p["\(kind.rawValue)_\(bucket.rawValue)"] = .int(counts.count(kind, bucket))
+            }
+        }
+        return p
+    }
+
+    /// A chapter page's waits until shown, sent now (`shownWaitsProperties`). Nothing when nothing is counted.
+    func capture(_ counts: ShownWaits.Counts, sent: TurnFrames.Sent) {
+        guard !counts.isEmpty else { return }
+        capture("gatefold_shown_waits", properties: Self.shownWaitsProperties(counts, sent: sent))
+    }
+
+    /// A chapter page's waits until shown, kept for the next launch or return: he left the app, and iOS may end it first.
+    func captureLater(_ counts: ShownWaits.Counts, sent: TurnFrames.Sent) {
+        guard !counts.isEmpty else { return }
+        keep(Deferred(event: "gatefold_shown_waits", properties: Self.shownWaitsProperties(counts, sent: sent)))
+    }
+
     /// Turns' longest frames, counted (`TurnFrames`): for each kind (the first after the open, a tap's, a swipe's) and
     /// bucket of longest frame, how many turns; how many began with their leaf ready, being made, or neither; the leaves
     /// pictured by main's time for each; how many turns the Metal layer drew, SwiftUI drew (before the Metal pipeline was
@@ -450,11 +475,15 @@ final class GatefoldTelemetry: @unchecked Sendable {
     }
 
     /// A book's first page as he saw it: how long from his tap (or, behind the shelf, from the open) until it
-    /// showed, and whether it had to be forced past a load that never finished.
-    static func openProperties(msToFirstPage: Int, behindShelf: Bool, forced: Bool) -> [String: Value] {
+    /// showed, whether it had to be forced past a load that never finished, and where its web view came from
+    /// (`EPUBNavigatorViewController.WebViewOrigin`: `handed_on` from the book closed before, `made_ahead` at launch,
+    /// `reused` or `new`; `unknown` when no spread was made), so devices can say how many opens waited on a new page
+    /// process (gatefold#1084).
+    static func openProperties(msToFirstPage: Int, behindShelf: Bool, forced: Bool, webView: String?) -> [String: Value] {
         ["ms_to_first_page": .int(msBucket(msToFirstPage)),
          "behind_shelf": .bool(behindShelf),
-         "forced": .bool(forced)]
+         "forced": .bool(forced),
+         "web_view": .string(webView ?? "unknown")]
     }
 
     private static func name(of state: DownloadState) -> String {

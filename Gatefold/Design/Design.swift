@@ -182,6 +182,9 @@ enum LaunchOptions {
         guard isUITest else { return nil }
         return defaults.string(forKey: "GatefoldWebWarmup").flatMap(WebWarmup.Start.init(rawValue:))
     }
+    /// UI tests only: an open doesn't wait for the warm page after its parse (`WebWarmup.untilUpForOpen`): its first
+    /// spread takes the warm web view as it is. One arm of the measurement that chose the wait (gatefold#94).
+    static var openTakesWarmEarly: Bool { isUITest && defaults.bool(forKey: "GatefoldOpenTakesWarmEarly") }
     /// UI tests only: no book opens behind the shelf, as on a shelf with no book of Reading Now on the device; the
     /// web warm-up still runs.
     static var noWarmReaders: Bool { isUITest && defaults.bool(forKey: "GatefoldNoWarmReaders") }
@@ -398,6 +401,23 @@ enum LaunchOptions {
     static var holdOpeningCover: Double? {
         guard isUITest, defaults.object(forKey: "GatefoldHoldOpeningCover") != nil else { return nil }
         return defaults.double(forKey: "GatefoldHoldOpeningCover")
+    }
+    /// UI tests only: the book's contents grow to this many entries, each chapter followed by sections of its own
+    /// ("Section 2" ...), at the chapter's place, so a test can open the Contents of a long book from a short one
+    /// (`ContentsOpenUITests`). Nil: the book's own contents.
+    static var syntheticContents: Int? {
+        guard isUITest else { return nil }
+        let n = defaults.integer(forKey: "GatefoldSyntheticContents")
+        return n > 0 ? n : nil
+    }
+    /// UI tests only: a reopen's picture of his page stays at least this many seconds after the page is ready, so a test
+    /// that turns the iPad under it judges the picture through the turn. On main run 47626103402 (attempts 2 to 4) the
+    /// turn came as the chapter finished loading: the page was ready 629 ms after the turn was asked and the live page
+    /// took the picture's place 1043 ms after it, while `XCUIDevice.orientation` returned only after 840 ms, so no
+    /// screenshot after the turn found the picture. The lift was right; the test's screenshots came too late for it.
+    static var holdReopenPicture: Double? {
+        guard isUITest, defaults.object(forKey: "GatefoldHoldReopenPicture") != nil else { return nil }
+        return defaults.double(forKey: "GatefoldHoldReopenPicture")
     }
     /// UI tests only: a tap's turn holds this many seconds once Readium is on the page beneath, before its leaf
     /// falls and it lands, so a turn of the iPad straight after the tap always begins under the turn (gatefold#534).

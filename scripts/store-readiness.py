@@ -132,6 +132,10 @@ TELEMETRY_EVENTS = {
     # view's first document and a later one, sent every 50 loads, on closing the book and on leaving the app (#832).
     # Performance data.
     "gatefold_server_waits": {"NSPrivacyCollectedDataTypePerformanceData"},
+    # How long chapter pages took from their load's start until shown, counted by bucket for a web view's first
+    # document and a later one, such as a turn's crossing into the next chapter, sent every 50 loads, on closing the
+    # book and on leaving the app (#94). Performance data.
+    "gatefold_shown_waits": {"NSPrivacyCollectedDataTypePerformanceData"},
     # How long the page count behind an open book took, in all and per chapter, in wide steps, with the book's chapters
     # in wide steps, its counters, whether it finished and whether it waited for turns (#832). Performance data.
     "gatefold_page_count": {"NSPrivacyCollectedDataTypePerformanceData"},

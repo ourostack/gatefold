@@ -692,7 +692,11 @@ final class LibraryStore {
     /// `place`: the change is his reading place (`save`).
     func update(_ id: String, place: Bool = false, _ change: (inout LibraryBook) -> Void) {
         guard let i = books.firstIndex(where: { $0.id == id }) else { return }
-        change(&books[i])
+        var book = books[i]
+        change(&book)
+        // A change that changes nothing leaves `books` alone: every write of it builds the shelf's content again, beneath
+        // an open book too (the Cloud's place, fetched again as a book opens and the same, did: probe run 47636459388).
+        if book != books[i] { books[i] = book }
         save(place: place)
     }
 
