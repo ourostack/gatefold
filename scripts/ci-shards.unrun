@@ -21,3 +21,4 @@ SpreadTurnSettleUITests/testDefaultSpreadPicture	No shard ran it when this file 
 SyncSafetyUITests	No shard ran it when this file was written (2026-11-27); no reason recorded. Add it to a shard, or record why.
 LeafReadyUITests/testALatePictureTenTimes	A repeat for a probe's dispatch (only_tests), about 15 minutes; testALatePictureIsInTheNextTurnsLeaf runs once in ipad-undo-rest.
 MetalCurlUITests/testThePairedWorstFrameAB	The paired A/B of the curl's longest frame and the app's footprint, Metal against SwiftUI (gatefold#1048): a measurement for comparing builds, about 10 minutes; a probe's dispatch runs it (only_tests).
+PipelineRaceProbeUITests	Probe only (gatefold#1048 PR 2): when the Metal curl's pipeline is made against the first page, cold and warm; a probe's dispatch runs it (only_tests).
