@@ -76,6 +76,9 @@ final class SheetFirstOpenUITests: XCTestCase {
     func testYourPageFirst2() { run(plainFirst: false) }
     func testYourPageFirst3() { run(plainFirst: false) }
     func testYourPageFirst4() { run(plainFirst: false) }
+    func testContentsProfiled1() { run(plainFirst: true, profiled: true, sheet: "contents", close: "contents.close") }
+    func testContentsProfiled2() { run(plainFirst: true, profiled: true, sheet: "contents", close: "contents.close") }
+    func testContentsProfiled3() { run(plainFirst: true, profiled: true, sheet: "contents", close: "contents.close") }
     func testProfiled1() { run(plainFirst: true, profiled: true) }
     func testProfiled2() { run(plainFirst: true, profiled: true) }
     func testProfiled3() { run(plainFirst: true, profiled: true) }
@@ -86,7 +89,7 @@ final class SheetFirstOpenUITests: XCTestCase {
 
     func testSearchOpensAsFastTheFirstTime() { run(plainFirst: true) }
 
-    private func run(plainFirst: Bool, profiled: Bool = false) {
+    private func run(plainFirst: Bool, profiled: Bool = false, sheet: String = "search", close closeID: String = "search.close") {
         app.launchArguments = common + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
                                         "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.52"]
         app.launchEnvironment = clock.environment(profiles: profiled)
@@ -134,25 +137,25 @@ final class SheetFirstOpenUITests: XCTestCase {
             // describe its screen on main, which would be counted as the open's.
             var times: [Double]?
             if profiled {
-                let (t, profile) = clock.profile(tail: Self.tail) { clock.open("search") }
+                let (t, profile) = clock.profile(tail: Self.tail) { clock.open(sheet) }
                 times = t
                 for line in (profile ?? "no profile").split(separator: "\n") { print("RESTPROFILE open \(open) | \(line)") }
             } else {
-                times = clock.frames(tail: Self.tail) { clock.open("search") }
+                times = clock.frames(tail: Self.tail) { clock.open(sheet) }
             }
             guard let times else {
                 XCTFail("open \(open): the app's frame log did not answer")
                 return
             }
             let hitches = FrameHitches.analyze(times: times)
-            print(String(format: "FIRSTOPEN search | open %d | longest %.0f ms at %.2f s | hitch %.0f ms in %.1f s | frames %d",
+            print(String(format: "FIRSTOPEN \(sheet) | open %d | longest %.0f ms at %.2f s | hitch %.0f ms in %.1f s | frames %d",
                          open, hitches.longestMs, hitches.longestAt, hitches.hitchMs, hitches.seconds, hitches.frames))
             XCTAssertTrue(hitches.measured, "open \(open): frames were logged")
             XCTAssertLessThanOrEqual(hitches.longestMs, Self.ceilingMs,
                                      "open \(open): the screen held \(Int(hitches.longestMs)) ms as Search came up")
             held.append(hitches.longestMs)
 
-            let close = app.buttons["search.close"].firstMatch
+            let close = app.buttons[closeID].firstMatch
             let up = readsUntil(reads: 30) { close.exists }
             XCTAssertTrue(up.ok, "open \(open): Search came up\(up.hung ? " (hang guard)" : "")")
             close.tap()
@@ -160,7 +163,7 @@ final class SheetFirstOpenUITests: XCTestCase {
             XCTAssertTrue(gone.ok, "open \(open): Search closed")
         }
         guard held.count == Self.opens, let first = held.first, let slowest = held.dropFirst().max() else { return }
-        print(String(format: "FIRSTOPEN search | gap %.0f ms | %@", first - slowest, plainFirst ? "plain first" : "Your Page first"))
+        print(String(format: "FIRSTOPEN \(sheet) | gap %.0f ms | %@", first - slowest, plainFirst ? "plain first" : "Your Page first"))
         XCTAssertLessThanOrEqual(first, slowest + Self.overRepeatsMs,
                                  "the first open held the screen \(Int(first)) ms, the repeats at most \(Int(slowest)) ms")
     }
