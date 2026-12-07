@@ -223,6 +223,7 @@ final class FineTuneTapUITests: XCTestCase {
         let hung = Date().addingTimeInterval(HangGuard.seconds(reads: 2 * Self.turnReads))
         var frame = upright, turnedAfter: Int?, held = 0
         for read in 1...(2 * Self.turnReads) {
+            if AppGone.ended(app, "the window's turn", read: read) { return (upright, nil, read, true) }
             let now = app.windows.firstMatch.frame
             if let at = turnedAfter {
                 held = now.size == frame.size ? held + 1 : 0

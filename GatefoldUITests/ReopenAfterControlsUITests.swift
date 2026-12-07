@@ -113,6 +113,7 @@ final class ReopenAfterControlsUITests: XCTestCase {
         let shown = Date(), stuck = shown.addingTimeInterval(2400)
         var reads = 0
         while reads < 200, words.isEmpty {
+            if AppGone.ended(app, "the offer's page", read: reads) { break }
             if Date() > stuck { XCTFail("hang: the offer's page ran \(reads) reads over 2400 s without words"); return }
             reads += 1
             RunLoop.current.run(until: Date().addingTimeInterval(0.3))

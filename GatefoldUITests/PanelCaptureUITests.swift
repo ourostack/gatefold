@@ -29,6 +29,7 @@ final class PanelCaptureUITests: XCTestCase {
     private func landed(from before: String, _ what: String) {
         var reads = 0
         while reads < ReaderReads.coverReads, el("reader.veil").exists || app.readerVisibleText == before {
+            if AppGone.ended(app, "the page after the veil", read: reads) { break }
             reads += 1
             RunLoop.current.run(until: Date().addingTimeInterval(0.3))
         }

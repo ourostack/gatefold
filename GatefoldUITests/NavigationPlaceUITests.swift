@@ -295,6 +295,7 @@ final class NavigationPlaceUITests: XCTestCase {
         let veil = app.descendants(matching: .any)["reader.veil"]
         var reads = 0, start: Int?, move: Int?, back: Int?
         while reads < Self.jumpReadLimit, move == nil || back == nil {
+            if AppGone.ended(app, "the Contents jump", read: reads) { break }
             reads += 1
             if start == nil, veil.exists { start = reads }
             let now = visibleText
@@ -882,6 +883,7 @@ final class NavigationPlaceUITests: XCTestCase {
         let ready = app.descendants(matching: .any)["reader.pageReady"]
         looks = 0
         while looks < 300, (ready.value as? String) != "1" {
+            if AppGone.ended(app, "the page ready", read: looks) { break }
             looks += 1
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         }
@@ -919,6 +921,7 @@ final class NavigationPlaceUITests: XCTestCase {
     private func steadyWords(hold: Int = 20, reads limit: Int = 600) -> String {
         var last = "", same = 0, reads = 0
         while reads < limit {
+            if AppGone.ended(app, "steady words", read: reads) { break }
             reads += 1
             let now = visibleText
             if now == last { same += 1 } else { last = now; same = 1 }

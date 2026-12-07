@@ -120,7 +120,8 @@ final class FeelReaderUITests: XCTestCase {
         let close = el("reader.close")
         let guardUntil = Date().addingTimeInterval(HangGuard.seconds(reads: 40))
         var came = false
-        for _ in 0..<40 where Date() < guardUntil {
+        for read in 0..<40 where Date() < guardUntil {
+            if AppGone.ended(app, up ? "the controls coming up" : "the controls going away", read: read) { return false }
             if close.exists == up { came = true; break }
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }

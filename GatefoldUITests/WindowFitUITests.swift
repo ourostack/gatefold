@@ -24,7 +24,7 @@ final class WindowFitUITests: XCTestCase {
         // test, not here. Judged in reads of the app's own probe, never seconds.
         let ready = el("reader.pageReady")
         var reads = 0
-        while reads < 600, (ready.value as? String) != "1" { reads += 1; RunLoop.current.run(until: Date().addingTimeInterval(0.2)) }
+        while reads < 600, (ready.value as? String) != "1" { if AppGone.ended(app, "the first page ready", read: reads) { break }; reads += 1; RunLoop.current.run(until: Date().addingTimeInterval(0.2)) }
         print("WINDOWFIT page ready=\((ready.value as? String) == "1") after \(reads) reads")
         XCTAssertEqual(ready.value as? String, "1", "the first page is ready")
     }

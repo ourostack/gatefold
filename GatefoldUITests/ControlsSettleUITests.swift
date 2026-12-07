@@ -56,6 +56,7 @@ final class ControlsSettleUITests: XCTestCase {
         XCTAssertTrue(page.waitForExistence(timeout: 60), "the book opened")
         var reads = 0
         while reads < 450, !el("reader.anchorCheck").label.hasPrefix("ready") {
+            if AppGone.ended(app, "the anchor check", read: reads) { break }
             reads += 1
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
@@ -105,6 +106,7 @@ final class ControlsSettleUITests: XCTestCase {
         XCTAssertTrue(page.waitForExistence(timeout: 60), "the book opened")
         var reads = 0
         while reads < 450, !el("reader.anchorCheck").label.hasPrefix("ready") {
+            if AppGone.ended(app, "the anchor check", read: reads) { break }
             reads += 1
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
@@ -115,6 +117,7 @@ final class ControlsSettleUITests: XCTestCase {
         var since: Int?
         reads = 0
         while reads < 400, !census.contains("balanced 1") {
+            if AppGone.ended(app, "the animation census", read: reads) { break }
             reads += 1
             if since == nil, census.contains("position 0.38 s") { since = reads }
             if let since, reads - since >= 120 { break }
