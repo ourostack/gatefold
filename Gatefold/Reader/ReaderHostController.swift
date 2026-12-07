@@ -136,7 +136,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         await letTheStaleReportReachReadium("open's cover")
         guard askedAgainAt == nil else { return }
         let generation = reflowGeneration
-        if let now = screenNow() {
+        // Once the scroll view has the document's length: a handed-on web view's can still have the cover's.
+        if let now = await screenWhenSized() {
+            guard askedAgainAt == nil, generation == reflowGeneration else { return }
             openLiftScreenForTest = now
             let named = navigator.currentLocation
             readerLog.notice("place check (open's cover lifts): the scroll view is at \(String(format: "%.5f..%.5f of %.0f pt", now.scrollLeft / now.scrollWidth, min(1, (now.scrollLeft + now.viewportWidth) / now.scrollWidth), now.scrollWidth), privacy: .public); Readium names \(named.map { Self.fileName($0.href.string) } ?? "none", privacy: .public) @\(named?.locations.progression ?? -1, privacy: .public)")
@@ -622,6 +624,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                         // (job 143287943078) swapped this page in 58 ms after the put, its scroll view still at 0 until
                         // 755 ms after it. The swap waits until the scroll view itself holds the anchor.
                         let t0 = ContinuousClock.now
+                        // Its scroll view must have this document's length first: put by a size from the page it held
+                        // before, it would hold another place (gatefold#1097).
+                        if let self, let web = next.viewIfLoaded.flatMap(Self.webViewOnScreen(in:)) {
+                            await self.scrollViewTakesThePagesLength(web, across: true, within: Self.landingScreenWait)
+                        }
                         let there = await Self.bringScrollView(of: next, toHold: read, within: Self.landingScreenWait)
                         readerLog.notice("standby: its scroll view \(there ? "holds" : "never reached", privacy: .public) the anchor \(ReaderModel.ms(since: t0), privacy: .public) ms after the put")
                         break
@@ -975,11 +982,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// starved runner; the scroll view is the page shown. Not while a chapter loads (the scroll view can still be at 0
     /// as the page answers its place: App run 46612571034), nor in a right-to-left book, whose native offset counts
     /// from the left where Readium counts from the right.
+    /// Nil, too, until the scroll view has the length of the document it holds now (`scrollViewHasItsDocumentsSize`): a
+    /// reused or handed-on web view's scroll view can keep the page before's size, a one-page cover's, after its new
+    /// document has loaded, and a screen read off it then names the wrong place (gatefold#1097).
     func screenNow() -> ScreenNow? {
         guard !isLoadingChapter, navigator.settings.readingProgression == .ltr, let page = navigator.viewIfLoaded,
               let web = Self.webViewOnScreen(in: page), let path = web.url?.path else { return nil }
         let scroll = web.scrollView
-        guard scroll.contentSize.width > 0, scroll.bounds.width > 0 else { return nil }
+        guard scroll.contentSize.width > 0, scroll.bounds.width > 0, scrollViewHasItsDocumentsSize(web) else { return nil }
         return ScreenNow(path: path, scrollLeft: Double(scroll.contentOffset.x), scrollWidth: Double(scroll.contentSize.width),
                          viewportWidth: Double(scroll.bounds.width))
     }
@@ -1031,6 +1041,86 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// How long a landing's scroll view is given to reach its spread once put there.
     private static let landingScreenWait: Duration = .seconds(2)
 
+    /// What each web view's scroll view was last found to agree with: the document it held and the length both had then.
+    /// Cleared by a new document and by any change of the scroll view's content size, each of which asks the page again
+    /// (KVO; nothing polls), so a reused web view's scroll view is never taken at a size from its page before.
+    private final class DocumentSize {
+        weak var web: WKWebView?
+        var agreed: (url: URL, length: CGFloat)?
+        var watches: [NSKeyValueObservation] = []
+        var asking = false
+        var askAgain = false
+        init(_ web: WKWebView) { self.web = web }
+    }
+    private var documentSizes: [ObjectIdentifier: DocumentSize] = [:]
+
+    /// The length of `web`'s scroll view's content the way its pages run: across, its width; down (scroll mode), its height.
+    private func contentLength(_ web: WKWebView) -> CGFloat {
+        pagesRunAcross ? web.scrollView.contentSize.width : web.scrollView.contentSize.height
+    }
+
+    /// True once `web`'s scroll view's content has been found as long as the document it holds now (its URL), and hasn't
+    /// changed since. False until then, and the page is asked: a reused or handed-on web view's scroll view can still
+    /// have the size of the page it held before, a one-page cover's, after its new document loaded (gatefold#1097). Read
+    /// at once with no script; the asking is in the background, and the next read has its answer.
+    func scrollViewHasItsDocumentsSize(_ web: WKWebView) -> Bool {
+        let size = documentSize(of: web)
+        if let agreed = size.agreed, agreed.url == web.url, abs(contentLength(web) - agreed.length) < 1 { return true }
+        askDocumentsSize(size)
+        return false
+    }
+
+    private func documentSize(of web: WKWebView) -> DocumentSize {
+        let key = ObjectIdentifier(web)
+        if let size = documentSizes[key], size.web === web { return size }
+        documentSizes = documentSizes.filter { $0.value.web != nil }
+        let size = DocumentSize(web)
+        let changed: @MainActor () -> Void = { [weak self, weak size] in
+            guard let self, let size else { return }
+            size.agreed = nil
+            self.askDocumentsSize(size)
+        }
+        size.watches = [
+            web.observe(\.url, options: [.new]) { _, _ in MainActor.assumeIsolated { changed() } },
+            web.scrollView.observe(\.contentSize, options: [.new]) { _, _ in MainActor.assumeIsolated { changed() } },
+        ]
+        documentSizes[key] = size
+        return size
+    }
+
+    /// Asks the page its length and notes it as agreed if its scroll view has it, for the document it still holds.
+    private func askDocumentsSize(_ size: DocumentSize) {
+        guard !size.asking else { size.askAgain = true; return }
+        guard let web = size.web, let url = web.url else { return }
+        size.asking = true
+        let script = pagesRunAcross
+            ? "document.scrollingElement ? document.scrollingElement.scrollWidth : -1"
+            : "document.scrollingElement ? document.scrollingElement.scrollHeight : -1"
+        web.evaluateJavaScript(script) { [weak self, weak size] result, _ in
+            MainActor.assumeIsolated {
+                guard let self, let size else { return }
+                size.asking = false
+                if let page = (result as? NSNumber)?.doubleValue, page > 0, let web = size.web, web.url == url,
+                   abs(Double(self.contentLength(web)) - page) < 1 {
+                    size.agreed = (url, self.contentLength(web))
+                }
+                if size.askAgain {
+                    size.askAgain = false
+                    self.askDocumentsSize(size)
+                }
+            }
+        }
+    }
+
+    /// `screenNow` once the scroll view on screen has its document's length (`scrollViewTakesThePagesLength`, within
+    /// `limit`): for a caller that can wait, where `screenNow` would be nil for a scroll view not there yet.
+    func screenWhenSized(within limit: Duration? = nil) async -> ScreenNow? {
+        if let now = screenNow() { return now }
+        guard !isLoadingChapter, let web = Self.webViewOnScreen(in: navigator.view) else { return nil }
+        await scrollViewTakesThePagesLength(web, across: pagesRunAcross, within: limit)
+        return screenNow()
+    }
+
     /// Waits until the scroll view on screen is as wide as the page's own document, so a spread worked out from its width
     /// is the page's spread (gatefold#1079). Main run 47602411844's early unfold ("Unfold at 0.31 / Place"): the page had
     /// laid out at 39942 pt and its script said so, while the scroll view still had 48501 pt from a layout before it. The
@@ -1057,7 +1147,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let pageLength: @MainActor () async -> Double? = {
             ((try? await web.evaluateJavaScript(script)) as? NSNumber).map(\.doubleValue).flatMap { $0 > 0 ? $0 : nil }
         }
-        guard let first = await pageLength(), abs(length() - first) >= 1 else { return true }
+        let agreed: @MainActor () -> Void = { [weak self] in
+            guard let self, let url = web.url else { return }
+            self.documentSize(of: web).agreed = (url, CGFloat(length()))
+        }
+        // A page that doesn't answer is taken as it is, as before; one whose scroll view has its length is noted as agreed.
+        guard let first = await pageLength() else { return true }
+        if abs(length() - first) < 1 {
+            agreed()
+            return true
+        }
         let started = ContinuousClock.now
         let stale = Int(length())
         let once = AnswerOnce<Bool>()
@@ -1077,6 +1176,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let took = await withCheckedContinuation { once.wait($0) } ?? false
         watch.invalidate()
         deadline.cancel()
+        if took { agreed() }
         let page = await pageLength() ?? -1
         let way = across ? "wide" : "tall"
         readerLog.notice("screen: the scroll view was \(stale, privacy: .public) pt \(way, privacy: .public), the page \(Int(first), privacy: .public) pt; \(took ? "it took the page's length" : "it never took the page's length", privacy: .public) after \(ReaderModel.ms(since: started), privacy: .public) ms (now \(Int(length()), privacy: .public) of \(Int(page), privacy: .public) pt)")
@@ -1620,6 +1720,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
               (named.href.string.components(separatedBy: "#").first ?? "").removingPercentEncoding?
                 .split(separator: "/").last.map(String.init) == file else {
             return unread("the web view most on screen holds \(web.url?.lastPathComponent ?? "no file"), not the chapter named")
+        }
+        guard scrollViewHasItsDocumentsSize(web) else {
+            return unread("its scroll view doesn't have \(file)'s length yet (\(Int(web.scrollView.contentSize.width)) wide)")
         }
         let scroll = web.scrollView
         let total = scroll.contentSize.width, view = scroll.bounds.width
@@ -5181,6 +5284,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
               let scroll = pan.view as? UIScrollView else { return }
         switch pan.state {
         case .began:
+            // Not by a size from the page its web view held before: a turn read off it would be the wrong way.
+            if let web = scroll.superview as? WKWebView, !scrollViewHasItsDocumentsSize(web) {
+                pullEdge = nil
+                readerLog.notice("turn: a pull not read; its scroll view doesn't have its document's length yet")
+                return
+            }
             pullEdge = ScrollPull.edge(offset: scroll.contentOffset.y, viewport: scroll.bounds.height,
                                        content: scroll.contentSize.height, insetTop: scroll.adjustedContentInset.top,
                                        insetBottom: scroll.adjustedContentInset.bottom)
