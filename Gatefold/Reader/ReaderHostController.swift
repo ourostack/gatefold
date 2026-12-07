@@ -8596,17 +8596,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             .filter((r) => r.width > 0 && r.right > 0 && r.left < vw && r.bottom > 0 && r.top < vh)
             .map((r) => [r.left, r.top, r.right, r.bottom])); })()
         """
-        var webs: [WKWebView] = []
-        func walk(_ v: UIView) {
-            if let web = v as? WKWebView {
-                if !web.isHidden, web.alpha > 0.01, web.convert(web.bounds, to: host).intersects(host.bounds) { webs.append(web) }
-                return
-            }
-            v.subviews.forEach(walk)
-        }
-        walk(host)
         var frame: CGRect?
-        for web in webs {
+        for web in Self.webViewsOnScreen(in: host) {
             guard let window = web.window, let json = (try? await web.evaluateJavaScript(js)) as? String,
                   let rects = try? JSONDecoder().decode([[Double]].self, from: Data(json.utf8)) else { continue }
             for q in rects where q.count == 4 {
@@ -8629,14 +8620,22 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
           }).length; })()
         """
         var count = 0
-        func walk(_ v: UIView) -> [WKWebView] {
-            if let w = v as? WKWebView { return w.isHidden || w.alpha < 0.01 ? [] : [w] }
-            return v.subviews.flatMap(walk)
-        }
-        for web in walk(navigator.view) {
+        for web in Self.webViewsOnScreen(in: navigator.view) {
             if let n = (try? await web.evaluateJavaScript(js)) as? Int { count += n }
         }
         return count
+    }
+
+    /// The web views he can see under `host`. Not the chapter kept off screen beside the page (#1142): its new page
+    /// process can still be launching or loading, and a script sent to it waits seconds for that.
+    static func webViewsOnScreen(in host: UIView) -> [WKWebView] {
+        func walk(_ v: UIView) -> [WKWebView] {
+            if let w = v as? WKWebView {
+                return !w.isHidden && w.alpha > 0.01 && w.convert(w.bounds, to: host).intersects(host.bounds) ? [w] : []
+            }
+            return v.subviews.flatMap(walk)
+        }
+        return walk(host)
     }
 
     // MARK: Helpers
@@ -8662,16 +8661,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     func lineTop(crossing band: ClosedRange<CGFloat>, across: ClosedRange<CGFloat>? = nil) async -> CGFloat? {
         let host = navigator.view!
         var best: CGFloat?
-        func walk(_ v: UIView) {
-            if let web = v as? WKWebView {
-                if !web.isHidden, web.alpha > 0.01, web.convert(web.bounds, to: host).intersects(host.bounds) { webs.append(web) }
-                return
-            }
-            v.subviews.forEach(walk)
-        }
-        var webs: [WKWebView] = []
-        walk(host)
-        for web in webs {
+        for web in Self.webViewsOnScreen(in: host) {
             guard let window = web.window else { continue }
             // Through the web view's own conversion both ways: the page steps back (scaled 0.96) while
             // the controls are up, and a line's offset inside it shrinks with it.
@@ -8702,17 +8692,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Only for the UI tests' chrome-backing probe.
     func textLines(in rect: CGRect) async -> [CGRect] {
         let host = navigator.view!
-        var webs: [WKWebView] = []
-        func walk(_ v: UIView) {
-            if let web = v as? WKWebView {
-                if !web.isHidden, web.alpha > 0.01, web.convert(web.bounds, to: host).intersects(host.bounds) { webs.append(web) }
-                return
-            }
-            v.subviews.forEach(walk)
-        }
-        walk(host)
         var lines: [CGRect] = []
-        for web in webs {
+        for web in Self.webViewsOnScreen(in: host) {
             guard let window = web.window else { continue }
             let a = web.convert(CGPoint(x: rect.minX, y: rect.minY), from: window)
             let b = web.convert(CGPoint(x: rect.maxX, y: rect.maxY), from: window)
