@@ -85,6 +85,12 @@ final class HitchUITests: XCTestCase {
         let way = keptReady ? "" : " (none kept ready)"
         print("HITCH \(device) | turns\(way) from \(Date().formatted(.iso8601))")
         var within: [Int] = [], crossingsMs: [Int] = []
+        // A turn back and forward first, timed by neither arm: the first turn on a cold shader cache compiles the curl's
+        // pipelines on main (352 ms in run 47824764698), and only the arm that ran first on the simulator paid it.
+        for x in [0.07, 0.93] {
+            tap(at: CGVector(dx: x, dy: 0.5))
+            settle("warm turn")
+        }
         // Turns within chapter VIII first, back and forward again, for the plain turns' own times on this runner.
         for forward in [false, false, false, false, true, true, true, true] {
             let before = turnWait.turn
