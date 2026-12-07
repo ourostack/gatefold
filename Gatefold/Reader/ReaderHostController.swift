@@ -8596,17 +8596,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             .filter((r) => r.width > 0 && r.right > 0 && r.left < vw && r.bottom > 0 && r.top < vh)
             .map((r) => [r.left, r.top, r.right, r.bottom])); })()
         """
-        var webs: [WKWebView] = []
-        func walk(_ v: UIView) {
-            if let web = v as? WKWebView {
-                if !web.isHidden, web.alpha > 0.01, web.convert(web.bounds, to: host).intersects(host.bounds) { webs.append(web) }
-                return
-            }
-            v.subviews.forEach(walk)
-        }
-        walk(host)
         var frame: CGRect?
-        for web in webs {
+        for web in Self.webViewsOnScreen(in: host) {
             guard let window = web.window, let json = (try? await web.evaluateJavaScript(js)) as? String,
                   let rects = try? JSONDecoder().decode([[Double]].self, from: Data(json.utf8)) else { continue }
             for q in rects where q.count == 4 {
@@ -8635,10 +8626,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return count
     }
 
-    /// For UI tests' probes: the web views he can see under `host`.
+    /// For UI tests' probes: the web views he can see under `host`. Not the chapter kept off screen beside the page
+    /// (#1142): its new page process can still be launching or loading, and a script sent to it waits seconds for that.
     static func webViewsOnScreen(in host: UIView) -> [WKWebView] {
         func walk(_ v: UIView) -> [WKWebView] {
-            if let w = v as? WKWebView { return w.isHidden || w.alpha < 0.01 ? [] : [w] }
+            if let w = v as? WKWebView {
+                return !w.isHidden && w.alpha > 0.01 && w.convert(w.bounds, to: host).intersects(host.bounds) ? [w] : []
+            }
             return v.subviews.flatMap(walk)
         }
         return walk(host)
