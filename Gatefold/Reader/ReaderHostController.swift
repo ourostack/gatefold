@@ -1250,6 +1250,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         await Self.geometry(of: navigator, columns: columns)
     }
 
+    func layoutSettled(within limit: Duration) async -> Bool {
+        guard let web = navigator.viewIfLoaded.flatMap({ Self.webViewOnScreen(in: $0) }) else { return false }
+        let settle = await layoutSettles(web, within: limit)
+        if let settle, !settle.settled {
+            readerLog.notice("pages: the page in view still owed \(settle.waiting.joined(separator: ", "), privacy: .public) at its \(settle.ms, privacy: .public) ms limit; its chapter isn't counted from it")
+        }
+        return settle?.settled ?? false
+    }
+
     private static func geometry(of navigator: EPUBNavigatorViewController, columns: Int) async -> (href: String, geometry: ScreenPageGeometry)? {
         await onSpread { try await measure(navigator, columns: columns) }
     }
