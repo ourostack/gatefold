@@ -258,7 +258,8 @@ final class AppModel {
         let library = self.library
         self.folder = OwnLaunchWork.measure("folder") { WatchedFolder(library: library, root: libraryRoot) }
         if LaunchOptions.resetState { library.wipe(); catalogs.forgetAll(); folder.stopWatching() }
-        LibraryView.startedEmpty = library.books.isEmpty
+        // Asked when the shelf is first built: the index's decode isn't waited for before a reopen's first frame.
+        LibraryView.startedEmptyRead = { [weak library] in library?.loadedEmpty ?? true }
 
         var prefs = settings.data(forKey: Keys.preferences)
             .flatMap { try? JSONDecoder().decode(PreferencesStore.self, from: $0) }
@@ -315,7 +316,8 @@ final class AppModel {
            let id = settings.string(forKey: Keys.reopenBook) {
             reopenBookID = id
             // His book is what the first frames are for: start reading it in before the shelf.
-            if let book = library.book(id), let url = library.fileURL(of: book) {
+            // His book's record alone: the rest of the shelf isn't needed before the first frame (`LibraryStore.record`).
+            if let url = library.record(id)?.fileURL {
                 OwnLaunchWork.measure("early open") { BookOpener.shared.openEarly(url) }
             }
         }

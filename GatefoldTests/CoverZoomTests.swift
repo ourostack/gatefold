@@ -35,7 +35,7 @@ struct CoverZoomTests {
 
     /// A shelf of 30 synthetic Cloud books in a phone-sized window.
     private func shelf() async throws -> Hosted {
-        LibraryView.startedEmpty = false
+        LibraryView.startedEmptyRead = { false }
         let sync = StubSync()
         let books = (1...30).map { n in
             CloudBook(fastHash: String(format: "%032x", n), name: "book-\(n).epub", title: "Book \(n)", authors: "Synthetic")
