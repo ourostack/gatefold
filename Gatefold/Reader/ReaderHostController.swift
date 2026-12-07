@@ -137,6 +137,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard askedAgainAt == nil else { return }
         let generation = reflowGeneration
         if let now = screenNow() {
+            openLiftScreenForTest = now
             let named = navigator.currentLocation
             readerLog.notice("place check (open's cover lifts): the scroll view is at \(String(format: "%.5f..%.5f of %.0f pt", now.scrollLeft / now.scrollWidth, min(1, (now.scrollLeft + now.viewportWidth) / now.scrollWidth), now.scrollWidth), privacy: .public); Readium names \(named.map { Self.fileName($0.href.string) } ?? "none", privacy: .public) @\(named?.locations.progression ?? -1, privacy: .public)")
             askAgainIfReadiumNamesAnotherPage(ShownScreen(w: now.scrollWidth, l: now.scrollLeft, v: now.viewportWidth, doc: now.path),
@@ -147,6 +148,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
               askedAgainAt == nil else { return }
         askAgainIfReadiumNamesAnotherPage(shown, generation: generation)
     }
+    /// Tests: the screen `checkReadiumAtOpenLift` last read off the scroll view and checked Readium's place against.
+    private(set) var openLiftScreenForTest: ScreenNow?
     /// UI tests (`-GatefoldLoseTurnReport`): the page's reports have been stopped.
     private var reportsLostForTest = false
     /// When the page was last asked to report again (`askAgainIfReadiumNamesAnotherPage`), until Readium's report.
