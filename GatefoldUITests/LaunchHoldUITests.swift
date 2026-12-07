@@ -52,7 +52,54 @@ final class LaunchHoldUITests: XCTestCase {
         // Printed as well: CI's log withholds an assertion's text.
         print("LAUNCHHOLD over the bar: \(overText); starved of the CPU, not counted: \(starved); host slow: \(hostSlow); all: \(told)")
         XCTAssertTrue(over.isEmpty, "our own work held main over 100 ms after the first frame (CPU time where short of CPUs): \(overText); starved, not counted: \(starved); all: \(told)")
+        Self.ownWorkBeforeTheFirstFrameIsWithinTheBar(app, launch: "to the shelf")
         app.quit()
+    }
+
+    /// A reopen into his book: the book opens before the first frame, behind the reopen picture, so its opener's start
+    /// is ours before the first frame too.
+    func testOurOwnWorkBeforeTheFirstFrameOfAReopenIsAtMost50ms() throws {
+        let app = XCUIApplication()
+        let common = ["-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES",
+                      "-GatefoldSignedIn", "YES", "-GatefoldNoLatency", "YES", "-GatefoldAllowReopen", "YES"]
+        app.launchArguments = common + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
+                                        "-GatefoldOpenBook", "gutenberg-pride-and-prejudice"]
+        app.relaunch()
+        XCTAssertTrue(app.descendants(matching: .any)["reader.page"].firstMatch.waitForExistence(timeout: 90), "the book opened")
+        Thread.sleep(forTimeInterval: 3)
+        // Left as he leaves it, so the book is kept for the reopen.
+        XCUIDevice.shared.press(.home)
+        if !app.wait(for: .runningBackground, timeout: 3) {
+            XCUIApplication(bundleIdentifier: "com.apple.springboard").activate()
+        }
+        Thread.sleep(forTimeInterval: 3)
+        app.quit()
+        app.launchArguments = common
+        app.relaunch()
+        Thread.sleep(forTimeInterval: 6)
+        Self.ownWorkBeforeTheFirstFrameIsWithinTheBar(app, launch: "reopening his book") { told in
+            XCTAssertTrue(told.contains("early open"), "the launch reopened his book, opening it before the first frame: \(told)")
+        }
+        app.quit()
+    }
+
+    /// Our own work before the first frame, on `launch.ownWorkBefore` once the 5 s after it are over, as
+    /// `count|name:ms/cpu load L/N@-ms, ...` (`LaunchWork.beforeText`): what counts is held to 50 ms. The time to the
+    /// first frame on CI is mostly the harness's (XCUITest's accessibility start alone took 850 to 1052 ms of it in
+    /// probe runs 47795514416 and 47801915042), so the bar is on our own pieces of it. `first` checks the marker's value
+    /// before the bar is.
+    private static func ownWorkBeforeTheFirstFrameIsWithinTheBar(_ app: XCUIApplication, launch: String,
+                                                                 first: (String) -> Void = { _ in }) {
+        let marker = app.descendants(matching: .any)["launch.ownWorkBefore"].firstMatch
+        XCTAssertTrue(marker.waitForExistence(timeout: 30), "\(launch): our own work before the first frame, listed")
+        let told = marker.value as? String ?? ""
+        let parts = told.split(separator: "|", maxSplits: 1).map(String.init)
+        XCTAssertEqual(parts.count, 2, "\(launch): the marker's value: \(told)")
+        let counted = Int(parts.first ?? "") ?? .max
+        // Printed as well: CI's log withholds an assertion's text.
+        print("LAUNCHBEFORE \(launch): \(told)")
+        first(told)
+        XCTAssertLessThanOrEqual(counted, 50, "\(launch): our own work before the first frame came to \(counted) ms (CPU time where short of CPUs), over 50: \(told)")
     }
 
     private struct Piece {

@@ -43,7 +43,7 @@ public struct LaunchWork: Sendable {
     public static var barMs: Int { 100 }
 
     private var firstFrame: Double?
-    private var done: [(name: String, start: Double, end: Double, cpu: Double?, load: Double?, cpus: Int?)] = []
+    private var done: [(name: String, start: Double, end: Double, cpu: Double?, load: Double?, cpus: Int?, within: Bool)] = []
 
     public init() {}
 
@@ -52,17 +52,47 @@ public struct LaunchWork: Sendable {
         if firstFrame == nil { firstFrame = seconds }
     }
 
-    /// `name` ran on the main thread from `start` to `end`, spending `cpu` seconds of the main thread's CPU time.
+    /// `name` ran on the main thread from `start` to `end`, spending `cpu` seconds of the main thread's CPU time;
+    /// `within` another piece, it is listed before the first frame but counted in that one.
     public mutating func did(_ name: String, from start: Double, to end: Double, cpu: Double? = nil,
                              load: Double? = nil, cpus: Int? = nil, within: Bool = false) {
-        done.append((name, start, end, cpu, load, cpus))
+        done.append((name, start, end, cpu, load, cpus, within))
     }
 
+    /// The bar on our own work before the first frame, all of it together (`ownMsBeforeFirstFrame`).
     public static var beforeBarMs: Int { 50 }
-    public var beforeFirstFrame: [Piece] { [] }
-    public var ownMsBeforeFirstFrame: Int { 0 }
-    public var isWithinBarBeforeFirstFrame: Bool { true }
-    public var beforeText: String { "" }
+
+    /// Our own work before the first frame, in the order it began: each piece's part before it, `atMs` its start in ms
+    /// before the first frame (negative), with its share of its CPU time.
+    public var beforeFirstFrame: [Piece] {
+        before.map(\.piece)
+    }
+
+    /// What our own work before the first frame comes to: each outermost piece by the shelf bar's rule (`Piece.barMs`),
+    /// its CPU time where the machine was short of CPUs, as CI's runner is through a launch, else its wall time.
+    public var ownMsBeforeFirstFrame: Int {
+        before.filter { !$0.within }.reduce(0) { $0 + $1.piece.barMs }
+    }
+
+    public var isWithinBarBeforeFirstFrame: Bool { ownMsBeforeFirstFrame <= Self.beforeBarMs }
+
+    /// `count|piece, piece, ...`: what counts against the bar, then each piece in the order it began, as
+    /// `name:wall/cpu load L/N@-ms` (`text`'s form); `0|none` for none.
+    public var beforeText: String {
+        let pieces = beforeFirstFrame
+        let list = pieces.isEmpty ? "none" : pieces.map { "\($0.name):\($0.ms)\(Self.measured($0))@\($0.atMs)" }.joined(separator: ", ")
+        return "\(ownMsBeforeFirstFrame)|\(list)"
+    }
+
+    private var before: [(piece: Piece, within: Bool)] {
+        guard let firstFrame else { return [] }
+        return done.filter { $0.start < firstFrame }.sorted { $0.start < $1.start }.map { piece in
+            let end = min(piece.end, firstFrame)
+            let share = piece.end > piece.start ? (end - piece.start) / (piece.end - piece.start) : 1
+            return (Piece(name: piece.name, atMs: Self.ms(piece.start - firstFrame), ms: Self.ms(end - piece.start),
+                          cpuMs: piece.cpu.map { Self.ms($0 * share) }, load: piece.load, cpus: piece.cpus), piece.within)
+        }
+    }
 
     /// The window's pieces, in the order they ran.
     public var pieces: [Piece] {

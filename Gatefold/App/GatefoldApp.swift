@@ -16,7 +16,7 @@ struct GatefoldApp: App {
         // it can only reach its own first (already Midnight) frame sooner, so the time is logged.
         let entered = LaunchClock.sinceLaunch
         let enteredCPU = CPUClock.launchText()
-        _ = QuickLookLink.keep()
+        OwnLaunchWork.measure("app init: Quick Look") { _ = QuickLookLink.keep() }
         #if DEBUG
         if LaunchOptions.clearMetalCache { ShaderCache.clearForUITest() }
         MainThreadWatch.startIfUITest()
@@ -27,14 +27,18 @@ struct GatefoldApp: App {
         FrameLog.startIfAsked()
         if let seconds = LaunchOptions.endsAfterSeconds { EndItself.after(seconds) }
         #endif
+        // Our own work before the first frame is measured in pieces (`OwnLaunchWork`), held together to 50 ms; the test
+        // harness's work above is not ours.
         // Readium's own log lines (its end hold's stops among them) go to the reader log.
-        ReadiumLog.enable()
+        OwnLaunchWork.measure("app init: Readium log") { ReadiumLog.enable() }
         // Counts-only download telemetry (TestFlight and release builds only), each report saying phone, pad or foldable.
-        GatefoldTelemetry.shared.learnDeviceClass()
-        GatefoldTelemetry.shared.start()
-        let model = AppModel()
+        OwnLaunchWork.measure("app init: telemetry") {
+            GatefoldTelemetry.shared.learnDeviceClass()
+            GatefoldTelemetry.shared.start()
+        }
+        let model = OwnLaunchWork.measure("app init: model") { AppModel() }
         _app = State(initialValue: model)
-        ActionHandlers.bind(to: model)
+        OwnLaunchWork.measure("app init: actions") { ActionHandlers.bind(to: model) }
         readerLog.notice("launch: app entered \(entered, privacy: .public) s after the process started (\(enteredCPU, privacy: .public)); model ready at \(LaunchClock.sinceLaunch, privacy: .public) s")
     }
 
@@ -529,6 +533,17 @@ struct RootView: View {
                     .font(.system(size: 1))
                     .opacity(0.01)
                     .accessibilityIdentifier("launch.ownWork")
+                    .accessibilityValue(told)
+                    .allowsHitTesting(false)
+            }
+        }
+        // UI tests only: our own work before the first frame, once the 5 s after it are over (`OwnLaunchWork`).
+        .overlay(alignment: .topLeading) {
+            if LaunchOptions.isUITest, let told = OwnLaunchWork.shared.toldBefore {
+                Text("own work before")
+                    .font(.system(size: 1))
+                    .opacity(0.01)
+                    .accessibilityIdentifier("launch.ownWorkBefore")
                     .accessibilityValue(told)
                     .allowsHitTesting(false)
             }

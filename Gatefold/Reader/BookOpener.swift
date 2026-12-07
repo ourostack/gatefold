@@ -8,7 +8,7 @@ import UIKit
 /// Opens EPUB files with Readium.
 @MainActor
 final class BookOpener {
-    static let shared = BookOpener()
+    static let shared = OwnLaunchWork.measure("book opener") { BookOpener() }
 
     /// UI tests only (`LaunchOptions.lateLayout`): set once his first turn has landed; chapters served after it lay
     /// out late. Read on Readium's thread as each chapter is served.

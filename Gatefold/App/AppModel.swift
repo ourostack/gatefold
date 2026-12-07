@@ -250,11 +250,12 @@ final class AppModel {
             StatusColumn.forgetEverything()
         }
         self.accountInitial = settings.string(forKey: Keys.accountInitial)
-        let service = sync ?? Self.makeSyncService()
+        let service = sync ?? OwnLaunchWork.measure("sync service") { Self.makeSyncService() }
         self.sync = service
-        self.library = LibraryStore(sync: service, root: libraryRoot)
-        self.catalogs = CatalogShelf(root: libraryRoot)
-        self.folder = WatchedFolder(library: library, root: libraryRoot)
+        self.library = OwnLaunchWork.measure("library") { LibraryStore(sync: service, root: libraryRoot) }
+        self.catalogs = OwnLaunchWork.measure("catalogs") { CatalogShelf(root: libraryRoot) }
+        let library = self.library
+        self.folder = OwnLaunchWork.measure("folder") { WatchedFolder(library: library, root: libraryRoot) }
         if LaunchOptions.resetState { library.wipe(); catalogs.forgetAll(); folder.stopWatching() }
         LibraryView.startedEmpty = library.books.isEmpty
 
@@ -313,7 +314,9 @@ final class AppModel {
            let id = settings.string(forKey: Keys.reopenBook) {
             reopenBookID = id
             // His book is what the first frames are for: start reading it in before the shelf.
-            if let book = library.book(id), let url = library.fileURL(of: book) { BookOpener.shared.openEarly(url) }
+            if let book = library.book(id), let url = library.fileURL(of: book) {
+                OwnLaunchWork.measure("early open") { BookOpener.shared.openEarly(url) }
+            }
         }
         self.openBookID = LaunchOptions.openBook ?? reopenBookID
         folder.openBookID = { [weak self] in self?.openBookID }
