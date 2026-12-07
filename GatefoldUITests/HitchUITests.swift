@@ -69,13 +69,26 @@ final class HitchUITests: XCTestCase {
     /// nothing of the next chapter loaded before the tap, the leaf lay flat over his old page for 1.4 s, against 0.3 s
     /// within a chapter (iPad probe 47744438975: 1432 ms forward, n=3, against 290 ms, n=11).
     func testChapterBoundaryTurns() {
+        chapterBoundaryTurns(keptReady: true)
+    }
+
+    /// The same turns with no chapter kept ready, as before it: their frames and memory beside the kept-ready test's,
+    /// on the same runner, since frames from one runner to the next differ by more than a chapter kept ready could
+    /// cost (iPad probes 47769882113 and 47772607054 against 47763030863). It times; it judges nothing.
+    func testChapterBoundaryTurnsWithNoneKeptReady() {
+        chapterBoundaryTurns(keptReady: false)
+    }
+
+    private func chapterBoundaryTurns(keptReady: Bool) {
         // 0.477 is a few pages before chapter VIII's file ends (it ends at 0.4799 of the book; RotationMidTransition).
-        guard launch(at: "0.477") else { return }
+        guard launch(at: "0.477", more: keptReady ? [] : ["-GatefoldNoChapterKeptReady", "YES"]) else { return }
+        let way = keptReady ? "" : " (none kept ready)"
+        print("HITCH \(device) | turns\(way) from \(Date().formatted(.iso8601))")
         var within: [Int] = [], crossingsMs: [Int] = []
         // Turns within chapter VIII first, back and forward again, for the plain turns' own times on this runner.
         for forward in [false, false, false, false, true, true, true, true] {
             let before = turnWait.turn
-            if let h = log({ tap(at: CGVector(dx: forward ? 0.93 : 0.07, dy: 0.5)) }) { record(forward ? "turn forward (tap)" : "turn back (tap)", h) }
+            if let h = log({ tap(at: CGVector(dx: forward ? 0.93 : 0.07, dy: 0.5)) }) { record((forward ? "turn forward (tap)" : "turn back (tap)") + way, h) }
             settle("chapter turn")
             if let wait = turnWait(after: before), !wait.crossed { within.append(wait.ms) }
         }
@@ -89,7 +102,7 @@ final class HitchUITests: XCTestCase {
             let crossed = shownFile != before && !before.isEmpty
             let name = crossed ? (forward ? "turn forward into the next chapter" : "turn back into the chapter before")
                                : (forward ? "turn forward (tap)" : "turn back (tap)")
-            if let h { record(name, h) }
+            if let h { record(name + way, h) }
             if let wait = turnWait(after: turn) {
                 // A crossing by the file it shows: onto a chapter kept ready, the page paints before the navigator names
                 // its chapter, and the app's own judgement (`wait.crossed`) can still name the one before (probe 47775632225).
@@ -102,7 +115,8 @@ final class HitchUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(sorted.count, 5, "turns within a chapter timed: \(sorted)")
         guard !sorted.isEmpty else { return }
         let median = sorted.count % 2 == 1 ? sorted[sorted.count / 2] : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2
-        print("HITCH \(device) | page beneath | within ms \(sorted) median \(median) | crossings ms \(crossingsMs)")
+        print("HITCH \(device) | page beneath\(way) | within ms \(sorted) median \(median) | crossings ms \(crossingsMs)")
+        guard keptReady else { return }
         XCTAssertEqual(crossingsMs.count, 6, "each crossing's page beneath was timed")
         for ms in crossingsMs {
             XCTAssertLessThanOrEqual(ms, median + 250, "a crossing's page beneath came \(ms) ms after the tap, against \(median) ms for the median turn within a chapter")
@@ -362,12 +376,12 @@ final class HitchUITests: XCTestCase {
 
     // MARK: The app
 
-    private func launch(at spot: String = "0.31", openBook: Bool = true, profiles: Bool = false) -> Bool {
+    private func launch(at spot: String = "0.31", openBook: Bool = true, profiles: Bool = false, more: [String] = []) -> Bool {
         app = XCUIApplication()
         app.launchArguments = ["-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES",
                                "-GatefoldSignedIn", "YES", "-GatefoldNoLatency", "YES", "-GatefoldReset", "YES",
                                "-GatefoldDownloadAll", "YES", "-GatefoldTheme", "vellum"]
-            + (openBook ? ["-GatefoldOpenBook", Self.book, "-GatefoldGoTo", spot] : [])
+            + (openBook ? ["-GatefoldOpenBook", Self.book, "-GatefoldGoTo", spot] : []) + more
         app.launchEnvironment.merge(clock.environment(profiles: profiles)) { $1 }
         app.launch()
         guard openBook else { return true }

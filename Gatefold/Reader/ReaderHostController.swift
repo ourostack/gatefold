@@ -284,7 +284,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// (ourostack/swift-toolkit's preload).
     func prepareNextChapter() {
         let forward = navigator.currentLocation?.locations.progression.map { $0 >= 0.5 } ?? lastTurnForward
-        guard let model = weakModel, model.pageReady, !model.isClosed, !isTurning, counter == nil, !countPausedForTurns,
+        guard !LaunchOptions.noChapterKeptReady, let model = weakModel, model.pageReady, !model.isClosed, !isTurning, counter == nil, !countPausedForTurns,
               chapterReadyForward != forward else { return }
         chapterReadyForward = forward
         navigator.preload(previousPositions: forward ? 0 : 1, nextPositions: forward ? 1 : 0)
