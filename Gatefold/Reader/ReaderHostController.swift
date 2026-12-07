@@ -8898,7 +8898,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// whole view, `frame` nil, and `wholeBecause` is logged as why.
     /// `fresh`: WebKit updates the page's rendering and paints it before the picture (`afterScreenUpdates`), for a
     /// picture off the turn's path that must show what has arrived since the last paint.
-    func picture(tallied: Bool = true, wholeBecause: String?, fresh: Bool = false) async -> (image: UIImage, frame: CGRect?) {
+    func picture(tallied: Bool = true, wholeBecause: String?, fresh: Bool = false,
+                 offMain: Bool = false) async -> (image: UIImage, frame: CGRect?) {
         let host = navigator.view!
         let bounds = host.bounds
         var webs: [(WKWebView, CGRect)] = []
@@ -8938,6 +8939,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return (part, frame)
         }
         noteRedrawn(reason ?? "?", parts: parts, bounds: bounds)
+        if offMain, !parts.isEmpty {
+            // `offMain`: drawn on another thread; main waits on nothing of it.
+            let paper = weakModel?.theme.uiBackground ?? .systemBackground
+            let picture = await Task.detached(priority: .userInitiated) { Self.drawn(parts, bounds: bounds, paper: paper) }.value
+            guard tallied else { return (picture, nil) }
+            let mainMs = pictureCost.add(serverMs: serverMs, drawingMs: 0)
+            recentPictures.add(picture, mainMs: mainMs)
+            return (picture, nil)
+        }
         let drawing = CACurrentMediaTime()
         let picture = drawnOnPaper(parts, bounds: bounds)
         guard tallied else { return (picture, nil) }
@@ -8961,6 +8971,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private func drawnOnPaper(_ parts: [(UIImage, CGRect)], bounds: CGRect) -> UIImage {
         let host = navigator.view!
         let paper = weakModel?.theme.uiBackground ?? .systemBackground
+        guard parts.isEmpty else { return Self.drawn(parts, bounds: bounds, paper: paper) }
         let format = UIGraphicsImageRendererFormat.preferred()
         format.opaque = true
         // A book's page is sRGB text and pictures: 4 bytes a pixel. An extended-range screen's preferred format takes 8,
@@ -8969,11 +8980,21 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return UIGraphicsImageRenderer(bounds: bounds, format: format).image { ctx in
             paper.setFill()
             ctx.fill(bounds)
-            if parts.isEmpty {
-                host.drawHierarchy(in: bounds, afterScreenUpdates: false)
-            } else {
-                for (image, frame) in parts { image.draw(in: frame) }
-            }
+            host.drawHierarchy(in: bounds, afterScreenUpdates: false)
+        }
+    }
+
+    /// Web view snapshots drawn where they sit on the paper, on any thread.
+    nonisolated static func drawn(_ parts: [(UIImage, CGRect)], bounds: CGRect, paper: UIColor) -> UIImage {
+        let format = UIGraphicsImageRendererFormat.preferred()
+        format.opaque = true
+        // A book's page is sRGB text and pictures: 4 bytes a pixel. An extended-range screen's preferred format takes 8,
+        // twice the memory a kept leaf holds and twice each upload of it, for nothing the page can show.
+        format.preferredRange = .standard
+        return UIGraphicsImageRenderer(bounds: bounds, format: format).image { ctx in
+            paper.setFill()
+            ctx.fill(bounds)
+            for (image, frame) in parts { image.draw(in: frame) }
         }
     }
 
@@ -9026,8 +9047,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// A snapshot that shows the page: not black, not bare paper, and (after a change) the same
     /// twice running, so the layout has settled. Gives up after about 0.7 s with the best it has.
     /// Returns once the page on screen has painted and stopped changing.
+    /// Nothing is drawn on main: with one web view its own snapshot is judged where it sits, and more are drawn
+    /// together off main (`picture(offMain:)`). Drawn whole on main, each look waited there on WebKit's snapshot
+    /// surfaces, and a reveal's fallback held main 505 to 2103 ms (probe run 47917929639).
     func waitForSettledPage(why: String) async {
-        _ = await renderedSnapshot(afterChange: true, keeps: false, why: why)
+        _ = await renderedPicture(afterChange: true, keeps: false, why: why, wholeBecause: nil)
     }
 
     /// Returns once every page in view says it is ready to be shown (`PageReady`, `ReaderJS.pageReady`): no pictures
@@ -9607,7 +9631,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                          stillWanted: () -> Bool = { true }) async -> (image: UIImage, frame: CGRect?) {
         let before = pictureCost
         let picture = await lookForRenderedPage(afterChange: afterChange, waitsForLoad: waitsForLoad, wholeBecause: wholeBecause,
-                                                fresh: fresh, stillWanted: stillWanted)
+                                                // A picture only judged is drawn off main (`picture(offMain:)`).
+                                                fresh: fresh, offMain: !keeps, stillWanted: stillWanted)
         if keeps { pictureKept(picture.image) }
         let cost = pictureCost.since(before)
         readerLog.notice("pictures: a wait for \(afterChange ? "a settled page" : "the page as it is", privacy: .public)\(keeps ? "" : " (its picture not kept)", privacy: .public)\(why.isEmpty ? "" : ", \(why)", privacy: .public) took \(cost.line, privacy: .public) in \(self.lastSnapshotLooks, privacy: .public) looks")
@@ -9615,6 +9640,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     }
 
     private func lookForRenderedPage(afterChange: Bool, waitsForLoad: Bool, wholeBecause: String?, fresh: Bool,
+                                     offMain: Bool = false,
                                      stillWanted: () -> Bool) async -> (image: UIImage, frame: CGRect?) {
         let paper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
         var last: (UIImage, CGRect?, PageSignature)?
@@ -9645,7 +9671,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 if isLoadingPage, loadingLooks < Self.loadingLooks { loadingLooks += 1; last = nil; continue }
             }
             defer { attempt += 1 }
-            let (image, frame) = await picture(wholeBecause: wholeBecause, fresh: fresh)
+            let (image, frame) = await picture(wholeBecause: wholeBecause, fresh: fresh, offMain: offMain)
             if attempt == 0 { firstLook = (image, frame) }
             guard let signature = await PageSignature.of(image) else { return (image, frame) }
             // A test's held load (`holdOldPageLoadLooks`) pictures the old page as a bare one, the
@@ -9661,7 +9687,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if let last { return (last.0, last.1) }
         // One look was all a page still loading gets: another would only hold the jump back again.
         let final: (image: UIImage, frame: CGRect?)
-        if attempts == 1, let firstLook { final = firstLook } else { final = await picture(wholeBecause: wholeBecause, fresh: fresh) }
+        if attempts == 1, let firstLook { final = firstLook } else { final = await picture(wholeBecause: wholeBecause, fresh: fresh, offMain: offMain) }
         // A page pictured as it is never shows black under a jump's veil: an empty picture lets the
         // veil's paper show instead.
         if !waitsForLoad, let signature = await PageSignature.of(final.image), signature.isBlack(paper: paper) {
