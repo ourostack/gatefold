@@ -638,6 +638,10 @@ final class ReaderModel {
     /// to his move counts as settled when its page starts showing), so a test can let a reflow settle before
     /// its next touch (gatefold#175). Never set outside UI tests.
     var reflowProbe = ""
+    /// UI tests only: "<number> <ms>", how long the latest settled reflow kept its page from him, from its start to its
+    /// page shown (`reader.reflowShown`), by the app's own clock rather than a test's reads.
+    var reflowShownProbe = ""
+    @ObservationIgnored private var reflowBegan = ContinuousClock.now
     /// The last count ended by itself with chapters it couldn't count; cleared when a count starts.
     private(set) var countGaveUp = false
     private var lastGeometry: (href: String, geometry: ScreenPageGeometry)?
@@ -3002,7 +3006,7 @@ final class ReaderModel {
         restoredMove = nil
         reflowLostHisWords = nil
         anchorCheck = "settling \(reflowCount)"
-        if LaunchOptions.isUITest { reflowProbe = "\(reflowCount) reflowing" }
+        if LaunchOptions.isUITest { reflowProbe = "\(reflowCount) reflowing"; reflowBegan = .now }
     }
 
     private var reflowSettledAt: Date?
@@ -3128,6 +3132,7 @@ final class ReaderModel {
     func reflowShown(_ number: Int) {
         guard LaunchOptions.isUITest, number == reflowCount else { return }
         reflowProbe = "\(number) settled"
+        reflowShownProbe = "\(number) \(Self.ms(since: reflowBegan))"
     }
 
     /// The reflow's check: his anchor's words in the text on screen, never progressions (gatefold#534). Logged with

@@ -2707,7 +2707,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         replies.answered(generation)
         guard let inner, abs(CGFloat(inner.doubleValue) - width) < 1 else { return false }
         let navigator = navigator
-        return ColumnsLanded.landed(try? await reflowScript(ReaderJS.columnsLaidOut, on: navigator, generation: generation), wanted: columns, width: Double(width)) == true
+        return ColumnsLanded.landed(try? await reflowScript(ReaderJS.columnsLaidOut, on: navigator, generation: generation), wanted: columnsLaidOut, width: Double(width)) == true
     }
 
     func endReflowForSwap() {
@@ -3137,7 +3137,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private func columnsLandedLate(generation: Int) async -> Bool {
         func answer() async -> Any? { try? await navigator.answer(ReaderJS.columnsLaidOut) }
         func inColumns(_ answer: Any?) -> Bool? {
-            ColumnsLanded.landed(answer, wanted: columns, width: Double(navigator.view.bounds.width))
+            ColumnsLanded.landed(answer, wanted: columnsLaidOut, width: Double(navigator.view.bounds.width))
         }
         let first = await answer()
         guard inColumns(first) == false else { return false }
@@ -3158,7 +3158,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             if let now, let was = last, now == was { break }
             last = now
         }
-        readerLog.notice("reflow: the restore judged the page laid out in other columns (\(ColumnsLanded.describe(first), privacy: .public)), before its \(self.columns, privacy: .public) landed; \(landed ? "landed" : "still not landed", privacy: .public) after \(String(format: "%.1f", (ContinuousClock.now - start) / .seconds(1)), privacy: .public) s")
+        readerLog.notice("reflow: the restore judged the page laid out in other columns (\(ColumnsLanded.describe(first), privacy: .public)), before its \(self.columnsLaidOut, privacy: .public) landed; \(landed ? "landed" : "still not landed", privacy: .public) after \(String(format: "%.1f", (ContinuousClock.now - start) / .seconds(1)), privacy: .public) s")
         return true
     }
 
@@ -3301,7 +3301,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         await screenTakesThePagesWidth()
         guard stillWanted() else { return visible }
         screenLagsForTest()
-        if let now = screenNow(), ScreenPageGeometry.document(now.path, isChapter: place.href.string),
+        // In Scroll the width just waited on isn't the length the screen is read by: a web view fresh from a reopen
+        // hadn't had its height asked yet, and the read was nil, costing the look its 1 s move (run 47756497090). There
+        // it waits for its own length too, within 1 s.
+        let first = pagesRunAcross ? screenNow() : await screenWhenSized(within: .seconds(1))
+        guard stillWanted() else { return visible }
+        if let now = first, ScreenPageGeometry.document(now.path, isChapter: place.href.string),
            ScreenPageGeometry.holds(progression: at, scrollWidth: now.scrollWidth, scrollLeft: now.scrollLeft, viewportWidth: now.viewportWidth) {
             readerLog.notice("late look: the scroll view shows his words' spread at once")
             return visible
@@ -6329,6 +6334,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// found him on screen with his anchor 9 pages across (run 47718999012: "box at 279", its top, while its left was
     /// 4218).
     private var pagesRunAcross: Bool { !navigator.settings.scroll }
+
+    /// The columns the page is laid out in: the reader's, in pages; one, in Scroll, whose page runs down in a single
+    /// column however many the reader's pages have. Waiting on two in Scroll held the switch's cover 8 s for columns
+    /// that never come (main run 47729087291: "style 0 columns, paragraphs up to 987 pt wide, on a page 1376 pt wide,
+    /// before its 2 landed; still not landed after 8.1 s").
+    private var columnsLaidOut: Int { pagesRunAcross ? columns : 1 }
 
     /// Moves the page by `pages` whole pages, across or down as its pages run, within its content.
     private func scrollPages(_ web: WKWebView, by pages: Int) {
