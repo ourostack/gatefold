@@ -81,7 +81,8 @@ EOF
 }
 
 PREDICATE='subsystem == "bot.ouro.gatefold" OR (process == "runningboardd" AND eventMessage CONTAINS "bot.ouro.gatefold")
-        OR (process == "Gatefold" AND subsystem == "com.apple.WebKit" AND category == "Process" AND eventMessage CONTAINS[c] "launch")'
+        OR (process == "Gatefold" AND subsystem == "com.apple.WebKit" AND category == "Process" AND eventMessage CONTAINS[c] "launch")
+        OR (process == "Gatefold" AND (subsystem BEGINSWITH "com.apple.Metal" OR senderImagePath ENDSWITH "/Metal"))'
 APP_LOG_RESTARTS="${APP_LOG_RESTARTS:-3}"
 APP_LOG_FIRST_LINE_WITHIN="${APP_LOG_FIRST_LINE_WITHIN:-180}"
 
