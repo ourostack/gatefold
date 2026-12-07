@@ -481,6 +481,29 @@ final class ViewAnimationLedgerTests: XCTestCase {
         XCTAssertEqual(open("bounds", 0.37), 1, "it is still open")
     }
 
+    /// UIKit's block state can be told of a start or a stop with no animation: on iOS 27, AnimationKit stopped one with
+    /// none as a book opened, and the ledger's stop described it, a null read that crashed the app (SIGSEGV at 0x0 in
+    /// `describe`, every place of main's unfold run 47867574167). The swizzles pass it on to UIKit and note nothing.
+    func testAStartOrStopWithNoAnimationIsPassedOnAndNotedNowhere() throws {
+        ViewAnimationLedger.install()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = try XCTUnwrap(scene.windows.first)
+        let view = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 10))
+        window.addSubview(view)
+        defer { view.layer.removeAllAnimations(); view.removeFromSuperview() }
+        UIView.animate(withDuration: 0.43) { view.alpha = 0.3 }
+        let block = try XCTUnwrap(view.layer.animation(forKey: "opacity")?.delegate as AnyObject?, "a UIKit block's state")
+
+        typealias Start = @convention(c) (AnyObject, Selector, CAAnimation?) -> Void
+        typealias Stop = @convention(c) (AnyObject, Selector, CAAnimation?, Bool) -> Void
+        let start = NSSelectorFromString("animationDidStart:"), stop = NSSelectorFromString("animationDidStop:finished:")
+        let opened = ViewAnimationLedger.opened().count
+        unsafeBitCast(try XCTUnwrap(class_getMethodImplementation(type(of: block), start)), to: Start.self)(block, start, nil)
+        unsafeBitCast(try XCTUnwrap(class_getMethodImplementation(type(of: block), stop)), to: Stop.self)(block, stop, nil, true)
+        XCTAssertLessThanOrEqual(ViewAnimationLedger.opened().count, opened, "nothing opened for no animation")
+        XCTAssertEqual(ViewAnimationLedger.takeNotes().filter { $0.contains("copy") }, [], "and no copy noted")
+    }
+
     /// An app that held nothing still wrote its file, so the guard passes it.
     func testAnAppThatHeldNothingPassesTheGuard() throws {
         let path = NSTemporaryDirectory() + "idle-holds-\(UUID().uuidString).txt"
