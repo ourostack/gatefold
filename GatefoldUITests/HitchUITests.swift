@@ -8,7 +8,8 @@ import XCTest
 /// `XCTOSSignpostMetric` report no figures on the simulator (Ouro Feel's `FeelHitches` says the same), so the clock is
 /// the app's display link.
 ///
-/// It measures and never fails on a figure: CI's simulators run slower than a device, so the moves are ranked against
+/// It measures, and fails on a figure only against another of its own on the same runner (a chapter crossing's page
+/// beneath against the turns within a chapter): CI's simulators run slower than a device, so the moves are ranked against
 /// each other, from the `HITCH` lines this prints (one a measurement, `HITCH-MOVE` a move's total). Each log starts
 /// just before the move and runs 2.5 s past it: XCTest's tap returns once the app is idle, and what follows (a page
 /// landing, a reflow) is part of the move. Nothing in a log asks the app anything: every element is found before the
@@ -62,24 +63,84 @@ final class HitchUITests: XCTestCase {
     }
 
     /// Turns across a chapter's end: forward into the next chapter's file and back into the one before, each
-    /// crossing three times; the turns between, within a chapter, are counted as plain turns.
+    /// crossing three times; the turns between, within a chapter, are counted as plain turns. A crossing shows its
+    /// page beneath as soon as a turn within a chapter does: no later than their median plus 250 ms. The median, not the
+    /// slowest tenth: of 9 or 11 turns the slowest tenth is the slowest one, and one 543 ms outlier set it. With
+    /// nothing of the next chapter loaded before the tap, the leaf lay flat over his old page for 1.4 s, against 0.3 s
+    /// within a chapter (iPad probe 47744438975: 1432 ms forward, n=3, against 290 ms, n=11).
     func testChapterBoundaryTurns() {
+        chapterBoundaryTurns(keptReady: true)
+    }
+
+    /// The same turns with no chapter kept ready, as before it: their frames and memory beside the kept-ready test's,
+    /// on the same runner, since frames from one runner to the next differ by more than a chapter kept ready could
+    /// cost (iPad probes 47769882113 and 47772607054 against 47763030863). It times; it judges nothing.
+    func testChapterBoundaryTurnsWithNoneKeptReady() {
+        chapterBoundaryTurns(keptReady: false)
+    }
+
+    private func chapterBoundaryTurns(keptReady: Bool) {
         // 0.477 is a few pages before chapter VIII's file ends (it ends at 0.4799 of the book; RotationMidTransition).
-        guard launch(at: "0.477") else { return }
+        guard launch(at: "0.477", more: keptReady ? [] : ["-GatefoldNoChapterKeptReady", "YES"]) else { return }
+        let way = keptReady ? "" : " (none kept ready)"
+        print("HITCH \(device) | turns\(way) from \(Date().formatted(.iso8601))")
+        var within: [Int] = [], crossingsMs: [Int] = []
+        // A turn back and forward first, timed by neither arm: the first turn on a cold shader cache compiles the curl's
+        // pipelines on main (352 ms in run 47824764698), and only the arm that ran first on the simulator paid it.
+        for x in [0.07, 0.93] {
+            tap(at: CGVector(dx: x, dy: 0.5))
+            settle("warm turn")
+        }
+        // Turns within chapter VIII first, back and forward again, for the plain turns' own times on this runner.
+        for forward in [false, false, false, false, true, true, true, true] {
+            let before = turnWait.turn
+            if let h = log({ tap(at: CGVector(dx: forward ? 0.93 : 0.07, dy: 0.5)) }) { record((forward ? "turn forward (tap)" : "turn back (tap)") + way, h) }
+            settle("chapter turn")
+            if let wait = turnWait(after: before), !wait.crossed { within.append(wait.ms) }
+        }
         var crossings = 0, turns = 0
         while crossings < 6, turns < 40 {
             let forward = crossings % 2 == 0
-            let before = shownFile
+            let before = shownFile, turn = turnWait.turn
             let h = log { tap(at: CGVector(dx: forward ? 0.93 : 0.07, dy: 0.5)) }
             settle("chapter turn")
             turns += 1
             let crossed = shownFile != before && !before.isEmpty
             let name = crossed ? (forward ? "turn forward into the next chapter" : "turn back into the chapter before")
                                : (forward ? "turn forward (tap)" : "turn back (tap)")
-            if let h { record(name, h) }
+            if let h { record(name + way, h) }
+            if let wait = turnWait(after: turn) {
+                // A crossing by the file it shows: onto a chapter kept ready, the page paints before the navigator names
+                // its chapter, and the app's own judgement (`wait.crossed`) can still name the one before (probe 47775632225).
+                if crossed { crossingsMs.append(wait.ms) } else if !wait.crossed { within.append(wait.ms) }
+            }
             if crossed { crossings += 1 }
         }
         XCTAssertEqual(crossings, 6, "crossed a chapter's end six times in \(turns) turns")
+        let sorted = within.sorted()
+        XCTAssertGreaterThanOrEqual(sorted.count, 5, "turns within a chapter timed: \(sorted)")
+        guard !sorted.isEmpty else { return }
+        let median = sorted.count % 2 == 1 ? sorted[sorted.count / 2] : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2
+        print("HITCH \(device) | page beneath\(way) | within ms \(sorted) median \(median) | crossings ms \(crossingsMs)")
+        guard keptReady else { return }
+        XCTAssertEqual(crossingsMs.count, 6, "each crossing's page beneath was timed")
+        for ms in crossingsMs {
+            XCTAssertLessThanOrEqual(ms, median + 250, "a crossing's page beneath came \(ms) ms after the tap, against \(median) ms for the median turn within a chapter")
+        }
+    }
+
+    /// The newest turn's count, whether it crossed into another chapter and when its page beneath was pictured, from the
+    /// app itself (`reader.turnWait`): counted from the tap, where XCUITest's reads start once the app has gone idle.
+    private var turnWait: (turn: Int, crossed: Bool, ms: Int) {
+        let parts = ((el("reader.turnWait").value as? String) ?? "").split(separator: " ").compactMap { Int($0) }
+        return parts.count == 4 ? (parts[0], parts[2] == 1, parts[3]) : (0, false, -1)
+    }
+
+    /// The turn after `turn`, once the app has told it (already, after a settle), or nil.
+    private func turnWait(after turn: Int) -> (turn: Int, crossed: Bool, ms: Int)? {
+        var wait = turnWait
+        readsUntil(reads: 20) { wait = turnWait; return wait.turn > turn }
+        return wait.turn > turn ? wait : nil
     }
 
     /// Turns the device on its side and back upright: the iPad's page becomes a spread and back.
@@ -321,12 +382,12 @@ final class HitchUITests: XCTestCase {
 
     // MARK: The app
 
-    private func launch(at spot: String = "0.31", openBook: Bool = true, profiles: Bool = false) -> Bool {
+    private func launch(at spot: String = "0.31", openBook: Bool = true, profiles: Bool = false, more: [String] = []) -> Bool {
         app = XCUIApplication()
         app.launchArguments = ["-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES",
                                "-GatefoldSignedIn", "YES", "-GatefoldNoLatency", "YES", "-GatefoldReset", "YES",
                                "-GatefoldDownloadAll", "YES", "-GatefoldTheme", "vellum"]
-            + (openBook ? ["-GatefoldOpenBook", Self.book, "-GatefoldGoTo", spot] : [])
+            + (openBook ? ["-GatefoldOpenBook", Self.book, "-GatefoldGoTo", spot] : []) + more
         app.launchEnvironment.merge(clock.environment(profiles: profiles)) { $1 }
         app.launch()
         guard openBook else { return true }

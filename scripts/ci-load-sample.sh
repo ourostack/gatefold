@@ -21,6 +21,11 @@ while :; do
     # the system's own figure), swap in use, the pages compressed and swapped out so far, and the processes' total RSS.
     echo "memory: free $(sysctl -n kern.memorystatus_level 2>/dev/null || echo ?)%, swap $(sysctl -n vm.swapusage 2>/dev/null | sed 's/.*used = \([0-9.]*M\).*/\1/'), $(vm_stat 2>/dev/null | awk '/Pages occupied by compressor/ { c = $NF + 0 } /Swapouts/ { s = $NF + 0 } END { printf "compressor %d pages, swapouts %d", c, s }'), rss $(ps -Ao rss= | awk '{ t += $1 } END { printf "%d MB", t / 1024 }')"
     ps -Aceo pcpu=,rss=,comm= -r | head -8
+    # The reader's memory, busy or not: the app under test and each web content process, which hold its chapters, by
+    # their footprint (the dirty memory the system counts against an app; RSS also counts the libraries all share).
+    for p in $(pgrep -x Gatefold) $(pgrep -x com.apple.WebKit.WebContent); do
+      footprint -p "$p" 2>/dev/null | awk 'NR == 2 { for (i = 1; i <= NF; i++) if ($i == "Footprint:") { v = $(i + 1); u = $(i + 2) } } END { if (u == "KB") v /= 1024; if (u == "GB") v *= 1024; if (u == "B") v = 0; printf "%.0f\n", v }'
+    done | awk '{ t += $1; s = s sep $1; sep = " + " } END { printf "reader footprint: %d MB (%s; the app first)\n", t, NR ? s : "none" }'
     ps -Ao pid=,pcpu=,nice=,comm= > "$tmp/procs"
     # One line per thread; its last two fields are the process and the thread's state (R runnable, U blocked).
     ps -AM -o pid=,state= > "$tmp/threads"

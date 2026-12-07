@@ -194,6 +194,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             // A recovered press's menu stands over the page it was on: a turn takes it.
             if isTurning { recoveredPress.giveWay() }
             if !isTurning { keepKeys() }
+            // Landed: the chapter nearer his place is the one kept ready.
+            if !isTurning { prepareNextChapter() }
             // Mid-turn the page beneath is on its way: its links are read again once it has landed.
             if isTurning { hitMap = nil; hitMapRead?.cancel() } else { refreshHitMap() }
             // A tap's or swipe's turn is an animation interval MetricKit measures the hitches of (`TurnSignposts`).
@@ -266,6 +268,28 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         willSet { if isTurning, !newValue { lastTurnEnded = .now } }
     }
     private var lastTurnEnded: ContinuousClock.Instant?
+    /// The direction of his last turn: the side kept ready when his place in the chapter is unknown (`prepareNextChapter`).
+    private var lastTurnForward = true
+    /// Which chapter the navigator keeps loaded beside the page: nil none, true the one after, false the one before.
+    private var chapterReadyForward: Bool?
+
+    /// Keeps the chapter beside the nearer end of the one he's in loaded beside the page, so a turn across that end finds
+    /// it ready. With none, the leaf lay flat over his old page for 1.4 s while the next chapter loaded into the page's
+    /// web view, against 0.3 s for a turn within a chapter (iPad probe 47744438975). The nearer end, not the side he last
+    /// turned to: just across a chapter's start, a turn back is the likelier crossing, and kept ready by the direction
+    /// alone, 5 of 6 crossings back and forth over one end loaded then (iPad probe 47769882113). Halfway through, the
+    /// one ahead loads, a chapter's worth of reading before he reaches it.
+    /// One chapter, asked for once the page shows and no count or turn is under way, so it never holds the open or a
+    /// turn; a jump drops it, and the navigator reports the page in view before it loads the new place's own
+    /// (ourostack/swift-toolkit's preload).
+    func prepareNextChapter() {
+        let forward = navigator.currentLocation?.locations.progression.map { $0 >= 0.5 } ?? lastTurnForward
+        guard !LaunchOptions.noChapterKeptReady, let model = weakModel, model.pageReady, !model.isClosed, !isTurning, counter == nil, !countPausedForTurns,
+              chapterReadyForward != forward else { return }
+        chapterReadyForward = forward
+        navigator.preload(previousPositions: forward ? 0 : 1, nextPositions: forward ? 1 : 0)
+        readerLog.notice("chapter ready: the one \(forward ? "after" : "before", privacy: .public) loads beside the page; the app's footprint \(MemoryFootprint.text(MemoryFootprint.appBytes()), privacy: .public)")
+    }
     /// Each pause of the count for a turn (`pauseCounting`): a resume that awaited past a later pause leaves that
     /// pause's counters to its own resume.
     private var pauseGeneration = 0
@@ -514,6 +538,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // heard every key and passed none on: the standby page under the Cloud's catch-up slip took it from the
         // reader, and no key turned (probe run 46358051558).
         navigator.becomesFirstResponderOnAppear = false
+        // Every turn is covered by the reader's own leaf until the page beneath has drawn, so a turn into the next
+        // chapter needs neither Readium's snapshot nor the 0.1 s it held it for: 100 ms of the 125 to 294 ms such a
+        // turn took on the iPad (probe 47782598339), against 2 to 40 ms within a chapter.
+        navigator.appCoversSlides = true
         return navigator
     }
 
@@ -1767,6 +1795,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         stopCounters()
         dropPausedCounters("the count stopped")
         Self.countingTurns.done(self)
+        prepareNextChapter()
     }
 
     /// Pauses the count for a turn, keeping its counters for the count to take up again on this layout. Retired, each
@@ -4596,6 +4625,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             (top, topFrame) = (await renderedSnapshot(afterChange: false), nil)
         }
         turnSignposts.endInterval("turn: picture the page", pictureTop)
+        lastTurnForward = forward
         readerLog.notice("turn: \(forward ? "forward" : "back", privacy: .public) page pictured at \(ReaderModel.ms(since: t0), privacy: .public) ms\(ready == nil ? "" : " (its leaf was ready)", privacy: .public)")
         curl.size = size
         curl.style = model.pageTurn == .fade ? .fade : .curl
@@ -4661,6 +4691,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // columns; caught halfway it ghosts).
         let pictureBeneath = turnSignposts.beginInterval("turn: picture the page beneath", id: turnPost)
         let beneath = await turnBeneathPicture(wholeBecause: curl.isSpread ? "a spread" : nil)
+        // From the tap to the page beneath pictured: until then the leaf lies flat over the page he turned.
+        let beneathMs = ReaderModel.ms(since: t0)
         curl.beneathFrame = beneath.frame
         curl.beneath = beneath.image
         if turnDrawnByMetal, LaunchOptions.checksMetalCurl { checkMetalCurl("the page beneath") }
@@ -4669,11 +4701,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         turnSignposts.endInterval("turn: picture the page beneath", pictureBeneath)
         beneathFrames = lastSnapshotFrames
         // Counted from the tap, not after it: a test's tap waits for the app to go idle, which hides the wait.
-        // Judged once the page beneath has painted, when the navigator reports the chapter it shows.
+        // Judged once the page beneath has painted, when the navigator mostly reports the chapter it shows: onto a
+        // chapter kept ready (`prepareNextChapter`) the page can paint first, so tests judge a crossing by the file shown.
         let crossed = navigator.currentLocation?.href.string.split(separator: "#").first != chapterBefore
         turnsPictured += 1
         readerLog.notice("turn: \(self.turnsPictured, privacy: .public) waited \(self.lastSnapshotLooks, privacy: .public) looks for the page beneath, \(crossed ? "into another chapter" : "within the chapter", privacy: .public)")
-        if LaunchOptions.isUITest { weakModel?.turnWaitProbe = "\(turnsPictured) \(lastSnapshotLooks) \(crossed ? 1 : 0)" }
+        if LaunchOptions.isUITest { weakModel?.turnWaitProbe = "\(turnsPictured) \(lastSnapshotLooks) \(crossed ? 1 : 0) \(beneathMs)" }
         #if DEBUG
         if ProcessInfo.processInfo.environment["GATEFOLD_DUMP_SNAPSHOTS"] != nil || UserDefaults.standard.bool(forKey: "GatefoldDumpSnapshots") {
             let dir = URL.temporaryDirectory

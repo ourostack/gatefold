@@ -242,7 +242,8 @@ final class ReaderModel {
     var turnZoneLinkProbe = ""
     /// UI tests: a turn is under way, from its start until it lands or springs back (the host's `isTurning`).
     var turningProbe = false
-    /// UI tests: "<turn> <looks>": the newest turn, and how many looks it waited for the page beneath to paint.
+    /// UI tests: "<turn> <looks> <crossed> <ms>": the newest turn, how many looks it waited for the page beneath to
+    /// paint, whether it crossed into another chapter (1) and how long from its tap the page beneath was pictured.
     var turnWaitProbe = ""
     /// For UI tests: how far a spread's outer page ever strayed from its rest, frame by frame, from the
     /// turn's last leg until 0.5 s after it landed: "settle <n> frames <k> worst <pt> pt".
@@ -1206,7 +1207,11 @@ final class ReaderModel {
         // Shown with no restore under way: nothing pending to put the open's bare place back.
         if keeper.reflowing == nil { openedOnBarePlace = nil }
         if landingGuardPlace != nil { Task { [weak self] in await self?.guardLanding() } }
-        withAnimation(.easeOut(duration: 0.3)) { pageReady = true } completion: { [weak self] in self?.coverLifted = true }
+        withAnimation(.easeOut(duration: 0.3)) { pageReady = true } completion: { [weak self] in
+            self?.coverLifted = true
+            // Once the cover is off: the next chapter loads beside the page when no count is under way.
+            self?.host?.prepareNextChapter()
+        }
         host?.resumeIfUncovered(all: true)
         if LaunchOptions.isUITest { host?.notePageWebView() }
         if LaunchOptions.isUITest, let host {
