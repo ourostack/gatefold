@@ -45,6 +45,37 @@ import Testing
         #expect(!empty, "a shelf saved with books was not empty at launch")
     }
 
+    /// The root view counts the books on the device as it is first built, before a reopen's first frame: it gets no
+    /// count while the index decodes, so it never waits for it, and is told once the decode is done (gatefold#1157's
+    /// held-decode reopen waited 1987 ms on main there, run 47931966871).
+    @Test func theCountOnTheDeviceWaitsForNothingAndComesOnceTheIndexIsDecoded() async throws {
+        let root = URL.temporaryDirectory.appending(path: "index-load-\(UUID().uuidString)")
+        let store = makeStore(root: root)
+        await store.refresh()
+        #expect(!store.books.isEmpty, "the shelf has books")
+        IndexWrites.waitForWrites()
+
+        let decode = DispatchSemaphore(value: 0)
+        IndexLoad.holdForTest = { decode.wait() }
+        let relaunched = makeStore(root: root)
+        IndexLoad.holdForTest = nil
+        var held = true
+        defer { if held { decode.signal() } }
+        let whileHeld = relaunched.onDeviceCount
+        let joinedEarly = relaunched.indexJoined
+        held = false
+        decode.signal()
+        #expect(whileHeld == nil, "no count while the index decodes")
+        #expect(!joinedEarly, "asking for the count didn't wait for the decode")
+
+        // Told on main once the decode is done, without anything reading the books first.
+        let told = Date().addingTimeInterval(5)
+        while !relaunched.indexDecoded, Date() < told { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(relaunched.indexDecoded, "the store said the index was decoded")
+        let count = relaunched.onDeviceCount
+        #expect(count == relaunched.books.filter(\.isOnDevice).count, "then the count is the shelf's")
+    }
+
     @Test func aShelfWithNoIndexStartedEmpty() {
         let root = URL.temporaryDirectory.appending(path: "index-load-\(UUID().uuidString)")
         let store = makeStore(root: root)
