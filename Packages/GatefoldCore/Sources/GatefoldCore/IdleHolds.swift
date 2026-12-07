@@ -16,10 +16,6 @@ public enum IdleHolds {
     /// could stop it again, and the app told XCTest of the stop it was owed
     /// (`ViewAnimationLedger.balanceStranded`). Named in the report; not a hold.
     public static let balancedPrefix = "balanced: "
-    /// Each line the app's ledger notes that is not a hold starts with this: a stop that came for another copy of an
-    /// open animation, which it paired and closed, or one it couldn't pair as two open ones could take it
-    /// (`ViewAnimationLedger.pairCopy`). Named in the report; not a hold. A hold it couldn't close still has its own line.
-    public static let notePrefix = "note: "
     /// Intentional indefinite UIKit animations, by the view their layer is on (the first in the ledger's chain), each
     /// with why it may run. None today: a UIKit animation open 10 s holds every tap 60 s, whatever it is for. A spinner
     /// (`UIActivityIndicatorView`, Readium's and the reader's loading sign) is Core Animation's own and never reaches
@@ -72,11 +68,8 @@ public enum IdleHolds {
             return Verdict(passes: false, report: "the app never wrote its idle holds file, so nothing says whether it held XCTest's idle wait")
         }
         var seen = Set<String>()
-        var lines = file.split(separator: "\n").compactMap { line -> String? in
-            if line.hasPrefix(balancedPrefix) {
-                return "UIKit stranded XCTest's count and the app put it back: " + line.dropFirst(balancedPrefix.count)
-            }
-            return line.hasPrefix(notePrefix) ? "the app's ledger noted: " + line.dropFirst(notePrefix.count) : nil
+        var lines = file.split(separator: "\n").filter { $0.hasPrefix(balancedPrefix) }.map {
+            "UIKit stranded XCTest's count and the app put it back: " + $0.dropFirst(balancedPrefix.count)
         }
         var held = false
         for hold in holds(in: file) {
