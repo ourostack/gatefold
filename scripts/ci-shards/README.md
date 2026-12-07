@@ -32,7 +32,8 @@ stop, and 12 for the logs. `python3 -I scripts/ci-shards.py timeouts` derives it
 job passes it to each shard: changing a test's slowest pass here changes its shard's limit (and, until the fold
 below, the `timeout:` line app.yml keeps for it must be changed to match). "Slowest" is the 95th percentile of the test's passing or skipped times in the App runs of pull requests and
 main from 42938568336 to 43280151381 (2026-11-08 to 11-12, 176 runs, runner load up to 800), so one freak run doesn't
-set it; the slowest single pass is noted after it.
+set it; the slowest single pass is noted after it. A shard measured on main gets a lower limit when its measured test
+step says so: `scripts/ci-shard-caps/README.md`.
 
 `python3 -I scripts/ci-shards.py write --fold` retired the old one-file lists (scripts/ci-shards.expect and
 scripts/ci-shards.times) and each shard's `timeout:` line in app.yml on 2026-11-29, when no open pull request added a

@@ -56,7 +56,10 @@ a moment when no open pull request adds a test.
 2 x <slowest> + 5 + 12` rounded up, where <setup> is the `boot` ui-tests.yml gives the time-left action (gatefold#198),
 <slowest> the minutes its tests' slowest passes add up to in scripts/ci-shards/, for whichever of its two lists (main
 or PR) runs longer, and 5 the test step's minutes no test gets (LAUNCH below; gatefold#260). It is derived, not kept in
-app.yml, so two pull requests that change a shard's tests each add a file and never conflict on a number.
+app.yml, so two pull requests that change a shard's tests each add a file and never conflict on a number. A shard
+measured on main (scripts/ci-shard-caps/<shard>, read_caps) gives its tests no more than 1.5 x its slowest green test
+step there, plus 2 x the slowest pass of each test that step didn't run: the formula's twice-every-slowest-pass gave
+ipad-taps-rest 254 min for a step whose slowest green run took 107 (`capped`).
 With `--edited`, DEVICE's smoke shard is sized for what it runs on a pull request that edits those UI test classes:
 the same formula over its PR list and every test of each class (gatefold#260).
 Reads only; no dependencies beyond python3. It runs in the job `CI scripts, offline`, which `GatefoldCore tests` (a
@@ -80,6 +83,15 @@ STORE = os.path.join(ROOT, STORE_NAME)
 # The one-file lists the store replaced; `write` moves a leftover's slowest passes into the store (a branch from before).
 LEGACY = ("scripts/ci-shards.times", "scripts/ci-shards.expect")
 SOURCES = os.path.join(ROOT, "GatefoldUITests")
+# Each shard's measured test step (`read_caps`): its tests' budget is never more than that measurement with headroom,
+# plus an allowance for each test the measured step didn't run and for each one that has grown since (`capped`).
+CAPS_NAME = "scripts/ci-shard-caps"
+CAPS = os.path.join(ROOT, CAPS_NAME)
+# Half again on the slowest green test step measured: each measured shard's slowest green step ran 1.1 to 1.9 times
+# its median (scripts/ci-shard-caps/README.md), so this gives 1.7 to 2.9 times the median.
+HEADROOM = 1.5
+# Fewer green steps measured than this and the shard keeps the formula alone: a few runs say little about the slowest.
+CAP_RUNS = 10
 TIERS = ("pr", "main")
 UNRUN_NAME = "scripts/ci-shards.unrun"
 UNRUN = os.path.join(ROOT, UNRUN_NAME)
@@ -658,18 +670,21 @@ def seconds_of(device, test, times):
     return max((v for k, v in times.items() if k.split("|", 1)[1] == test), default=UNKNOWN_SECONDS)
 
 
-def limits_of(lists, boot, times, tests=None, edited=None):
+def limits_of(lists, boot, times, tests=None, edited=None, caps=None):
     """{shard: (job limit, its formula, tier, seconds)}: `boot + 2 x <slowest> + LAUNCH + 12`, with <slowest> the sum of
     its tests' slowest passes in the store for the tier that runs longer, main on a tie (gatefold#198, gatefold#260).
     No more than that: a hang should fail as soon as a green run can't still be running. `edited` ({device: [class]},
     a pull request that runs the PR lists and edits those UI test classes) sizes that device's smoke shard for its PR
-    list plus every test of each class, which it runs too."""
+    list plus every test of each class, which it runs too. `caps` (`read_caps`) lowers a measured shard's limit to its
+    cap (`capped`)."""
     out = {}
     for _job, device, s, tiers in lists:
         sums = {tier: sum(seconds_of(device, t, times) for t in chosen) for tier, chosen in tiers.items()}
         tier = max(sums, key=lambda k: (sums[k], k == "main"))
         need, want = minutes_for(sums[tier], boot)
-        out[s.get("shard", "?")] = (need, want, tier, sums[tier])
+        name = s.get("shard", "?")
+        need, want = capped(need, want, (caps or {}).get(name), device, tiers[tier], times, boot)
+        out[name] = (need, want, tier, sums[tier])
     for device, classes in (edited or {}).items():
         if not classes:
             continue
@@ -678,8 +693,75 @@ def limits_of(lists, boot, times, tests=None, edited=None):
         need, want = minutes_for(seconds, boot)
         for _job, d, s, _tiers in lists:
             if d == device and s.get("pr_when") == "smoke":
-                out[s.get("shard", "?")] = (need, f"{want}, with {' '.join(classes)}", "pr", seconds)
+                name = s.get("shard", "?")
+                limit, why = capped(need, want, (caps or {}).get(name), device, chosen, times, boot)
+                out[name] = (limit, f"{why}, with {' '.join(classes)}", "pr", seconds)
     return out
+
+
+def capped(need, want, cap, device, chosen, times, boot):
+    """(job limit, its formula): the formula's, or one with a lower tests' budget from the shard's cap. The formula
+    gives its test step `2 x <slowest> + LAUNCH` (the time-left action's budget: the limit less `boot` and RESERVE); the
+    cap gives it HEADROOM times the slowest green test step measured on main, plus 2 x the slowest pass of each test
+    it runs now that that step didn't, so a shard that gains a test gains that test's allowance, and 2 x what each
+    measured test's slowest pass has grown by since (the store's time beside it in the cap file). The step, not the
+    job: setup keeps its whole `boot`, however quick the measured jobs' setups were. No cap below CAP_RUNS measured
+    steps."""
+    if not cap or cap["runs"] < CAP_RUNS:
+        return need, want
+    new = sorted(set(chosen) - set(cap["tests"]))
+    grew = sorted(t for t in set(chosen) & set(cap["tests"]) if seconds_of(device, t, times) > cap["tests"][t])
+    extra = sum(2 * seconds_of(device, t, times) for t in new) / 60
+    more = sum(2 * (seconds_of(device, t, times) - cap["tests"][t]) for t in grew) / 60
+    budget = -int(-(cap["max"] * HEADROOM + extra + more) // 1)
+    if boot + budget + RESERVE >= need:
+        return need, want
+    added = f" + 2 x {extra / 2:.1f} for {len(new)} test{'s' * (len(new) != 1)} not measured" if new else ""
+    added += f" + 2 x {more / 2:.1f} for {len(grew)} test{'s' * (len(grew) != 1)} grown since" if grew else ""
+    return boot + budget + RESERVE, f"{boot} + {cap['max']} x {HEADROOM}{added} + {RESERVE}, capped below {need} ({want})"
+
+
+def read_caps_text(text):
+    """A cap file's text as {max, runs, tests: {Class/test: seconds}}, or a problem. Its first line that isn't a comment
+    reads `max <minutes> runs <n> ...` (the rest says where it was measured), and each line after it names a test the
+    measured step ran, a tab, and that test's slowest pass in seconds when the cap was written."""
+    lines = [l.strip() for l in text.splitlines() if l.strip() and not l.lstrip().startswith("#")]
+    m = re.match(r"^max ([0-9]+(?:\.[0-9]+)?) runs ([0-9]+)\b", lines[0]) if lines else None
+    if not m:
+        return None, "has no `max <minutes> runs <n>` line"
+    tests = {}
+    for line in lines[1:]:
+        t = re.match(r"^(\w+/test\w*)\t([0-9]+)$", line)
+        if not t:
+            return None, f"reads `{line}`, not `Class/test<TAB><seconds>`"
+        if t.group(1) in tests:
+            return None, f"lists {t.group(1)} twice"
+        tests[t.group(1)] = int(t.group(2))
+    return {"max": float(m.group(1)), "runs": int(m.group(2)), "tests": tests}, None
+
+
+def read_caps(caps=CAPS):
+    """({shard: cap}, problems) from CAPS_NAME/<shard>; no folder, no caps."""
+    out, problems = {}, []
+    if not os.path.isdir(caps):
+        return out, problems
+    for name in sorted(os.listdir(caps)):
+        if name.startswith(".") or name == "README.md":
+            continue
+        with open(os.path.join(caps, name), encoding="utf-8") as f:
+            cap, why = read_caps_text(f.read())
+        if why:
+            problems.append(f"{CAPS_NAME}/{name} {why}")
+        else:
+            out[name] = cap
+    return out, problems
+
+
+def cap_problems(lists, caps):
+    """A cap for a shard no list has: renamed or retired, its file should go too."""
+    names = {s.get("shard", "?") for _, _, s, _ in lists}
+    return [f"{CAPS_NAME}/{name} caps a shard app.yml doesn't have: move it with its shard, or delete it"
+            for name in sorted(caps) if name not in names]
 
 
 def smoke_tests(lists, tests, device, classes):
@@ -693,17 +775,17 @@ def smoke_tests(lists, tests, device, classes):
     return chosen
 
 
-def limit_problems(lists, boot, times, lines=None):
+def limit_problems(lists, boot, times, lines=None, caps=None):
     """A shard whose `timeout:` line differs from its derived limit, and a test the store has no slowest pass for or
     one no shard runs. Each shard's limit is derived from the store (limits_of; `changes` passes it on): two pull
     requests that each changed a shard's tests conflicted on its `timeout:` line (gatefold#660 and #667 after #639).
     The lines stay, part of the overlay, until `write --fold`, so a pull request made before the store that changes one
     still merges; while they do, each must read the derived limit and its formula. `lines`: {shard: its line's text
-    after `timeout: `}, from shard_timeouts."""
+    after `timeout: `}, from shard_timeouts. `caps`: read_caps, as the jobs' limits use them."""
     if boot is None:
         return ["ui-tests.yml gives the time-left action no `boot`, so no shard's limit can be derived"]
     out, used = [], set()
-    limits = limits_of(lists, boot, times)
+    limits = limits_of(lists, boot, times, caps=caps)
     for job, device, s, tiers in lists:
         name = s.get("shard", "?")
         if "timeout" in s and name in limits:
@@ -804,7 +886,8 @@ def timeouts(workflow=WORKFLOW, shard=SHARD, sources=SOURCES, store=STORE, edite
         raise SystemExit("ui-tests.yml gives the time-left action no `boot`, so no shard's limit can be derived")
     lists, tests = [], read_tests(sources)
     plan(text, tests, lists, read_placed(store))
-    return limits_of(lists, boot, read_data(store, os.path.dirname(os.path.dirname(store)))[0], tests, edited)
+    caps = read_caps(os.path.join(os.path.dirname(os.path.dirname(store)), CAPS_NAME))[0]
+    return limits_of(lists, boot, read_data(store, os.path.dirname(os.path.dirname(store)))[0], tests, edited, caps)
 
 
 def print_timeouts(args):
@@ -848,8 +931,10 @@ def check(args):
     probe = only_tests_of(args)
     expand(" ".join(probe), tests, problems, "only_tests")
     problems += [f"{UNRUN_NAME} {p}" for p in bad] + unrun_problems(tests, runs, unrun, probe)
+    caps, bad = read_caps()
+    problems += bad + cap_problems(lists, caps)
     with open(SHARD, encoding="utf-8") as f:
-        problems += limit_problems(lists, boot_of(f.read()), times, shard_timeouts(text))
+        problems += limit_problems(lists, boot_of(f.read()), times, shard_timeouts(text), caps)
     problems += caller_problems(text)
     listed = []
     if "--list" in args:
@@ -1687,6 +1772,39 @@ def placement_selftest(wf, tests, ok):
                  f"{ipad}|{new}": 120}
         assert limits_of(lists, 30, times)["s3"][3] == 420, limits_of(lists, 30, times)
     case("a shard's limit counts the tests the store places in it", sized)
+
+    def capped_limits():
+        lists = []
+        plan(ok, more, lists, placed={("main", ipad, new): "s3", ("pr", ipad, new): "s3"})
+        times = {f"{ipad}|AUITests/testOne": 60, f"{ipad}|AUITests/testTwo": 60, f"{ipad}|BUITests/testThree": 300,
+                 f"{ipad}|{new}": 120}
+        formula = limits_of(lists, 30, times)["s3"][0]
+        ran = {"BUITests/testThree": 300}
+        # Its slowest green test step ran 4 min with the shard's old tests: 6 min of tests' budget, not the formula's
+        # 2 x 7.0 + 5; setup keeps its 30 and the logs their 12.
+        cap = {"max": 4.0, "runs": CAP_RUNS, "tests": ran}
+        whole = limits_of(lists, 30, times, caps={"s3": dict(cap, tests=dict(ran, **{new: 120}))})["s3"]
+        assert whole[0] == 30 + 6 + RESERVE < formula, (whole, formula)
+        assert whole[1].startswith(f"30 + 4.0 x 1.5 + {RESERVE}, capped below {formula}"), whole
+        # The shard gains a test its measured step never ran: the limit grows by that test's allowance, 2 x 120 s.
+        old = limits_of(lists, 30, times, caps={"s3": cap})["s3"]
+        assert old[0] == whole[0] + 2 * 120 // 60 and "2 x 2.0 for 1 test not measured" in old[1], (old, whole)
+        # A measured test's slowest pass grows by 60 s in the store: the budget grows by 2 x 60 s.
+        grown = limits_of(lists, 30, times, caps={"s3": dict(cap, tests=dict(ran, **{new: 60}))})["s3"]
+        assert grown[0] == whole[0] + 2 and "2 x 1.0 for 1 test grown since" in grown[1], (grown, whole)
+        # Too few measured jobs, or a cap above the formula: the formula.
+        few = limits_of(lists, 30, times, caps={"s3": dict(cap, runs=CAP_RUNS - 1)})["s3"]
+        high = limits_of(lists, 30, times, caps={"s3": dict(cap, max=1000.0)})["s3"]
+        assert few[0] == high[0] == formula, (few, high, formula)
+        # A cap file: its `max` line, its tests; a file without the line, a line that isn't a test, a retired shard.
+        got, why = read_caps_text("# where\nmax 20.5 runs 52 from run 1\nAUITests/testOne\t90\n")
+        assert why is None and got == {"max": 20.5, "runs": 52, "tests": {"AUITests/testOne": 90}}, (got, why)
+        assert "no `max" in read_caps_text("AUITests/testOne\t90\n")[1]
+        assert "not `Class/test" in read_caps_text("max 1 runs 9\nAUITests\t90\n")[1]
+        assert "not `Class/test" in read_caps_text("max 1 runs 9\nAUITests/testOne\n")[1]
+        assert "twice" in read_caps_text("max 1 runs 9\nAUITests/testOne\t1\nAUITests/testOne\t2\n")[1]
+        assert cap_problems(lists, {"s3": cap}) == [] and "gone" in cap_problems(lists, {"gone": cap})[0]
+    case("a measured shard's limit is its slowest job with headroom, plus each new test's allowance", capped_limits)
 
     return failed
 

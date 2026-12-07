@@ -1,0 +1,9 @@
+# ipad-place-late's slowest green test step on main, 2026-12-02 to 2026-12-07: run 47058778326 at cac8b96c.
+# Below it, the tests that step ran, each with its slowest pass in scripts/ci-shards/ when written (README.md).
+max 15.5 runs 59
+NavigationPlaceUITests/testAScrubberJumpLeftWhileItsChapterLoadsKeepsItsTarget	239
+NavigationPlaceUITests/testNoWordsAreReadUnderTheOpeningCover	150
+NavigationPlaceUITests/testTheCloudsOfferOverTheOpeningCoverTakesHisTap	175
+QuickLeaveUITests/testALeaveUnderTheReopensCoverAfterTheWatchdogKeepsHisPlace	200
+QuickLeaveUITests/testAQuickLeaveWhileATurnLandsReopensOnItsPage	150
+QuickLeaveUITests/testTurnsThenAQuickLeaveReopenOnTheLastTurnsPage	117

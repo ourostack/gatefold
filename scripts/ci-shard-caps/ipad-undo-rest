@@ -1,0 +1,15 @@
+# ipad-undo-rest's slowest green test step on main, 2026-12-02 to 2026-12-07: run 47585383103 at f2d86a26.
+# Below it, the tests that step ran, each with its slowest pass in scripts/ci-shards/ when written (README.md).
+max 25.4 runs 59
+LeafReadyUITests/testALatePictureIsInTheNextTurnsLeaf	110
+LeafReadyUITests/testASpreadsCurlIsTheSameAtItsLeafsFrame	140
+LeafReadyUITests/testATurnsCurlIsTheSameAtItsLeafsFrame	120
+LeafReadyUITests/testEachQuietTurnFindsItsLeafReady	150
+PlaceUndoUITests/testAContentsJumpThatNeverLoadsLetsTheVeilGo	228
+PlaceUndoUITests/testATapNearTheLeftEdgeOfASpreadTurnsBack	127
+PlaceUndoUITests/testATapOnAJumpsVeilLetsItGo	228
+PlaceUndoUITests/testATouchOnTheScrubberNeverJumps	158
+PlaceUndoUITests/testBackAfterAnOpenWhoseMoveReadiumNeverHeardOfReturnsToHisPage	261
+PlaceUndoUITests/testBackToAChapterStillLoadingWaitsForItAndTakesHimBack	262
+TurnPicturesUITests/testATurnWithinAChapterPicturesItsPageOnceAndShowsItReady	260
+TurnPicturesUITests/testAfterOneTapTheReaderTakesItsQuietTurnsByItself	90

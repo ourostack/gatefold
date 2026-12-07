@@ -1,0 +1,12 @@
+# ipad-rotate-midturn's slowest green test step on main, 2026-12-02 to 2026-12-07: run 47122028682 at 05a189fa.
+# Below it, the tests that step ran, each with its slowest pass in scripts/ci-shards/ when written (README.md).
+max 24.5 runs 58
+RotationMidTransitionUITests/testAColdTurnOnItsSideOpensAWholeSpreadWithNoStandingLeaf	250
+RotationMidTransitionUITests/testARestoreThatNeverSettlesStillShowsTheSpread	206
+RotationMidTransitionUITests/testATurnBackIntoAChapterThatLaysOutLateLandsOnItsLastSpread	240
+RotationMidTransitionUITests/testATurnBackIntoAChapterWhoseParagraphsComeLateLandsOnItsLastSpread	240
+RotationMidTransitionUITests/testATurnIntoTheNextChapterThenUprightAtOnceKeepsTheChapterHeTurnedTo	150
+RotationMidTransitionUITests/testATurnOfThePageThenOnItsSideAtOnceKeepsThePageHeTurnedTo	250
+RotationMidTransitionUITests/testTurnedOnItsSideAndBackHeIsOnHisPage	250
+RotationMidTransitionUITests/testTurningDuringAPageTurn	250
+RotationRepro/testRotateThenLeaveWithoutTurning	570

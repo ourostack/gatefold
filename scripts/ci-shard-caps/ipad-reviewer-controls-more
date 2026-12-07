@@ -1,0 +1,6 @@
+# ipad-reviewer-controls-more's slowest green test step on main, 2026-12-02 to 2026-12-07: run 47203244691 at 86436ac5.
+# Below it, the tests that step ran, each with its slowest pass in scripts/ci-shards/ when written (README.md).
+max 15.4 runs 58
+ReopenAfterControlsUITests/testAReturnAfterTheControlsAndNumbersShowsTheSameWords3	384
+ReopenAfterControlsUITests/testAReturnAfterTheControlsAndNumbersShowsTheSameWords4	400
+ReopenAfterControlsUITests/testAReturnAfterTheControlsAndNumbersShowsTheSameWords5	427

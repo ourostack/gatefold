@@ -1,0 +1,6 @@
+# duo-sheets's slowest green test step on main, 2026-12-02 to 2026-12-07: run 47035371719 at 0888ee82.
+# Below it, the tests that step ran, each with its slowest pass in scripts/ci-shards/ when written (README.md).
+max 7.7 runs 58
+SheetDismissPlaceUITests/testClosingContentsAfterScrollingKeepsThePage	210
+SheetDismissPlaceUITests/testClosingFineTuneAfterJustifyKeepsHisWords	280
+SheetDismissPlaceUITests/testPullingContentsAwayAfterScrollingKeepsThePage	200

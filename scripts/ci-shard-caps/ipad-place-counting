@@ -1,0 +1,10 @@
+# ipad-place-counting's slowest green test step on main, 2026-12-02 to 2026-12-07: run 46992491047 at 0b59227d.
+# Below it, the tests that step ran, each with its slowest pass in scripts/ci-shards/ when written (README.md).
+max 13.0 runs 59
+CountingPlaceholderUITests/testAFreshOpenNeverLeavesTheNumbersSlotBlank	144
+NavigationPlaceUITests/testTheOpeningCoverLetsTheControlsThrough	71
+PostureLeafUITests/testAChangeOfPostureUnderTheOpeningCoverIsKept	130
+PostureLeafUITests/testHalfOpenToFlatPlaysNoLeaf	150
+PostureLeafUITests/testOpeningAndShuttingTheBookPlaysItsLeaves	90
+PostureLeafUITests/testScrollModeChangesPostureWithNoLeaf	150
+PostureLeafUITests/testTurningTheDevicePlaysNoLeaf	130

@@ -1,0 +1,9 @@
+# ipad-place-shelf's slowest green test step on main, 2026-12-02 to 2026-12-07: run 47290292264 at d5f4df75.
+# Below it, the tests that step ran, each with its slowest pass in scripts/ci-shards/ when written (README.md).
+max 20.1 runs 58
+NavigationPlaceUITests/testOpenedFromTheShelfThenLeftTwiceWithoutATurnKeepsThePlace	362
+NothingAnimatesUnseenUITests/testNothingAnimatesOnTheShelfAtRest	150
+NothingAnimatesUnseenUITests/testNothingAnimatesOnceABooksPagesAreCounted	90
+NothingAnimatesUnseenUITests/testNothingAnimatesUnderTheReader	240
+PositionUITests/testAPostureWalkAfterACoverThatLiftsLateStillSwitches	200
+PositionUITests/testEveryPostureKeepsThePlace	323

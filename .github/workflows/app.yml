@@ -461,7 +461,8 @@ jobs:
         name: The canary's shards (a CI pull request's full suite runs after them)
         if: steps.diff.outputs.staged == 'true'
         run: python3 -I scripts/ci-shards.py canary | tee -a "$GITHUB_OUTPUT"
-      # Each UI shard's limit, derived from its tests' slowest passes in scripts/ci-shards/ by the shards' formula
+      # Each UI shard's limit, derived from its tests' slowest passes in scripts/ci-shards/ by the shards' formula and
+      # capped by its measured test step in scripts/ci-shard-caps/
       # (scripts/ci-shards.py; see "Each shard's limit" above ipad-place), on every event: every shard job and its
       # retry passes its shard's to ui-tests.yml. On a pull request that runs the PR lists, a smoke shard also runs the
       # UI test classes it edits, so its limit counts their slowest passes too (gatefold#260; a test the store doesn't
@@ -828,7 +829,9 @@ jobs:
   # Each shard's limit is 30 min of setup (the simulator wait step's own limit; gatefold#198), plus twice the sum of its
   # tests' slowest passes (the tests' budget), plus 5 for the test run's start and its stop's grace, plus 12 for the
   # logs after the tests (gatefold#141). The slowest passes are in scripts/ci-shards/, and the sum is over the
-  # shard's main or PR list, whichever runs longer (gatefold#260). `changes` derives it (step `timeouts`); no limit is
+  # shard's main or PR list, whichever runs longer (gatefold#260). A shard with a measured cap in scripts/ci-shard-caps/
+  # gets no more tests' budget than 1.5 x its slowest green test step on main, plus twice the slowest pass of each test
+  # that step didn't run (its README has the method). `changes` derives it (step `timeouts`); no limit is
   # kept here. The test step gets that whole
   # budget whenever setup ends within 30 min of the job's start (.github/actions/time-left); the 9 to 14 min boots in
   # gatefold#198 leave

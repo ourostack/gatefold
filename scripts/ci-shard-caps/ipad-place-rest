@@ -1,0 +1,15 @@
+# ipad-place-rest's slowest green test step on main, 2026-12-02 to 2026-12-07: run 47317088908 at 898b920b.
+# Below it, the tests that step ran, each with its slowest pass in scripts/ci-shards/ when written (README.md).
+max 40.4 runs 53
+NavigationPlaceUITests/testAContentsJumpLeftWhileItsChapterLoadsKeepsTheChapter	200
+NavigationPlaceUITests/testAJumpsVeilHoldsWhileTheChapterLoads	244
+NavigationPlaceUITests/testAReopenWhoseMoveReadiumHearsAsAStalePlaceShowsThePlaceKept	200
+NavigationPlaceUITests/testAReopenWhoseMoveReadiumNeverHearsOfShowsThePlaceKept	200
+NavigationPlaceUITests/testAReopenWhoseOpenIsForcedWhileTheStaleReportIsOnItsWayShowsThePlaceKept	200
+NavigationPlaceUITests/testAReopenWhosePageAnswersLateShowsHisWords	200
+NavigationPlaceUITests/testAScrubberJumpKeepsThePlace	224
+NavigationPlaceUITests/testAVeilLetGoBeforeItsCoverLeavesWordsOrTheLoadingSign	170
+NavigationPlaceUITests/testAVeilLetGoMidLoadLeavesWordsOrTheLoadingSign	160
+NavigationPlaceUITests/testAVeilLetGoWithItsJumpBackLeavesBackUp	300
+OpenLiftUITests/testTheOpeningCoverLiftsOntoTheCoverPageUpright	520
+OpenLiftUITests/testTheOpeningCoverLiftsOntoThePage	520

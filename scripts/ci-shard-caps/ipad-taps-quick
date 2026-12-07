@@ -1,0 +1,5 @@
+# ipad-taps-quick's slowest green test step on main, 2026-12-02 to 2026-12-07: run 47290292264 at d5f4df75.
+# Below it, the tests that step ran, each with its slowest pass in scripts/ci-shards/ when written (README.md).
+max 4.8 runs 59
+FineTuneTapUITests/testAQuickTouchChangesEverySwitchOnce	219
+FineTuneTapUITests/testATapOnTheRowsNameChangesItsSwitch	124

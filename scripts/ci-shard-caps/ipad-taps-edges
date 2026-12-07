@@ -1,0 +1,10 @@
+# ipad-taps-edges's slowest green test step on main, 2026-12-02 to 2026-12-07: run 47209166097 at 1029260f.
+# Below it, the tests that step ran, each with its slowest pass in scripts/ci-shards/ when written (README.md).
+max 15.8 runs 57
+MarginTapUITests/testABrushNeverTurnsInPortrait	180
+MarginTapUITests/testABrushNeverTurnsOnItsSide	180
+MarginTapUITests/testABrushWhoseLayBackGoesUnreportedKeepsThePlaceOnHisPage	180
+MarginTapUITests/testABrushWhosePageComesBackAfterItsScrollViewLeavesThePagesWordsAndBookmark	180
+MarginTapUITests/testABrushWhoseScrollComesBackLateLeavesThePagesWordsAndBookmark	180
+MarginTapUITests/testAnEdgeTapAlwaysTurnsInPortrait	150
+MarginTapUITests/testAnEdgeTapAlwaysTurnsOnItsSide	150

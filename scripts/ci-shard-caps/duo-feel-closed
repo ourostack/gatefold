@@ -1,0 +1,6 @@
+# duo-feel-closed's slowest green test step on main, 2026-12-02 to 2026-12-07: run 47424842351 at 53e0e8e9.
+# Below it, the tests that step ran, each with its slowest pass in scripts/ci-shards/ when written (README.md).
+max 6.7 runs 59
+FeelReaderUITests/testAPageThatNeverComesUpFailsAsThat	180
+FeelReaderUITests/testClosedPaged	300
+FeelReaderUITests/testClosedScroll	300

@@ -1,0 +1,8 @@
+# duo-justify's slowest green test step on main, 2026-12-02 to 2026-12-07: run 47470522905 at 7e6b8e7b.
+# Below it, the tests that step ran, each with its slowest pass in scripts/ci-shards/ when written (README.md).
+max 15.5 runs 59
+JustifyPlaceUITests/testJustifyKeepsHisPageAtAThird	200
+JustifyPlaceUITests/testJustifyKeepsHisPageAtAnEighth	200
+JustifyPlaceUITests/testJustifyKeepsHisPageAtTheMiddle	200
+JustifyPlaceUITests/testJustifyKeepsHisPageAtThreeQuarters	200
+JustifyPlaceUITests/testJustifyThenReopenKeepsHisPage	200

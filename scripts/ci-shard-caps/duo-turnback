@@ -1,0 +1,9 @@
+# duo-turnback's slowest green test step on main, 2026-12-02 to 2026-12-07: run 47122028682 at 05a189fa.
+# Below it, the tests that step ran, each with its slowest pass in scripts/ci-shards/ when written (README.md).
+max 28.9 runs 55
+FirstLayoutAnchorUITests/testThePageSceneReadsReadyZeroOnEveryOpen	655
+FirstTurnUITests/testTheFirstTurnOfALaunchIsNoSlowerThanTheTurnsAfterIt	480
+PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptly	151
+PlaceUndoUITests/testATapAtTheLeftEdgeTurnsBackPromptlyWithinAChapter	161
+TurnZoneTapUITests/testAHighlightInATurnZoneStillOpens	390
+TurnZoneTapUITests/testALinkInATurnZoneStillOpens	400

@@ -1,0 +1,6 @@
+# ipad-taps-portrait's slowest green test step on main, 2026-12-02 to 2026-12-07: run 47677362518 at b50c4ec3.
+# Below it, the tests that step ran, each with its slowest pass in scripts/ci-shards/ when written (README.md).
+max 7.6 runs 58
+FineTuneTapUITests/testEveryTapFlipsJustifyPortrait	254
+FineTuneTapUITests/testEveryTapFlipsPageNumbersPortrait	232
+WarmLaunchCoversUITests/testAWarmRelaunchDecodesNoCoverOnMain	90

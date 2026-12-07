@@ -1,0 +1,6 @@
+# ipad-place-justify-more's slowest green test step on main, 2026-12-02 to 2026-12-07: run 47304729127 at 9ca037de.
+# Below it, the tests that step ran, each with its slowest pass in scripts/ci-shards/ when written (README.md).
+max 9.1 runs 59
+JustifyPlaceUITests/testJustifyKeepsHisPageAtTheMiddle	270
+JustifyPlaceUITests/testJustifyKeepsHisPageAtThreeQuarters	270
+JustifyPlaceUITests/testJustifyThenReopenKeepsHisPage	200

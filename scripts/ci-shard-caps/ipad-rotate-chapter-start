@@ -1,0 +1,6 @@
+# ipad-rotate-chapter-start's slowest green test step on main, 2026-12-02 to 2026-12-07: run 47270638321 at 6611166b.
+# Below it, the tests that step ran, each with its slowest pass in scripts/ci-shards/ when written (README.md).
+max 19.4 runs 58
+RotationRepro/testRotateThenLeaveWhileTheRestoreWaitsWithItsSpanReadLate	480
+RotationRepro/testRotateThenLeaveWithItsSpanReadLateAndReopenOnTheChapterStart	519
+RotationRepro/testRotateThenLeaveWithoutItsWordsAndReopenOnTheChapterStart	519

@@ -1,0 +1,12 @@
+# duo-reviewer-rest's slowest green test step on main, 2026-12-02 to 2026-12-07: run 47424842351 at 53e0e8e9.
+# Below it, the tests that step ran, each with its slowest pass in scripts/ci-shards/ when written (README.md).
+max 15.8 runs 58
+ArrivalNoteUITests/testANoteScrollsTheShelfBackUpToIt	75
+ArrivalNoteUITests/testTheArrivalNoteCoversNeitherTheTitleNorTheButtons	60
+ControlsOverPageUITests/testShowingTheControlsLeavesEveryLineTurningPages	60
+LaunchHoldUITests/testOurOwnWorkHoldsTheShelfAtMost100msAfterLaunch	200
+ReviewerChecksUITests/testACounterThatNeverHearsBackStillCounts	420
+ReviewerChecksUITests/testTheDefaultSpreadIsAsFullAsAppleBooks	1
+ReviewerChecksUITests/testTheLastPagesNumberIsTheCount	254
+SidewaysPanUITests/testScrollModeNeverPansSideways	45
+SingleColumnUITests/testAOnePageScreenStaysOneColumnThroughTheReviewSteps	240

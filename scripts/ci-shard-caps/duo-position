@@ -1,0 +1,8 @@
+# duo-position's slowest green test step on main, 2026-12-02 to 2026-12-07: run 47484358866 at e551571c.
+# Below it, the tests that step ran, each with its slowest pass in scripts/ci-shards/ when written (README.md).
+max 9.3 runs 59
+PositionUITests/testFontChangeKeepsThePlace	190
+PositionUITests/testTabletopDeckTurnsAndResizes	259
+TabletopDeckUITests/testTheTabletopDeckFloatsAndGoesInScroll	150
+TabletopDeckUITests/testTheTabletopDeckFloatsAndGoesWithPages	150
+TabletopDeckUITests/testTheTabletopDeckFloatsAndGoesWithSlides	150

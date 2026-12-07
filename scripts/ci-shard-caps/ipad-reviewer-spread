@@ -1,0 +1,5 @@
+# ipad-reviewer-spread's slowest green test step on main, 2026-12-02 to 2026-12-07: run 47455350788 at 7c211b98.
+# Below it, the tests that step ran, each with its slowest pass in scripts/ci-shards/ when written (README.md).
+max 12.7 runs 59
+PageNumberUITests/testOnASpreadEveryTurnMovesOnTwoPages	419
+SpreadTurnSettleUITests/testSpreadTurnsLandWithoutSliding	203

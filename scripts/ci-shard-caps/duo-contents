@@ -1,0 +1,10 @@
+# duo-contents's slowest green test step on main, 2026-12-02 to 2026-12-07: run 47058778326 at cac8b96c.
+# Below it, the tests that step ran, each with its slowest pass in scripts/ci-shards/ when written (README.md).
+max 18.1 runs 59
+ChapterNeverPlacedUITests/testAJumpsChapterThatNeverPlacesIsReloadedAndShown	150
+ContentsCloseUITests/testAFastSwipeDownFromTheHeaderClosesContents	200
+ContentsCloseUITests/testAFastSwipeDownInTheListAtItsTopClosesContents	200
+ContentsCloseUITests/testAPullPastTheTopOfTheListClosesContents	200
+ContentsCloseUITests/testEveryPanelClosesTheSameWay	260
+ContentsCloseUITests/testFlickingThroughTheListKeepsContentsUp	340
+ControlsTapUITests/testContentsOpensWhenTappedAsTheControlsComeUp	300

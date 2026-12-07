@@ -1,0 +1,7 @@
+# ipad-taps-furniture's slowest green test step on main, 2026-12-02 to 2026-12-07: run 47587909332 at 5caf8576.
+# Below it, the tests that step ran, each with its slowest pass in scripts/ci-shards/ when written (README.md).
+max 8.7 runs 58
+PageFurnitureUITests/testOffByDefaultYetVoiceOverStillHearsWhereHeIs	150
+PageFurnitureUITests/testOnTheIPadSpreadTwoTogglesThenAReopenKeepHisPage	228
+PageFurnitureUITests/testOnTheIPadTheRunningHeadsShowInPortraitAndOnItsSide	150
+PageFurnitureUITests/testTurningNumbersOnKeepsTheWordsAndIsKept	228

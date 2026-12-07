@@ -1,0 +1,7 @@
+# ipad-rotate-restore's slowest green test step on main, 2026-12-02 to 2026-12-07: run 47470522905 at 7e6b8e7b.
+# Below it, the tests that step ran, each with its slowest pass in scripts/ci-shards/ when written (README.md).
+max 20.9 runs 52
+ReopenPictureTurnUITests/testTheReopenPictureKeepsItsShapeWhenTheIPadTurns	360
+RotationRepro/testRotateThenLeaveWhileTheRestoreWaitsOnHisKeptPlaceWithoutItsWords	436
+RotationRepro/testRotateThenLeaveWhileTheRestoreWaitsOnItsPage	587
+RotationRepro/testRotateThenLeaveWhileTheRestoreWaitsOnItsPageWithoutItsWords	470

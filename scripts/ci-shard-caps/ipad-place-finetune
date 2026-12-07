@@ -1,0 +1,5 @@
+# ipad-place-finetune's slowest green test step on main, 2026-12-02 to 2026-12-07: run 47365201737 at 8095d781.
+# Below it, the tests that step ran, each with its slowest pass in scripts/ci-shards/ when written (README.md).
+max 6.9 runs 59
+FineTunePlaceUITests/testAFontChangeKeepsHisPage	270
+FineTunePlaceUITests/testATextSizeChangeKeepsHisPage	270

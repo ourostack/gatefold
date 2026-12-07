@@ -1,0 +1,14 @@
+# ipad-reviewer-contents's slowest green test step on main, 2026-12-02 to 2026-12-07: run 47713016024 at 64867587.
+# Below it, the tests that step ran, each with its slowest pass in scripts/ci-shards/ when written (README.md).
+max 29.5 runs 57
+ChapterJumpProcessUITests/testAJumpToAnotherChapterKeepsItsWebView	150
+ChapterJumpProcessUITests/testASearchWithinItsChapterShowsNoVeilAndTheKeysTurnOn	312
+ContentsCloseUITests/testAFastSwipeDownFromTheHeaderClosesContents	120
+ContentsCloseUITests/testAFastSwipeDownInTheListAtItsTopClosesContents	180
+ContentsCloseUITests/testAPullPastTheTopOfTheListClosesContents	180
+ContentsCloseUITests/testEveryPanelClosesTheSameWay	200
+ContentsCloseUITests/testFlickingThroughTheListKeepsContentsUp	250
+ContentsOpenUITests/testContentsOfALongBookOpensAsFast	200
+ContentsOpenUITests/testContentsOpensWithoutHoldingTheScreen	200
+ControlsTapUITests/testContentsOpensWhenTappedAsTheControlsComeUp	300
+SearchCloseUITests/testTheSearchSheetEndsEditingBeforeItCloses	180
