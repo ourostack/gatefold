@@ -1,6 +1,6 @@
 import XCTest
 
-/// Probe: cold launches to the shelf, one fresh (every cover fetched) and four onto stored covers, nothing read from
+/// Probe: cold launches to the shelf, one fresh (every cover fetched) and five onto stored covers, the last three profiled, nothing read from
 /// the app for 10 s after each, so the app's log lines (each hold's main CPU time, the cover board's first draw, the
 /// launch's CPU time to its first frame) are the launch's own.
 @MainActor
@@ -10,8 +10,10 @@ final class ColdLaunchProbeUITests: XCTestCase {
 
     func testColdLaunchesToTheShelf() {
         let app = XCUIApplication()
-        for launch in 0..<5 {
+        for launch in 0..<6 {
             app.launchArguments = base + (launch == 0 ? ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES"] : [])
+                + (launch >= 3 ? ["-GatefoldLaunchProfile", "YES"] : [])
+            app.launchEnvironment = launch >= 3 ? ["GATEFOLD_COLD_PROBE": "1"] : [:]
             app.launch()
             print("COLDLAUNCH launch \(launch) up")
             Thread.sleep(forTimeInterval: 10)

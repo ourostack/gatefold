@@ -76,7 +76,14 @@ final class OwnLaunchWork {
         #if DEBUG
         // A JPEG's decode on main runs in ImageIO's AppleJPEG plugin and AppleJPEG itself; a cover drawn from a
         // UIImage(contentsOfFile:) is decoded there by RenderBox as the shelf first draws it.
-        if LaunchOptions.launchProfile {
+        if LaunchOptions.launchProfile, ProcessInfo.processInfo.environment["GATEFOLD_COLD_PROBE"] == "1" {
+            // Probe only: the whole profile, from the app entered to 5 s after the first frame.
+            MainThreadWatch.profileStop { text in
+                for (n, line) in text.split(separator: "\n").enumerated() {
+                    readerLog.notice("LAUNCHPROFILE \(n, privacy: .public) | \(String(line.prefix(900)), privacy: .public)")
+                }
+            }
+        } else if LaunchOptions.launchProfile {
             MainThreadWatch.profileStop(matching: ["AppleJPEG"]) { ms, samples, first in
                 let frames = first.prefix(12).joined(separator: " < ")
                 Task { @MainActor in

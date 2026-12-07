@@ -41,6 +41,15 @@ enum CPUClock {
 
     /// `process CPU P ms, main CPU M ms, load L on N CPUs`, read on main.
     static func launchText() -> String {
-        "process CPU \(processMs()) ms, main CPU \(Int(threadMs().rounded())) ms, \(machine)"
+        "process CPU \(processMs()) ms, main CPU \(Int(threadMs().rounded())) ms, \(machine)\(probeText())"
+    }
+
+    /// Probe only: user against system time, waits against preemptions, and page faults.
+    static func probeText() -> String {
+        var u = rusage()
+        guard getrusage(RUSAGE_SELF, &u) == 0 else { return "" }
+        let user = Int(u.ru_utime.tv_sec) * 1_000 + Int(u.ru_utime.tv_usec) / 1_000
+        let system = Int(u.ru_stime.tv_sec) * 1_000 + Int(u.ru_stime.tv_usec) / 1_000
+        return "; user \(user) ms, system \(system) ms, waited \(u.ru_nvcsw) times, preempted \(u.ru_nivcsw) times, faults \(u.ru_majflt) major \(u.ru_minflt) minor"
     }
 }

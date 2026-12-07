@@ -567,7 +567,7 @@ jobs:
     runs-on: xcode-27
     # The compile-only build: twice the slowest of main's last 26 green builds (160 to 346 s, median 277 s; runs
     # 44921715866 back, 2026-11-21). Main's keeps its 35.
-    timeout-minutes: ${{ needs.changes.outputs.native == 'false' && 12 || 35 }}
+    timeout-minutes: ${{ needs.changes.outputs.native == 'false' && 12 || 60 }}
     outputs:
       artifact: ${{ steps.name.outputs.artifact }}
     permissions:
@@ -621,14 +621,17 @@ jobs:
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
           xcodegen generate
       - name: Build the app and its tests for the simulator, once
-        # About 13 to 16 min measured in each job that used to build (gatefold#39).
-        timeout-minutes: 25
+        # About 13 to 16 min measured in each job that used to build (gatefold#39). Probe: optimized, longer.
+        timeout-minutes: 50
         env:
           TESTS: ${{ (needs.changes.outputs.native != 'false' || github.event_name == 'pull_request' && needs.changes.outputs.compile != 'false') }}
         run: |
           set -o pipefail
+          # Probe only: Release's code generation (optimized, whole module, no debug dylib), Debug's test hooks.
           xcodebuild build-for-testing -project Gatefold.xcodeproj -scheme Gatefold \
             -destination 'generic/platform=iOS Simulator' ARCHS="$(uname -m)" \
+            SWIFT_OPTIMIZATION_LEVEL=-O SWIFT_COMPILATION_MODE=wholemodule GCC_OPTIMIZATION_LEVEL=s \
+            ENABLE_DEBUG_DYLIB=NO \
             -derivedDataPath "$RUNNER_TEMP/dd" 2>&1 | tee "$RUNNER_TEMP/build.log" | tail -60
           ls "$RUNNER_TEMP"/dd/Build/Products/*.xctestrun
           # The merge queue's build only proves it compiles: no shard or unit test downloads it (`unit`'s `if`).
