@@ -258,8 +258,12 @@ final class ReaderModel {
     /// offset moved too was moved by Readium, not by the layout under it: its end hold took a turn back into a chapter
     /// still laying out from the end it had so far to its real end (#911's head, ipad-rotate-midturn :462), and words
     /// read on the half-laid end are not his.
+    /// `then` is a screen read once the scroll view had its document's length (`screenNow`); nil when his words were read
+    /// before it had, and then nothing here says the page was laid out again. `now` is the scroll view as it is: a new
+    /// width on the same document, at the same offset, is a new layout even before the page has answered that it is its
+    /// length, and Readium's report of the page it left on screen can come in that gap.
     private var laidOutSinceWordsRead: Bool {
-        guard let then = anchorReadOn, let now = page?.screenNow(), then.path == now.path else { return false }
+        guard let then = anchorReadOn, let now = page?.screenNow() ?? page?.screenAsItIs(), then.path == now.path else { return false }
         return abs(then.scrollWidth - now.scrollWidth) >= 1 && abs(then.scrollLeft - now.scrollLeft) < 1
     }
     private var pendingReflowReason: ReflowReason?
@@ -1960,8 +1964,12 @@ final class ReaderModel {
     /// The screen's place when it stands off Readium's stale one, the jump's page as he sees it; nil when Readium's place
     /// is the screen's, or the scroll view was put on it.
     private func jumpOnScreen(_ here: Locator, jump: Int) async -> Locator? {
-        guard placeAsShown(naming: here) != nil, let page else { return nil }
         let move = moves, his = hisSteps
+        // Read once the scroll view has the document's length: read off a size from the page before, the screen would
+        // name the wrong place, and unread it would let a lagging screen stand (gatefold#1097).
+        _ = await page?.screenWhenSized(within: nil)
+        guard moves == move, hisSteps == his, steps == jump, !isClosed else { return nil }
+        guard placeAsShown(naming: here) != nil, let page else { return nil }
         guard let range = await page.pageRange(), range.href == here.href.string, moves == move, hisSteps == his,
               steps == jump, !isClosed else { return nil }
         let scripts = shownLocator(here, at: range.start)
@@ -2248,6 +2256,10 @@ final class ReaderModel {
     /// Readium's place, it is put there and waited for (`ReaderPage.bringScreen`). Nil when the screen shows the landing,
     /// at once or once put there; the screen's own place when it never came, which is what he sees and what is kept.
     private func landingOnScreen(_ named: Locator, move: Int, his: Int) async -> Locator? {
+        // As `jumpOnScreen`: once the scroll view has the document's length, so "it already shows the landing" isn't
+        // read off the page before's size, which would skip `bringScreen` and its wait (gatefold#1097).
+        _ = await page?.screenWhenSized(within: nil)
+        guard moves == move, hisSteps == his, !isClosed else { return nil }
         guard let lagging = placeAsShown(naming: named), let page else { return nil }
         let started = ContinuousClock.now
         let came = await page.bringScreen(to: named)

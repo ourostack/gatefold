@@ -42,6 +42,8 @@ extension XCUIApplication {
         launchEnvironment[LogMirrorOff.variable] = "NO"
         // And names the file the app writes its idle holds to (`IdleGuard`).
         IdleGuard.shared.prepare(self)
+        // And notes when, so a crash report from an earlier launch is never named as this one's (`AppGone`).
+        AppGone.launched = Date()
         gatefoldLaunchWithoutLogMirror()
     }
 }

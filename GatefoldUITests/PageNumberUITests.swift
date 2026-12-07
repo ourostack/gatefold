@@ -58,6 +58,7 @@ final class PageNumberUITests: XCTestCase {
         let guardEnds = Date().addingTimeInterval(HangGuard.seconds(reads: Self.reopenReads))
         var shown: [Int] = [], same = 0, readyAt: Int?
         for read in 1...Self.reopenReads {
+            if AppGone.ended(app, "the reopen's numbers", read: read) { return shown }
             let now = numbers
             if now == shown { same += 1 } else { shown = now; same = 0 }
             // The quiet reads count only from the ready report: the numbers under the cover can be an earlier guess.

@@ -30,6 +30,12 @@ protocol ReaderPage: AnyObject {
     /// file's path and where the screen sits in it. Nil while nothing can be read so (no web view in view, a load or a
     /// reflow under way, a right-to-left book).
     func screenNow() -> ScreenNow?
+    /// `screenNow` once the web view's scroll view has its document's length, waited for within a limit: a handed-on or
+    /// reused web view's scroll view can keep the size of the page it held before (gatefold#1097). Nil as `screenNow` is.
+    func screenWhenSized(within limit: Duration?) async -> ScreenNow?
+    /// The scroll view as it is now, whether or not it has been found to have its document's length: only to tell that
+    /// a screen read on this document before has changed since (`ReaderModel.laidOutSinceWordsRead`), never as his place.
+    func screenAsItIs() -> ScreenNow?
     /// Puts the web view's scroll view on the spread `place` is on, and waits on the scroll view's own offset (KVO), not
     /// the page's script or Readium, until it shows it (gatefold#793: after a catch-up landing the script, Readium and the
     /// place all named the settle's spread while the scroll view stayed a spread back). True once it does, at once when it
@@ -127,6 +133,8 @@ extension ReaderPage {
     }
     func screenGeometry() async -> (href: String, geometry: ScreenPageGeometry)? { nil }
     func screenNow() -> ScreenNow? { nil }
+    func screenWhenSized(within limit: Duration?) async -> ScreenNow? { screenNow() }
+    func screenAsItIs() -> ScreenNow? { screenNow() }
     func bringScreen(to place: Locator) async -> Bool { true }
     func checkReadiumAtOpenLift() async {}
     func pageRange() async -> VisibleRange? { await visibleRange() }

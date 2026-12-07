@@ -45,6 +45,7 @@ final class ScrollModeUITests: XCTestCase {
     private func readsUntil(_ reads: Int, file: StaticString = #filePath, line: UInt = #line, _ done: () -> Bool) -> Bool {
         let hung = Date().addingTimeInterval(HangGuard.seconds(reads: reads))
         for read in 0..<reads {
+            if AppGone.ended(app, "readsUntil", read: read) { return false }
             if done() { return true }
             if Date() > hung { XCTFail("hang guard: stuck at read \(read) of \(reads)", file: file, line: line); return false }
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))

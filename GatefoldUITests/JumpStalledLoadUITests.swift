@@ -26,6 +26,7 @@ final class JumpStalledLoadUITests: XCTestCase {
     private func readsUntil(reads: Int, _ done: () -> Bool) -> Bool {
         let guardEnds = Date().addingTimeInterval(HangGuard.seconds(reads: reads))
         for _ in 0..<reads {
+            if AppGone.ended(app, "readsUntil") { return false }
             if done() { return true }
             if Date() > guardEnds { return false }
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
