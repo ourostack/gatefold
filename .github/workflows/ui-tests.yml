@@ -222,7 +222,8 @@ jobs:
         run: nohup sh scripts/ci-load-sample.sh "$RUNNER_TEMP/load.log" 20 > /dev/null 2>&1 &
       - name: Wait for this commit's build (Build for testing runs while the simulator boots)
         id: artifact
-        # Up to the build's own 35 min; it usually lands 2 to 4 min after the run starts.
+        # It usually lands 2 to 4 min after the run starts. The wait ends once the build is past its own limits
+        # (scripts/ci-await-build.py); this limit only backs that up.
         timeout-minutes: 36
         uses: ./.github/actions/await-build
       - name: The ${{ inputs.device }} finished booting

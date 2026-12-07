@@ -15,8 +15,9 @@ reruns the failed jobs, once (the run's first attempt only), when every failed o
 - had a SpringBoard that never went idle (ci-within.py's line; main's run 47641022752, ipad-taps-rest),
 - lost XCUITest's accessibility connection ("Failed to get list of active applications: Accessibility error"; main's
   run 47667449232, duo-sheets),
-- was cancelled (none of our workflows cancels a job of a run that goes on, so it was stopped from outside), or
-- is a summary check that fails only because a shard did (SUMMARIES).
+- was cancelled (none of our workflows cancels a job of a run that goes on, so it was stopped from outside),
+- failed only in its wait for `Build for testing`, when the build itself stopped on the runner (run 47726318492), or
+- is a summary check that fails only because a shard did (ci-runner-faults.py's `summary`: its names and prefixes).
 
 A run with a cancelled job ends "cancelled", not "failure" (main's App run 44021756211 at 4688f6d: five iPad shards
 stopped from outside, and the rerun workflow skipped it twice), so both conclusions come here. A pull request's run
@@ -54,19 +55,29 @@ def _faults():
 # The marks of a runner fault: scripts/ci-runner-faults.py's MARKS, the one list.
 FAULTS = _faults()
 MARK = re.compile("|".join(p.pattern for _, p in FAULTS.MARKS))
-# Jobs that fail only because a job they wait for failed (app.yml's summary checks).
-SUMMARIES = FAULTS.SUMMARIES
 # GitHub's note on a job running when a person cancelled the run; a bot's login ends in "[bot]".
 BY_HAND = re.compile(r"The run was canceled by @(?![\w-]+\[bot\])([\w-]+)")
 
 
+# The build every test job waits for (app.yml's `build`), and the step each waits in (.github/actions/await-build).
+BUILD = "Build for testing"
+WAIT_STEP = "Wait for this commit's build"
+
+
 def decide(failed):
-    """`failed`: [(job name, conclusion, evidence text)]. Returns (rerun?, reason)."""
-    hand = next((m for m in (BY_HAND.search(text) for _, _, text in failed) if m), None)
+    """`failed`: [(job name, conclusion, evidence text[, the names of its failed steps])]. Returns (rerun?, reason).
+    A job that failed only in its wait for the build is the build's, when the build stopped on the runner: run
+    47726318492's build lost its runner, and the unit tests and two canary shards that waited on it until their wait's
+    limit read as failures of their own, so nothing was rerun."""
+    failed = [(f[0], f[1], f[2], f[3] if len(f) > 3 else None) for f in failed]
+    hand = next((m for m in (BY_HAND.search(text) for _, _, text, _ in failed) if m), None)
     if hand:
         return False, f"@{hand.group(1)} cancelled it by hand"
-    runner = [n for n, c, text in failed if n not in SUMMARIES and (c == "cancelled" or MARK.search(text))]
-    other = [n for n, c, text in failed if n not in SUMMARIES and n not in runner]
+    runner = [n for n, c, text, _ in failed if not FAULTS.summary(n) and (c == "cancelled" or MARK.search(text))]
+    if BUILD in runner:
+        runner += [n for n, c, _, steps in failed if n not in runner and not FAULTS.summary(n) and steps
+                   and all(s.startswith(WAIT_STEP) for s in steps)]
+    other = [n for n, c, _, _ in failed if not FAULTS.summary(n) and n not in runner]
     if not runner:
         return False, "no job failed on the runner"
     if other:
@@ -165,11 +176,11 @@ def main(run_id):
             print(f"Not rerunning: main is at {head[:9]} now, where run {newer['id']} decides")
             return
     jobs = job_lines(gh("api", "--paginate", f"{repo}/actions/runs/{run_id}/attempts/1/jobs",
-                        "--jq", ".jobs[]|{id, name, conclusion}|tojson"))
+                        "--jq", '.jobs[]|{id, name, conclusion, steps: [.steps[]|select(.conclusion == "failure")|.name]}|tojson'))
     if any(j["name"].startswith("Full suite passed on tree ") and j["conclusion"] == "success" for j in jobs):
         print("Not rerunning: the cancelled shards already passed on their retries in this run (scripts/ci-retry.py)")
         return
-    failed = [(j["name"], j["conclusion"], evidence(repo, j["id"]) if j["conclusion"] == "failure" else "")
+    failed = [(j["name"], j["conclusion"], evidence(repo, j["id"]) if j["conclusion"] == "failure" else "", j.get("steps"))
               for j in jobs if j["conclusion"] in ("failure", "cancelled", "timed_out")]
     who = cancelled_by(repo, [j for j in jobs if j["conclusion"] == "cancelled"])
     if who:
@@ -213,6 +224,24 @@ def selftest():
         # The simulator runtime's disk image gone mid-run (main at de443f4): the same runner fault as the SIGBUS above.
         ([(jumps, "failure", "Failed to prepare device 'gatefold-ipad' for impending launch. (Underlying Error: The iOS "
           "27.0 simulator runtime is not available. runtime path not found. Download the iOS 27.0 simulator runtime")], True),
+        # Run 47726318492 (#1114): the build's runner stopped answering, GitHub cancelled the build 40 min in, and the
+        # jobs that waited on it failed in their wait (its limit, or the build's limits, ci-await-build.py). The build
+        # and its waiters are rerun once. "Full suite passed on tree <sha>" is a summary, as its prefix says.
+        ([("Build for testing", "cancelled", ""),
+          ("Unit tests (iPhone Duo)", "failure", "The action has timed out.",
+           ["Wait for this commit's build (Build for testing runs while the simulator boots)"]),
+          ("Canary shard (ipad-reviewer-smoke) / Tests", "failure", "The action has timed out.",
+           ["Wait for this commit's build (Build for testing runs while the simulator boots)"]),
+          ("Full suite passed on tree 7a570a0e28f17cbacc6f0aaca4604a05348336a3", "failure", ""),
+          ("Build and unit-test the app", "failure", "")], True),
+        # A wait that failed while the build failed on its own code is not the runner's: the build's red stands.
+        ([("Build for testing", "failure", "error: cannot find 'x' in scope"),
+          ("Unit tests (iPhone Duo)", "failure", "Build for testing ended failure, so there is nothing to test",
+           ["Wait for this commit's build (Build for testing runs while the simulator boots)"])], False),
+        # A job that failed in its wait and in another step too is its own failure.
+        ([("Build for testing", "cancelled", ""),
+          ("Unit tests (iPhone Duo)", "failure", test,
+           ["Wait for this commit's build (Build for testing runs while the simulator boots)", "Run the unit tests"])], False),
         # A test that failed beside them is left for a person.
         ([(jumps, "failure", launch), (portrait, "failure", test), ("iPad (place)", "failure", "")], False),
         ([(portrait, "failure", test)], False),
