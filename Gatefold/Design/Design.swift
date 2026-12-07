@@ -576,6 +576,22 @@ enum LaunchOptions {
     /// README; probe run 47407105810).
     static var quietTurns: Int { isUITest ? max(0, defaults.integer(forKey: "GatefoldQuietTurns")) : 0 }
     static var theme: ReaderTheme? { defaults.string(forKey: "GatefoldTheme").flatMap(ReaderTheme.init(rawValue:)) }
+    /// UI tests: the app as if the system were set dark or light (`-GatefoldInterfaceStyle dark`), on its windows, as
+    /// Settings would set it. `XCUIDevice.appearance` never reached the app on CI: the shelf stayed light (run 47721065393).
+    static var interfaceStyle: UIUserInterfaceStyle? {
+        guard isUITest else { return nil }
+        switch defaults.string(forKey: "GatefoldInterfaceStyle") {
+        case "dark": return .dark
+        case "light": return .light
+        default: return nil
+        }
+    }
+    @MainActor static func applyInterfaceStyle() {
+        guard let style = interfaceStyle else { return }
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+            for window in scene.windows { window.overrideUserInterfaceStyle = style }
+        }
+    }
     /// UI tests: a turn's picture kept as its web view gave it is checked against the same picture drawn again, once per
     /// theme (`reader.wholePageCheck`, gatefold#991).
     static var checksWholePage: Bool { isUITest && defaults.bool(forKey: "GatefoldCheckWholePage") }

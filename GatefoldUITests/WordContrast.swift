@@ -8,7 +8,8 @@ import XCTest
 /// For each element that shows something, the background is the commonest colour in its frame. A word is a run of
 /// pixels that differ from it, cut into lines by empty rows and into words by gaps; its ink is the commonest colour among
 /// those pixels, which is the colour of its strokes (their edges blend into the background and spread over many
-/// colours). Strokes too thin to have a solid core read lower than they are, so the measure errs strict.
+/// colours). Strokes too thin to have a solid core read lower than they are, so the measure errs strict. A run that
+/// reads under `wordFloor` is no word anyone can see: the glass's own edge, or a row scrolled under a panel's header.
 enum WordContrast {
     struct RGB: Equatable {
         var r: Double, g: Double, b: Double
@@ -109,15 +110,25 @@ enum WordContrast {
     /// A pixel this far from the background, or more, is ink. Glass is smooth, so even faint words clear it.
     static let inkThreshold = 1.15
 
-    /// The worst word in `rect` (points), or nil when it shows no word.
-    static func read(_ pixels: Pixels, rect: CGRect, screen: String, element: String) -> Reading? {
+    /// Under this, a run of ink is no word anyone can see (see above).
+    static let wordFloor = 1.5
+
+    /// The worst word in `rect` (points), or nil when it shows no word. Pixels inside `skip` (a field's clear button
+    /// or its magnifying glass, which are drawings, not words) count as background.
+    static func read(_ pixels: Pixels, rect: CGRect, skip: [CGRect] = [], screen: String, element: String) -> Reading? {
         guard let p = pixels.pixelRect(rect) else { return nil }
         var all: [RGB] = []
         all.reserveCapacity((p.x1 - p.x0) * (p.y1 - p.y0))
         for y in p.y0..<p.y1 { for x in p.x0..<p.x1 { all.append(pixels.rgb(x, y)) } }
         guard let (paper, _) = commonest(all) else { return nil }
         let w = p.x1 - p.x0
-        let mask = all.map { $0.contrast(paper) >= inkThreshold }
+        let skipped = skip.compactMap { pixels.pixelRect($0) }
+        var mask = all.map { $0.contrast(paper) >= inkThreshold }
+        for s in skipped {
+            let y0 = max(s.y0, p.y0), y1 = min(s.y1, p.y1), x0 = max(s.x0, p.x0), x1 = min(s.x1, p.x1)
+            guard y0 < y1, x0 < x1 else { continue }
+            for y in y0..<y1 { for x in x0..<x1 { mask[(y - p.y0) * w + (x - p.x0)] = false } }
+        }
         func isInk(_ x: Int, _ y: Int) -> Bool { mask[(y - p.y0) * w + (x - p.x0)] }
 
         // Lines: runs of rows with ink.
@@ -160,8 +171,9 @@ enum WordContrast {
                 // Not a word: a hairline, a speck, or a filled shape (a selected segment, a field's fill).
                 guard height >= 6, right - left >= 3, Double(ink.count) < 0.85 * Double(area),
                       let (colour, _) = commonest(ink) else { continue }
-                words += 1
                 let ratio = colour.contrast(paper)
+                guard ratio >= wordFloor else { continue }
+                words += 1
                 let needed = CGFloat(height) / pixels.scale >= largeWordPoints ? 3.0 : 4.5
                 let reading = Reading(screen: screen, element: element, ratio: ratio, needed: needed, ink: colour,
                                       paper: paper, words: 0)
@@ -172,20 +184,28 @@ enum WordContrast {
         return worst
     }
 
-    /// Element types whose pixels are not words: pictures and controls drawn as shapes.
-    static let notWords: Set<XCUIElement.ElementType> = [
-        .image, .slider, .switch, .toggle, .progressIndicator, .activityIndicator, .scrollBar, .pageIndicator, .keyboard,
-        .key, .webView, .map, .icon,
-    ]
+    /// Subtrees that hold no words of the app's: a book's page (its theme's own colours, checked by `ContrastTests`)
+    /// and the keyboard.
+    static let notOurs: Set<XCUIElement.ElementType> = [.webView, .keyboard]
 
     /// Element types read whole, with what they hold: a field's words and its prompt.
-    static let readWhole: Set<XCUIElement.ElementType> = [.searchField, .textField, .secureTextField, .textView]
+    static let fields: Set<XCUIElement.ElementType> = [.searchField, .textField, .secureTextField, .textView]
 
-    /// The elements under `root` that show something, each the innermost: no web view's or keyboard's.
-    static func leaves(_ root: XCUIElementSnapshot) -> [XCUIElementSnapshot] {
-        if notWords.contains(root.elementType) { return [] }
-        if root.children.isEmpty || readWhole.contains(root.elementType) { return root.frame.width >= 2 && root.frame.height >= 2 ? [root] : [] }
-        return root.children.flatMap { leaves($0) }
+    /// The words under `root`: each static text, and each field read whole. A button's or a picture's pixels are
+    /// drawings and glass, measured by no word rule, so only the words in them are read.
+    static func words(_ root: XCUIElementSnapshot) -> [XCUIElementSnapshot] {
+        if notOurs.contains(root.elementType) { return [] }
+        if fields.contains(root.elementType) || root.elementType == .staticText {
+            return root.frame.width >= 2 && root.frame.height >= 2 ? [root] : []
+        }
+        return root.children.flatMap { words($0) }
+    }
+
+    /// A field's drawings: its buttons and pictures, read as background.
+    static func drawings(in field: XCUIElementSnapshot) -> [CGRect] {
+        field.children.flatMap { child -> [CGRect] in
+            [.button, .image].contains(child.elementType) ? [child.frame] : drawings(in: child)
+        }
     }
 
     /// The panel that holds the element `id`: its outermost ancestor smaller than the window.

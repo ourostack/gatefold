@@ -19,7 +19,6 @@ final class QuietWordsReadUITests: XCTestCase {
 
     override func tearDown() {
         app?.terminate()
-        XCUIDevice.shared.appearance = .light
     }
 
     func testDaylight() { readerPanels("daylight") }
@@ -120,8 +119,7 @@ final class QuietWordsReadUITests: XCTestCase {
     }
 
     private func shelf(dark: Bool) {
-        XCUIDevice.shared.appearance = dark ? .dark : .light
-        launch([])
+        launch(["-GatefoldInterfaceStyle", dark ? "dark" : "light"])
         XCTAssertTrue(el("library.grid").waitForExistence(timeout: 60), "the shelf")
         readsUntil(reads: 150) { el("library.syncHealth").exists }
         settleSheet()
@@ -149,11 +147,22 @@ final class QuietWordsReadUITests: XCTestCase {
             scope = root
         }
         let screenRect = root.frame
+        let words = WordContrast.words(scope)
+        // Only words wholly in view: not cut by the panel's edge or off it, and not under another (a row scrolled up
+        // under the header's tabs is covered, not quiet).
+        let visible = scope.frame.intersection(screenRect).insetBy(dx: -1, dy: -1)
+        var unseen: [CGRect] = []
         var read = 0
-        for leaf in WordContrast.leaves(scope) {
-            let rect = leaf.frame.intersection(scope.frame).intersection(screenRect)
-            guard !rect.isNull, rect.width >= 4, rect.height >= 4,
-                  let reading = WordContrast.read(pixels, rect: rect, screen: screen, element: WordContrast.name(leaf))
+        for (i, leaf) in words.enumerated() {
+            let covered = words.indices.contains { j in
+                j != i && leaf.frame.intersection(words[j].frame).width > 2 && leaf.frame.intersection(words[j].frame).height > 2
+            }
+            if !visible.contains(leaf.frame) || covered { unseen.append(leaf.frame) }
+            guard visible.contains(leaf.frame), !covered, leaf.frame.width >= 4, leaf.frame.height >= 4,
+                  let reading = WordContrast.read(
+                      pixels, rect: leaf.frame,
+                      skip: WordContrast.fields.contains(leaf.elementType) ? WordContrast.drawings(in: leaf) : [],
+                      screen: screen, element: WordContrast.name(leaf))
             else { continue }
             read += 1
             readings.append(reading)
@@ -161,17 +170,23 @@ final class QuietWordsReadUITests: XCTestCase {
         }
         print("QUIETWORDS \(screen): \(read) elements with words, panel \(scope.frame)")
         XCTAssertGreaterThan(read, 0, "\(screen): the measure found words")
-        audit(screen)
+        audit(screen, visible: visible, unseen: unseen)
     }
 
-    /// XCTest's own contrast audit of the screen; every issue printed, every one judged.
-    private func audit(_ screen: String) {
+    /// XCTest's own contrast audit of the screen, every issue printed. It judges what the measure would: not a word out
+    /// of view or covered (it audits rows scrolled off the panel too), nor a UI test's probe, a label a point or two
+    /// across that nobody sees.
+    private func audit(_ screen: String, visible: CGRect, unseen: [CGRect]) {
         do {
             try app.performAccessibilityAudit(for: .contrast) { issue in
+                let frame = issue.element?.frame
+                let judged = frame.map { f in
+                    f.width >= 4 && f.height >= 4 && visible.contains(f) && !unseen.contains { $0.equalTo(f) }
+                } ?? true
                 let where_ = issue.element.map { "\($0.elementType.rawValue) \($0.identifier) '\($0.label)' \($0.frame)" }
-                print("QUIETWORDS audit \(screen): \(issue.compactDescription) on \(where_ ?? "an unnamed element"): "
-                    + issue.detailedDescription)
-                return false
+                print("QUIETWORDS audit \(screen): \(judged ? "judged" : "out of view") \(issue.compactDescription) on "
+                    + "\(where_ ?? "an unnamed element"): \(issue.detailedDescription)")
+                return !judged
             }
         } catch {
             XCTFail("\(screen): the contrast audit found an issue: \(error)")
