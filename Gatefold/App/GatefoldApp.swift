@@ -555,6 +555,17 @@ struct RootView: View {
                     .allowsHitTesting(false)
             }
         }
+        // UI tests only: what the first open did with the launch's early open (`BookOpener.openEarly`).
+        .overlay(alignment: .topLeading) {
+            if LaunchOptions.isUITest, let early = OwnLaunchWork.shared.earlyOpen {
+                Text("early open")
+                    .font(.system(size: 1))
+                    .opacity(0.01)
+                    .accessibilityIdentifier("launch.earlyOpen")
+                    .accessibilityValue(early)
+                    .allowsHitTesting(false)
+            }
+        }
         // UI tests only: main's time decoding a JPEG from launch to the 5 s after the first frame, and the covers then
         // on the shelf (`LaunchOptions.launchProfile`).
         .overlay(alignment: .topLeading) {

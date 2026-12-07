@@ -221,6 +221,13 @@ enum LaunchOptions {
     /// UI tests only: no book opens behind the shelf, as on a shelf with no book of Reading Now on the device; the
     /// web warm-up still runs.
     static var noWarmReaders: Bool { isUITest && defaults.bool(forKey: "GatefoldNoWarmReaders") }
+    /// UI tests only: the shelf's index is decoded this many ms late (`IndexLoad`), as on a library large enough that a
+    /// reopen reads his book's record before the decode is done (`LibraryStore.record`).
+    static var holdIndexDecodeMs: Int? {
+        guard isUITest else { return nil }
+        let ms = defaults.integer(forKey: "GatefoldHoldIndexDecodeMs")
+        return ms > 0 ? ms : nil
+    }
     /// UI tests only: the app's Metal shader cache is cleared before anything draws, as after an install, so the curl's
     /// pipelines are built again (`ShaderCache`, `FirstTurnUITests`).
     static var clearMetalCache: Bool { isUITest && defaults.bool(forKey: "GatefoldClearMetalCache") }

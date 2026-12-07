@@ -21,9 +21,19 @@ import Testing
         store.recordPlace(bookID: book.id, locatorJSON: place, totalProgression: 0.5, progression: 0.5)
         IndexWrites.waitForWrites()
 
+        // The decode held back until his record is read, as on a library large enough that the reopen reads it first.
+        let decode = DispatchSemaphore(value: 0)
+        IndexLoad.holdForTest = { decode.wait() }
         let relaunched = makeStore(root: root)
+        IndexLoad.holdForTest = nil
+        var held = true
+        defer { if held { decode.signal() } }
         let record = try #require(relaunched.record(book.id), "his book's record, read from the index")
+        let other = relaunched.record("not-on-the-shelf")
         let joinedEarly = relaunched.indexJoined
+        held = false
+        decode.signal()
+        #expect(other == nil, "only his book's record answers for his book")
         #expect(record.place == place)
         #expect(record.fileURL == nil, "a book in the Cloud has no file on the device")
         #expect(!joinedEarly, "his record was read without waiting for the whole index")

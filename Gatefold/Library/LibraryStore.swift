@@ -1050,9 +1050,16 @@ final class IndexLoad: @unchecked Sendable {
     private var read = Read()
     private var finished = false
 
+    /// Tests only: run before the decode, to hold it back (`LaunchOptions.holdIndexDecodeMs` in UI tests).
+    nonisolated(unsafe) static var holdForTest: (@Sendable () -> Void)?
+
     init(index: URL, books: URL, covers: URL) {
+        let hold = Self.holdForTest ?? LaunchOptions.holdIndexDecodeMs.map { ms in
+            { Thread.sleep(forTimeInterval: Double(ms) / 1000) }
+        }
         // At the main thread's own quality of service: main may be waiting on it.
         DispatchQueue.global(qos: .userInteractive).async { [self] in
+            hold?()
             var got = Read()
             if let data = try? Data(contentsOf: index),
                let saved = try? JSONDecoder().decode([LibraryBook].self, from: data) {
