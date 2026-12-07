@@ -49,6 +49,7 @@ final class NothingAnimatesUnseenUITests: XCTestCase {
     private func awaitCount(reads limit: Int = 1200) {
         var reads = 0
         while reads < limit, !census.hasPrefix("counted 1") {
+            if AppGone.ended(app, "the animation census", read: reads) { break }
             reads += 1
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
@@ -83,6 +84,7 @@ final class NothingAnimatesUnseenUITests: XCTestCase {
             return parts.count == 2 && parts[0] == parts[1]
         }
         while reads < 1200, still < 40 {
+            if AppGone.ended(app, "the shelf warm-up", read: reads) { break }
             let warm = (el("library.warmReady").value as? String) ?? ""
             still = ready(warm) && warm == last ? still + 1 : 0
             last = warm
@@ -117,6 +119,7 @@ final class NothingAnimatesUnseenUITests: XCTestCase {
         XCTAssertTrue(el("library.grid").waitForExistence(timeout: 60), "the shelf")
         var reads = 0
         while reads < 240, !(census.contains("pending cover's light") && census.contains("sync line's turning arrows")) {
+            if AppGone.ended(app, "the animation census", read: reads) { break }
             reads += 1
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }

@@ -22,6 +22,7 @@ enum ContentsRow {
         let bar = app.navigationBars.firstMatch
         var dragged = 0, last = CGRect.null
         for _ in 0..<reads {
+            if AppGone.ended(app, "a tap on a contents row") { return (false, dragged) }
             guard list.exists else { return (false, dragged) }
             let shown = shownPart(of: list.frame, under: bar.exists ? bar.frame : .null)
             let frame = row.exists ? row.frame : .null

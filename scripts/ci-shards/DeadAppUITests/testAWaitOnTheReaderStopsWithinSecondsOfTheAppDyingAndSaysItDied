@@ -1,0 +1,2 @@
+main|iPhone Duo|duo-taps-quick
+iPhone Duo	60	# estimate: a launch, 5 s to the app ending itself, a read and the 10 s crash-report wait; no CI pass yet

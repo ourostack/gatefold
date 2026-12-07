@@ -17,6 +17,7 @@ enum CoverLift {
         let ready = el("reader.pageReady"), cover = el("reader.opening"), reopen = el("reader.reopenPicture")
         let guardEnds = Date().addingTimeInterval(HangGuard.seconds(reads: reads))
         for read in 1...reads {
+            if AppGone.ended(app, what, read: read, file: file, line: line) { return nil }
             if ready.exists, (ready.value as? String) == "1", !cover.exists, !reopen.exists {
                 say("\(what): the opening cover lifted at read \(read)")
                 return read

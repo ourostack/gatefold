@@ -91,7 +91,7 @@ final class MetalCurlUITests: XCTestCase {
     private func waitForJudged(_ n: Int) -> Int {
         var reads = 0
         while value("reader.turnsJudged").components(separatedBy: " | ").count < n || value("reader.turnsJudged") == "none",
-              reads < 100, appRuns() {
+              reads < 100, !AppGone.ended(app, "the turns judged", read: reads) {
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
             reads += 1
         }
@@ -99,18 +99,10 @@ final class MetalCurlUITests: XCTestCase {
     }
 
     /// Waits, in reads and never seconds, for `n` landings (a starved runner's turns take longer, gatefold#166).
-    /// Whether the app still runs: a wait stops once it doesn't, so a crash costs a read, not every read the wait has
-    /// left. A dead app answers each query only after XCTest's own snapshot timeout: PR 2's probe (run 47644157215)
-    /// crashed in its first launch and then waited 55 min.
-    private func appRuns() -> Bool {
-        let runs = app.state != .notRunning
-        if !runs { XCTFail("the app is no longer running") }
-        return runs
-    }
-
     private func waitForLandings(_ n: Int) {
         var reads = 0
-        while (counts("reader.turnLandings").first ?? 0) < n, reads < 600, appRuns() {
+        while (counts("reader.turnLandings").first ?? 0) < n, reads < 600 {
+            if AppGone.ended(app, "the turns landing", read: reads) { break }
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
             reads += 1
         }
@@ -154,7 +146,7 @@ final class MetalCurlUITests: XCTestCase {
     /// simulator's first launch took 27 s to make it, 46.7 s after launch (#1059's verify).
     private func pipeline() -> String {
         var reads = 0
-        while !el("reader.metalPipeline").exists, reads < 900, appRuns() {
+        while !el("reader.metalPipeline").exists, reads < 900, !AppGone.ended(app, "the curl's pipeline", read: reads) {
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
             reads += 1
         }
