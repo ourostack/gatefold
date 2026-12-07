@@ -1,2 +1,2 @@
 main|iPad Pro 13-inch
-iPad Pro 13-inch	180	# an estimate (its open, the open's reflows settling, a held turn and a tap) until CI has timed it
+iPad Pro 13-inch	51	# slowest in 10 main runs of ipad-taps-rest (runs 47623888326 to 47742408817, 2026-12-06 to 12-07), median 43

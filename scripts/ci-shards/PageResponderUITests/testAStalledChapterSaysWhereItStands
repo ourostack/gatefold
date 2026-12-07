@@ -1,2 +1,2 @@
 main|iPad Pro 13-inch
-iPad Pro 13-inch	120	# estimate until CI has timed it: an open, then a wait at the cover for the held chapter beside it to say it stood still at 15 s
+iPad Pro 13-inch	72	# slowest in 10 main runs of ipad-taps-rest (runs 47623888326 to 47742408817, 2026-12-06 to 12-07), median 64
