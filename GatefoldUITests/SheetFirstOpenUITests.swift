@@ -72,6 +72,10 @@ final class SheetFirstOpenUITests: XCTestCase {
         return app.buttons["reader.search"].exists
     }
 
+    func testSearchOpensAsFastTheFirstTime2() { testSearchOpensAsFastTheFirstTime() }
+    func testSearchOpensAsFastTheFirstTime3() { testSearchOpensAsFastTheFirstTime() }
+    func testSearchOpensAsFastTheFirstTime4() { testSearchOpensAsFastTheFirstTime() }
+
     func testSearchOpensAsFastTheFirstTime() {
         app.launchArguments = common + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
                                         "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.52"]
