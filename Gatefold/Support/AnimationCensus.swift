@@ -180,9 +180,10 @@ enum ViewAnimationLedger {
         installed = true
         let startSelector = NSSelectorFromString("animationDidStart:")
         if let method = class_getInstanceMethod(state, startSelector) {
-            typealias Start = @convention(c) (AnyObject, Selector, CAAnimation) -> Void
+            // UIKit may pass no animation (a stop came with none on CI's iPad, run 47872464887).
+            typealias Start = @convention(c) (AnyObject, Selector, CAAnimation?) -> Void
             let original = unsafeBitCast(method_getImplementation(method), to: Start.self)
-            let start: @convention(block) (AnyObject, CAAnimation) -> Void = { me, animation in
+            let start: @convention(block) (AnyObject, CAAnimation?) -> Void = { me, animation in
                 started(animation, by: me)
                 original(me, startSelector, animation)
             }
@@ -203,9 +204,9 @@ enum ViewAnimationLedger {
         }
         let stopSelector = NSSelectorFromString("animationDidStop:finished:")
         if let method = class_getInstanceMethod(state, stopSelector) {
-            typealias Stop = @convention(c) (AnyObject, Selector, CAAnimation, Bool) -> Void
+            typealias Stop = @convention(c) (AnyObject, Selector, CAAnimation?, Bool) -> Void
             let original = unsafeBitCast(method_getImplementation(method), to: Stop.self)
-            let stop: @convention(block) (AnyObject, CAAnimation, Bool) -> Void = { me, animation, finished in
+            let stop: @convention(block) (AnyObject, CAAnimation?, Bool) -> Void = { me, animation, finished in
                 stopped(animation, by: me)
                 original(me, stopSelector, animation, finished)
             }
@@ -216,16 +217,22 @@ enum ViewAnimationLedger {
     /// What the swizzles call for each start and stop; a unit test calls them itself.
     /// `by`: the UIKit block state it came through (the swizzled delegate), if any.
     /// `at`: when it started, a media time (`CACurrentMediaTime`), for a unit test's own.
-    static func started(_ animation: CAAnimation, by block: AnyObject? = nil, at: CFTimeInterval = CACurrentMediaTime()) {
+    /// No animation (UIKit passed none) changes only the count, as XCTest's own count is changed: there is nothing to
+    /// keep open or pair.
+    static func started(_ animation: CAAnimation?, by block: AnyObject? = nil, at: CFTimeInterval = CACurrentMediaTime()) {
         note(animation, open: true, by: block, at: at)
     }
-    static func stopped(_ animation: CAAnimation, by block: AnyObject? = nil) {
+    static func stopped(_ animation: CAAnimation?, by block: AnyObject? = nil) {
         note(animation, open: false, by: block, at: CACurrentMediaTime())
     }
 
-    private static func note(_ animation: CAAnimation, open isOpen: Bool, by block: AnyObject?, at: CFTimeInterval) {
+    private static func note(_ animation: CAAnimation?, open isOpen: Bool, by block: AnyObject?, at: CFTimeInterval) {
         lock.lock()
         defer { lock.unlock() }
+        guard let animation else {
+            counted = isOpen ? counted + 1 : max(0, counted - 1)
+            return
+        }
         let id = ObjectIdentifier(animation)
         if isOpen {
             counted += 1
