@@ -4,8 +4,8 @@ import XCTest
 
 /// Probe: the shelf dragged up and down through the web warm-up, held to 8 s after the first frame so the drags
 /// cover it, then dragged again once it is over as the floor. Arms: the warm-up as it is, and each of its pieces held
-/// until main has been out of UIKit's tracking mode half a second. One launch of each arm is profiled, with the stack
-/// of the thread holding the lock main waits on.
+/// until main has been out of UIKit's tracking mode a second, with WebKit's process pool made first, a piece of its
+/// own; each focus update that holds main logs the requests before it. One launch is profiled.
 @MainActor
 final class ShelfWarmupProbeUITests: XCTestCase {
     private let clock = FrameClock()
@@ -15,15 +15,15 @@ final class ShelfWarmupProbeUITests: XCTestCase {
     func testScrollTheShelfThroughTheWarmup() {
         continueAfterFailure = true
         XCUIDevice.shared.orientation = .portrait
-        let rest = ["-GatefoldWarmIdle", "0.5"]
+        let rest = ["-GatefoldWarmIdle", "1", "-GatefoldWarmPool", "YES"]
         let arms: [(name: String, args: [String], profiled: Bool)] = [
-            ("now", [], false), ("rest", rest, false), ("now", [], false), ("rest", rest, false),
-            ("now profiled", [], true), ("rest profiled", rest, true),
+            ("rest pool", rest, false), ("rest pool", rest, false), ("rest pool", rest, false),
+            ("rest pool profiled", rest, true),
         ]
         let app = XCUIApplication()
         for (i, arm) in arms.enumerated() {
             app.launchArguments = base + (i == 0 ? ["-GatefoldReset", "YES"] : []) + arm.args
-            app.launchEnvironment = clock.environment(profiles: arm.profiled)
+            app.launchEnvironment = clock.environment(profiles: arm.profiled).merging(["GATEFOLD_FOCUS_PROBE": "1"]) { $1 }
             app.launch()
             let up = CACurrentMediaTime()
             XCTAssertTrue(app.descendants(matching: .any)["library.grid"].firstMatch.waitForExistence(timeout: 30),

@@ -217,6 +217,8 @@ enum LaunchOptions {
         let seconds = isUITest ? defaults.double(forKey: "GatefoldWarmAfter") : 0
         return seconds > 0 ? seconds : nil
     }
+    /// Probe: the warm-up makes WebKit's process pool, a piece of its own, before its web view.
+    static var warmPool: Bool { isUITest && defaults.bool(forKey: "GatefoldWarmPool") }
     /// Probe: each piece of the warm-up waits until main has been out of UIKit's tracking mode (a scroll's drag and
     /// coast) this many seconds.
     static var warmIdle: Double? {

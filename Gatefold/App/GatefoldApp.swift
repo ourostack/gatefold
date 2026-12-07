@@ -203,6 +203,9 @@ enum WebWarmup {
             return
         }
         ScrollIdle.install()
+        #if DEBUG
+        FocusProbe.installIfAsked()
+        #endif
         if let after = LaunchOptions.warmAfter {
             try? await Task.sleep(for: .seconds(after))
         } else {
@@ -257,6 +260,12 @@ enum WebWarmup {
         let began = Date()
         defer { readerLog.notice("launch: web warm-up took \(Date().timeIntervalSince(began), privacy: .public) s, a frame between its pieces") }
         let before = MemoryFootprint.appBytes()
+        if LaunchOptions.warmPool {
+            await ScrollIdle.untilIdle("pool")
+            ScrollIdle.piece("pool") { _ = WKProcessPool() }
+            await nextFrame()
+            if bookIsOpening || run != mine { return }
+        }
         await ScrollIdle.untilIdle("web view")
         let web = ScrollIdle.piece("web view") { keep(mine) }
         // Its page process is its own and isn't counted here (CI reads it from the host); this is the app's side.
