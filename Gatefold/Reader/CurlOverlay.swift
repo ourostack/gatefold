@@ -162,8 +162,11 @@ struct CurlOverlay: View {
 
     var body: some View {
         let _ = LaunchOptions.rbTurnProbe ? RBTurnProbe.body() : ()
-        // Read first and alone: a curl the Metal layer draws reads nothing else here, so its finger never draws this again.
+        // Read first: a curl the Metal layer draws reads nothing else here but whether it's still showing, so its finger
+        // never draws this again. Its end must: an overlay that read nothing observed was never drawn again, and every
+        // turn SwiftUI drew after a Metal one (a fade, or a curl whose texture couldn't be made) showed nothing.
         if Self.metalMayDraw && model.drawnByMetal {
+            let _ = model.isActive
             EmptyView()
         } else if model.isActive, let top = model.top {
             let size = model.size
