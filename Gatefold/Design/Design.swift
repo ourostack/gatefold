@@ -194,13 +194,6 @@ enum LaunchOptions {
     static var fakeStatusColumn: Bool { isUITest && defaults.bool(forKey: "GatefoldStatusColumn") }
     /// UI tests only: `reader.lineFrames` lists where every line of text on screen stands, in window points.
     static var lineFramesProbe: Bool { isUITest && defaults.bool(forKey: "GatefoldLineFramesProbe") }
-    /// UI tests only: the app ends itself this many seconds after it first comes to the front
-    /// (`-GatefoldEndAfterSeconds`), as a crash would, without a crash report: `DeadAppUITests` checks that a wait on
-    /// the reader stops at once when the app is gone. Nil: it never does.
-    static var endsAfterSeconds: Double? {
-        let seconds = isUITest ? defaults.double(forKey: "GatefoldEndAfterSeconds") : 0
-        return seconds > 0 ? seconds : nil
-    }
     static var resetState: Bool { defaults.bool(forKey: "GatefoldReset") }
     static var skipWelcome: Bool { defaults.bool(forKey: "GatefoldSkipWelcome") }
     /// Measure a cold open: no book is opened ahead of the tap and WebKit isn't started early. Also the

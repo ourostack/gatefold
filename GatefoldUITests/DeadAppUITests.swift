@@ -15,23 +15,34 @@ final class DeadAppUITests: XCTestCase {
 
     override func tearDown() { app.quit() }
 
-    /// The app ends itself 5 s after it comes to the front (`-GatefoldEndAfterSeconds`), on the shelf, while a
-    /// settle waits for words the shelf never shows. Before the dead-app check the settle read on for all of its 1200
-    /// reads, over 6 minutes, and failed saying the page never showed words.
-    func testAWaitOnTheReaderStopsWithinSecondsOfTheAppDyingAndSaysItDied() {
+    /// The test ends the app 5 s after its launch returns, on the shelf, while a settle waits for words the shelf never
+    /// shows. Before the dead-app check the settle read on for all of its 1200 reads, over 6 minutes, and failed saying
+    /// the page never showed words.
+    ///
+    /// Ended from the test's side, as the system ends an app: a SIGKILL from the test runner's process, which writes no
+    /// crash report (scripts/ci-crashes.sh). The app ending itself with exit(0) left xcodebuild's session stuck "waiting
+    /// for workers to materialize", and the next test's launch in its shard made no app process in 90 s, 4 of 4 tries
+    /// (main runs 47742408817 and 47752788912).
+    func testAWaitOnTheReaderStopsWithinSecondsOfTheAppDyingAndSaysItDied() throws {
         app.launchArguments = ["-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES",
-                               "-GatefoldSignedIn", "YES", "-GatefoldNoLatency", "YES", "-GatefoldReset", "YES",
-                               "-GatefoldEndAfterSeconds", "5"]
+                               "-GatefoldSignedIn", "YES", "-GatefoldNoLatency", "YES", "-GatefoldReset", "YES"]
         app.launch()
+        let pid = try XCTUnwrap((app.value(forKey: "processID") as? NSNumber)?.int32Value, "the app's process")
+        XCTAssertGreaterThan(pid, 0, "the app's process")
+        // Off the main thread, which the settle holds; a signal is all it sends, no XCUITest call.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 5) {
+            let sent = kill(pid, SIGKILL)
+            print("DEADAPP SIGKILL to \(pid): \(sent == 0 ? "sent" : "failed, errno \(errno)")")
+        }
         let started = Date()
         let options = XCTExpectedFailure.Options()
         options.issueMatcher = { $0.compactDescription.contains("the app died") }
-        XCTExpectFailure("the app ended itself under the wait", options: options) {
+        XCTExpectFailure("the app was ended under the wait", options: options) {
             _ = ReaderReads.settle(app, "a settle on the shelf") { print("DEADAPP \($0)") }
         }
         let took = Date().timeIntervalSince(started)
         print("DEADAPP the settle ended \(String(format: "%.1f", took)) s after the launch returned; app state \(app.state.rawValue)")
-        XCTAssertEqual(app.state, .notRunning, "the app ended itself")
+        XCTAssertEqual(app.state, .notRunning, "the app was ended")
         // 5 s to the app's end, a read, and the 10 s the failure waits for a crash report, with room for a slow runner.
         XCTAssertLessThan(took, 45, "the wait stopped within seconds of the app dying")
     }
