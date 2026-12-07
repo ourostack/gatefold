@@ -986,10 +986,21 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// reused or handed-on web view's scroll view can keep the page before's size, a one-page cover's, after its new
     /// document has loaded, and a screen read off it then names the wrong place (gatefold#1097).
     func screenNow() -> ScreenNow? {
+        screen(sized: true)
+    }
+
+    /// The scroll view on screen as it is, before its length is found to be its document's: a width read on this
+    /// document before and changed since was laid out again, whether or not the page has answered its new length yet.
+    func screenAsItIs() -> ScreenNow? {
+        screen(sized: false)
+    }
+
+    private func screen(sized: Bool) -> ScreenNow? {
         guard !isLoadingChapter, navigator.settings.readingProgression == .ltr, let page = navigator.viewIfLoaded,
               let web = Self.webViewOnScreen(in: page), let path = web.url?.path else { return nil }
         let scroll = web.scrollView
-        guard scroll.contentSize.width > 0, scroll.bounds.width > 0, scrollViewHasItsDocumentsSize(web) else { return nil }
+        guard scroll.contentSize.width > 0, scroll.bounds.width > 0 else { return nil }
+        if sized, !scrollViewHasItsDocumentsSize(web) { return nil }
         return ScreenNow(path: path, scrollLeft: Double(scroll.contentOffset.x), scrollWidth: Double(scroll.contentSize.width),
                          viewportWidth: Double(scroll.bounds.width))
     }

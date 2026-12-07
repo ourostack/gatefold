@@ -258,8 +258,12 @@ final class ReaderModel {
     /// offset moved too was moved by Readium, not by the layout under it: its end hold took a turn back into a chapter
     /// still laying out from the end it had so far to its real end (#911's head, ipad-rotate-midturn :462), and words
     /// read on the half-laid end are not his.
+    /// `then` is a screen read once the scroll view had its document's length (`screenNow`); nil when his words were read
+    /// before it had, and then nothing here says the page was laid out again. `now` is the scroll view as it is: a new
+    /// width on the same document, at the same offset, is a new layout even before the page has answered that it is its
+    /// length, and Readium's report of the page it left on screen can come in that gap.
     private var laidOutSinceWordsRead: Bool {
-        guard let then = anchorReadOn, let now = page?.screenNow(), then.path == now.path else { return false }
+        guard let then = anchorReadOn, let now = page?.screenNow() ?? page?.screenAsItIs(), then.path == now.path else { return false }
         return abs(then.scrollWidth - now.scrollWidth) >= 1 && abs(then.scrollLeft - now.scrollLeft) < 1
     }
     private var pendingReflowReason: ReflowReason?
