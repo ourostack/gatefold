@@ -972,6 +972,21 @@ enum SystemInsetInjector {
 /// tracking that long.
 @MainActor
 enum ScrollIdle {
+    /// UI tests with the frame log on: each tracking span, each piece and each focus hold, a line each, in
+    /// `warmup.txt` beside the frame log, on the media clock, for the test to read.
+    nonisolated(unsafe) private static var file: FileHandle? = {
+        guard LaunchOptions.isUITest, let dir = ProcessInfo.processInfo.environment[FrameLogNames.directoryVariable] else { return nil }
+        let url = URL(fileURLWithPath: dir).appendingPathComponent("warmup.txt")
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        return try? FileHandle(forWritingTo: url)
+    }()
+
+    nonisolated static func note(_ line: String) {
+        guard let file else { return }
+        file.seekToEndOfFile()
+        file.write(Data((line + "\n").utf8))
+    }
+
     nonisolated(unsafe) private static var lastTracking = 0.0
     nonisolated(unsafe) private static var trackings = 0
     nonisolated(unsafe) private static var inTracking = false
@@ -987,6 +1002,7 @@ enum ScrollIdle {
             if activity == .exit, inTracking {
                 inTracking = false
                 readerLog.notice("WARMPROBE tracking \(String(format: "%.3f to %.3f", entered, now), privacy: .public)")
+                note(String(format: "track %.3f %.3f", entered, now))
             }
         }
         CFRunLoopAddObserver(CFRunLoopGetMain(), o, CFRunLoopMode(RunLoop.Mode.tracking.rawValue as CFString))
@@ -1007,8 +1023,22 @@ enum ScrollIdle {
     static func piece<T>(_ name: String, _ work: () -> T) -> T {
         let start = CACurrentMediaTime()
         let mode = RunLoop.main.currentMode?.rawValue ?? "?"
+        #if DEBUG
+        let requestsBefore = FocusProbe.requestCount
+        FocusProbe.logUntil = .infinity
+        #else
+        let requestsBefore = 0
+        #endif
         let result = work()
         let end = CACurrentMediaTime()
+        #if DEBUG
+        let requests = FocusProbe.requestCount - requestsBefore
+        FocusProbe.logUntil = end + 0.3
+        #else
+        let requests = 0
+        #endif
+        note(String(format: "piece %@ %.3f %.3f %d", name.replacingOccurrences(of: " ", with: "_"), start, end, requests))
+        readerLog.notice("WARMPROBE piece \(name, privacy: .public) made \(requests, privacy: .public) focus requests")
         readerLog.notice("WARMPROBE piece \(name, privacy: .public) \(String(format: "%.3f to %.3f, %.0f ms", start, end, (end - start) * 1000), privacy: .public) mode \(mode, privacy: .public) last tracking \(String(format: "%.3f", lastTracking), privacy: .public)")
         return result
     }

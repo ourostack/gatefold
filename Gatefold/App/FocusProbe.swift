@@ -13,6 +13,11 @@ enum FocusProbe {
     nonisolated private static let log = Logger(subsystem: "bot.ouro.gatefold", category: "reader")
     nonisolated(unsafe) private static var requests: [(name: String, at: Double, stack: [NSNumber])] = []
     nonisolated(unsafe) private static var reported = 0
+    /// Focus requests so far (`ScrollIdle.piece` counts a piece's own).
+    nonisolated(unsafe) private(set) static var requestCount = 0
+    nonisolated(unsafe) private static var requestsLogged = 0
+    /// Requests are logged one by one while a warm-up piece runs and 0.3 s after (`ScrollIdle.piece`).
+    nonisolated(unsafe) static var logUntil = 0.0
     private static var installed = false
 
     static func installIfAsked() {
@@ -70,25 +75,32 @@ enum FocusProbe {
         if label.contains("IfNeeded") {
             guard ms >= 15, reported < 30 else { return }
             reported += 1
-            let before = requests.suffix(3).map { request in
-                String(format: "%@ at %.3f: ", request.name, request.at) + names(request.stack)
-            }
-            log.notice("FOCUSPROBE \(label, privacy: .public) held \(Int(ms), privacy: .public) ms at \(String(format: "%.3f", start), privacy: .public); its stack: \(names(Thread.callStackReturnAddresses), privacy: .public); the requests before it: \(before.joined(separator: " || "), privacy: .public)")
+            ScrollIdle.note(String(format: "focus %.3f %.0f", start, ms))
+            log.notice("FOCUSPROBE \(label, privacy: .public) held \(Int(ms), privacy: .public) ms at \(String(format: "%.3f", start), privacy: .public); the last request at \(String(format: "%.3f", requests.last?.at ?? 0), privacy: .public)")
         } else {
-            requests.append((label, start, Thread.callStackReturnAddresses))
+            requestCount += 1
+            let stack = Thread.callStackReturnAddresses
+            requests.append((label, start, stack))
             if requests.count > 6 { requests.removeFirst(requests.count - 6) }
+            // Each request its own line, its own frames only: os_log cuts a line at 1024 bytes.
+            guard start <= logUntil, requestsLogged < 120 else { return }
+            requestsLogged += 1
+            log.notice("FOCUSPROBE request \(label, privacy: .public) at \(String(format: "%.3f", start), privacy: .public): \(names(stack), privacy: .public)")
         }
     }
 
     nonisolated private static func names(_ stack: [NSNumber]) -> String {
-        stack.dropFirst(2).prefix(24).map { number -> String in
+        let frames = stack.map { number -> String in
             let address = number.uintValue
             var info = Dl_info()
             guard address > 0, dladdr(UnsafeRawPointer(bitPattern: address - 1), &info) != 0, let name = info.dli_sname else {
                 return "0x" + String(address, radix: 16)
             }
-            return String(String(cString: name).prefix(90))
-        }.joined(separator: " < ")
+            return String(cString: name)
+        }
+        // From the first frame past the probe's own wrappers and their thunks.
+        let own = frames.lastIndex { $0.contains("FocusProbe") || $0.hasSuffix("_TR") || $0.contains("Ieggg_") } ?? 1
+        return frames.dropFirst(own + 1).prefix(13).map { String($0.prefix(64)) }.joined(separator: " < ")
     }
 }
 #endif
