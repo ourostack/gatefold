@@ -842,9 +842,16 @@ struct CoverBoard: View {
             .padding(reach)
             .environment(\.colorScheme, .light)
             .environment(\.layoutDirection, direction)
+        #if DEBUG
+        CoverBoardProbe.run(scale: scale)
+        #endif
         let renderer = ImageRenderer(content: board)
         renderer.scale = scale
+        #if DEBUG
+        let image = CoverBoardProbe.time("ImageRenderer board") { renderer.uiImage ?? UIImage() }
+        #else
         let image = renderer.uiImage ?? UIImage()
+        #endif
         images[key] = image
         return image
     }
