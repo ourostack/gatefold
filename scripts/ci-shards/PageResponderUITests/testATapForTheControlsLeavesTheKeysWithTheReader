@@ -1,2 +1,2 @@
 main|iPad Pro 13-inch
-iPad Pro 13-inch	260	# an estimate until CI has run it (testKeysTurnAfterATapsTurn took 226 s; this adds two taps and a settle)
+iPad Pro 13-inch	261	# slowest in 10 main runs of ipad-taps-rest (runs 47623888326 to 47742408817, 2026-12-06 to 12-07), median 235

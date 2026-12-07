@@ -1,2 +1,2 @@
 main|iPad Pro 13-inch
-iPad Pro 13-inch	292	# one CI pass on #343 (292 s), an estimate until CI has timed more
+iPad Pro 13-inch	184	# slowest in 10 main runs of ipad-taps-rest (runs 47623888326 to 47742408817, 2026-12-06 to 12-07), median 153
