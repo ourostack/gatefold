@@ -59,7 +59,11 @@ import WebKit
         /// `hangGuard` has passed with more still held (only so a leak fails rather than hangs).
         func alive(leaving: Int = 0, hangGuard: Duration = .seconds(120)) async -> Int {
             let signal = self.signal
-            let guardTask = Task { try? await Task.sleep(for: hangGuard); signal.finish() }
+            // Only a guard that ran out ends the stream: one cancelled as its wait ended must leave it open for the next.
+            let guardTask = Task {
+                guard (try? await Task.sleep(for: hangGuard)) != nil else { return }
+                signal.finish()
+            }
             defer { guardTask.cancel() }
             if gone < held.count - leaving {
                 for await _ in events {
