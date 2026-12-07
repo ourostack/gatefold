@@ -911,12 +911,13 @@ struct ReaderScreen: View {
             .animation(.easeOut(duration: 0.25), value: hidden)
             .allowsHitTesting(false)
         } else if model.preferences.showsPageNumbers, model.awaitingNumber, let first = pages.first, let last = pages.last {
-            // Where the number will be, in its face and grey, a little fainter: one line under the
-            // page (or centred under the spread). Drawn over the band, so the words never move.
+            // Where the number will be, in its face and grey: one line under the page (or centred under the
+            // spread). Drawn over the band, so the words never move. Its grey is the head's own, which reads at
+            // 4.5:1 on every page; at 70 % it read 2.7:1 on Daylight's.
             let r = first.union(last)
             Text("Counting pages…")
                 .font(model.tabletBands.map { .system(size: $0.folioSize) } ?? .caption)
-                .foregroundStyle(model.theme.head.opacity(0.7))
+                .foregroundStyle(model.theme.head)
                 .lineLimit(1)
                 .frame(width: r.width, height: band)
                 .offset(x: r.minX, y: r.maxY - band)

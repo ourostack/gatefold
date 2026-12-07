@@ -115,6 +115,19 @@ final class ReaderModel {
     let openedAt = Date()
     /// When the reader asked for the book: the tap, for a book opened ahead of it behind the shelf.
     var askedAt = Date()
+    /// An open from the shelf or a launch: when its book was parsed, and when the reader came up over the shelf.
+    @ObservationIgnored var parsedAt: Date?
+    @ObservationIgnored var shownAt: Date? {
+        didSet {
+            guard let ms = upAfterParseMs, oldValue == nil else { return }
+            readerLog.notice("open: the reader up \(ms, privacy: .public) ms after the parse")
+        }
+    }
+    /// How long after its book's parse the reader came up: what he waits on with nothing new on screen.
+    var upAfterParseMs: Int? {
+        guard let parsedAt, let shownAt else { return nil }
+        return Int(shownAt.timeIntervalSince(parsedAt) * 1000)
+    }
     /// The shelf state a warm open was made for; a change opens it afresh.
     var warmKey: String?
     /// Opened ahead of a tap, behind the shelf: everything up to the first page, nothing the reader
@@ -273,6 +286,10 @@ final class ReaderModel {
     @ObservationIgnored var heldPicture: UIImage?
     @ObservationIgnored var heldPage: HeldPage?
     private(set) var hostController: ReaderHostController?
+    /// An open whose host waits for the warm page (`RootView.open`, `hostWaits`): makes the host, once.
+    @ObservationIgnored private var makeHost: (() -> Void)?
+    /// `load()` waiting for `makeHost` to have run, or for the close.
+    @ObservationIgnored private var hostWaiters: [CheckedContinuation<Void, Never>] = []
     /// A scripted page for unit tests; the app always reads the host's.
     @ObservationIgnored private var injectedPage: (any ReaderPage)?
     private var page: (any ReaderPage)? { injectedPage ?? host }
@@ -364,8 +381,10 @@ final class ReaderModel {
     /// `goTo`: tests name the launch jump here rather than through the shared `-GatefoldGoTo` default,
     /// which another suite's reader running alongside would pick up too. `jumpBeat`: the wait between
     /// the jump's reads of the page.
+    /// `hostWaits`: the reader comes up now, over the shelf with its cover, and its host (Readium's navigator, whose
+    /// first spread takes a web view) is made at `hostMayLoad()`, once the open's warm page is up (`RootView.open`).
     init(book: LibraryBook, publication: Publication, app: AppModel, page: (any ReaderPage)? = nil, goTo: Double? = nil,
-         jumpBeat: (() async -> Void)? = nil) {
+         jumpBeat: (() async -> Void)? = nil, hostWaits: Bool = false) {
         self.jumpBeat = jumpBeat ?? { try? await Task.sleep(for: .milliseconds(200)) }
         self.bookID = book.id
         self.fullTitle = publication.metadata.title ?? book.title
@@ -419,19 +438,19 @@ final class ReaderModel {
         marginsLaidFor = openingBand
         appliedPageMargins = opening.pageMargins
         marginsBasis = MarginsBasis(choice: prefs.margins, columns: .one, band: openingBand)
-        do {
-            hostController = try ReaderHostController(
-                model: self,
-                publication: publication,
-                initialLocation: Self.openingAnchor(from: initial) == nil
-                    ? (LaunchOptions.reopenOnChapterStart ? initial?.copy(locations: { $0 = Locator.Locations(progression: 0) }) : initial)
-                    : (LaunchOptions.reopenOffHisWords
-                       ? initial?.copy(locations: { $0 = Locator.Locations(progression: 0) }, text: { $0 = Locator.Text() }) : initial),
-                preferences: opening
-            )
-        } catch {
-            errorMessage = FriendlyError.unreadable.message
+        let initialLocation = Self.openingAnchor(from: initial) == nil
+            ? (LaunchOptions.reopenOnChapterStart ? initial?.copy(locations: { $0 = Locator.Locations(progression: 0) }) : initial)
+            : (LaunchOptions.reopenOffHisWords
+               ? initial?.copy(locations: { $0 = Locator.Locations(progression: 0) }, text: { $0 = Locator.Text() }) : initial)
+        let make = { [unowned self] in
+            do {
+                hostController = try ReaderHostController(model: self, publication: publication, initialLocation: initialLocation,
+                                                          preferences: opening)
+            } catch {
+                errorMessage = FriendlyError.unreadable.message
+            }
         }
+        if hostWaits { makeHost = make } else { make() }
         if LaunchOptions.showChrome { chromeVisible = true }
     }
 
@@ -755,6 +774,11 @@ final class ReaderModel {
         guard !loadStarted else { activate(); return }
         loadStarted = true
         if !isWarming { OpenHoldWatch.asked() }
+        // Everything below reads the page: it starts with the host, as when the host came with the reader.
+        if makeHost != nil {
+            await withCheckedContinuation { hostWaiters.append($0) }
+            guard !isClosed else { return }
+        }
         // Every open has the same bound on its cover, the placeholder's or a reopen's picture (which
         // has no placeholder behind it): a page that hasn't shown by then is forced, counted in looks.
         // Only looks while he has the book open count: a book warming behind the shelf has no cover he
@@ -986,7 +1010,8 @@ final class ReaderModel {
             revealing = false
             guard !pageReady, !isClosed else { return }
             let webView = host?.navigator.firstSpreadWebView?.rawValue
-            readerLog.notice("first page ready after \(Date().timeIntervalSince(self.isWarming ? self.openedAt : self.askedAt), privacy: .public) s\(self.isWarming ? " (behind the shelf)" : "", privacy: .public); its web view \(webView ?? "unknown", privacy: .public)")
+            readerLog.notice("first page ready after \(Date().timeIntervalSince(self.isWarming ? self.openedAt : self.askedAt), privacy: .public) s\(self.isWarming ? " (behind the shelf)" : "", privacy: .public); its web view \(self.host?.firstSpreadWarmth ?? "unknown", privacy: .public)")
+            host?.markWarmthForTest()
             GatefoldTelemetry.shared.capture("gatefold_open", properties: GatefoldTelemetry.openProperties(
                 msToFirstPage: Int(Date().timeIntervalSince(self.isWarming ? self.openedAt : self.askedAt) * 1000),
                 behindShelf: self.isWarming, forced: false, webView: webView))
@@ -1319,7 +1344,8 @@ final class ReaderModel {
             await holdForOpenPlace()
             guard !pageReady, !isClosed else { return }
             let webView = host?.navigator.firstSpreadWebView?.rawValue
-            readerLog.notice("first page forced ready after \(Date().timeIntervalSince(self.openedAt), privacy: .public) s; its web view \(webView ?? "unknown", privacy: .public)")
+            readerLog.notice("first page forced ready after \(Date().timeIntervalSince(self.openedAt), privacy: .public) s; its web view \(self.host?.firstSpreadWarmth ?? "unknown", privacy: .public)")
+            host?.markWarmthForTest()
             GatefoldTelemetry.shared.capture("gatefold_open", properties: GatefoldTelemetry.openProperties(
                 msToFirstPage: Int(Date().timeIntervalSince(self.openedAt) * 1000), behindShelf: self.isWarming, forced: true,
                 webView: webView))
@@ -2513,6 +2539,18 @@ final class ReaderModel {
 
     /// The reader closed the book: whatever is still settling or landing stops here, so nothing moves
     /// the page or records a place after the close has sent the last one.
+    /// The open's warm page is up, or its wait ran out (`RootView.open`): the host is made, unless the reader closed
+    /// meanwhile, and `load()` goes on.
+    func hostMayLoad() {
+        if let make = makeHost {
+            makeHost = nil
+            if !isClosed { make() }
+        }
+        let waiters = hostWaiters
+        hostWaiters = []
+        waiters.forEach { $0.resume() }
+    }
+
     func close() {
         if isWarming, !pageReady { hostController?.halt() }
         // A move a reflow still owes is his place: kept now, since that reflow will never end (gatefold#96).
@@ -2530,6 +2568,9 @@ final class ReaderModel {
         page?.dropStandby()
         page?.stopCounting()
         hostController?.close()
+        // A host still waiting for the warm page is never made, and a load waiting on it ends.
+        makeHost = nil
+        hostMayLoad()
         suggestionLocator = nil
         suggestionRemote = nil
         suggestionCloud = nil
