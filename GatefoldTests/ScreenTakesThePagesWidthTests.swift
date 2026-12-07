@@ -21,7 +21,9 @@ import WebKit
 
     private static func file(_ href: String) -> String { (href as NSString).lastPathComponent }
 
-    @Test func theScrollViewIsPutOnHisSpreadByThePagesWidthNotAWidthFromBefore() async throws {
+    /// A chapter at least 10 screens long, open on screen with its scroll view as wide as its page: `body` gets the host,
+    /// that scroll view, the page's width, and a place a little way into the 7th screen.
+    private func onALongChapter(_ body: @MainActor (ReaderHostController, UIScrollView, Double, Locator) async throws -> Void) async throws {
         let publication = try await HighlightTests.publication()
         let order = publication.readingOrder
         try #require(order.count > 12, "the book has long chapters")
@@ -80,20 +82,61 @@ import WebKit
         // His words a little way into the 7th screen, as 0.144928 of 39942 pt was 87 pt into the 951 pt spread at 5706.
         let progression = 6.1 * viewport / pageWidth
         let place = try #require(host.navigator.currentLocation).copy(locations: { $0.progression = progression })
-        // A layout from before leaves the scroll view wider than the page (48501 pt for the page's 39942), and it takes
-        // the page's width a beat later, as WebKit's next commit gives it.
-        scroll.contentSize.width = CGFloat(pageWidth * 48501 / 39942)
-        let catchUp = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(300))
-            scroll.contentSize.width = CGFloat(pageWidth)
-        }
-        let came = await host.bringScreen(to: place)
-        let moved = Double(scroll.contentOffset.x)
-        await catchUp.value
-        let left = Double(scroll.contentOffset.x)
-        print("SCREENWIDTH bringScreen \(came), the scroll view at \(Int(moved)) as it returned and \(Int(left)) once it took the page's \(Int(pageWidth)) pt (screen \(Int(viewport)) pt)")
-        try #require(moved > 0, "bringScreen never moved the scroll view (\(came)); this test no longer sets up the failure")
-        #expect(ScreenPageGeometry.shows(progression: progression, scrollWidth: pageWidth, scrollLeft: left, viewportWidth: viewport),
-                "the scroll view was put at \(Int(left)) of \(Int(pageWidth)) pt, screen \(Int((left / viewport).rounded())), not on his words' screen 6 (at \(Int(progression * pageWidth)) pt)")
+        try await body(host, scroll, pageWidth, place)
     }
+
+    @Test func theScrollViewIsPutOnHisSpreadByThePagesWidthNotAWidthFromBefore() async throws {
+        try await onALongChapter { host, scroll, pageWidth, place in
+            let viewport = Double(scroll.bounds.width)
+            let progression = try #require(place.locations.progression)
+            // A layout from before leaves the scroll view wider than the page (48501 pt for the page's 39942), and it takes
+            // the page's width a beat later, as WebKit's next commit gives it.
+            scroll.contentSize.width = CGFloat(pageWidth * 48501 / 39942)
+            let catchUp = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(300))
+                scroll.contentSize.width = CGFloat(pageWidth)
+            }
+            let came = await host.bringScreen(to: place)
+            let moved = Double(scroll.contentOffset.x)
+            await catchUp.value
+            let left = Double(scroll.contentOffset.x)
+            print("SCREENWIDTH bringScreen \(came), the scroll view at \(Int(moved)) as it returned and \(Int(left)) once it took the page's \(Int(pageWidth)) pt (screen \(Int(viewport)) pt)")
+            try #require(moved > 0, "bringScreen never moved the scroll view (\(came)); this test no longer sets up the failure")
+            #expect(ScreenPageGeometry.shows(progression: progression, scrollWidth: pageWidth, scrollLeft: left, viewportWidth: viewport),
+                    "the scroll view was put at \(Int(left)) of \(Int(pageWidth)) pt, screen \(Int((left / viewport).rounded())), not on his words' screen 6 (at \(Int(progression * pageWidth)) pt)")
+        }
+    }
+
+    /// gatefold#1140: a change of the scroll view's size between its width agreeing with the page's and the screen's
+    /// read clears the agreement (KVO), and the read is nil. `bringScreen` said the screen came, with the scroll view
+    /// never moved: "SCREENWIDTH bringScreen true, the scroll view at 0 as it returned" (PR run 47817842620). It waits for
+    /// the agreement again, and puts the scroll view on his words.
+    @Test func aSizeChangeBeforeTheReadIsWaitedOutNotTakenAsCome() async throws {
+        try await onALongChapter { host, scroll, pageWidth, place in
+            let viewport = Double(scroll.bounds.width)
+            let progression = try #require(place.locations.progression)
+            let changes = Changes()
+            host.afterTheScreenTookThePagesWidthForTest = { [weak scroll] in
+                guard let scroll else { return }
+                changes.count += 1
+                // WebKit's next commit, at the size the page already has: the agreement is cleared all the same.
+                scroll.contentSize.width += 1
+                scroll.contentSize.width -= 1
+            }
+            defer { host.afterTheScreenTookThePagesWidthForTest = nil }
+            let came = await host.bringScreen(to: place)
+            let left = Double(scroll.contentOffset.x)
+            print("SCREENWIDTH after a size change: bringScreen \(came), the scroll view at \(Int(left)) of \(Int(pageWidth)) pt (screen \(Int(viewport)) pt)")
+            #expect(changes.count == 1, "the size changed between the width's agreement and the read")
+            #expect(came, "the screen came")
+            #expect(left > 0, "bringScreen moved the scroll view (it said \(came))")
+            #expect(ScreenPageGeometry.shows(progression: progression, scrollWidth: pageWidth, scrollLeft: left, viewportWidth: viewport),
+                    "the scroll view was put at \(Int(left)) of \(Int(pageWidth)) pt, not on his words' screen 6 (at \(Int(progression * pageWidth)) pt)")
+        }
+    }
+}
+
+/// How many times a unit test's hook ran.
+@MainActor private final class Changes {
+    var count = 0
 }

@@ -1113,6 +1113,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     func bringScreen(to place: Locator) async -> Bool {
         // Put on a spread by the page's own width only (gatefold#1079).
         await screenTakesThePagesWidth()
+        #if DEBUG
+        afterTheScreenTookThePagesWidthForTest?()
+        #endif
         guard let progression = place.locations.progression, let screen = screenNow(),
               let scroll = Self.webViewOnScreen(in: navigator.view)?.scrollView else { return true }
         guard ScreenPageGeometry.document(screen.path, isChapter: place.href.string) else { return false }
@@ -1151,6 +1154,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// How long a landing's scroll view is given to reach its spread once put there.
     private static let landingScreenWait: Duration = .seconds(2)
+
+    #if DEBUG
+    /// A unit test's own, run in `bringScreen` between the scroll view taking the page's width and the screen's read.
+    var afterTheScreenTookThePagesWidthForTest: (@MainActor () -> Void)?
+    #endif
 
     /// What each web view's scroll view was last found to agree with: the document it held and the length both had then,
     /// each way its pages can run (across, its width; down, its height). Cleared by a new document and by any change of
