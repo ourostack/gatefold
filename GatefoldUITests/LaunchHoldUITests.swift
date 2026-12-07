@@ -83,6 +83,46 @@ final class LaunchHoldUITests: XCTestCase {
         app.quit()
     }
 
+    /// A reopen while the shelf's index is still decoding, as on a library large enough that the decode ends after the
+    /// reopen asks for his book (`-GatefoldHoldIndexDecodeMs`): his book's record alone is read before the first
+    /// frame, nothing before it waits for the whole index, and the book his record names is the one the reader opens.
+    func testAReopenWhileTheIndexStillDecodesReadsOnlyHisBooksRecord() throws {
+        let app = XCUIApplication()
+        let book = "gutenberg-pride-and-prejudice"
+        let common = ["-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES",
+                      "-GatefoldSignedIn", "YES", "-GatefoldNoLatency", "YES", "-GatefoldAllowReopen", "YES"]
+        app.launchArguments = common + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES", "-GatefoldOpenBook", book]
+        app.relaunch()
+        XCTAssertTrue(app.descendants(matching: .any)["reader.page"].firstMatch.waitForExistence(timeout: 90), "the book opened")
+        Thread.sleep(forTimeInterval: 3)
+        XCUIDevice.shared.press(.home)
+        if !app.wait(for: .runningBackground, timeout: 3) {
+            XCUIApplication(bundleIdentifier: "com.apple.springboard").activate()
+        }
+        Thread.sleep(forTimeInterval: 3)
+        app.quit()
+        app.launchArguments = common + ["-GatefoldHoldIndexDecodeMs", "3000"]
+        app.relaunch()
+        XCTAssertTrue(app.descendants(matching: .any)["reader.page"].firstMatch.waitForExistence(timeout: 60), "his book reopened")
+        Thread.sleep(forTimeInterval: 6)
+        Self.ownWorkBeforeTheFirstFrameIsWithinTheBar(app, launch: "reopening his book, the index still decoding") { told in
+            let record = Self.pieces(told.split(separator: "|", maxSplits: 1).last.map(String.init) ?? "")
+                .first { $0.name.hasSuffix("library: his book's record") }
+            if let record {
+                print("LAUNCHRECORD \(record.ms) ms wall, \(record.cpu ?? -1) ms of CPU, load \(record.load ?? -1) on \(record.cpus ?? 0)")
+            }
+            XCTAssertNotNil(record, "his book's record was read before the first frame: \(told)")
+            XCTAssertFalse(told.contains("library: the index's decode"), "nothing before the first frame waited for the whole index: \(told)")
+            XCTAssertTrue(told.contains("early open"), "his book began opening before the first frame: \(told)")
+        }
+        let early = app.descendants(matching: .any)["launch.earlyOpen"].firstMatch
+        XCTAssertTrue(early.waitForExistence(timeout: 10), "the reader's open met the early open")
+        let took = early.value as? String ?? ""
+        print("LAUNCHEARLY \(took)")
+        XCTAssertTrue(took.hasPrefix("taken ") && took.contains(book), "the reader opened the book his record named: \(took)")
+        app.quit()
+    }
+
     /// Our own work before the first frame, on `launch.ownWorkBefore` once the 5 s after it are over, as
     /// `count|name:ms/cpu load L/N@-ms, ...` (`LaunchWork.beforeText`): what counts is held to 50 ms. The time to the
     /// first frame on CI is mostly the harness's (XCUITest's accessibility start alone took 850 to 1052 ms of it in

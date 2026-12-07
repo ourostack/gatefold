@@ -56,8 +56,9 @@ struct LibraryView: View, Equatable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     static let arrivalCap = 12
     @MainActor private static var hasDropped = false
-    /// Whether the shelf saved from last time was empty at launch (set by the app before the first frame).
-    @MainActor static var startedEmpty = true
+    /// Whether the shelf saved from last time was empty at launch: the app's library says (`LibraryStore.loadedEmpty`).
+    @MainActor static var startedEmptyRead: () -> Bool = { true }
+    @MainActor static var startedEmpty: Bool { startedEmptyRead() }
 
     /// The header's measurements, `[drop, width, trailing inset, occlusions]` (`HeldUnderCover`).
     private func headerValues(_ outer: GeometryProxy) -> [CGFloat]? {
