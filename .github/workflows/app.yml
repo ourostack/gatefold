@@ -1145,15 +1145,15 @@ jobs:
             cold: false
             lane: 8
           - shard: ipad-taps-rest
-            # The catch-all for new Fine-Tune tests: 183, margin taps on a fresh spread (gatefold#304), taps after
-            # swipes on a book opened from the shelf (gatefold#321; no pass on main yet), and keys, a long press and
-            # VoiceOver through turns (swift-toolkit#9), and turn-zone taps caught before WebKit's
+            # Keys and a long press (swift-toolkit#9), and turn-zone taps caught before WebKit's. With Fine-Tune's,
+            # margin and swallowed taps it ran 103 min at the median and 110 at most on main (9 runs, 2026-12-06 to
+            # 12-07) and set the length of every main run, so most of its tests went to the four ipad-taps shards
+            # below with the most room, by their measured times: each shard's slowest run would have been about 39 min.
             tests: >-
-              FineTuneTapUITests MarginTapUITests SwallowedTapUITests PageResponderUITests TurnZoneTapUITests
+              PageResponderUITests TurnZoneTapUITests
             skip: >-
               PageResponderUITests/testATurnSettlesOnceItsSlowChapterComes
-              MarginTapUITests/testABrushNeverTurnsInPortrait MarginTapUITests/testABrushNeverTurnsOnItsSide MarginTapUITests/testABrushWhoseLayBackGoesUnreportedKeepsThePlaceOnHisPage MarginTapUITests/testABrushWhoseScrollComesBackLateLeavesThePagesWordsAndBookmark MarginTapUITests/testABrushWhosePageComesBackAfterItsScrollViewLeavesThePagesWordsAndBookmark MarginTapUITests/testAnEdgeTapAlwaysTurnsInPortrait MarginTapUITests/testAnEdgeTapAlwaysTurnsOnItsSide
-              FineTuneTapUITests/testAQuickTouchChangesEverySwitchOnce FineTuneTapUITests/testATapOnTheRowsNameChangesItsSwitch FineTuneTapUITests/testEveryTapFlipsJustifyPortrait FineTuneTapUITests/testEveryTapFlipsPageNumbersPortrait FineTuneTapUITests/testEveryTapFlipsPositionLabelPortrait FineTuneTapUITests/testEveryTapFlipsPagesLeftPortrait FineTuneTapUITests/testEveryTapFlipsJustifyLandscape FineTuneTapUITests/testEveryTapFlipsPageNumbersLandscape FineTuneTapUITests/testEveryTapFlipsPositionLabelLandscape FineTuneTapUITests/testEveryTapFlipsPagesLeftLandscape
+              PageResponderUITests/testALongPressIsNeverATap PageResponderUITests/testALongPressLeftWithoutAMenuIsOfferedOneAtTheLastLook PageResponderUITests/testTheFirstKeyTurnsWithAStandbyThatAppearsAgain TurnZoneTapUITests/testATurnZoneTapTurnsOnceAndIsCaught PageResponderUITests/testASelectionKeepsItsKeys PageResponderUITests/testAStalledChapterSaysWhereItStands PageResponderUITests/testATapForTheControlsLeavesTheKeysWithTheReader TurnZoneTapUITests/testTheWayPastTheCoverWaitsOutASlowChapter PageResponderUITests/testAKeysTurnLandsAfterASlowChapter PageResponderUITests/testALateLongPressOffersOneMenu PageResponderUITests/testALongPressHeardLateIsNeverATap PageResponderUITests/testTheFirstKeyTurnsWithAStandbyTwoSecondsIn PageResponderUITests/testAChapterStillAfterItsAnswerIsLoadedAgainAndShows PageResponderUITests/testKeysTurnAfterATapsTurn PageResponderUITests/testTheFirstKeyTurnsWithAStandbyFiveSecondsIn PageResponderUITests/testThePageAnswersKeysSelectionAndVoiceOverThroughTurns PageResponderUITests/testTypingKeepsItsKeys
             pr_tests: none
             cold: false
             lane: 7
@@ -1170,9 +1170,12 @@ jobs:
             cold: false
             lane: 13
           - shard: ipad-taps-furniture
-            # 130 + 129 + 86
+            # 130 + 129 + 86;
+            # and from ipad-taps-rest, by measured time (main runs 2026-12-06 to 12-07): a quick touch in landscape, a
+            # key's turn after a slow chapter, a late long press, a long press heard late, and a standby two seconds in
             tests: >-
               PageFurnitureUITests
+              FineTuneTapUITests/testAQuickTouchChangesEverySwitchOnceInLandscape PageResponderUITests/testAKeysTurnLandsAfterASlowChapter PageResponderUITests/testALateLongPressOffersOneMenu PageResponderUITests/testALongPressHeardLateIsNeverATap PageResponderUITests/testTheFirstKeyTurnsWithAStandbyTwoSecondsIn
             skip: ""
             pr_tests: none
             cold: false
@@ -1186,26 +1189,38 @@ jobs:
             cold: false
             lane: 1
           - shard: ipad-taps-portrait-more
-            # Main only, every tap (#200): 120 + 129 + 149
+            # Main only, every tap (#200): 120 + 129 + 149;
+            # and from ipad-taps-rest, by measured time (main runs 2026-12-06 to 12-07): a selection keeping its keys, a
+            # stalled chapter saying so, a tap for the controls leaving the keys, taps after swipes, a jump and a
+            # reflow, and the way past the cover
             tests: >-
               FineTuneTapUITests/testEveryTapFlipsPositionLabelPortrait FineTuneTapUITests/testEveryTapFlipsPagesLeftPortrait FineTuneTapUITests/testEveryTapFlipsPagesLeftLandscape
+              PageResponderUITests/testASelectionKeepsItsKeys PageResponderUITests/testAStalledChapterSaysWhereItStands PageResponderUITests/testATapForTheControlsLeavesTheKeysWithTheReader SwallowedTapUITests/testATapWhileAReflowHidesThePageIsAnswered SwallowedTapUITests/testTapsAfterSwipesAndAJumpAreAnswered TurnZoneTapUITests/testTheWayPastTheCoverWaitsOutASlowChapter
             skip: ""
             pr_tests: none
             cold: false
             lane: 7
           - shard: ipad-taps-landscape
-            # Main only, every tap (#200): 295; and the controls settle each time they come up, 160 estimated
+            # Main only, every tap (#200): 295; and the controls settle each time they come up, 160 estimated;
+            # and from ipad-taps-rest, by measured time (main runs 2026-12-06 to 12-07): Fine-Tune's words whole, a
+            # chapter loaded again, keys after a tap's turn, a standby five seconds in, VoiceOver through turns, and
+            # typing
             tests: >-
               FineTuneTapUITests/testEveryTapFlipsJustifyLandscape
               ControlsSettleUITests
+              FineTuneTapUITests/testFineTuneShowsEveryWordWhole PageResponderUITests/testAChapterStillAfterItsAnswerIsLoadedAgainAndShows PageResponderUITests/testKeysTurnAfterATapsTurn PageResponderUITests/testTheFirstKeyTurnsWithAStandbyFiveSecondsIn PageResponderUITests/testThePageAnswersKeysSelectionAndVoiceOverThroughTurns PageResponderUITests/testTypingKeepsItsKeys
             skip: ""
             pr_tests: none
             cold: false
             lane: 2
           - shard: ipad-taps-landscape-more
-            # Main only, every tap (#200): 165 + 146
+            # Main only, every tap (#200): 165 + 146;
+            # and from ipad-taps-rest, by measured time (main runs 2026-12-06 to 12-07): a fresh spread's margin taps,
+            # long presses never a tap or left without a menu, a standby that appears again, and a turn-zone tap turning
+            # once
             tests: >-
               FineTuneTapUITests/testEveryTapFlipsPageNumbersLandscape FineTuneTapUITests/testEveryTapFlipsPositionLabelLandscape
+              MarginTapUITests/testEveryMarginTapOnAFreshSpreadTurns PageResponderUITests/testALongPressIsNeverATap PageResponderUITests/testALongPressLeftWithoutAMenuIsOfferedOneAtTheLastLook PageResponderUITests/testTheFirstKeyTurnsWithAStandbyThatAppearsAgain TurnZoneTapUITests/testATurnZoneTapTurnsOnceAndIsCaught
             skip: ""
             pr_tests: none
             cold: false

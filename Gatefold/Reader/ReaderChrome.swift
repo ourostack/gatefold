@@ -375,7 +375,7 @@ struct Scrubber: View {
             if let n = model.screenPage(atTotal: progression) {
                 Text("Page \(n)")
                     .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.quiet)
             }
         }
         .frame(maxWidth: 180)
@@ -402,7 +402,7 @@ struct TabletopDeck: View {
                     Text((model.preferences.showsPagesLeft ? model.pagesLeftLabel : nil)
                          ?? (model.preferences.showsPositionLabel ? model.pageLabel : ""))
                         .font(.footnote.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.quiet)
                 }
                 .frame(maxWidth: .infinity)
                 deckButton("chevron.right", "Next Page", "deck.next") { model.host?.turn(forward: true) }

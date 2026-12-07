@@ -1,4 +1,4 @@
 main|iPad Pro 13-inch
 main|iPhone Duo
-iPad Pro 13-inch	232	# p95 of 115, slowest 256
+iPad Pro 13-inch	138	# slowest in 10 main runs of ipad-taps-rest (runs 47623888326 to 47742408817, 2026-12-06 to 12-07), median 109
 iPhone Duo	199	# p95 of 113, slowest 224
