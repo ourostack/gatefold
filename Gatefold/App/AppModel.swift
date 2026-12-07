@@ -250,7 +250,8 @@ final class AppModel {
             StatusColumn.forgetEverything()
         }
         self.accountInitial = settings.string(forKey: Keys.accountInitial)
-        let service = sync ?? OwnLaunchWork.measure("sync service") { Self.makeSyncService() }
+        // Made on its first use, off the main thread (`DeferredSyncService`): nothing before the first frame needs it.
+        let service = sync ?? DeferredSyncService { Self.makeSyncService() }
         self.sync = service
         self.library = OwnLaunchWork.measure("library") { LibraryStore(sync: service, root: libraryRoot) }
         self.catalogs = OwnLaunchWork.measure("catalogs") { CatalogShelf(root: libraryRoot) }
@@ -324,7 +325,7 @@ final class AppModel {
     }
 
     /// PocketBook Cloud, unless a launch argument asks for the fake (previews, UI tests, screenshots).
-    static func makeSyncService() -> any SyncService {
+    nonisolated static func makeSyncService() -> any SyncService {
         if LaunchOptions.fakeCloud {
             return FakeSyncService(
                 signedIn: LaunchOptions.signedIn,
@@ -393,7 +394,7 @@ final class AppModel {
         }
         // Screenshots and UI tests: the InkPad reads on while the book is open here.
         let defaults = UserDefaults.standard
-        if let fake = sync as? FakeSyncService, let id = LaunchOptions.openBook, defaults.object(forKey: "GatefoldRemoteAheadAfter") != nil {
+        if let fake = await underlyingSync() as? FakeSyncService, let id = LaunchOptions.openBook, defaults.object(forKey: "GatefoldRemoteAheadAfter") != nil {
             let after = defaults.double(forKey: "GatefoldRemoteAheadAfter")
             let to = defaults.object(forKey: "GatefoldRemoteAheadTo") == nil ? 0.3 : defaults.double(forKey: "GatefoldRemoteAheadTo")
             Task {
@@ -485,7 +486,13 @@ final class AppModel {
     /// Sign-in first needs PocketBook's web-app client pair, which takes a while to fetch; start it
     /// while the reader is still admiring the welcome screen or typing their email.
     func prepareSignIn() async {
-        await (sync as? PocketBookCloud)?.prepareSignIn()
+        await (underlyingSync() as? PocketBookCloud)?.prepareSignIn()
+    }
+
+    /// The sync service itself, made now (off the main thread) if its first use hasn't come yet.
+    func underlyingSync() async -> any SyncService {
+        guard let deferred = sync as? DeferredSyncService else { return sync }
+        return await deferred.underlying()
     }
 
     /// Leaving the app or closing a book: send the place now rather than after the debounce.

@@ -467,8 +467,9 @@ struct GatefoldPlaceTelemetryTests {
     /// steps (gatefold#1070, #1131), and whether iOS started the process ahead of him.
     @Test func aLaunchHoldSendsOnlyItsBucketItsKindAndItsTimes() {
         let p = GatefoldTelemetry.launchHoldProperties(ms: 640, kind: .cold, opensTo: .shelf, toFirstFrameMs: 2_310,
-                                                       toCoversDrawnMs: 2_900, prewarmed: false)
-        #expect(Set(p.keys) == ["longest_hold", "launch", "opens_to", "to_first_frame", "to_covers_drawn", "prewarmed"])
+                                                       toCoversDrawnMs: 2_900, prewarmed: false, ownBeforeFirstFrameMs: 37)
+        #expect(Set(p.keys) == ["longest_hold", "launch", "opens_to", "to_first_frame", "to_covers_drawn", "prewarmed",
+                                "own_before_first_frame"])
         #expect(p["longest_hold"] == .string("<1s"))
         #expect(p["launch"] == .string("cold"))
         #expect(p["opens_to"] == .string("shelf"))
@@ -481,13 +482,30 @@ struct GatefoldPlaceTelemetryTests {
     /// sends no covers' time.
     @Test func aLaunchWithoutItsStartOrIntoABookSendsNoTimeItCannotKnow() {
         let p = GatefoldTelemetry.launchHoldProperties(ms: 90, kind: .warm, opensTo: .shelf, toFirstFrameMs: nil,
-                                                       toCoversDrawnMs: nil, prewarmed: true)
-        #expect(Set(p.keys) == ["longest_hold", "launch", "opens_to", "prewarmed"])
+                                                       toCoversDrawnMs: nil, prewarmed: true, ownBeforeFirstFrameMs: 20)
+        #expect(Set(p.keys) == ["longest_hold", "launch", "opens_to", "prewarmed", "own_before_first_frame"])
         #expect(p["prewarmed"] == .bool(true))
         let book = GatefoldTelemetry.launchHoldProperties(ms: 90, kind: .cold, opensTo: .book, toFirstFrameMs: 1_200,
-                                                          toCoversDrawnMs: nil, prewarmed: false)
-        #expect(Set(book.keys) == ["longest_hold", "launch", "opens_to", "to_first_frame", "prewarmed"])
+                                                          toCoversDrawnMs: nil, prewarmed: false, ownBeforeFirstFrameMs: 20)
+        #expect(Set(book.keys) == ["longest_hold", "launch", "opens_to", "to_first_frame", "prewarmed",
+                                   "own_before_first_frame"])
         #expect(book["opens_to"] == .string("book"))
+    }
+
+    /// Our own work on main before the launch's first frame (`OwnLaunchWork`, gatefold#1139), in steps fine around its
+    /// 50 ms bar, so a phone's launch says how near the bar it is: a bucketed time, nothing about the books.
+    @Test func aLaunchHoldSendsOurOwnWorkBeforeTheFirstFrameInFineSteps() {
+        func sent(_ ms: Int) -> GatefoldTelemetry.Value? {
+            GatefoldTelemetry.launchHoldProperties(ms: 90, kind: .cold, opensTo: .shelf, toFirstFrameMs: 900,
+                                                   toCoversDrawnMs: 1_100, prewarmed: false,
+                                                   ownBeforeFirstFrameMs: ms)["own_before_first_frame"]
+        }
+        #expect(sent(0) == .int(10))
+        #expect(sent(37) == .int(40))
+        #expect(sent(49) == .int(50))
+        #expect(sent(50) == .int(75))
+        #expect(sent(156) == .int(250))
+        #expect(sent(4_000) == .int(2000))
     }
 
     /// The reopen picture as he left (gatefold#850): how long its drawing held main, bucketed, and whether one was kept.

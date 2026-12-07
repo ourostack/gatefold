@@ -9,7 +9,8 @@
 /// is, its current document, how many documents it has had, and whether the page shows words.
 public struct ChapterArrival: Sendable {
     public enum Via: String, Sendable { case turn, jump }
-    public enum WebView: String, Sendable { case new, reused, unknown }
+    /// `kept`: the web view that held the chapter ready beside his before he asked (gatefold#1142).
+    public enum WebView: String, Sendable { case new, reused, kept, unknown }
     /// Where he tapped for a jump.
     public enum From: String, Sendable { case contents, link, other }
     /// How a jump's chapter that never placed was brought after all: by its reload, or by the last resort (gatefold#821);
@@ -77,6 +78,8 @@ public struct ChapterArrival: Sendable {
         var from: From?
         var view: ObjectIdentifier?
         var document: ObjectIdentifier?
+        /// The web views beside the page whose chapters had loaded when he asked.
+        var kept: Set<ObjectIdentifier> = []
         var moved = false
         /// The documents the new chapter's web view had at the last look.
         var documents = 1
@@ -114,9 +117,10 @@ public struct ChapterArrival: Sendable {
     }
 
     /// He asked for a page, `look` the page as he did. A watch still going ends, and is reported if it was slow.
-    public mutating func ask(_ via: Via, from: From? = nil, look: Look) -> Report? {
+    /// `kept`: the web views beside the page whose chapters had loaded when he asked.
+    public mutating func ask(_ via: Via, from: From? = nil, look: Look, kept: Set<ObjectIdentifier> = []) -> Report? {
         let ended = end(ms: look.ms)
-        asked = Asked(via: via, from: from, view: look.view, document: look.document)
+        asked = Asked(via: via, from: from, view: look.view, document: look.document, kept: kept)
         return ended
     }
 
@@ -142,7 +146,8 @@ public struct ChapterArrival: Sendable {
         // Its own document's words: never those of the document he asked from, still in view.
         if look.words, look.view != nil, look.document != nil, look.document != now.document {
             asked = nil
-            return Report(via: now.via, bucket: Self.bucket(ms: look.ms), webView: Self.webView(documents: look.documents, words: true),
+            let kind = look.view.map(now.kept.contains) == true ? .kept : Self.webView(documents: look.documents, words: true)
+            return Report(via: now.via, bucket: Self.bucket(ms: look.ms), webView: kind,
                           from: now.from, recovered: now.recovered, standbyToLoaded: now.standbyToLoaded)
         }
         guard look.ms >= Self.slowMs, !now.recovering || look.ms >= Self.limitMs else { return nil }

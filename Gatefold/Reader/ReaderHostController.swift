@@ -194,6 +194,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             // A recovered press's menu stands over the page it was on: a turn takes it.
             if isTurning { recoveredPress.giveWay() }
             if !isTurning { keepKeys() }
+            // Landed: the chapter nearer his place is the one kept ready.
+            if !isTurning { prepareNextChapter() }
             // Mid-turn the page beneath is on its way: its links are read again once it has landed.
             if isTurning { hitMap = nil; hitMapRead?.cancel() } else { refreshHitMap() }
             // A tap's or swipe's turn is an animation interval MetricKit measures the hitches of (`TurnSignposts`).
@@ -266,6 +268,28 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         willSet { if isTurning, !newValue { lastTurnEnded = .now } }
     }
     private var lastTurnEnded: ContinuousClock.Instant?
+    /// The direction of his last turn: the side kept ready when his place in the chapter is unknown (`prepareNextChapter`).
+    private var lastTurnForward = true
+    /// Which chapter the navigator keeps loaded beside the page: nil none, true the one after, false the one before.
+    private var chapterReadyForward: Bool?
+
+    /// Keeps the chapter beside the nearer end of the one he's in loaded beside the page, so a turn across that end finds
+    /// it ready. With none, the leaf lay flat over his old page for 1.4 s while the next chapter loaded into the page's
+    /// web view, against 0.3 s for a turn within a chapter (iPad probe 47744438975). The nearer end, not the side he last
+    /// turned to: just across a chapter's start, a turn back is the likelier crossing, and kept ready by the direction
+    /// alone, 5 of 6 crossings back and forth over one end loaded then (iPad probe 47769882113). Halfway through, the
+    /// one ahead loads, a chapter's worth of reading before he reaches it.
+    /// One chapter, asked for once the page shows and no count or turn is under way, so it never holds the open or a
+    /// turn; a jump drops it, and the navigator reports the page in view before it loads the new place's own
+    /// (ourostack/swift-toolkit's preload).
+    func prepareNextChapter() {
+        let forward = navigator.currentLocation?.locations.progression.map { $0 >= 0.5 } ?? lastTurnForward
+        guard !LaunchOptions.noChapterKeptReady, let model = weakModel, model.pageReady, !model.isClosed, !isTurning, counter == nil, !countPausedForTurns,
+              chapterReadyForward != forward else { return }
+        chapterReadyForward = forward
+        navigator.preload(previousPositions: forward ? 0 : 1, nextPositions: forward ? 1 : 0)
+        readerLog.notice("chapter ready: the one \(forward ? "after" : "before", privacy: .public) loads beside the page; the app's footprint \(MemoryFootprint.text(MemoryFootprint.appBytes()), privacy: .public)")
+    }
     /// Each pause of the count for a turn (`pauseCounting`): a resume that awaited past a later pause leaves that
     /// pause's counters to its own resume.
     private var pauseGeneration = 0
@@ -384,14 +408,38 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// fade).
     private var turnsDrawnForTest: [TurnFrames.Drawn: Int] = [:]
     /// UI tests (`-GatefoldJudgeTurns`): the turn under way's frames, and each judged turn so far.
-    private var judgedTurn: (frames: DeferredSwipeFrames, drawn: String, undrawn: Int, firstEdge: Double?)?
+    private var judgedTurn: JudgedTurn?
     private var judgedTurnWatch: TurnFrameWatch?
     private var turnsJudged: [String] = []
+    /// Each judged turn's number, so a frame's commit read after its turn has ended is never counted in the next.
+    private var judgedTurnSerial = 0
+
+    /// UI tests: one judged turn's frames so far.
+    private struct JudgedTurn {
+        var frames: DeferredSwipeFrames
+        var drawn: String
+        /// Frames committed with the curl showing and no leaf drawn.
+        var undrawn = 0
+        /// Ticks that saw no leaf drawn whose frame's commit drew it: the tick ran first, and the frame showed the leaf.
+        var drawnAtCommit = 0
+        /// Ticks with no leaf drawn whose frame hasn't committed yet: counted as undrawn if the turn ends first.
+        var waiting = 0
+        var firstEdge: Double?
+        /// What each undrawn frame showed, once read.
+        var seen: [String] = []
+        /// Whether the turn has sent the move beneath: the page under the overlay may be the one it turns to.
+        var moveSent = false
+    }
 
     /// UI tests: records each display frame of this turn, from its curl showing until it has landed, as a deferred
     /// swipe's are (`DeferredSwipeFrames`), then says in `reader.turnsJudged` what drew it, whether its frames were whole,
     /// its first leaf's edge (a curl that starts mid-page jumped) and the frames its curl showed with no renderer having
     /// drawn its leaf (blank). Each frame's edge is the one drawn (`CurlModel.drawnEdge`), by Metal or SwiftUI.
+    ///
+    /// A display link's tick runs before its frame's commit, where SwiftUI builds what changed. So a tick that sees no leaf
+    /// drawn is judged at that commit (`judgeUndrawnTick`): drawn there, its frame showed the leaf; not drawn, the frame
+    /// is undrawn, and what the screen showed is read from the screen (main run 47844143883 counted 1 such frame on a
+    /// SwiftUI turn, with nothing to say which).
     private func judgeTurn(forward: Bool) {
         // A turn still being judged when the next begins is said as it stands, never dropped: its frames say why it
         // didn't end (probe run 47786619729 lost a SwiftUI turn's verdict this way).
@@ -400,7 +448,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         var frames = DeferredSwipeFrames(forward: forward)
         frames.add(.lift)
         frames.add(.turn)
-        judgedTurn = (frames, turnDrawn?.rawValue ?? "none", 0, nil)
+        judgedTurnSerial += 1
+        judgedTurn = JudgedTurn(frames: frames, drawn: turnDrawn?.rawValue ?? "none")
         curl.drawnEdge = nil
         curl.builtBySwiftUI = 0
         var leafSeen = false, flatAfter = 0
@@ -412,7 +461,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     self.judgedTurn?.frames.add(.leaf(edge))
                     leafSeen = true
                 } else {
-                    self.judgedTurn?.undrawn += 1
+                    self.judgeUndrawnTick()
                 }
             } else {
                 self.judgedTurn?.frames.add(.flat)
@@ -430,10 +479,87 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard let t = judgedTurn else { return }
         judgedTurn = nil
         let f = t.frames
-        let verdict = "\(t.drawn) \(f.whole ? "whole" : "not whole") first \(t.firstEdge.map { String(format: "%.2f", $0) } ?? "none") undrawn \(t.undrawn) stood \(f.longestStand) back \(f.framesBack) finished \(f.finished)\(unfinished ? " unfinished" : "")"
+        // A tick whose frame hasn't committed yet is counted as undrawn: nothing says its frame showed the leaf.
+        let undrawn = t.undrawn + t.waiting
+        let seen = t.seen + Array(repeating: "its frame not yet committed", count: t.waiting)
+        let verdict = "\(t.drawn) \(f.whole ? "whole" : "not whole") first \(t.firstEdge.map { String(format: "%.2f", $0) } ?? "none") undrawn \(undrawn) stood \(f.longestStand) back \(f.framesBack) finished \(f.finished)\(unfinished ? " unfinished" : "") ticks before the leaf's commit \(t.drawnAtCommit)\(seen.isEmpty ? "" : " (undrawn: \(seen.joined(separator: "; ")))")"
         readerLog.notice("turn judged: \(verdict, privacy: .public); frames: \(f.sequence, privacy: .public); SwiftUI built it \(self.curl.builtBySwiftUI, privacy: .public) times")
         turnsJudged.append(verdict)
         markForTest("reader.turnsJudged", turnsJudged.joined(separator: " | "))
+    }
+
+    /// UI tests: a judge's tick saw the curl showing with no leaf drawn. The tick runs before its frame's commit, so the
+    /// frame is judged after that commit (a run loop observer after Core Animation's): a leaf drawn by then was in the frame,
+    /// and none drawn means the frame went to the screen with the curl showing and no leaf. That frame's screen is read:
+    /// whether the page under the overlay was shown or hidden, whether the move beneath had been sent, how many times
+    /// SwiftUI had built the curl, and its pixels against the leaf's (`undrawnFrameSeen`).
+    private func judgeUndrawnTick() {
+        guard judgedTurn != nil else { return }
+        judgedTurn?.waiting += 1
+        let serial = judgedTurnSerial
+        // Core Animation commits main's changes as the run loop is about to wait, at order 2,000,000: one run later than that
+        // on the same pass sees what this tick's frame committed.
+        let after = CFRunLoopObserverCreateWithHandler(kCFAllocatorDefault, CFRunLoopActivity.beforeWaiting.rawValue, false,
+                                                       2_000_001) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.undrawnTickCommitted(serial: serial) }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), after, .commonModes)
+    }
+
+    private func undrawnTickCommitted(serial: Int) {
+        guard !closed, serial == judgedTurnSerial, var t = judgedTurn, t.waiting > 0 else { return }
+        t.waiting -= 1
+        if let edge = curl.drawnEdge {
+            t.drawnAtCommit += 1
+            if t.firstEdge == nil { t.firstEdge = edge }
+            t.frames.add(.leaf(edge))
+            judgedTurn = t
+            return
+        }
+        t.undrawn += 1
+        let page = navigator.view!
+        let shown = page.alpha > 0.01 && !page.isHidden && page.window != nil
+        let state = "SwiftUI built it \(curl.builtBySwiftUI) times, move \(t.moveSent ? "sent" : "not sent"), page \(shown ? "shown" : String(format: "hidden (alpha %.2f)", page.alpha))"
+        // The screen is copied for a turn's first undrawn frame only, after its judgement is taken: the copy holds main,
+        // so a second read could make a later frame late and judge the read, not the turn.
+        let reads = t.undrawn == 1
+        judgedTurn = t
+        guard reads else {
+            let seen = "\(state), the screen not read (read once a turn)"
+            readerLog.notice("turn judged: a frame committed with the curl showing and no leaf drawn: \(seen, privacy: .public)")
+            judgedTurn?.seen.append(seen)
+            return
+        }
+        // Read after the run loop's pass, never in its observer: copying the screen renders it.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.closed else { return }
+            // A leaf drawn by the time the screen is read was drawn in a later commit, which the copy may show.
+            let seen = "\(state), the screen \(self.undrawnFrameSeen())\(self.curl.drawnEdge == nil ? "" : " (read after a later commit drew the leaf)")"
+            readerLog.notice("turn judged: a frame committed with the curl showing and no leaf drawn: \(seen, privacy: .public)")
+            if serial == self.judgedTurnSerial { self.judgedTurn?.seen.append(seen) }
+        }
+    }
+
+    /// UI tests: the screen as last drawn (`drawHierarchy`, at 1x), over the page, against the leaf: the leaf's page as it
+    /// was ("as the leaf"), paper alone or one colour ("bare"), or something else, with the 24x32 signatures' difference.
+    private func undrawnFrameSeen() -> String {
+        guard let window = view.window, let page = navigator.view, let top = curl.top else { return "unread (no window or leaf)" }
+        // The leaf is the whole page, or the web view's own picture where it sits on the page (`topFrame`).
+        let onPage = curl.topFrame ?? page.bounds
+        let rect = page.convert(onPage, to: window)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let shot = UIGraphicsImageRenderer(size: rect.size, format: format).image { _ in
+            _ = window.drawHierarchy(in: CGRect(origin: CGPoint(x: -rect.minX, y: -rect.minY), size: window.bounds.size),
+                                     afterScreenUpdates: false)
+        }
+        guard let screen = PageSignature(shot), let leaf = PageSignature(top) else { return "unread (no signature)" }
+        let paper = PageSignature.rgb(UIColor(curl.paper))
+        let difference = screen.differences(from: leaf)
+        if screen.matches(leaf) { return "as the leaf (\(difference))" }
+        if screen.isBare(paper: paper) { return "bare, mean grey \(Int(screen.mean)) (\(difference))" }
+        return "unlike the leaf (\(difference))"
     }
 
     /// Set once this install has curled a page, so the counts mark its first curl alone
@@ -514,6 +640,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // heard every key and passed none on: the standby page under the Cloud's catch-up slip took it from the
         // reader, and no key turned (probe run 46358051558).
         navigator.becomesFirstResponderOnAppear = false
+        // Every turn is covered by the reader's own leaf until the page beneath has drawn, so a turn into the next
+        // chapter needs neither Readium's snapshot nor the 0.1 s it held it for: 100 ms of the 125 to 294 ms such a
+        // turn took on the iPad (probe 47782598339), against 2 to 40 ms within a chapter.
+        navigator.appCoversSlides = true
         return navigator
     }
 
@@ -1767,6 +1897,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         stopCounters()
         dropPausedCounters("the count stopped")
         Self.countingTurns.done(self)
+        prepareNextChapter()
     }
 
     /// Pauses the count for a turn, keeping its counters for the count to take up again on this layout. Retired, each
@@ -2078,21 +2209,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
     }
 
-    /// UI tests: which web view shows the page now (`ReaderModel.pageWebViewProbe`). Each web view is numbered as it is
-    /// first seen, by a tag it carries, never by its address, which a new web view can take over from a freed one.
+    /// UI tests: which web view shows the page now (`ReaderModel.pageWebViewProbe`), by `webViewNumber`. Its documents
+    /// count the chapters it has held, this one included.
     func notePageWebView() {
         guard let model = weakModel, let page = navigator.viewIfLoaded, let web = Self.webViewOnScreen(in: page) else { return }
-        let number: Int
-        if let seen = objc_getAssociatedObject(web, &Self.webViewNumberKey) as? Int {
-            number = seen
-        } else {
-            Self.webViewsSeen += 1
-            number = Self.webViewsSeen
-            objc_setAssociatedObject(web, &Self.webViewNumberKey, number, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-        }
+        let number = webViewNumber(web)
         let file = web.url?.lastPathComponent ?? "none"
-        model.pageWebViewProbe = "\(file) in web view \(number)"
-        readerLog.notice("UI test: the page is \(file, privacy: .public) in web view \(number, privacy: .public)")
+        let list = web.backForwardList
+        let documents = list.backList.count + (list.currentItem == nil ? 0 : 1)
+        model.pageWebViewProbe = "\(file) in web view \(number), documents \(documents)"
+        readerLog.notice("UI test: the page is \(model.pageWebViewProbe, privacy: .public)")
     }
 
     /// UI tests: what the reader's view shows now, copied as the screen last drew it (`drawHierarchy`, no new
@@ -2158,6 +2284,17 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     nonisolated(unsafe) private static var webViewNumberKey: UInt8 = 0
     private static var webViewsSeen = 0
+
+    /// UI tests: `web`'s number, given as it is first seen on the page or laid out beside it (`lookAtLoads`), by a tag it
+    /// carries, never by its address, which a new web view can take over from a freed one. How many have been seen so
+    /// far is `reader.webViewsSeen`: a web view numbered above it when he asked was made after he asked.
+    private func webViewNumber(_ web: WKWebView) -> Int {
+        if let seen = objc_getAssociatedObject(web, &Self.webViewNumberKey) as? Int { return seen }
+        Self.webViewsSeen += 1
+        objc_setAssociatedObject(web, &Self.webViewNumberKey, Self.webViewsSeen, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        markForTest("reader.webViewsSeen", "\(Self.webViewsSeen)")
+        return Self.webViewsSeen
+    }
 
     /// The web view on screen: the one most of the page's bounds show (Readium keeps its neighbours loaded beside it).
     private static func webViewOnScreen(in page: UIView) -> WKWebView? {
@@ -4596,6 +4733,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             (top, topFrame) = (await renderedSnapshot(afterChange: false), nil)
         }
         turnSignposts.endInterval("turn: picture the page", pictureTop)
+        lastTurnForward = forward
         readerLog.notice("turn: \(forward ? "forward" : "back", privacy: .public) page pictured at \(ReaderModel.ms(since: t0), privacy: .public) ms\(ready == nil ? "" : " (its leaf was ready)", privacy: .public)")
         curl.size = size
         curl.style = model.pageTurn == .fade ? .fade : .curl
@@ -4630,6 +4768,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             readerLog.notice("turn: the page it reaches read before it moves: \(reached == nil ? "none" : reached?.text.highlight != nil ? "its words" : "the next chapter's start", privacy: .public)\(known != nil ? " (read as the page sat still)" : "", privacy: .public)")
         }
         let moveBeneath = turnSignposts.beginInterval("turn: move beneath", id: turnPost)
+        judgedTurn?.moveSent = true
         let moved = await arrivalTurn {
             forward
                 ? await self.navigator.goForward(options: .init(animated: false))
@@ -4661,6 +4800,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // columns; caught halfway it ghosts).
         let pictureBeneath = turnSignposts.beginInterval("turn: picture the page beneath", id: turnPost)
         let beneath = await turnBeneathPicture(wholeBecause: curl.isSpread ? "a spread" : nil)
+        // From the tap to the page beneath pictured: until then the leaf lies flat over the page he turned.
+        let beneathMs = ReaderModel.ms(since: t0)
         curl.beneathFrame = beneath.frame
         curl.beneath = beneath.image
         if turnDrawnByMetal, LaunchOptions.checksMetalCurl { checkMetalCurl("the page beneath") }
@@ -4669,11 +4810,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         turnSignposts.endInterval("turn: picture the page beneath", pictureBeneath)
         beneathFrames = lastSnapshotFrames
         // Counted from the tap, not after it: a test's tap waits for the app to go idle, which hides the wait.
-        // Judged once the page beneath has painted, when the navigator reports the chapter it shows.
+        // Judged once the page beneath has painted, when the navigator mostly reports the chapter it shows: onto a
+        // chapter kept ready (`prepareNextChapter`) the page can paint first, so tests judge a crossing by the file shown.
         let crossed = navigator.currentLocation?.href.string.split(separator: "#").first != chapterBefore
         turnsPictured += 1
         readerLog.notice("turn: \(self.turnsPictured, privacy: .public) waited \(self.lastSnapshotLooks, privacy: .public) looks for the page beneath, \(crossed ? "into another chapter" : "within the chapter", privacy: .public)")
-        if LaunchOptions.isUITest { weakModel?.turnWaitProbe = "\(turnsPictured) \(lastSnapshotLooks) \(crossed ? 1 : 0)" }
+        if LaunchOptions.isUITest { weakModel?.turnWaitProbe = "\(turnsPictured) \(lastSnapshotLooks) \(crossed ? 1 : 0) \(beneathMs)" }
         #if DEBUG
         if ProcessInfo.processInfo.environment["GATEFOLD_DUMP_SNAPSHOTS"] != nil || UserDefaults.standard.bool(forKey: "GatefoldDumpSnapshots") {
             let dir = URL.temporaryDirectory
@@ -6992,7 +7134,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         arrivalWatch?.cancel()
         arrivalWatch = nil
         let ms = ReaderModel.ms(since: arrivalAsked)
-        let ended = arrival.ask(via, from: from, look: arrivalLook())
+        // The chapters kept ready beside his (gatefold#1142): a chapter that comes in one of these was in before he asked.
+        let look = arrivalLook()
+        let kept = Set(navigator.spreadLoads.filter { $0.isLoaded && ObjectIdentifier($0.webView) != look.view }
+            .map { ObjectIdentifier($0.webView) })
+        let ended = arrival.ask(via, from: from, look: look, kept: kept)
         sendArrival(ended, ms: ms)
         arrivalAsked = .now
     }
@@ -7229,6 +7375,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     @discardableResult
     private func lookAtLoads(of page: EPUBNavigatorViewController, into loads: inout ChapterLoads<Int>, as what: String) -> Bool {
         let laidOut = page.spreadLoads
+        if LaunchOptions.isUITest { laidOut.forEach { _ = webViewNumber($0.webView) } }
         let looks = laidOut.map { spread in
             let web = spread.webView, list = web.backForwardList
             return ChapterLoads<Int>.Look(

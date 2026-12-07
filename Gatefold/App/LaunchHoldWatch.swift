@@ -117,7 +117,8 @@ final class LaunchHoldWatch: NSObject {
         readerLog.notice("launch: the longest gap between frames in the 5 s after the first, \(ms, privacy: .public) ms (\(LaunchHold.bucket(ms: ms), privacy: .public)), \(self.kind.rawValue, privacy: .public) launch to the \(self.opensTo.rawValue, privacy: .public); covers drawn \(self.opensTo == .shelf ? covers : "unmeasured (a book)", privacy: .public)")
         let toCoversDrawnMs = toFirstFrameMs.flatMap { first in hold.coversDrawnMs.map { first + $0 } }
         let properties = GatefoldTelemetry.launchHoldProperties(ms: ms, kind: kind, opensTo: opensTo, toFirstFrameMs: toFirstFrameMs,
-                                                                toCoversDrawnMs: toCoversDrawnMs, prewarmed: prewarmed)
+                                                                toCoversDrawnMs: toCoversDrawnMs, prewarmed: prewarmed,
+                                                                ownBeforeFirstFrameMs: OwnLaunchWork.shared.ownMsBeforeFirstFrame)
         GatefoldTelemetry.shared.capture("gatefold_launch_hold", properties: properties)
     }
 }

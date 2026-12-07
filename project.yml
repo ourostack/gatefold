@@ -55,10 +55,12 @@ packages:
     # closing book handing its web view on to the next book's first spread (ourostack/swift-toolkit#41,
     # gatefold#1084), and a scroll asked before the page's first frame snapping by the page's width, not by 0
     # (ourostack/swift-toolkit#42, gatefold#950), and WebKit's stop of a request reaching the server answering it once
-    # its web view is handed on, so a stopped request is never answered (ourostack/swift-toolkit#45). Keep Packages/GatefoldCloud/Package.swift on the same revision: both are the package
+    # its web view is handed on, so a stopped request is never answered (ourostack/swift-toolkit#45), and the chapter beside the page asked for
+    # after the open, and a slide the app covers itself taking no snapshot and no 0.1 s wait (ourostack/swift-toolkit#46).
+    # Keep Packages/GatefoldCloud/Package.swift on the same revision: both are the package
     # `swift-toolkit`.
     url: https://github.com/ourostack/swift-toolkit
-    revision: e9b0e7a63c8acc457f891873ef714d07c033ac19
+    revision: c270ad947f2ee758c233646d06864918ec1e2d57
   # Ouro UI for Apple: the shelf's empty states, the sync banner, Fine-Tune's rows and their buttons are its OuroHX;
   # the UI tests' Ouro Feel checks are its OuroFeel (Feel's reader checks shipped in 0.11.0,
   # ourostack/ouro-ui-apple#200).
