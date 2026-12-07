@@ -8,7 +8,8 @@ struct TurnFramesTests {
         var frames = TurnFrames()
         frames.add(.tap, longestMs: 80)
         var keys: Set<String> = ["turns", "leaf_ready", "leaf_making", "leaf_absent",
-                                 "leaf_ms_lt25", "leaf_ms_25_50", "leaf_ms_50_100", "leaf_ms_ge100"]
+                                 "leaf_ms_lt25", "leaf_ms_25_50", "leaf_ms_50_100", "leaf_ms_ge100",
+                                 "drawn_metal", "drawn_swiftui", "drawn_fade"]
         for kind in ["first", "tap", "swipe"] {
             for bucket in ["lt50", "50_100", "100_200", "200_400", "ge400"] { keys.insert("\(kind)_\(bucket)") }
         }
@@ -60,5 +61,38 @@ struct TurnFramesTests {
         #expect(batch?.turns == TurnFrames.batch)
         #expect(batch?.fields["leaf_ms_25_50"] == TurnFrames.batch * 2)
         #expect(frames.take().fields["leaf_ms_25_50"] == 0, "sent with the batch: nothing left")
+    }
+
+    /// Turns are counted by what drew them (gatefold#1048): a curl drawn by SwiftUI is one that came before the Metal
+    /// layer's pipeline. A turn that neither curled nor faded is a turn, and no drawer's.
+    @Test func turnsAreCountedByWhatDrewThem() {
+        var frames = TurnFrames()
+        frames.add(.tap, longestMs: 30, drawn: .swiftui)
+        frames.add(.tap, longestMs: 30, drawn: .metal)
+        frames.add(.swipe, longestMs: 30, drawn: .metal)
+        frames.add(.tap, longestMs: 30, drawn: .fade)
+        frames.add(.tap, longestMs: 30)
+        let f = frames.take().fields
+        #expect(f["drawn_metal"] == 2)
+        #expect(f["drawn_swiftui"] == 1)
+        #expect(f["drawn_fade"] == 1)
+        #expect(f["turns"] == 5)
+    }
+
+    /// The install's first curl says whether SwiftUI drew it, before the Metal pipeline (gatefold#1048), in its summary
+    /// alone. A fade or a turn that didn't curl says nothing, and no other summary carries it.
+    @Test func theInstallsFirstCurlSaysWhetherSwiftUIDrewIt() {
+        var frames = TurnFrames()
+        frames.add(.tap, longestMs: 30, drawn: .swiftui)
+        #expect(frames.take().firstCurlFellBack == nil, "not the install's first curl")
+        frames.add(.tap, longestMs: 30, drawn: .fade, firstCurlOfInstall: true)
+        frames.add(.tap, longestMs: 30, firstCurlOfInstall: true)
+        #expect(frames.take().firstCurlFellBack == nil, "neither curled")
+        frames.add(.tap, longestMs: 900, drawn: .swiftui, firstCurlOfInstall: true)
+        frames.add(.tap, longestMs: 30, drawn: .metal)
+        #expect(frames.take().firstCurlFellBack == true)
+        #expect(frames.take().firstCurlFellBack == nil, "sent once")
+        frames.add(.swipe, longestMs: 60, drawn: .metal, firstCurlOfInstall: true)
+        #expect(frames.take().firstCurlFellBack == false)
     }
 }

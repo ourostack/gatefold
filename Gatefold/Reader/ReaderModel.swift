@@ -25,6 +25,9 @@ final class ReaderModel {
     let fullTitle: String
     nonisolated(unsafe) let publication: Publication
     private let app: AppModel
+    /// His library's small settings (`LibraryStore.settings(for:)`): the app's own for his library, a test's own for one
+    /// a test makes.
+    var librarySettings: UserDefaults { app.library.settings }
 
     private(set) var location: Locator? { didSet { updateCurrentTOCEntry() } }
     private(set) var chapterMap = ChapterMap(chapters: [], positionCount: 1) { didSet { updateCurrentTOCEntry() } }
@@ -708,18 +711,20 @@ final class ReaderModel {
         }
         // Mid-reflow the web view is between layouts; the reflow's end numbers the page.
         guard keeper.reflowing == nil, let (href, geometry) = await page?.screenGeometry(), screenLayout == key, screenPages?.layout == key else { return }
-        // The chapter in view counts too, once two looks agree (a web view still laying out reads short).
-        if screenPages?.pages(of: href) == nil, geometry.isClean {
-            try? await Task.sleep(for: .milliseconds(200))
-            if let (again, second) = await page?.screenGeometry(), again == href, second.columns == geometry.columns,
-               keeper.reflowing == nil, screenPages?.layout == key {
-                screenPages?.record(href: href, geometry: second)
-                if let map = screenPages { pageStore.save(map) }
-            }
+        // The chapter in view counts too, from its layout once that has its load, its stylesheets and its fonts
+        // (`ReaderPage.layoutSettled`), looked at again then: a web view measured before they came reads short, however
+        // many looks agree, and two looks 200 ms apart kept that short count for the layout.
+        var looked = geometry
+        if screenPages?.pages(of: href) == nil, geometry.isClean, await page?.layoutSettled(within: LastResort.settleLimit) == true,
+           let (again, settled) = await page?.screenGeometry(), again == href, settled.isClean,
+           keeper.reflowing == nil, screenPages?.layout == key {
+            screenPages?.record(href: href, geometry: settled)
+            if let map = screenPages { pageStore.save(map) }
+            looked = settled
         }
         guard screenPages?.layout == key else { return }
-        lastGeometry = (href, geometry)
-        screenNumbers = screenPages?.screen(href: href, geometry: geometry)
+        lastGeometry = (href, looked)
+        screenNumbers = screenPages?.screen(href: href, geometry: looked)
         // A count kept from before, or the chapter in view just counted, can be the last piece the slip needed.
         recountAheadSlip()
         if screenNumbers == nil {
@@ -2855,6 +2860,19 @@ final class ReaderModel {
         layout = new
         if clearanceChanged { host?.refreshScrollInset() }
         if columnsChanged {
+            applyPreferences(reflow: true)
+        } else {
+            marginsFollowLayout()
+        }
+    }
+
+    /// The host has loaded its view and taken its place as `host`. It was made with the opening's one column, and a
+    /// layout that came before now, with the reader up while the host waited for the warm page (`hostWaits`), reached
+    /// no host: an iPad reopened in landscape had its spread laid out by Readium's guess, with no rotation reflow and
+    /// so no restore, and his words on the right page (main run 47765021677). Its column change is made now, as it
+    /// was when the layout came after the host.
+    func hostIsHere() {
+        if layout.columns != .one {
             applyPreferences(reflow: true)
         } else {
             marginsFollowLayout()

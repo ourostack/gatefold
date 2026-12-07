@@ -39,6 +39,12 @@ final class CurlModel {
     @ObservationIgnored var drawnByMetal = false
     /// The Metal layer drawing this curl, ended with it (`reset`).
     @ObservationIgnored weak var metal: MetalCurlView?
+    /// UI tests (`CurlDrawn.probing`): where this curl's leaf edge was drawn last, as a fraction of the page's width on
+    /// screen, by SwiftUI (`LeafEdgeProbe`) or the Metal layer, for judged turns and a deferred swipe's frames
+    /// (`DeferredSwipeFrames`); and how many times `CurlOverlay` built it in SwiftUI, as a curl or a fade. Kept on the model, so a
+    /// check that draws a copy of it off screen (`MetalCurlCheck`) never says where the curl on screen is.
+    @ObservationIgnored var drawnEdge: Double?
+    @ObservationIgnored var builtBySwiftUI = 0
 
     /// A move of the finger the Metal layer draws over time, as SwiftUI animates it for `CurlOverlay`.
     struct Flight {
@@ -104,7 +110,7 @@ final class CurlModel {
     }
 
     func reset() {
-        // A SwiftUI curl (every curl without `-GatefoldMetalCurl`) never sets these, and skips them.
+        // A SwiftUI curl (one before the Metal pipeline is made, or with `-GatefoldMetalCurl NO`) never sets these.
         if drawnByMetal {
             let landed = flight?.landed
             flight = nil
@@ -123,39 +129,44 @@ final class CurlModel {
     }
 }
 
-/// UI tests: where the curl's leaf edge was drawn last, as a fraction of the page's width on screen (`LeafEdgeProbe`), for
-/// a deferred swipe's frames (`DeferredSwipeFrames`). Never set outside UI tests.
+/// UI tests: whether the curl says where it was drawn (`CurlModel.drawnEdge`). Never on outside tests; unit tests turn
+/// it on for an overlay they host (`MetalCurlTests`).
 @MainActor enum CurlDrawn {
-    static let probing = LaunchOptions.isUITest
-    static var edge: Double?
+    static var probing = LaunchOptions.isUITest
 }
 
-/// Takes the leaf's edge as SwiftUI draws it, each frame of its animation, not the value it animates to.
+/// Takes the leaf's edge as SwiftUI draws it, each frame of its animation, not the value it animates to. Its body
+/// changes the content, by nothing that shows: SwiftUI never asks a modifier that returns its content unchanged for its
+/// body, so the edge was never taken (probe run 47796891691: a SwiftUI turn built 6 times, its edge taken none). Off,
+/// its edge stays 0, so nothing animates here and SwiftUI asks for its body only as the curl is built.
 nonisolated private struct LeafEdgeProbe: ViewModifier, Animatable {
     var edge: Double
-    let on: Bool
+    let model: CurlModel?
     var animatableData: Double {
         get { edge }
         set { edge = newValue }
     }
 
     @MainActor func body(content: Content) -> some View {
-        if on { CurlDrawn.edge = edge }
-        return content
+        model?.drawnEdge = edge
+        return content.allowsHitTesting(false)
     }
 }
 
 struct CurlOverlay: View {
     let model: CurlModel
 
-    /// Whether a curl here may be drawn on the Metal layer instead (`-GatefoldMetalCurl`, read once). False, as it is
-    /// without the option, the body reads nothing of the Metal curl's. Tests set it.
+    /// Whether a curl here may be drawn on the Metal layer instead (`LaunchOptions.metalCurl`, read once). False, as
+    /// with `-GatefoldMetalCurl NO`, the body reads nothing of the Metal curl's. Tests set it.
     static var metalMayDraw = LaunchOptions.metalCurl
 
     var body: some View {
         let _ = LaunchOptions.rbTurnProbe ? RBTurnProbe.body() : ()
-        // Read first and alone: a curl the Metal layer draws reads nothing else here, so its finger never draws this again.
+        // Read first: a curl the Metal layer draws reads nothing else here but whether it's still showing, so its finger
+        // never draws this again. Its end must: an overlay that read nothing observed was never drawn again, and every
+        // turn SwiftUI drew after a Metal one (a fade, or a curl whose texture couldn't be made) showed nothing.
         if Self.metalMayDraw && model.drawnByMetal {
+            let _ = model.isActive
             EmptyView()
         } else if model.isActive, let top = model.top {
             let size = model.size
@@ -171,12 +182,14 @@ struct CurlOverlay: View {
                         page(beneath)
                     }
                 }
+                let probing = CurlDrawn.probing
+                let _ = probing ? model.builtBySwiftUI += 1 : ()
                 switch model.style {
                 case .fade:
                     page(top).opacity(1 - model.fade)
                 case .curl:
                     curl(top: top, beneath: model.beneath, size: size)
-                        .modifier(LeafEdgeProbe(edge: Double(model.finger.x / max(1, size.width)), on: CurlDrawn.probing))
+                        .modifier(LeafEdgeProbe(edge: probing ? Double(model.finger.x / max(1, size.width)) : 0, model: probing ? model : nil))
                 }
             }
             .frame(width: size.width, height: size.height)

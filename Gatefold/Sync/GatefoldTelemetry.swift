@@ -276,14 +276,18 @@ final class GatefoldTelemetry: @unchecked Sendable {
     }
 
     /// The launch's hold as he saw it: the longest gap between the frames the app drew in the 5 s after the first,
-    /// in the buckets `LaunchHold.bucket(ms:)` names, and whether the launch was cold or warm. With it, how long from the
-    /// process starting to that first frame in `msBucket`'s steps, left out when the kernel didn't give the start, and
-    /// whether iOS started the process ahead of him (a prewarm), whose time to the first frame includes the wait for
-    /// his tap. A hold moved from after the first frame to before it (gatefold#1070) shows here. Nothing about the shelf.
-    static func launchHoldProperties(ms: Int, kind: LaunchHold.Kind, toFirstFrameMs: Int?, prewarmed: Bool) -> [String: Value] {
+    /// in the buckets `LaunchHold.bucket(ms:)` names, whether the launch was cold or warm, and whether it opened to the
+    /// shelf or into a book. With it, how long from the process starting to that first frame, and to the shelf's covers
+    /// drawn, in `msBucket`'s steps, each left out when the kernel didn't give the start; the covers' time is also left
+    /// out for a launch into a book and for covers not drawn inside the 5 s. And whether iOS started the process ahead
+    /// of him (a prewarm), whose times include the wait for his tap. A hold moved from after the first frame to before
+    /// it (gatefold#1070) shows here. Nothing about the books.
+    static func launchHoldProperties(ms: Int, kind: LaunchHold.Kind, opensTo: LaunchHold.Opens, toFirstFrameMs: Int?,
+                                     toCoversDrawnMs: Int?, prewarmed: Bool) -> [String: Value] {
         var p: [String: Value] = ["longest_hold": .string(LaunchHold.bucket(ms: ms)), "launch": .string(kind.rawValue),
-                                  "prewarmed": .bool(prewarmed)]
+                                  "opens_to": .string(opensTo.rawValue), "prewarmed": .bool(prewarmed)]
         if let toFirstFrameMs { p["to_first_frame"] = .int(msBucket(toFirstFrameMs)) }
+        if opensTo == .shelf, let toCoversDrawnMs { p["to_covers_drawn"] = .int(msBucket(toCoversDrawnMs)) }
         return p
     }
 
@@ -404,25 +408,34 @@ final class GatefoldTelemetry: @unchecked Sendable {
 
     /// Turns' longest frames, counted (`TurnFrames`): for each kind (the first after the open, a tap's, a swipe's) and
     /// bucket of longest frame, how many turns; how many began with their leaf ready, being made, or neither; the leaves
-    /// pictured by main's time for each; the turns in all; and why it was sent. Counts only, nothing about the book.
-    static func turnFramesProperties(_ counts: TurnFrames.Counts, sent: TurnFrames.Sent) -> [String: Value] {
+    /// pictured by main's time for each; how many turns the Metal layer drew, SwiftUI drew (before the Metal pipeline was
+    /// made) or faded; the turns in all; and why it was sent. The summary holding the install's first curl also says
+    /// whether SwiftUI drew it (`first_curl_fallback`). Each says what the Metal curl's pipeline was made into
+    /// (`curl_pipeline_format`: bgr10_xr, bgra8Unorm or none yet) and why it is 8-bit if the screen wanted more
+    /// (`curl_pipeline_fallback`: none, unsupported, or error when Metal turned the extended-range one down). Counts
+    /// only, nothing about the book.
+    static func turnFramesProperties(_ counts: TurnFrames.Counts, sent: TurnFrames.Sent,
+                                     pipeline: CurlPipeline = .notMade) -> [String: Value] {
         // Each turn's longest frame by kind, whether his turns began while their leaf was being pictured, and main's
         // time for each leaf (`TurnFrames.Counts.fields`).
         var p = counts.fields.mapValues { Value.int($0) }
+        if let fellBack = counts.firstCurlFellBack { p["first_curl_fallback"] = .bool(fellBack) }
+        p["curl_pipeline_format"] = .string(pipeline.format)
+        p["curl_pipeline_fallback"] = .string(pipeline.fallback.rawValue)
         p["sent"] = .string(sent.rawValue)
         return p
     }
 
     /// Turns' longest frames, sent now (`turnFramesProperties`). Nothing when no turn is counted.
-    func capture(_ counts: TurnFrames.Counts, sent: TurnFrames.Sent) {
+    func capture(_ counts: TurnFrames.Counts, sent: TurnFrames.Sent, pipeline: CurlPipeline) {
         guard counts.turns > 0 else { return }
-        capture("gatefold_turn_frames", properties: Self.turnFramesProperties(counts, sent: sent))
+        capture("gatefold_turn_frames", properties: Self.turnFramesProperties(counts, sent: sent, pipeline: pipeline))
     }
 
     /// Turns' longest frames, kept for the next launch or return: he left the app, and iOS may end it before a send.
-    func captureLater(_ counts: TurnFrames.Counts, sent: TurnFrames.Sent) {
+    func captureLater(_ counts: TurnFrames.Counts, sent: TurnFrames.Sent, pipeline: CurlPipeline) {
         guard counts.turns > 0 else { return }
-        keep(Deferred(event: "gatefold_turn_frames", properties: Self.turnFramesProperties(counts, sent: sent)))
+        keep(Deferred(event: "gatefold_turn_frames", properties: Self.turnFramesProperties(counts, sent: sent, pipeline: pipeline)))
     }
 
     /// A day's turn hitches as MetricKit measured them (`TurnHitches`): the turns, their hitch and animation time in

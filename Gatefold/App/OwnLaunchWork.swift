@@ -18,24 +18,36 @@ final class OwnLaunchWork {
 
     /// The window's pieces once it has closed (`LaunchWork.text`), with the longest's length first: `ms|text`.
     private(set) var told: String?
+    /// Our own work before the first frame, once the window has closed (`LaunchWork.beforeText`): `ms|text`.
+    private(set) var toldBefore: String?
     /// UI tests only (`LaunchOptions.launchProfile`): main's time decoding a JPEG from launch until the window closed,
     /// `ms|samples N|first <frames>`, the frames the first such sample's innermost, `<` between them.
     private(set) var mainDecode: String?
     @ObservationIgnored private var work = LaunchWork()
     @ObservationIgnored private var closing = false
     @ObservationIgnored private var closed = false
+    /// The pieces running now, outermost first: a piece inside another is named for it and counted in it.
+    @ObservationIgnored private var running: [String] = []
 
     /// Runs `body`, Gatefold's own work on the main thread, as a piece of the launch's: its wall time, the main
     /// thread's CPU time in it, and the machine's load and CPUs as it ends (`LaunchWork`'s bar is on the CPU time when
     /// the machine is short of CPUs, which stretch the wall time).
+    ///
+    /// A piece run inside another is named `outer > inner` and listed before the first frame, but counted in the outer.
     static func measure<T>(_ name: StaticString, _ body: () throws -> T) rethrows -> T {
         let interval = launchSignposts.beginInterval(name)
+        let within = shared.running.last
+        let named = within.map { "\($0) > \(name)" } ?? "\(name)"
+        shared.running.append(named)
         let start = CACurrentMediaTime(), cpu = threadCPU()
         defer {
             let end = CACurrentMediaTime(), used = threadCPU() - cpu
             let load = loadAverage(), cpus = ProcessInfo.processInfo.activeProcessorCount
-            if !shared.closed { shared.work.did("\(name)", from: start, to: end, cpu: used, load: load, cpus: cpus) }
-            observe?("\(name)", end - start, used, load, cpus)
+            shared.running.removeLast()
+            if !shared.closed {
+                shared.work.did(named, from: start, to: end, cpu: used, load: load, cpus: cpus, within: within != nil)
+            }
+            observe?(named, end - start, used, load, cpus)
             launchSignposts.endInterval(name, interval)
         }
         standIn["\(name)"]?()
@@ -71,6 +83,8 @@ final class OwnLaunchWork {
         closed = true
         let longest = work.longest?.ms ?? 0
         told = "\(longest)|\(work.text)"
+        toldBefore = work.beforeText
+        readerLog.notice("launch: our own work before the first frame, \(self.work.ownMsBeforeFirstFrame, privacy: .public) ms (bar \(LaunchWork.beforeBarMs, privacy: .public) ms; of main's CPU where the machine was short of CPUs; a piece inside another counted in it): \(self.work.beforeText, privacy: .public)\(LaunchOptions.launchLabelSuffix, privacy: .public)")
         let starved = work.starvedText
         readerLog.notice("launch: our own work in the 5 s after the first frame, longest \(longest, privacy: .public) ms (bar \(LaunchWork.barMs, privacy: .public) ms; of main's CPU where the machine was short of CPUs\(starved.isEmpty ? "" : "; starved of the CPU, not counted: " + starved, privacy: .public)): \(self.work.text, privacy: .public)\(LaunchOptions.launchLabelSuffix, privacy: .public)")
         #if DEBUG

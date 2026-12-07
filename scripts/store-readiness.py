@@ -100,7 +100,8 @@ TELEMETRY_EVENTS = {
     # its words showed, it was still waiting when sent as slow, or he left first (#821).
     "gatefold_chapter_arrival": {"NSPrivacyCollectedDataTypePerformanceData"},
     # The launch's longest gap between frames in the 5 s after the first (in buckets), whether it was cold or warm
-    # (#813), its time from the process starting to the first frame (in buckets) and whether iOS prewarmed it (#1070).
+    # (#813), its time from the process starting to the first frame (in buckets) and whether iOS prewarmed it (#1070),
+    # whether it opened to the shelf or into a book, and its time to the shelf's covers drawn (in buckets) (#1131).
     "gatefold_launch_hold": {"NSPrivacyCollectedDataTypePerformanceData"},
     # A page built again because it stopped answering a reflow's script, or because WebKit ended its web content process:
     # which of the two, whether the new page was swapped in, how many misses were refused a second rebuild at a place
@@ -114,8 +115,8 @@ TELEMETRY_EVENTS = {
     "gatefold_landing_screen_lag": {"NSPrivacyCollectedDataTypeOtherDiagnosticData"},
     # Page turns' longest frames, counted: for the first turn after the open, a tap's and a swipe's, how many turns had
     # their longest frame in each bucket, how many began with their leaf picture ready, being made or neither, and the
-    # leaves pictured by main's time for each; sent every 50 turns, on closing the book and on leaving the app. How the
-    # app performs: performance data.
+    # leaves pictured by main's time for each, and how many curls the Metal layer drew, SwiftUI drew or faded; sent
+    # every 50 turns, on closing the book and on leaving the app. How the app performs: performance data.
     "gatefold_turn_frames": {"NSPrivacyCollectedDataTypePerformanceData"},
     # Page turns' hitches as MetricKit measured them, about once a day: the turns, their hitch and animation time and a
     # bucket of hitch time per second of turning. How the app performs: performance data.

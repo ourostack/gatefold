@@ -285,10 +285,10 @@ struct GatefoldPlaceTelemetryTests {
         let defaults = try #require(UserDefaults(suiteName: "telemetry-turns-\(UUID().uuidString)"))
         let telemetry = GatefoldTelemetry(configuration: Self.config, defaults: defaults, send: { sent.requests.append($0) })
         var frames = TurnFrames()
-        telemetry.captureLater(frames.take(), sent: .left)
+        telemetry.captureLater(frames.take(), sent: .left, pipeline: .notMade)
         #expect(defaults.data(forKey: GatefoldTelemetry.deferredKey) == nil, "no turns, nothing kept")
         frames.add(.swipe, longestMs: 230)
-        telemetry.captureLater(frames.take(), sent: .left)
+        telemetry.captureLater(frames.take(), sent: .left, pipeline: .notMade)
         #expect(sent.requests.isEmpty)
 
         let nextLaunch = GatefoldTelemetry(configuration: Self.config, defaults: defaults, send: { sent.requests.append($0) })
@@ -462,22 +462,32 @@ struct GatefoldPlaceTelemetryTests {
         #expect(LaunchHoldWatch.launchKind(build: "121", now: 8_000, defaults: defaults) == .warm, "ran until 5,000")
     }
 
-    /// The launch's hold: only its bucket, whether the launch was cold or warm, how long from the process starting to
-    /// the first frame in `msBucket`'s steps (gatefold#1070), and whether iOS started the process ahead of him.
-    @Test func aLaunchHoldSendsOnlyItsBucketItsKindAndItsTimeToTheFirstFrame() {
-        let p = GatefoldTelemetry.launchHoldProperties(ms: 640, kind: .cold, toFirstFrameMs: 2_310, prewarmed: false)
-        #expect(Set(p.keys) == ["longest_hold", "launch", "to_first_frame", "prewarmed"])
+    /// The launch's hold: only its bucket, whether the launch was cold or warm, whether it opened to the shelf or into
+    /// a book, how long from the process starting to the first frame and to the shelf's covers drawn in `msBucket`'s
+    /// steps (gatefold#1070, #1131), and whether iOS started the process ahead of him.
+    @Test func aLaunchHoldSendsOnlyItsBucketItsKindAndItsTimes() {
+        let p = GatefoldTelemetry.launchHoldProperties(ms: 640, kind: .cold, opensTo: .shelf, toFirstFrameMs: 2_310,
+                                                       toCoversDrawnMs: 2_900, prewarmed: false)
+        #expect(Set(p.keys) == ["longest_hold", "launch", "opens_to", "to_first_frame", "to_covers_drawn", "prewarmed"])
         #expect(p["longest_hold"] == .string("<1s"))
         #expect(p["launch"] == .string("cold"))
+        #expect(p["opens_to"] == .string("shelf"))
         #expect(p["to_first_frame"] == .int(4000))
+        #expect(p["to_covers_drawn"] == .int(4000))
         #expect(p["prewarmed"] == .bool(false))
     }
 
-    /// A launch whose process start the kernel didn't give sends no time to its first frame.
-    @Test func aLaunchWithoutItsStartSendsNoTimeToTheFirstFrame() {
-        let p = GatefoldTelemetry.launchHoldProperties(ms: 90, kind: .warm, toFirstFrameMs: nil, prewarmed: true)
-        #expect(Set(p.keys) == ["longest_hold", "launch", "prewarmed"])
+    /// A launch whose process start the kernel didn't give sends no times; one into a book, whose shelf is under it,
+    /// sends no covers' time.
+    @Test func aLaunchWithoutItsStartOrIntoABookSendsNoTimeItCannotKnow() {
+        let p = GatefoldTelemetry.launchHoldProperties(ms: 90, kind: .warm, opensTo: .shelf, toFirstFrameMs: nil,
+                                                       toCoversDrawnMs: nil, prewarmed: true)
+        #expect(Set(p.keys) == ["longest_hold", "launch", "opens_to", "prewarmed"])
         #expect(p["prewarmed"] == .bool(true))
+        let book = GatefoldTelemetry.launchHoldProperties(ms: 90, kind: .cold, opensTo: .book, toFirstFrameMs: 1_200,
+                                                          toCoversDrawnMs: nil, prewarmed: false)
+        #expect(Set(book.keys) == ["longest_hold", "launch", "opens_to", "to_first_frame", "prewarmed"])
+        #expect(book["opens_to"] == .string("book"))
     }
 
     /// The reopen picture as he left (gatefold#850): how long its drawing held main, bucketed, and whether one was kept.
@@ -769,15 +779,49 @@ struct GatefoldPlaceTelemetryTests {
         var frames = TurnFrames()
         frames.add(.tap, longestMs: 80)
         let p = GatefoldTelemetry.turnFramesProperties(frames.take(), sent: .left)
-        var keys: Set<String> = ["turns", "sent", "leaf_ready", "leaf_making", "leaf_absent",
-                                 "leaf_ms_lt25", "leaf_ms_25_50", "leaf_ms_50_100", "leaf_ms_ge100"]
+        var keys: Set<String> = ["turns", "sent", "curl_pipeline_format", "curl_pipeline_fallback", "leaf_ready", "leaf_making", "leaf_absent",
+                                 "leaf_ms_lt25", "leaf_ms_25_50", "leaf_ms_50_100", "leaf_ms_ge100",
+                                 "drawn_metal", "drawn_swiftui", "drawn_fade"]
         for kind in ["first", "tap", "swipe"] {
             for bucket in ["lt50", "50_100", "100_200", "200_400", "ge400"] { keys.insert("\(kind)_\(bucket)") }
         }
         #expect(Set(p.keys) == keys)
-        for (key, value) in p where key != "sent" {
+        for (key, value) in p where !["sent", "curl_pipeline_format", "curl_pipeline_fallback"].contains(key) {
             guard case .int = value else { Issue.record("\(key) is a count"); continue }
         }
+    }
+
+    /// The summary holding the install's first curl says, as a boolean, whether SwiftUI drew it before the Metal
+    /// pipeline was made (gatefold#1048). It's the only key added; the next summary doesn't carry it.
+    @Test func theInstallsFirstCurlSaysWhetherItFellBack() {
+        var frames = TurnFrames()
+        frames.add(.tap, longestMs: 900, drawn: .swiftui, firstCurlOfInstall: true)
+        let first = GatefoldTelemetry.turnFramesProperties(frames.take(), sent: .closed)
+        #expect(first["first_curl_fallback"] == .bool(true))
+        frames.add(.tap, longestMs: 30, drawn: .metal)
+        let next = GatefoldTelemetry.turnFramesProperties(frames.take(), sent: .closed)
+        #expect(next["first_curl_fallback"] == nil)
+        #expect(Set(first.keys) == Set(next.keys).union(["first_curl_fallback"]))
+    }
+
+    /// Each summary says what the curl's pipeline was made into, and why it is 8-bit when the screen wanted extended
+    /// range: a device that renders none (CI's simulator, family Apple2), or Metal turning the extended-range one down.
+    /// Strings from a fixed set, nothing about the book.
+    @Test func aTurnSummarySaysWhatTheCurlsPipelineWasMadeInto() {
+        var frames = TurnFrames()
+        frames.add(.tap, longestMs: 30, drawn: .metal)
+        let unsupported = GatefoldTelemetry.turnFramesProperties(
+            frames.take(), sent: .closed, pipeline: CurlPipeline(format: "bgra8Unorm", fallback: .unsupported))
+        #expect(unsupported["curl_pipeline_format"] == .string("bgra8Unorm"))
+        #expect(unsupported["curl_pipeline_fallback"] == .string("unsupported"))
+        frames.add(.tap, longestMs: 30, drawn: .metal)
+        let wide = GatefoldTelemetry.turnFramesProperties(
+            frames.take(), sent: .closed, pipeline: CurlPipeline(format: "bgr10_xr", fallback: .none))
+        #expect(wide["curl_pipeline_format"] == .string("bgr10_xr"))
+        #expect(wide["curl_pipeline_fallback"] == .string("none"))
+        frames.add(.tap, longestMs: 900, drawn: .swiftui)
+        let early = GatefoldTelemetry.turnFramesProperties(frames.take(), sent: .left)
+        #expect(early["curl_pipeline_format"] == .string("none"), "a summary sent before the pipeline is made says so")
     }
 
     /// A day's turn hitches from MetricKit: the turns, their hitch and animation time in whole ms (hitch ms per second is

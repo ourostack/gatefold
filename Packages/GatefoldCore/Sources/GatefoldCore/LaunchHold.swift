@@ -1,6 +1,6 @@
 /// The launch's hold, for counts-only telemetry: the longest gap between the frames the app drew in the 5 s after the
-/// first (each a turn of the main thread's display link), in the buckets `bucket(ms:)` names, and whether the launch was
-/// cold or warm. CI's simulators held 1.7 to 3.4 s after the first frame even on quiet runners (gatefold probe run
+/// first (each a turn of the main thread's display link), in the buckets `bucket(ms:)` names, whether the launch was
+/// cold or warm, and how long after the first frame the shelf's covers were drawn (`coversDrawn(at:)`). CI's simulators held 1.7 to 3.4 s after the first frame even on quiet runners (gatefold probe run
 /// 46546704347), so only devices can say whether he feels any of it. Nothing about the books or the shelf.
 ///
 /// The app calls `frame(at:)` with each frame's time until `isOver`, or `left()` if it leaves the screen first, then
@@ -27,6 +27,9 @@ public struct LaunchHold: Sendable {
     /// when its code is unlikely to still be in memory. Warm: it ran this build within the hour. The device's boot time
     /// would say more, but Apple lets nothing derived from it leave the device (required reason 35F9.1).
     public enum Kind: String, Sendable { case cold, warm }
+
+    /// What the launch opened to: the shelf, or a book reopened over it.
+    public enum Opens: String, Sendable { case shelf, book }
 
     private let firstFrame: Double
     private var last: Double
@@ -64,6 +67,22 @@ public struct LaunchHold: Sendable {
         guard !isOver else { return }
         leftTheScreen = true
         isOver = true
+    }
+
+    /// How long after the first frame the shelf's covers were drawn, in milliseconds: nil until then, and if they
+    /// weren't drawn inside the window.
+    public private(set) var coversDrawnMs: Int?
+
+    /// The shelf's covers were drawn on the frame at `seconds`. Only the first time counts, and only inside the window.
+    public mutating func coversDrawn(at seconds: Double) {
+        guard !isOver, coversDrawnMs == nil, seconds <= firstFrame + Self.window else { return }
+        coversDrawnMs = Int((max(0, seconds - firstFrame) * 1_000).rounded())
+    }
+
+    /// The shelf's covers are drawn when every cover in view is `settled` (its jacket, or its typeset cover when the
+    /// book has none). A shelf with no cover in view yet, before its first layout says which are, isn't.
+    public static func coversDrawn(inView: some Collection<String>, settled: (String) -> Bool) -> Bool {
+        !inView.isEmpty && inView.allSatisfy(settled)
     }
 
     /// The longest gap between frames so far, in milliseconds.

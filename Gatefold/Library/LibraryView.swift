@@ -811,6 +811,11 @@ struct CoverView: View {
 /// With this board (by day), and also in the dark without it, the first page turn showed no RenderBox pipeline compile
 /// (probe runs 47554494967, 47558845171); before #1045 it compiled 490 to 1040 ms (gatefold#1047). Why the dark is
 /// clean is unknown. A curl drawn with Metal of its own removes the dependency (gatefold#1048).
+///
+/// So the board stays drawn by `ImageRenderer`, though its first use makes RenderBox's Metal device on main as the shelf
+/// first draws (26 to 46 ms of the launch on CI's iPad, gatefold#1131): drawn with Core Graphics instead (#1135), the
+/// first turn after a cold launch held the screen 631 to 945 ms against 106 to 367 ms on main (FirstTurnUITests, run
+/// 47806777982 against main runs 47742408817 to 47783536402).
 struct CoverBoard: View {
     /// Room for the halo around the board: its tail reaches 31 pt below and 23 pt to the sides.
     static let reach: CGFloat = 36
