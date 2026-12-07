@@ -72,11 +72,16 @@ final class SheetFirstOpenUITests: XCTestCase {
         return app.buttons["reader.search"].exists
     }
 
-    func testSearchOpensAsFastTheFirstTime2() { testSearchOpensAsFastTheFirstTime() }
-    func testSearchOpensAsFastTheFirstTime3() { testSearchOpensAsFastTheFirstTime() }
-    func testSearchOpensAsFastTheFirstTime4() { testSearchOpensAsFastTheFirstTime() }
+    func testAfterField1() { run(first: "plainfield") }
+    func testAfterField2() { run(first: "plainfield") }
+    func testAfterList1() { run(first: "plainlist") }
+    func testAfterList2() { run(first: "plainlist") }
+    func testAfterTextField1() { run(first: "plaintf") }
+    func testAfterTextField2() { run(first: "plaintf") }
 
-    func testSearchOpensAsFastTheFirstTime() {
+    func testSearchOpensAsFastTheFirstTime() { run(first: "plain") }
+
+    private func run(first: String) {
         app.launchArguments = common + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
                                         "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.52"]
         app.launchEnvironment = clock.environment()
@@ -85,8 +90,9 @@ final class SheetFirstOpenUITests: XCTestCase {
 
         // The launch's first sheet, so Search's first open pays only for Search.
         openControls()
-        clock.open("plain")
-        let plain = app.buttons["plain.close"].firstMatch
+        clock.open(first)
+        print("FIRSTOPEN first sheet: \(first)")
+        let plain = app.buttons["\(first).close"].firstMatch
         XCTAssertTrue(readsUntil(reads: 30) { plain.exists }.ok, "the plain sheet came up")
         plain.tap()
         XCTAssertTrue(readsUntil(reads: 30) { !plain.exists }.ok, "the plain sheet closed")

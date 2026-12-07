@@ -34,6 +34,10 @@ struct ReaderScreen: View {
     /// UI tests only: a sheet with nothing in it, which a test opens first so the launch's first presentation, a cost
     /// every sheet's first open shares, is paid before the sheet it times (`SheetFirstOpenUITests`).
     @State private var showPlainSheet = false
+    @State private var showFieldSheet = false
+    @State private var showListSheet = false
+    @State private var showTextFieldSheet = false
+    @State private var probeWords = ""
     #endif
     /// A posture forced for screenshots and UI tests; nil follows the device.
     @State private var forced: Posture? = LaunchOptions.forcedPosture
@@ -394,8 +398,34 @@ struct ReaderScreen: View {
                 showSearch = true
             case "appearance": showAppearance = true
             case "plain": showPlainSheet = true
+            case "plainfield": showFieldSheet = true
+            case "plainlist": showListSheet = true
+            case "plaintf": showTextFieldSheet = true
             default: break
             }
+        }
+        .sheet(isPresented: $showFieldSheet) {
+            VStack {
+                Button("Close") { showFieldSheet = false }.accessibilityIdentifier("plainfield.close")
+                ProbeSearchField().frame(height: 44)
+                Spacer()
+            }
+            .padding(20)
+        }
+        .sheet(isPresented: $showTextFieldSheet) {
+            VStack {
+                Button("Close") { showTextFieldSheet = false }.accessibilityIdentifier("plaintf.close")
+                TextField("Words in this book", text: $probeWords).frame(height: 44)
+                Spacer()
+            }
+            .padding(20)
+        }
+        .sheet(isPresented: $showListSheet) {
+            VStack {
+                Button("Close") { showListSheet = false }.accessibilityIdentifier("plainlist.close")
+                List { ForEach(0..<3, id: \.self) { Text("Row \($0)") } }.listStyle(.plain)
+            }
+            .padding(20)
         }
         .sheet(isPresented: $showPlainSheet) {
             Button("Close") { showPlainSheet = false }
@@ -1338,5 +1368,13 @@ private struct ShelfBuildsProbe: View {
             .accessibilityValue("\(ShelfBuilds.shared.count)")
             .allowsHitTesting(false)
     }
+}
+#endif
+
+#if DEBUG
+/// Probe only: a bare UISearchTextField.
+private struct ProbeSearchField: UIViewRepresentable {
+    func makeUIView(context: Context) -> UISearchTextField { UISearchTextField() }
+    func updateUIView(_ field: UISearchTextField, context: Context) {}
 }
 #endif
