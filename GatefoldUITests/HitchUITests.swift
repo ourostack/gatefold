@@ -411,13 +411,21 @@ struct FrameClock {
         run(tail: tail, profiled: false, during: action).times
     }
 
+    /// The frame log's text from just before `action` to `tail` seconds after it, for a caller that reads more than
+    /// the frame times (a turn's span, `FrameHitches.turnFrames`); nil as `frames`.
+    func log(tail: TimeInterval, during action: () -> Void) -> String? {
+        run(tail: tail, profiled: false, during: action).text
+    }
+
     /// As `frames`, with the profile of main the app wrote after them (`StackProfile.text`), for a launch with
     /// `environment(profiles: true)`.
     func profile(tail: TimeInterval, during action: () -> Void) -> (times: [Double]?, profile: String?) {
-        run(tail: tail, profiled: true, during: action)
+        let got = run(tail: tail, profiled: true, during: action)
+        return (got.times, got.profile)
     }
 
-    private func run(tail: TimeInterval, profiled: Bool, during action: () -> Void) -> (times: [Double]?, profile: String?) {
+    private func run(tail: TimeInterval, profiled: Bool, during action: () -> Void)
+        -> (times: [Double]?, profile: String?, text: String?) {
         let files = FileManager.default
         let started = directory.appendingPathComponent(FrameLogNames.startedFile)
         let written = directory.appendingPathComponent(FrameLogNames.framesFile)
@@ -425,14 +433,16 @@ struct FrameClock {
         try? files.createDirectory(at: directory, withIntermediateDirectories: true)
         for url in [started, written, profile] { try? files.removeItem(at: url) }
         post(FrameLogNames.startNotification)
-        guard wait(for: started, timeout: 30) else { return (nil, nil) }
+        guard wait(for: started, timeout: 30) else { return (nil, nil, nil) }
         action()
         RunLoop.current.run(until: Date().addingTimeInterval(tail))
         post(FrameLogNames.stopNotification)
-        guard wait(for: written, timeout: 30), let text = try? String(contentsOf: written, encoding: .utf8) else { return (nil, nil) }
+        guard wait(for: written, timeout: 30), let text = try? String(contentsOf: written, encoding: .utf8) else {
+            return (nil, nil, nil)
+        }
         let times = FrameHitches.parse(text).times
-        guard profiled, wait(for: profile, timeout: 60) else { return (times, nil) }
-        return (times, try? String(contentsOf: profile, encoding: .utf8))
+        guard profiled, wait(for: profile, timeout: 60) else { return (times, nil, text) }
+        return (times, try? String(contentsOf: profile, encoding: .utf8), text)
     }
 
     /// Has the reader open `sheet` (one of `FrameLogNames.sheets`) as its button would, without XCTest reading the

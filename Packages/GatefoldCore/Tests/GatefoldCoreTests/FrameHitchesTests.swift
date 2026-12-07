@@ -89,3 +89,60 @@ struct FrameHitchesTests {
         #expect(FrameHitches.peakRatio(times: [], window: 1) == 0)
     }
 }
+
+/// A turn's frames are the ones from its start until it landed (`turn <began> <ended>` in the app's frame log), not
+/// the whole log: the log runs 2.5 s past the tap, and the test's own work after the landing (its landing check takes
+/// pictures of the page on main) fell in it. In main run 47729087291 (job 146343010932) the folded Duo's first turns'
+/// longest frames read 302, 224 and 182 ms over the log, while the app's own count of the turns' frames read 120, 185
+/// and 116 ms: the 224 ms that failed FirstTurn by 3 ms was no frame of the turn.
+struct TurnFramesWindowTests {
+    let refresh = 1.0 / 60
+
+    /// 60 Hz frames from `start` to `end`, with one frame `gapMs` late ending at `gapEnd`, if given.
+    func log(from start: Double = 100, to end: Double = 103, gapMs: Double? = nil, gapEnd: Double = 0,
+             turns: [(Double, Double)] = [(100.5, 101.2)]) -> String {
+        var times = stride(from: start, through: end, by: refresh).map { $0 }
+        if let gap = gapMs {
+            let begin = gapEnd - gap / 1000
+            times = (times.filter { $0 < begin || $0 > gapEnd } + [begin, gapEnd]).sorted()
+        }
+        return (["refresh \(refresh)"] + times.map { String($0) } + turns.map { "turn \($0.0) \($0.1)" })
+            .joined(separator: "\n") + "\n"
+    }
+
+    func longest(_ text: String) -> Double? {
+        FrameHitches.turnFrames(text).map { FrameHitches.analyze(times: $0).longestMs }
+    }
+
+    @Test func aLongFrameAfterTheTurnLandedIsNotTheTurns() throws {
+        let ms = try #require(longest(log(gapMs: 224, gapEnd: 102.0)))
+        #expect(ms < 20, "the turn's longest frame is a refresh, not the 224 ms frame after it landed: \(ms) ms")
+    }
+
+    @Test func aLongFrameBeforeTheTurnBeganIsNotTheTurns() throws {
+        let ms = try #require(longest(log(gapMs: 300, gapEnd: 100.3)))
+        #expect(ms < 20, "the turn's longest frame is a refresh, not the 300 ms frame before it: \(ms) ms")
+    }
+
+    @Test func aLongFrameInTheTurnIsTheTurns() throws {
+        let ms = try #require(longest(log(gapMs: 302, gapEnd: 101.0)))
+        #expect(abs(ms - 302) < 1, "the turn's own 302 ms frame: \(ms) ms")
+    }
+
+    /// A frame that began before the turn landed and ended after is the turn's: it held the turn's last frame.
+    @Test func aLongFrameAcrossTheLandingIsTheTurns() throws {
+        let ms = try #require(longest(log(gapMs: 250, gapEnd: 101.35)))
+        #expect(abs(ms - 250) < 1, "the frame the landing waited on: \(ms) ms")
+    }
+
+    /// A frame that began before the turn and ended in it is the turn's too: the tap waited on it.
+    @Test func aLongFrameAcrossTheTurnsStartIsTheTurns() throws {
+        let ms = try #require(longest(log(gapMs: 250, gapEnd: 100.6)))
+        #expect(abs(ms - 250) < 1, "the frame the turn's start waited on: \(ms) ms")
+    }
+
+    /// No turn in the log, no turn's frames: the test fails saying so rather than judging the whole log.
+    @Test func aLogWithNoTurnHasNoTurnFrames() {
+        #expect(FrameHitches.turnFrames(log(turns: [])) == nil)
+    }
+}
