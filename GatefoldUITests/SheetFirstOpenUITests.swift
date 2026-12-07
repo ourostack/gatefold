@@ -72,20 +72,52 @@ final class SheetFirstOpenUITests: XCTestCase {
         return app.buttons["reader.search"].exists
     }
 
-    func testSearchOpensAsFastTheFirstTime() {
+    func testYourPageFirst1() { run(plainFirst: false) }
+    func testYourPageFirst2() { run(plainFirst: false) }
+    func testYourPageFirst3() { run(plainFirst: false) }
+    func testYourPageFirst4() { run(plainFirst: false) }
+    func testPlainFirst1() { run(plainFirst: true) }
+    func testPlainFirst2() { run(plainFirst: true) }
+    func testPlainFirst3() { run(plainFirst: true) }
+    func testPlainFirst4() { run(plainFirst: true) }
+
+    func testSearchOpensAsFastTheFirstTime() { run(plainFirst: true) }
+
+    private func run(plainFirst: Bool) {
         app.launchArguments = common + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
                                         "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.52"]
         app.launchEnvironment = clock.environment()
         app.launch()
         _ = ReaderReads.settle(app, "the opened page") { print("FIRSTOPEN \($0)") }
 
-        // The launch's first sheet, so Search's first open pays only for Search.
-        openControls()
-        clock.open("plain")
-        let plain = app.buttons["plain.close"].firstMatch
-        XCTAssertTrue(readsUntil(reads: 30) { plain.exists }.ok, "the plain sheet came up")
-        plain.tap()
-        XCTAssertTrue(readsUntil(reads: 30) { !plain.exists }.ok, "the plain sheet closed")
+        if plainFirst {
+            // The launch's first sheet, timed with two repeats: the first-sheet cost on its own.
+            var plainHeld: [Double] = []
+            for open in 1...3 {
+                openControls()
+                RunLoop.current.run(until: Date().addingTimeInterval(open == 1 ? Self.quiet : 1))
+                let times = clock.frames(tail: Self.tail) { clock.open("plain") }
+                let h = FrameHitches.analyze(times: times ?? [])
+                print(String(format: "FIRSTOPEN plain | open %d | longest %.0f ms at %.2f s | frames %d", open, h.longestMs,
+                             h.longestAt, h.frames))
+                plainHeld.append(h.longestMs)
+                let plain = app.buttons["plain.close"].firstMatch
+                XCTAssertTrue(readsUntil(reads: 30) { plain.exists }.ok, "the plain sheet came up")
+                plain.tap()
+                XCTAssertTrue(readsUntil(reads: 30) { !plain.exists }.ok, "the plain sheet closed")
+            }
+            if let f = plainHeld.first, let r = plainHeld.dropFirst().max() {
+                print(String(format: "FIRSTOPEN plain | gap %.0f ms", f - r))
+            }
+        } else {
+            // As main runs it: Your Page first.
+            openControls()
+            clock.open("appearance")
+            let yourPage = app.buttons["appearance.close"].firstMatch
+            XCTAssertTrue(readsUntil(reads: 30) { yourPage.exists }.ok, "Your Page came up")
+            yourPage.tap()
+            XCTAssertTrue(readsUntil(reads: 30) { !yourPage.exists }.ok, "Your Page closed")
+        }
 
         var held: [Double] = []
         for open in 1...Self.opens {
@@ -118,6 +150,7 @@ final class SheetFirstOpenUITests: XCTestCase {
             XCTAssertTrue(gone.ok, "open \(open): Search closed")
         }
         guard held.count == Self.opens, let first = held.first, let slowest = held.dropFirst().max() else { return }
+        print(String(format: "FIRSTOPEN search | gap %.0f ms | %@", first - slowest, plainFirst ? "plain first" : "Your Page first"))
         XCTAssertLessThanOrEqual(first, slowest + Self.overRepeatsMs,
                                  "the first open held the screen \(Int(first)) ms, the repeats at most \(Int(slowest)) ms")
     }
