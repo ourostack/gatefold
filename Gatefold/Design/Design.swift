@@ -189,9 +189,6 @@ enum LaunchOptions {
         guard isUITest else { return nil }
         return defaults.string(forKey: "GatefoldWebWarmup").flatMap(WebWarmup.Start.init(rawValue:))
     }
-    /// UI tests only: an open doesn't wait for the warm page after its parse (`WebWarmup.untilUpForOpen`): its first
-    /// spread takes the warm web view as it is. One arm of the measurement that chose the wait (gatefold#94).
-    static var openTakesWarmEarly: Bool { isUITest && defaults.bool(forKey: "GatefoldOpenTakesWarmEarly") }
     /// UI tests only: no book opens behind the shelf, as on a shelf with no book of Reading Now on the device; the
     /// web warm-up still runs.
     static var noWarmReaders: Bool { isUITest && defaults.bool(forKey: "GatefoldNoWarmReaders") }

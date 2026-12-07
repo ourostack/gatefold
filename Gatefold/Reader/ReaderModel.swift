@@ -982,8 +982,7 @@ final class ReaderModel {
             revealing = false
             guard !pageReady, !isClosed else { return }
             let webView = host?.navigator.firstSpreadWebView?.rawValue
-            readerLog.notice("first page ready after \(Date().timeIntervalSince(self.isWarming ? self.openedAt : self.askedAt), privacy: .public) s\(self.isWarming ? " (behind the shelf)" : "", privacy: .public); its web view \(self.host?.firstSpreadWarmth ?? "unknown", privacy: .public)")
-            host?.markWarmthForTest()
+            readerLog.notice("first page ready after \(Date().timeIntervalSince(self.isWarming ? self.openedAt : self.askedAt), privacy: .public) s\(self.isWarming ? " (behind the shelf)" : "", privacy: .public); its web view \(webView ?? "unknown", privacy: .public)")
             GatefoldTelemetry.shared.capture("gatefold_open", properties: GatefoldTelemetry.openProperties(
                 msToFirstPage: Int(Date().timeIntervalSince(self.isWarming ? self.openedAt : self.askedAt) * 1000),
                 behindShelf: self.isWarming, forced: false, webView: webView))
@@ -1316,8 +1315,7 @@ final class ReaderModel {
             await holdForOpenPlace()
             guard !pageReady, !isClosed else { return }
             let webView = host?.navigator.firstSpreadWebView?.rawValue
-            readerLog.notice("first page forced ready after \(Date().timeIntervalSince(self.openedAt), privacy: .public) s; its web view \(self.host?.firstSpreadWarmth ?? "unknown", privacy: .public)")
-            host?.markWarmthForTest()
+            readerLog.notice("first page forced ready after \(Date().timeIntervalSince(self.openedAt), privacy: .public) s; its web view \(webView ?? "unknown", privacy: .public)")
             GatefoldTelemetry.shared.capture("gatefold_open", properties: GatefoldTelemetry.openProperties(
                 msToFirstPage: Int(Date().timeIntervalSince(self.openedAt) * 1000), behindShelf: self.isWarming, forced: true,
                 webView: webView))
