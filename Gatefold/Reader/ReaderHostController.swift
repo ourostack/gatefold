@@ -538,6 +538,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // heard every key and passed none on: the standby page under the Cloud's catch-up slip took it from the
         // reader, and no key turned (probe run 46358051558).
         navigator.becomesFirstResponderOnAppear = false
+        // Every turn is covered by the reader's own leaf until the page beneath has drawn, so a turn into the next
+        // chapter needs neither Readium's snapshot nor the 0.1 s it held it for: 100 ms of the 125 to 294 ms such a
+        // turn took on the iPad (probe 47782598339), against 2 to 40 ms within a chapter.
+        navigator.appCoversSlides = true
         return navigator
     }
 

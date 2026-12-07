@@ -58,7 +58,7 @@ packages:
     # its web view is handed on, so a stopped request is never answered (ourostack/swift-toolkit#45). Keep Packages/GatefoldCloud/Package.swift on the same revision: both are the package
     # `swift-toolkit`.
     url: https://github.com/ourostack/swift-toolkit
-    revision: bb7dccc3f17dba36970be139242e4d701e4001af
+    revision: b47429d4c9209975d03fbffb4b6bcf8ae88812fd
   # Ouro UI for Apple: the shelf's empty states, the sync banner, Fine-Tune's rows and their buttons are its OuroHX;
   # the UI tests' Ouro Feel checks are its OuroFeel (Feel's reader checks shipped in 0.11.0,
   # ourostack/ouro-ui-apple#200).
