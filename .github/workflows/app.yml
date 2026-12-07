@@ -12,11 +12,14 @@ run-name: ${{ github.event.inputs.sha && format('Verify {0}', github.event.input
 # passed: #733 merged a failing unit test while they ran on main only, and the check passed on the compile alone.
 # The merge queue only compiles.
 #
-# Two tiers (gatefold#39, #198). A pull request runs the build, the unit tests, GatefoldCore and at most five UI shards,
-# picked by the paths it touches: an iPad and a Duo smoke on every app change, and the place and taps guards when it
-# touches that code (`changes` output `fired`; the lists are the Gatefold agent's). Main runs the full UI suite on its
-# newest commit: one run at a time, never cancelled, and a newer push replaces the one waiting (see `concurrency`); a
-# red main is fixed as AGENTS.md says ("CI").
+# Two tiers (gatefold#39, #198). A pull request that changes the app runs the build, the unit tests and GatefoldCore,
+# and no UI shard (`changes` sets `native=false` on a pull request and in the merge queue): UI shards run on a pull
+# request only when it changes what App's macOS jobs run. The unit tests' job first launches the app once with no
+# XCTest, as Real unfold does, opens a book and fails on a crash (scripts/ci-launch-check.sh): #1141 crashed every
+# launch, ran no UI test before it merged, and main's run 47858750721 lost all 61 shards to it. The guards `changes`
+# names for a change (`fired`; the lists are the Gatefold agent's) pick its shards only on such a pull request. Main
+# runs the full UI suite on its newest commit: one run at a time, never cancelled, and a newer push replaces the one
+# waiting (see `concurrency`); a red main is fixed as AGENTS.md says ("CI").
 # Each new simulator's first boot holds the runner's load at 500 to 760 for about 15 min (#198), so fewer shards per
 # pull request is the lever, not more.
 #
@@ -733,6 +736,8 @@ jobs:
           python3 -I scripts/ci-verify-jobs.py --selftest
       - name: The review panel names its exported screenshots, and fails on an empty set
         run: python3 -I scripts/ci-panel-shots.py --selftest
+      - name: The launch check fails on a crash report since its launch or the app gone, and passes a slow open (main run 47858750721)
+        run: sh scripts/ci-launch-check.sh --selftest
       - name: A main commit skips the suite only on proof of its own tree (a mismatched tree or a red run proves nothing)
         run: python3 -I scripts/ci-proof.py --selftest
       - name: A merge-group failure cancels only the queue's other runs on its commit, never main's or a pull request's
@@ -2479,13 +2484,23 @@ jobs:
         env:
           CI_SIMULATOR_BUDGET: "1740" # the step's 30 min less one: it ends with its own message, never killed
         run: python3 -I scripts/ci-simulator.py wait gatefold-duo "iPhone Duo" 1200
+      - name: The app launches with no XCTest, opens a book and doesn't crash
+        # A pull request runs no UI shard, so this is its one launch of the app: the way Real unfold launches it
+        # (`simctl launch -GatefoldUITest YES`), into a book. It fails on a crash report since the launch or the app
+        # gone; a slow open that keeps running passes. #1141 crashed every open and merged (main run 47858750721).
+        # About a minute; the unit tests still run when it fails, and start from a fresh install.
+        id: launchcheck
+        timeout-minutes: 4
+        run: sh scripts/ci-launch-check.sh "$UDID" "$(ls -d "$RUNNER_TEMP"/dd/Build/Products/*-iphonesimulator/Gatefold.app | head -1)" "$RUNNER_TEMP/launch-check" 150
       - id: left_unit
+        if: ${{ !cancelled() && (success() || steps.launchcheck.outcome == 'failure') }}
         uses: ./.github/actions/time-left
         with:
           limit: "58" # the job's timeout-minutes
           boot: "30" # the simulator wait step's timeout-minutes
       - name: Unit tests
         id: tests
+        if: ${{ !cancelled() && (success() || steps.launchcheck.outcome == 'failure') }}
         timeout-minutes: ${{ fromJSON(steps.left_unit.outputs.minutes) }}
         env:
           STEP_UNTIL: ${{ steps.left_unit.outputs.until }}
@@ -2527,7 +2542,9 @@ jobs:
         with:
           name: unit-results-${{ github.run_attempt }}${{ github.job == 'unit-retry' && '-retry' || '' }}
           retention-days: ${{ job.status != 'failure' && 3 || 0 }} # 0: the repository's default
-          path: ${{ runner.temp }}/unit.log
+          path: |
+            ${{ runner.temp }}/unit.log
+            ${{ runner.temp }}/launch-check
       - uses: actions/upload-artifact@v4
         # The result bundle only when the job did not pass: it is large (gatefold#127).
         if: failure() || cancelled()
