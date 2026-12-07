@@ -287,6 +287,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard !LaunchOptions.noChapterKeptReady, let model = weakModel, model.pageReady, !model.isClosed, !isTurning, counter == nil, !countPausedForTurns,
               chapterReadyForward != forward else { return }
         chapterReadyForward = forward
+        if LaunchOptions.isUITest, LaunchOptions.loseKeptChapterLoad, !chapterLoadLost,
+           let here = navigator.currentLocation.map({ Self.fileName($0.href.string) }),
+           let index = publication.readingOrder.firstIndex(where: { Self.fileName($0.href) == here }),
+           publication.readingOrder.indices.contains(index + (forward ? 1 : -1)) {
+            loseLoadMessages(of: Self.fileName(publication.readingOrder[index + (forward ? 1 : -1)].href))
+        }
         navigator.preload(previousPositions: forward ? 0 : 1, nextPositions: forward ? 1 : 0)
         readerLog.notice("chapter ready: the one \(forward ? "after" : "before", privacy: .public) loads beside the page; the app's footprint \(MemoryFootprint.text(MemoryFootprint.appBytes()), privacy: .public)")
     }
@@ -7591,6 +7597,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if loadsPaused { return waitOnStalled(id, for: StalledLoads<Int>.replaceAfter) }
         guard let due = stalledLoads.due(id, ms: ms, heldMs: { HeldMain.shared.heldMs(fromMs: $0, toMs: $1, also: $2, nowMs: ms) }) else { return }
         let inView = navigator.viewIfLoaded.flatMap { Self.webViewOnScreen(in: $0) } === load.webView
+        // UI tests (`-GatefoldLoseKeptChapterLoad`): the kept chapter that lost its load stands still beside the page
+        // unreplaced, so the test's jump lands in it as a jump made within `replaceAfter` of its loss would.
+        if LaunchOptions.isUITest, LaunchOptions.loseKeptChapterLoad, !inView {
+            readerLog.notice("UI test: load \(id, privacy: .public) stands still beside the page, left for the jump to land in")
+            return
+        }
         switch due.step {
         case .wait:
             readerLog.notice("chapter load: load \(id, privacy: .public)'s wait had the main thread held more than \(StalledLoads<Int>.heldMs, privacy: .public) ms; it waits again, since only time main answered counts (gatefold#858)")

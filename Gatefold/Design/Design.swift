@@ -529,6 +529,17 @@ enum LaunchOptions {
         false
         #endif
     }
+    /// UI tests: the chapter kept ready beside the page (`ReaderHostController.prepareNextChapter`) loses its script's
+    /// load messages as `loseChapterLoad`'s jump does, so a jump that lands in it lands in a chapter that never placed.
+    /// The reader replaces such a chapter 3 s after it stands still (`StalledLoads.replaceAfter`); under this flag it
+    /// is left beside the page, so the test's jump, tens of seconds later, still finds it broken.
+    static var loseKeptChapterLoad: Bool {
+        #if DEBUG
+        defaults.bool(forKey: "GatefoldLoseKeptChapterLoad")
+        #else
+        false
+        #endif
+    }
     /// UI tests: a Contents jump never comes back, a chapter load that never ends (gatefold#173).
     static var hangLinkJumps: Bool {
         #if DEBUG
