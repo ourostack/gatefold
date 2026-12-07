@@ -76,6 +76,11 @@ public struct FrameHitches: Equatable, Sendable {
                             longestAt: worst?.longestAt ?? 0)
     }
 
+    /// The frames of a log that are its turn's: those a turn's own frames could have been. Today, the whole log.
+    public static func turnFrames(_ text: String) -> [Double]? {
+        parse(text).times
+    }
+
     /// The frame log's text: `refresh <seconds>` (what the display link reported), then a frame time a line.
     public static func parse(_ text: String) -> (refresh: Double?, times: [Double]) {
         var refresh: Double?, times: [Double] = []
