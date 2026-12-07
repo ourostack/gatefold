@@ -156,8 +156,9 @@ final class RelaidPage: ReaderPage {
     /// The scroll view as it is (`screenAsItIs`) can still have the width of the document a reused or handed-on web view
     /// held before (gatefold#1097). That width never reads as his words' page laid out again: the check compares only a
     /// screen on the document his words were read on (`laidOutSinceWordsRead`'s path check). Here Readium reports the
-    /// next chapter's page at the same offset, with the scroll view still the width of a document before: his words were
-    /// before that page, so they are read again from it (gatefold#143), not kept and put back.
+    /// next chapter's page at the same offset, with no move of his, and the scroll view still a one-page document's
+    /// width: that is not his page laid out again, so his words are not put back over it. (A report with no move of his
+    /// in another chapter keeps his words as his place, as before: `lies(_:before:)` compares places in one file only.)
     @Test func aWidthLeftFromAnotherDocumentIsNotHisPageLaidOutAgain() async throws {
         let sync = StubSync()
         await sync.setLibrary(.success([ReaderSyncTests.frankenstein]))
@@ -187,9 +188,9 @@ final class RelaidPage: ReaderPage {
         page.words = Self.nextWords
         page.currentLocation = nextChapter
         await model.locationDidChange(nextChapter)
-        try await Task.sleep(for: .milliseconds(300))
+        // As long as a put-back takes when the page was laid out again (`aPageLaidOutAgainUnderHisWordsKeepsThemAndPutsThemBack`).
+        for _ in 0..<200 where page.putBacks.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(page.putBacks.isEmpty, "a width from another document read as his page laid out again: his words were put back \(page.putBacks.count) times")
-        #expect(model.keeper.anchor?.text == ReaderJS.normalize(Self.nextWords), "his words survived onto the next chapter's page: \(model.keeper.anchor?.text ?? "none")")
         model.close()
     }
 

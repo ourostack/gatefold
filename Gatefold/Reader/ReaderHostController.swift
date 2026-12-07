@@ -136,6 +136,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         await letTheStaleReportReachReadium("open's cover")
         guard askedAgainAt == nil else { return }
         let generation = reflowGeneration
+        openLiftScreenForTest = nil
         // Once the scroll view has the document's length: a handed-on web view's can still have the cover's.
         if let now = await screenWhenSized() {
             guard askedAgainAt == nil, generation == reflowGeneration else { return }
@@ -150,7 +151,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
               askedAgainAt == nil else { return }
         askAgainIfReadiumNamesAnotherPage(shown, generation: generation)
     }
-    /// Tests: the screen `checkReadiumAtOpenLift` last read off the scroll view and checked Readium's place against.
+    /// Tests: the screen the latest `checkReadiumAtOpenLift` read off the scroll view and checked Readium's place against;
+    /// nil when it read none (the scroll view never took its document's length, and the page's script was asked).
     private(set) var openLiftScreenForTest: ScreenNow?
     /// UI tests (`-GatefoldLoseTurnReport`): the page's reports have been stopped.
     private var reportsLostForTest = false
