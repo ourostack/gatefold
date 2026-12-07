@@ -3275,7 +3275,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         await screenTakesThePagesWidth()
         guard stillWanted() else { return visible }
         screenLagsForTest()
-        if let now = screenNow(), ScreenPageGeometry.document(now.path, isChapter: place.href.string),
+        // In Scroll the width just waited on isn't the length the screen is read by: a web view fresh from a reopen
+        // hadn't had its height asked yet, and the read was nil, costing the look its 1 s move (run 47756497090). There
+        // it waits for its own length too, within 1 s.
+        let first = pagesRunAcross ? screenNow() : await screenWhenSized(within: .seconds(1))
+        guard stillWanted() else { return visible }
+        if let now = first, ScreenPageGeometry.document(now.path, isChapter: place.href.string),
            ScreenPageGeometry.holds(progression: at, scrollWidth: now.scrollWidth, scrollLeft: now.scrollLeft, viewportWidth: now.viewportWidth) {
             readerLog.notice("late look: the scroll view shows his words' spread at once")
             return visible
