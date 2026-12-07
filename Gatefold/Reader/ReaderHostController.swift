@@ -2264,7 +2264,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// UI tests: the open's cover has just lifted (`ReaderModel.showPage`): is the page he now sees bare or black, and
     /// was a restore still placing it? Logged as `lift: checked (tests only)` and marked `reader.openLift` ("onto the
     /// page", "onto a bare page", "onto a hidden page", each "of <file>", ", forced" at the cap); copied from the
-    /// screen as the cover lifts, never before.
+    /// screen as the cover lifts, never before. Not for a book opened behind the shelf, whose cover lifts where no one
+    /// sees it: the screen's copy held the shelf a frame of 102 to 725 ms while he flicked it.
     func checkLiftedPage(forced: Bool, restoring: Bool, hidden: Bool) async {
         if let openedAt = weakModel?.openedAt { markForTest("reader.openLiftAfter", "\(Int(Date().timeIntervalSince(openedAt) * 1000))") }
         let started = CACurrentMediaTime()
@@ -9053,11 +9054,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// `deadline` (counted once the loads have ended, `readyLoadLimit` at most, and Readium shows the pages,
     /// `readyShowLimit` at most), a page replaced
     /// while asked, or one still resizing, it falls back to `waitForSettledPage`, logged as `ready: fallback`. In UI
-    /// tests only, a page said ready is checked against the old wait (`checkReadyPage`).
+    /// tests only, a page said ready in front of him (not behind the shelf) is checked against the old wait
+    /// (`checkReadyPage`).
     func waitForReadyPage(why: String, deadline: Duration = .seconds(2)) async {
         if await askPageReady(why: why, deadline: deadline) {
             readerLog.notice("pictures: a wait for a settled page (its picture not kept), \(why, privacy: .public) took no pictures in 0 looks")
-            if LaunchOptions.isUITest { await checkReadyPage(why: why) }
+            // Not behind the shelf: no one sees that page until a tap, and its two pictures held the shelf's frames.
+            if LaunchOptions.isUITest, weakModel?.isWarming != true { await checkReadyPage(why: why) }
         } else {
             await waitForSettledPage(why: "\(why) (ready fallback)")
         }
