@@ -276,14 +276,18 @@ final class GatefoldTelemetry: @unchecked Sendable {
     }
 
     /// The launch's hold as he saw it: the longest gap between the frames the app drew in the 5 s after the first,
-    /// in the buckets `LaunchHold.bucket(ms:)` names, and whether the launch was cold or warm. With it, how long from the
-    /// process starting to that first frame in `msBucket`'s steps, left out when the kernel didn't give the start, and
-    /// whether iOS started the process ahead of him (a prewarm), whose time to the first frame includes the wait for
-    /// his tap. A hold moved from after the first frame to before it (gatefold#1070) shows here. Nothing about the shelf.
-    static func launchHoldProperties(ms: Int, kind: LaunchHold.Kind, toFirstFrameMs: Int?, prewarmed: Bool) -> [String: Value] {
+    /// in the buckets `LaunchHold.bucket(ms:)` names, whether the launch was cold or warm, and whether it opened to the
+    /// shelf or into a book. With it, how long from the process starting to that first frame, and to the shelf's covers
+    /// drawn, in `msBucket`'s steps, each left out when the kernel didn't give the start; the covers' time is also left
+    /// out for a launch into a book and for covers not drawn inside the 5 s. And whether iOS started the process ahead
+    /// of him (a prewarm), whose times include the wait for his tap. A hold moved from after the first frame to before
+    /// it (gatefold#1070) shows here. Nothing about the books.
+    static func launchHoldProperties(ms: Int, kind: LaunchHold.Kind, opensTo: LaunchHold.Opens, toFirstFrameMs: Int?,
+                                     toCoversDrawnMs: Int?, prewarmed: Bool) -> [String: Value] {
         var p: [String: Value] = ["longest_hold": .string(LaunchHold.bucket(ms: ms)), "launch": .string(kind.rawValue),
-                                  "prewarmed": .bool(prewarmed)]
+                                  "opens_to": .string(opensTo.rawValue), "prewarmed": .bool(prewarmed)]
         if let toFirstFrameMs { p["to_first_frame"] = .int(msBucket(toFirstFrameMs)) }
+        if opensTo == .shelf, let toCoversDrawnMs { p["to_covers_drawn"] = .int(msBucket(toCoversDrawnMs)) }
         return p
     }
 

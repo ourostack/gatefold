@@ -73,4 +73,27 @@ struct LaunchHoldTests {
     @Test func aLastRunInTheFutureIsCold() {
         #expect(LaunchHold.kind(build: "120", now: 1_000, last: .init(ranAt: 5_000, build: "120")) == .cold)
     }
+
+    /// The shelf's covers are drawn when every cover in view has its jacket or its typeset cover; a shelf with no cover
+    /// in view yet (before the first layout says which are) isn't drawn.
+    @Test func coversAreDrawnWhenEveryCoverInViewIsSettled() {
+        let settled: Set<String> = ["a", "b"]
+        #expect(LaunchHold.coversDrawn(inView: ["a", "b"], settled: settled.contains))
+        #expect(!LaunchHold.coversDrawn(inView: ["a", "c"], settled: settled.contains), "c is still on its way")
+        #expect(!LaunchHold.coversDrawn(inView: [], settled: settled.contains), "nothing in view yet")
+    }
+
+    /// The covers' time is the first frame they were drawn on, after the first frame, and only inside the window.
+    @Test func theCoversTimeIsTheFirstFrameTheyWereDrawnOn() {
+        var hold = LaunchHold(firstFrame: 10.0)
+        hold.frame(at: 10.5)
+        hold.coversDrawn(at: 10.75)
+        hold.coversDrawn(at: 11.0)
+        #expect(hold.coversDrawnMs == 750)
+
+        var late = LaunchHold(firstFrame: 0)
+        late.frame(at: 5.1)
+        late.coversDrawn(at: 5.2)
+        #expect(late.coversDrawnMs == nil, "drawn after the window: not timed")
+    }
 }

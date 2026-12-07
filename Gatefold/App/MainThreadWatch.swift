@@ -25,6 +25,8 @@ final class MainThreadWatch: @unchecked Sendable {
     private let queue = DispatchQueue(label: "bot.ouro.gatefold.main-watch", qos: .userInitiated)
     private var timer: DispatchSourceTimer?
     private var outstanding: DispatchTime?
+    /// Main's CPU time when the outstanding ping was sent, so a hold says how much of it main spent working.
+    private var outstandingCPU: Double?
     private var nextStillHeldMark = MainThreadWatch.logAtMs
     private var nextSampleMark = MainThreadWatch.firstSampleMs
     private var samplesThisHold = 0
@@ -147,6 +149,7 @@ final class MainThreadWatch: @unchecked Sendable {
             return
         }
         outstanding = now
+        outstandingCPU = mainThread == 0 ? nil : CPUClock.threadMs(mainThread)
         nextStillHeldMark = Self.logAtMs
         nextSampleMark = Self.firstSampleMs
         samplesThisHold = 0
@@ -162,7 +165,8 @@ final class MainThreadWatch: @unchecked Sendable {
         let held = Self.ms(from: sent, to: answered)
         if held >= Self.logAtMs {
             logFirstSample()
-            note("main: held \(held) ms")
+            let used = outstandingCPU.flatMap { start in CPUClock.threadMs(mainThread).map { Int(($0 - start).rounded()) } }
+            note("main: held \(held) ms (main CPU \(used.map(String.init) ?? "?") ms, \(CPUClock.machine))")
         }
         firstSample = nil
     }

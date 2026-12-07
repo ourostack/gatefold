@@ -641,6 +641,10 @@ final class ReaderModel {
     /// to his move counts as settled when its page starts showing), so a test can let a reflow settle before
     /// its next touch (gatefold#175). Never set outside UI tests.
     var reflowProbe = ""
+    /// UI tests only: "<number> <ms>", how long the latest settled reflow kept its page from him, from its start to its
+    /// page shown (`reader.reflowShown`), by the app's own clock rather than a test's reads.
+    var reflowShownProbe = ""
+    @ObservationIgnored private var reflowBegan = ContinuousClock.now
     /// The last count ended by itself with chapters it couldn't count; cleared when a count starts.
     private(set) var countGaveUp = false
     private var lastGeometry: (href: String, geometry: ScreenPageGeometry)?
@@ -707,18 +711,20 @@ final class ReaderModel {
         }
         // Mid-reflow the web view is between layouts; the reflow's end numbers the page.
         guard keeper.reflowing == nil, let (href, geometry) = await page?.screenGeometry(), screenLayout == key, screenPages?.layout == key else { return }
-        // The chapter in view counts too, once two looks agree (a web view still laying out reads short).
-        if screenPages?.pages(of: href) == nil, geometry.isClean {
-            try? await Task.sleep(for: .milliseconds(200))
-            if let (again, second) = await page?.screenGeometry(), again == href, second.columns == geometry.columns,
-               keeper.reflowing == nil, screenPages?.layout == key {
-                screenPages?.record(href: href, geometry: second)
-                if let map = screenPages { pageStore.save(map) }
-            }
+        // The chapter in view counts too, from its layout once that has its load, its stylesheets and its fonts
+        // (`ReaderPage.layoutSettled`), looked at again then: a web view measured before they came reads short, however
+        // many looks agree, and two looks 200 ms apart kept that short count for the layout.
+        var looked = geometry
+        if screenPages?.pages(of: href) == nil, geometry.isClean, await page?.layoutSettled(within: LastResort.settleLimit) == true,
+           let (again, settled) = await page?.screenGeometry(), again == href, settled.isClean,
+           keeper.reflowing == nil, screenPages?.layout == key {
+            screenPages?.record(href: href, geometry: settled)
+            if let map = screenPages { pageStore.save(map) }
+            looked = settled
         }
         guard screenPages?.layout == key else { return }
-        lastGeometry = (href, geometry)
-        screenNumbers = screenPages?.screen(href: href, geometry: geometry)
+        lastGeometry = (href, looked)
+        screenNumbers = screenPages?.screen(href: href, geometry: looked)
         // A count kept from before, or the chapter in view just counted, can be the last piece the slip needed.
         recountAheadSlip()
         if screenNumbers == nil {
@@ -2860,6 +2866,19 @@ final class ReaderModel {
         }
     }
 
+    /// The host has loaded its view and taken its place as `host`. It was made with the opening's one column, and a
+    /// layout that came before now, with the reader up while the host waited for the warm page (`hostWaits`), reached
+    /// no host: an iPad reopened in landscape had its spread laid out by Readium's guess, with no rotation reflow and
+    /// so no restore, and his words on the right page (main run 47765021677). Its column change is made now, as it
+    /// was when the layout came after the host.
+    func hostIsHere() {
+        if layout.columns != .one {
+            applyPreferences(reflow: true)
+        } else {
+            marginsFollowLayout()
+        }
+    }
+
     /// The page opens laid out for the placeholder layout's width, a phone's, before the screen is measured. Its
     /// margins keep a share of the page's width, and that share and Readium's gutter step at a few widths, so kept,
     /// an iPad's portrait page was read with a phone's margins (while the page count used the iPad's) until its
@@ -3005,7 +3024,7 @@ final class ReaderModel {
         restoredMove = nil
         reflowLostHisWords = nil
         anchorCheck = "settling \(reflowCount)"
-        if LaunchOptions.isUITest { reflowProbe = "\(reflowCount) reflowing" }
+        if LaunchOptions.isUITest { reflowProbe = "\(reflowCount) reflowing"; reflowBegan = .now }
     }
 
     private var reflowSettledAt: Date?
@@ -3131,6 +3150,7 @@ final class ReaderModel {
     func reflowShown(_ number: Int) {
         guard LaunchOptions.isUITest, number == reflowCount else { return }
         reflowProbe = "\(number) settled"
+        reflowShownProbe = "\(number) \(Self.ms(since: reflowBegan))"
     }
 
     /// The reflow's check: his anchor's words in the text on screen, never progressions (gatefold#534). Logged with
