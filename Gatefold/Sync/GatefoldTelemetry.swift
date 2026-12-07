@@ -242,6 +242,12 @@ final class GatefoldTelemetry: @unchecked Sendable {
     /// The smallest bucket above `ms`; 64000 for a minute or more.
     static func msBucket(_ ms: Int) -> Int { msBuckets.first { ms < $0 } ?? 64000 }
 
+    /// Upper bounds, in milliseconds, for our own work before a launch's first frame: 10 ms steps up to its 50 ms bar
+    /// (`LaunchWork.beforeBarMs`), coarser past it.
+    static let ownMsBuckets = [10, 20, 30, 40, 50, 75, 100, 150, 250, 500, 1000]
+    /// The smallest bucket above `ms`; 2000 for a second or more.
+    static func ownMsBucket(_ ms: Int) -> Int { ownMsBuckets.first { ms < $0 } ?? 2000 }
+
     /// A jump to a far page (scrubber, search, contents) as he saw it: how long from his tap until the new page
     /// had arrived beneath the veil, and until the veil lifted. Bucketed milliseconds and the kind of veil; nothing
     /// about the book or the place.
@@ -281,11 +287,13 @@ final class GatefoldTelemetry: @unchecked Sendable {
     /// drawn, in `msBucket`'s steps, each left out when the kernel didn't give the start; the covers' time is also left
     /// out for a launch into a book and for covers not drawn inside the 5 s. And whether iOS started the process ahead
     /// of him (a prewarm), whose times include the wait for his tap. A hold moved from after the first frame to before
-    /// it (gatefold#1070) shows here. Nothing about the books.
+    /// it (gatefold#1070) shows here. And our own work on main before the first frame (`OwnLaunchWork`, gatefold#1139),
+    /// in `ownMsBucket`'s steps, fine around its 50 ms bar. Nothing about the books.
     static func launchHoldProperties(ms: Int, kind: LaunchHold.Kind, opensTo: LaunchHold.Opens, toFirstFrameMs: Int?,
-                                     toCoversDrawnMs: Int?, prewarmed: Bool) -> [String: Value] {
+                                     toCoversDrawnMs: Int?, prewarmed: Bool, ownBeforeFirstFrameMs: Int) -> [String: Value] {
         var p: [String: Value] = ["longest_hold": .string(LaunchHold.bucket(ms: ms)), "launch": .string(kind.rawValue),
-                                  "opens_to": .string(opensTo.rawValue), "prewarmed": .bool(prewarmed)]
+                                  "opens_to": .string(opensTo.rawValue), "prewarmed": .bool(prewarmed),
+                                  "own_before_first_frame": .int(ownMsBucket(ownBeforeFirstFrameMs))]
         if let toFirstFrameMs { p["to_first_frame"] = .int(msBucket(toFirstFrameMs)) }
         if opensTo == .shelf, let toCoversDrawnMs { p["to_covers_drawn"] = .int(msBucket(toCoversDrawnMs)) }
         return p
