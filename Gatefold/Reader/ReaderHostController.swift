@@ -207,6 +207,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     let t = RBTurnProbe.totals
                     markForTest("reader.rbTurns", "\(t.turns) \(t.during) \(t.ms)")
                 }
+                if LaunchOptions.isUITest {
+                    markTurnCost(longestMs: summary)
+                    MetalCurl.turnLanded()
+                    if let drawn = turnDrawn {
+                        turnsDrawnForTest[drawn, default: 0] += 1
+                        let d = turnsDrawnForTest
+                        markForTest("reader.turnsDrawn", "\(d[.metal] ?? 0) \(d[.swiftui] ?? 0) \(d[.fade] ?? 0)")
+                    }
+                }
                 noteTurnFrames(summary)
             }
             // UI tests: the quiet method's turns, each taken by the reader itself once the last has landed.
@@ -292,12 +301,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private func watchDeferredSwipe(forward: Bool) {
         deferredSwipeWatch?.stop()
         deferredSwipe = DeferredSwipeFrames(forward: forward)
-        CurlDrawn.edge = nil
+        curl.drawnEdge = nil
         var leafSeen = false, flatAfter = 0
         let watch = TurnFrameWatch { [weak self] in
             guard let self, !self.closed, self.deferredSwipe != nil else { return nil }
             if self.curl.isActive {
-                let edge = CurlDrawn.edge ?? Double(self.curl.finger.x / max(1, self.curl.size.width))
+                let edge = self.curl.drawnEdge ?? Double(self.curl.finger.x / max(1, self.curl.size.width))
                 self.deferredSwipe?.add(.leaf(edge))
                 if self.deferredSwipe?.frames.contains(.turn) == true { leafSeen = true }
             } else {
@@ -357,10 +366,94 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// How long each chapter's page took from its load's start until it was shown, counted for telemetry (gatefold#94).
     private var shownWaits = ShownWaits()
 
+    /// UI tests (gatefold#1048's A/B): each landed turn's longest frame in ms, in order (`reader.turnWorstMs`, 0 for a
+    /// turn with no frame), and the app's footprint at its landing, the highest so far (`reader.footprintMB`: last, most).
+    private var turnWorsts: [Int] = []
+    private var footprintsMB = (last: 0, most: 0)
+    private func markTurnCost(longestMs: Int?) {
+        turnWorsts.append(longestMs ?? 0)
+        markForTest("reader.turnWorstMs", turnWorsts.map(String.init).joined(separator: " "))
+        guard let mb = AppFootprint.megabytes() else { return }
+        footprintsMB = (mb, max(footprintsMB.most, mb))
+        markForTest("reader.footprintMB", "\(footprintsMB.last) \(footprintsMB.most)")
+    }
+
+    /// What drew this turn, set as it curls or fades, for the counts (`TurnFrames.Drawn`); nil for a turn that did neither.
+    private var turnDrawn: TurnFrames.Drawn?
+    /// UI tests: the counts' turns by what drew them, as `turnFrames` counts them (`reader.turnsDrawn`: metal, swiftui,
+    /// fade).
+    private var turnsDrawnForTest: [TurnFrames.Drawn: Int] = [:]
+    /// UI tests (`-GatefoldJudgeTurns`): the turn under way's frames, and each judged turn so far.
+    private var judgedTurn: (frames: DeferredSwipeFrames, drawn: String, undrawn: Int, firstEdge: Double?)?
+    private var judgedTurnWatch: TurnFrameWatch?
+    private var turnsJudged: [String] = []
+
+    /// UI tests: records each display frame of this turn, from its curl showing until it has landed, as a deferred
+    /// swipe's are (`DeferredSwipeFrames`), then says in `reader.turnsJudged` what drew it, whether its frames were whole,
+    /// its first leaf's edge (a curl that starts mid-page jumped) and the frames its curl showed with no renderer having
+    /// drawn its leaf (blank). Each frame's edge is the one drawn (`CurlModel.drawnEdge`), by Metal or SwiftUI.
+    private func judgeTurn(forward: Bool) {
+        // A turn still being judged when the next begins is said as it stands, never dropped: its frames say why it
+        // didn't end (probe run 47786619729 lost a SwiftUI turn's verdict this way).
+        if judgedTurn != nil { endJudgedTurn(unfinished: true) }
+        judgedTurnWatch?.stop()
+        var frames = DeferredSwipeFrames(forward: forward)
+        frames.add(.lift)
+        frames.add(.turn)
+        judgedTurn = (frames, turnDrawn?.rawValue ?? "none", 0, nil)
+        curl.drawnEdge = nil
+        curl.builtBySwiftUI = 0
+        var leafSeen = false, flatAfter = 0
+        let watch = TurnFrameWatch { [weak self] in
+            guard let self, !self.closed, self.judgedTurn != nil else { return nil }
+            if self.curl.isActive {
+                if let edge = self.curl.drawnEdge {
+                    if self.judgedTurn?.firstEdge == nil { self.judgedTurn?.firstEdge = edge }
+                    self.judgedTurn?.frames.add(.leaf(edge))
+                    leafSeen = true
+                } else {
+                    self.judgedTurn?.undrawn += 1
+                }
+            } else {
+                self.judgedTurn?.frames.add(.flat)
+                if leafSeen { flatAfter += 1 }
+            }
+            return leafSeen && flatAfter >= 3 ? nil : []
+        } ended: { [weak self] _, _, _ in self?.endJudgedTurn() }
+        judgedTurnWatch = watch
+        watch.start()
+    }
+
+    private func endJudgedTurn(unfinished: Bool = false) {
+        judgedTurnWatch?.stop()
+        judgedTurnWatch = nil
+        guard let t = judgedTurn else { return }
+        judgedTurn = nil
+        let f = t.frames
+        let verdict = "\(t.drawn) \(f.whole ? "whole" : "not whole") first \(t.firstEdge.map { String(format: "%.2f", $0) } ?? "none") undrawn \(t.undrawn) stood \(f.longestStand) back \(f.framesBack) finished \(f.finished)\(unfinished ? " unfinished" : "")"
+        readerLog.notice("turn judged: \(verdict, privacy: .public); frames: \(f.sequence, privacy: .public); SwiftUI built it \(self.curl.builtBySwiftUI, privacy: .public) times")
+        turnsJudged.append(verdict)
+        markForTest("reader.turnsJudged", turnsJudged.joined(separator: " | "))
+    }
+
+    /// Set once this install has curled a page, so the counts mark its first curl alone
+    /// (`TurnFrames.Counts.firstCurlFellBack`). A reader updating from a build before this key counts his first curl
+    /// after the update too.
+    static let curledOnThisInstallKey = "GatefoldCurledOnThisInstall"
+
     private func noteTurnFrames(_ longestMs: Int?) {
-        defer { turnInput = nil; turnLeaf = .absent }
+        defer { turnInput = nil; turnLeaf = .absent; turnDrawn = nil }
         guard let input = turnInput, let longestMs else { return }
-        if let batch = turnFrames.add(input, longestMs: longestMs, leaf: turnLeaf) { GatefoldTelemetry.shared.capture(batch, sent: .batch) }
+        let curled = turnDrawn == .metal || turnDrawn == .swiftui
+        // Kept in the library's store: the app's own for his library, and a store of each test's own for a test's, which
+        // run in parallel (gatefold#989; dispatch 47803835480's UnfoldRestoreHostTests curled and wrote the app's).
+        let settings = weakModel?.librarySettings
+        let firstCurl = curled && settings.map { !$0.bool(forKey: Self.curledOnThisInstallKey) } == true
+        if firstCurl { settings?.set(true, forKey: Self.curledOnThisInstallKey) }
+        if let batch = turnFrames.add(input, longestMs: longestMs, leaf: turnLeaf, drawn: turnDrawn,
+                                      firstCurlOfInstall: firstCurl) {
+            GatefoldTelemetry.shared.capture(batch, sent: .batch, pipeline: MetalCurl.pipeline)
+        }
     }
     private var panStart: CGPoint = .zero
     /// Where the swipe's finger went down (`shouldReceive`): the pan begins only after the finger has already
@@ -436,6 +529,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         if LaunchOptions.holdOpeningLoadUntilCatchUp { heldUntilCatchUp = true; holdLoadForTest(looks: 0) }
         if LaunchOptions.isUITest { addLoadingProbe(); addPictureProbe(); addAskedAgainProbe(); addStallProbe(); addJumpVeiledProbe() }
+        if LaunchOptions.metalCurl, LaunchOptions.isUITest {
+            // How the curl's pipeline was made, for gatefold#1048's PR 2: now if it already is, else once it is.
+            if let made = MetalCurl.madeForTest { markForTest("reader.metalPipeline", made) }
+            MetalCurl.onMadeForTest = { [weak self] made in self?.markForTest("reader.metalPipeline", made) }
+        }
         #if DEBUG
         if LaunchOptions.isUITest { markResignedActiveForTest(); markSearchCloseForTest(); markLastDragForTest() }
         #endif
@@ -697,7 +795,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // A turn under way as the book closes isn't counted, and its watch stops here.
         turnInput = nil
         frames.stop(counting: false)
-        GatefoldTelemetry.shared.capture(turnFrames.take(), sent: .closed)
+        GatefoldTelemetry.shared.capture(turnFrames.take(), sent: .closed, pipeline: MetalCurl.pipeline)
         GatefoldTelemetry.shared.capture(longPresses.take(), sent: .closed)
         GatefoldTelemetry.shared.capture(serverWaits.take(), sent: .closed)
         GatefoldTelemetry.shared.capture(shownWaits.take(), sent: .closed)
@@ -1787,6 +1885,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// ms, as `reader.upAfterParse` (`ReaderModel.upAfterParseMs`).
     func markWarmthForTest() {
         markForTest("reader.warmPage", firstSpreadWarmth)
+        // When his first page was ready, on the clock `reader.metalPipeline` reads ("at <s> s after launch"), so a
+        // test can say which came first, and by how much.
+        markForTest("reader.pageReadyAt", String(format: "%.1f", LaunchClock.sinceLaunch))
         if let ms = weakModel?.upAfterParseMs { markForTest("reader.upAfterParse", "\(ms)") }
     }
 
@@ -4496,6 +4597,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         curl.finger = curl.corner
         if LaunchOptions.checksTopFrame { checkTopFrame() }
         if LaunchOptions.metalCurl { turnDrawnByMetal = await drawsOnMetal(top) }
+        turnDrawn = turnDrawnByMetal ? .metal : curl.style == .fade ? .fade : .swiftui
+        if LaunchOptions.judgesTurns { judgeTurn(forward: forward) }
         curl.isActive = true
         if turnDrawnByMetal { metalCurlView.begin() }
         if LaunchOptions.rbTurnProbe { RBTurnProbe.curlShows() }
@@ -4588,7 +4691,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     // The Metal layer flies the finger along the same curve, and says when it lands.
                     let curve = complete ? landing : CurlTiming.Curve(c1x: 0.3, c1y: 0.1, c2x: 0.25, c2y: 1, duration: duration)
                     curl.fly(to: target, along: curve) { [weak self] in
-                        if complete { self?.deferredSwipe?.add(.landed) }
+                        if complete { self?.deferredSwipe?.add(.landed); self?.judgedTurn?.frames.add(.landed) }
                         resume()
                     }
                 } else {
@@ -4596,7 +4699,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                         curl.finger = target
                     } completion: { [weak self] in
                         // UI tests: the landing itself, not the timer backing it up, says a deferred swipe's turn finished.
-                        if complete { self?.deferredSwipe?.add(.landed) }
+                        if complete { self?.deferredSwipe?.add(.landed); self?.judgedTurn?.frames.add(.landed) }
                         resume()
                     }
                 }
@@ -5626,14 +5729,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private func drawsOnMetal(_ top: UIImage) async -> Bool {
         guard LaunchOptions.metalCurl else { return false }
         var bytes: Int?
-        if MetalCurl.draws(curl.style), let renderer = MetalCurl.renderer {
+        if MetalCurl.draws(curl.style, wideScreen: view.window?.traitCollection.displayGamut == .P3), let renderer = MetalCurl.renderer {
             bytes = await metalCurlView.prepare(top: top, renderer: renderer)
         }
         let metal = bytes != nil
         curl.drawnByMetal = metal
         curl.metal = metal ? metalCurlView : nil
         if metal { metalCurlTurns.metal += 1 } else { metalCurlTurns.swiftUI += 1 }
-        readerLog.notice("metal curl: turn \(self.turnsBegun, privacy: .public) drawn by \(metal ? "Metal" : "SwiftUI", privacy: .public)\(metal ? ", its leaf's texture holding \(String(format: "%.1f MB", Double(bytes ?? 0) / 1_000_000))" : MetalCurl.renderer == nil ? " (the pipeline isn't made yet)" : "", privacy: .public)")
+        readerLog.notice("metal curl: turn \(self.turnsBegun, privacy: .public) drawn by \(metal ? "Metal" : "SwiftUI", privacy: .public)\(metal ? ", its leaf's texture holding \(String(format: "%.1f MB", Double(bytes ?? 0) / 1_000_000))" : MetalCurl.renderer == nil ? " (the pipeline isn't made yet)" : MetalCurl.remaking ? " (its pipeline is being made again for this screen's colour)" : "", privacy: .public)")
         markForTest("reader.metalCurlTurns", "\(metalCurlTurns.metal) \(metalCurlTurns.swiftUI)")
         if metal, LaunchOptions.checksMetalCurl { checkMetalCurl("its leaf") }
         return metal
@@ -7081,7 +7184,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     self.readyLeaf.drop(.background)
                     self.endArrival()
                     // Kept, not sent: iOS may end the app before a send finishes. Sent at the next launch or return.
-                    GatefoldTelemetry.shared.captureLater(self.turnFrames.take(), sent: .left)
+                    GatefoldTelemetry.shared.captureLater(self.turnFrames.take(), sent: .left, pipeline: MetalCurl.pipeline)
                     GatefoldTelemetry.shared.captureLater(self.longPresses.take(), sent: .left)
                     GatefoldTelemetry.shared.captureLater(self.serverWaits.take(), sent: .left)
                     GatefoldTelemetry.shared.captureLater(self.shownWaits.take(), sent: .left)

@@ -25,6 +25,9 @@ final class ReaderModel {
     let fullTitle: String
     nonisolated(unsafe) let publication: Publication
     private let app: AppModel
+    /// His library's small settings (`LibraryStore.settings(for:)`): the app's own for his library, a test's own for one
+    /// a test makes.
+    var librarySettings: UserDefaults { app.library.settings }
 
     private(set) var location: Locator? { didSet { updateCurrentTOCEntry() } }
     private(set) var chapterMap = ChapterMap(chapters: [], positionCount: 1) { didSet { updateCurrentTOCEntry() } }

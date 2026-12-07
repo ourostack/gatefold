@@ -628,10 +628,22 @@ enum LaunchOptions {
     /// both ways, at its frame and as the whole page drawn on the paper, and compares their pixels (`reader.topFrameChecks`,
     /// gatefold#1044).
     static var checksTopFrame: Bool { isUITest && defaults.bool(forKey: "GatefoldCheckTopFrame") }
-    /// UI tests, until its A/B passes (gatefold#1048): the page curl is drawn on a Metal layer (`MetalCurl`), not by
-    /// SwiftUI's shader (`-GatefoldMetalCurl`). Read once, at launch: without it, a turn checks this constant and
-    /// nothing else of the Metal curl's (`CurlOverlay.metalMayDraw`).
-    static let metalCurl: Bool = { isUITest && defaults.bool(forKey: "GatefoldMetalCurl") }()
+    /// The page curl is drawn on a Metal layer (`MetalCurl`, gatefold#1048), and by SwiftUI's shader only before the
+    /// layer's pipeline is made. Tests draw every curl with SwiftUI's, as main did before, unless a UI test asks for
+    /// Metal (`-GatefoldMetalCurl YES`, which then waits for the pipeline): whether a turn came before a 30 to 40 s cold
+    /// compile finished would otherwise pick its renderer, and a test judging its frames could flip between runs. Unit
+    /// tests run hosted in the app (`XCTestConfigurationFilePath`). Read once, at launch: off, a turn checks this constant
+    /// and nothing else of the Metal curl's (`CurlOverlay.metalMayDraw`).
+    static let metalCurl: Bool = {
+        if isUITest { return defaults.bool(forKey: "GatefoldMetalCurl") }
+        return ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+    }()
+    /// UI tests (gatefold#1048): the made Metal pipeline is kept back until this many turns have landed, so a launch's
+    /// first turns come before it, as a first launch's do while it compiles (`-GatefoldMetalCurlHeldTurns`).
+    static var metalCurlHeldTurns: Int { isUITest ? max(0, defaults.integer(forKey: "GatefoldMetalCurlHeldTurns")) : 0 }
+    /// UI tests: each turn's frames are recorded and judged as a deferred swipe's are, with what drew it, its first
+    /// leaf's edge and the frames no renderer had drawn (`reader.turnsJudged`; `-GatefoldJudgeTurns`).
+    static let judgesTurns: Bool = { isUITest && defaults.bool(forKey: "GatefoldJudgeTurns") }()
     /// UI tests: each Metal curl's first frame and a frame mid-curl, drawn off screen, against `CurlOverlay`'s drawing of
     /// the same curl (`MetalCurlCheck`, `reader.metalCurlChecks`; `-GatefoldCheckMetalCurl`).
     static let checksMetalCurl: Bool = { isUITest && defaults.bool(forKey: "GatefoldCheckMetalCurl") }()

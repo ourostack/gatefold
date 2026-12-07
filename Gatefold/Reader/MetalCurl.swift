@@ -3,33 +3,188 @@ import QuartzCore
 import SwiftUI
 import UIKit
 
-/// The page curl on a Metal layer (gatefold#1048, behind `-GatefoldMetalCurl` until its A/B passes). The SwiftUI curl
+/// The page curl on a Metal layer (gatefold#1048). The SwiftUI curl
 /// (`CurlOverlay`'s `layerEffect`) is drawn again on main about once a frame for the whole of every turn, 124 to 198 ms
 /// a turn on CI's iPad, though only the shader's arguments change. Here the turn's pictures go up as textures once, and
 /// a display link that runs only while a curl shows has the GPU draw each frame from them: main only sets the finger.
 ///
-/// The pipeline is made off main once launch has gone quiet (`prepareWhenQuiet`), never at the first turn: #1047
-/// measured 490 to 1040 ms of RenderBox pipeline compiles on main in the first SwiftUI curl. A turn that comes before
-/// it is made is drawn by SwiftUI, as every turn is without the option.
+/// The pipeline is made off main from the app's first frame (`prepare`), at utility priority, never at the first turn:
+/// #1047 measured 490 to 1040 ms of RenderBox pipeline compiles on main in the first SwiftUI curl. A turn that comes
+/// before it is made is drawn by SwiftUI, and the turn counts say so (`TurnFrames.Drawn`): once none is, SwiftUI's curl
+/// goes. On CI's fresh simulator the pipeline took 25 to 40 s (#1059's verify, PR 2's probe runs 47644157215 and
+/// 47653573906). Started once launch had gone quiet, 20 to 23 s after launch there, it was made 15 to 25 s after his
+/// first page was ready, so his first turns would have been SwiftUI's; it starts at the first frame instead.
+/// What the curl's pipeline was made into, for the turn counts (`GatefoldTelemetry.turnFramesProperties`): its format,
+/// and whether it is 8-bit because the device can't render extended range or because Metal turned the extended-range
+/// one down. Counts only.
+struct CurlPipeline: Equatable, Sendable {
+    enum Fallback: String, Sendable {
+        /// Made in the format asked for.
+        case none
+        /// 8-bit, as the device renders no extended-range format (`MetalCurlRenderer.rendersWide`).
+        case unsupported
+        /// 8-bit, after the extended-range pipeline came back as an error.
+        case error
+    }
+    /// "bgr10_xr", "bgra8Unorm", or "none" before one is made.
+    var format: String
+    var fallback: Fallback
+    static let notMade = CurlPipeline(format: "none", fallback: .none)
+}
+
 @MainActor
 enum MetalCurl {
     /// The made pipeline, once it is; nil until then, or without the option.
-    private(set) static var renderer: MetalCurlRenderer?
+    private(set) static var renderer: MetalCurlRenderer? {
+        didSet {
+            guard let renderer else { return }
+            pipeline.format = renderer.format == MetalCurlRenderer.wideFormat ? "bgr10_xr" : "bgra8Unorm"
+        }
+    }
+    /// What the pipeline was made into, for the turn counts.
+    private(set) static var pipeline = CurlPipeline.notMade
     private static var preparing = false
+    /// UI tests: how long the pipeline took, "<ms> ms at <s> s after launch" (`reader.metalPipeline`); nil until made.
+    private(set) static var madeForTest: String?
+    /// UI tests: told `madeForTest` once it is, on main.
+    static var onMadeForTest: ((String) -> Void)?
+
+    /// UI tests: turns landed so far, and the wait that keeps a made pipeline back (`metalCurlHeldTurns`).
+    private static var turnsLanded = 0
+    private static var heldUntilLanded: CheckedContinuation<Void, Never>?
+    /// UI tests: a turn has landed; the held pipeline is let go once enough have.
+    static func turnLanded() {
+        turnsLanded += 1
+        guard turnsLanded >= LaunchOptions.metalCurlHeldTurns, let held = heldUntilLanded else { return }
+        heldUntilLanded = nil
+        held.resume()
+    }
 
     /// Whether a turn in this style is drawn here: the option is on, the pipeline is made and the turn curls (the fade
-    /// stays SwiftUI's, which only changes an opacity).
-    static func draws(_ style: CurlModel.Style) -> Bool { LaunchOptions.metalCurl && renderer != nil && style == .curl }
+    /// stays SwiftUI's, which only changes an opacity), and the pipeline suits the screen the turn is on (`wideScreen`:
+    /// its window's gamut is P3). One that doesn't is made again, and the turns until it is are SwiftUI's, as before
+    /// the first one is made, and counted the same way.
+    static func draws(_ style: CurlModel.Style, wideScreen: Bool) -> Bool {
+        guard LaunchOptions.metalCurl, style == .curl, let renderer else { return false }
+        guard !wideFailed, remakes(renderer.format, forWideScreen: wideScreen) else { return true }
+        remakeWide()
+        return false
+    }
 
-    /// Makes the device, its library and the curl's pipeline off main, once launch has gone quiet (`MainQuiet`).
-    static func prepareWhenQuiet() async {
+    /// Whether a pipeline into `format` is made again for a screen: only for a P3 screen under an 8-bit sRGB one, which
+    /// would clamp a wide-colour page on it. An extended-range drawable on an sRGB screen shows sRGB, and the layer
+    /// always takes the pipeline's format (`MetalCurlView.adopt`), so the two never disagree.
+    nonisolated static func remakes(_ format: MTLPixelFormat, forWideScreen wide: Bool) -> Bool {
+        wide && format != MetalCurlRenderer.wideFormat
+    }
+
+    /// The pipeline is being made again for a P3 screen (`remakeWide`).
+    private(set) static var remaking = false
+    /// An extended-range pipeline wasn't made on this device: the 8-bit one draws on a P3 screen too, clamping a
+    /// wide-colour page during the curl, rather than every turn going to SwiftUI.
+    private static var wideFailed = false
+
+    /// Makes the pipeline again into extended range, off main at utility priority, as the first one is made; the
+    /// renderer is swapped once it is. A launch with no window yet made an 8-bit one (`prepare`).
+    private static func remakeWide() {
+        guard !remaking else { return }
+        remaking = true
+        let checks = LaunchOptions.checksMetalCurl, began = ContinuousClock.now
+        readerLog.notice("metal curl: the turn is on a P3 screen and the pipeline is 8-bit sRGB; it is made again in extended sRGB, and turns are SwiftUI's until it is")
+        Task {
+            guard await Task.detached(priority: .utility, operation: { MetalCurlRenderer.rendersWide }).value else {
+                (wideFailed, remaking) = (true, false)
+                pipeline.fallback = .unsupported
+                readerLog.notice("metal curl: this device renders no extended-range format; the 8-bit pipeline stays")
+                return
+            }
+            let made = await Task.detached(priority: .utility) {
+                await MetalCurlRenderer.make(format: MetalCurlRenderer.wideFormat, checks: checks)
+            }.value
+            if let made { renderer = made } else { wideFailed = true; pipeline.fallback = .error }
+            remaking = false
+            readerLog.notice("metal curl: the extended sRGB pipeline \(made == nil ? "was not made; the 8-bit one stays" : "made", privacy: .public) in \(ReaderModel.ms(since: began), privacy: .public) ms")
+        }
+    }
+
+    /// Makes the device, its library and the curl's pipeline off main, from the first frame: at utility priority, so the
+    /// compile yields to the open, and not waiting for launch to go quiet, which put it past his first page.
+    static func prepare() async {
         guard LaunchOptions.metalCurl, !preparing else { return }
         preparing = true
-        await MainQuiet.wait()
         let began = ContinuousClock.now
-        let made = await Task.detached(priority: .utility) { await MetalCurlRenderer.make() }.value
+        // The screen's gamut, from a window scene's screen, so the first compile is already in the screen's format: one
+        // made before it would be 8-bit, and a P3 screen would have it made again at its first turn, two cold compiles
+        // and twice the turns drawn by SwiftUI. It is called from the window's first frame, so a scene is there; if one
+        // ever isn't, the compile waits for a scene to come to the front.
+        var screens = windowScreens()
+        if screens.isEmpty {
+            readerLog.notice("metal curl: no window scene yet at the pipeline's start; it waits for one to come to the front")
+            await sceneActivates()
+            screens = windowScreens()
+        }
+        let wide = screens.contains { $0.traitCollection.displayGamut == .P3 }
+        var format = MetalCurlRenderer.screenFormat(wideGamut: wide)
+        let checks = LaunchOptions.checksMetalCurl
+        // Only a device that renders into the extended-range formats is asked for one: Metal's check of the descriptor
+        // aborted the app on CI's simulator (family Apple2) in every launch of probe runs 47751100451 and 47754290884,
+        // the throwing form too, with API validation on.
+        if format != MetalCurlRenderer.pixelFormat,
+           !(await Task.detached(priority: .utility, operation: { MetalCurlRenderer.rendersWide }).value) {
+            format = MetalCurlRenderer.pixelFormat
+            wideFailed = true
+            pipeline.fallback = .unsupported
+            readerLog.notice("metal curl: a P3 screen, but this device renders no extended-range format; the pipeline is 8-bit sRGB")
+        }
+        var made = await Task.detached(priority: .utility) { await MetalCurlRenderer.make(format: format, checks: checks) }.value
+        if made == nil, format != MetalCurlRenderer.pixelFormat {
+            wideFailed = true
+            pipeline.fallback = .error
+            readerLog.notice("metal curl: the extended sRGB pipeline was not made; making the 8-bit one")
+            made = await Task.detached(priority: .utility) { await MetalCurlRenderer.make(checks: checks) }.value
+        }
+        let ms = ReaderModel.ms(since: began), at = LaunchClock.sinceLaunch
+        if turnsLanded < LaunchOptions.metalCurlHeldTurns { await withCheckedContinuation { heldUntilLanded = $0 } }
         renderer = made
-        readerLog.notice("metal curl: pipeline \(made == nil ? "not made" : "made", privacy: .public) off main in \(ReaderModel.ms(since: began), privacy: .public) ms, at \(LaunchClock.sinceLaunch, privacy: .public) s after launch")
+        let screen = screens.isEmpty ? "no screen (no window scene)" : wide ? "a P3 screen" : "an sRGB screen"
+        let into = made.map { $0.format == MetalCurlRenderer.wideFormat ? "extended sRGB (bgr10_xr)" : "8-bit sRGB (bgra8Unorm)" } ?? "nothing"
+        readerLog.notice("metal curl: pipeline \(made == nil ? "not made" : "made", privacy: .public) off main in \(ms, privacy: .public) ms, at \(at, privacy: .public) s after launch, into \(into, privacy: .public) for \(screen, privacy: .public)")
+        guard LaunchOptions.isUITest else { return }
+        let said = "\(made == nil ? "not made" : "\(ms) ms") at \(at) s after launch"
+        madeForTest = said
+        onMadeForTest?(said)
+    }
+}
+
+extension MetalCurl {
+    /// The screens of the app's window scenes.
+    fileprivate static func windowScreens() -> [UIScreen] {
+        UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen }
+    }
+
+    /// Returns once a scene has come to the front (`UIScene.didActivateNotification`), or at once if one has a screen.
+    fileprivate static func sceneActivates() async {
+        guard windowScreens().isEmpty else { return }
+        await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
+            sceneWaiters.append(waiter)
+            guard sceneObserver == nil else { return }
+            sceneObserver = NotificationCenter.default.addObserver(
+                forName: UIScene.didActivateNotification, object: nil, queue: .main
+            ) { _ in
+                MainActor.assumeIsolated { sceneActivated() }
+            }
+        }
+    }
+
+    private static var sceneObserver: NSObjectProtocol?
+    private static var sceneWaiters: [CheckedContinuation<Void, Never>] = []
+
+    private static func sceneActivated() {
+        if let observer = sceneObserver { NotificationCenter.default.removeObserver(observer) }
+        sceneObserver = nil
+        let waiting = sceneWaiters
+        sceneWaiters = []
+        waiting.forEach { $0.resume() }
     }
 }
 
@@ -42,34 +197,104 @@ struct MadeTexture: @unchecked Sendable {
 final class MetalCurlRenderer: Sendable {
     let device: MTLDevice
     let queue: MTLCommandQueue
+    /// What the curl draws into on screen (`screenFormat`), and the pipeline for it.
+    let format: MTLPixelFormat
     let pipeline: MTLRenderPipelineState
+    /// The pixel check's pipeline, into 8-bit sRGB (`image`), when the screen's format is another; nil when it is the
+    /// same, or no check was asked for.
+    private let checkPipeline: MTLRenderPipelineState?
+    /// 8-bit sRGB: an sRGB picture's texture, an sRGB screen's drawable and the pixel check's frames.
     static let pixelFormat = MTLPixelFormat.bgra8Unorm
+    /// A P3 screen's drawable: extended-range sRGB in 10 bits a component, still 4 bytes a pixel. A wide-colour
+    /// picture's texture holds its colours past sRGB (`texture`), and drawn into 8-bit sRGB they were clamped on
+    /// screen for the length of the curl, then came back at the landing, where SwiftUI's layer keeps them.
+    static let wideFormat = MTLPixelFormat.bgr10_xr
 
-    private init(device: MTLDevice, queue: MTLCommandQueue, pipeline: MTLRenderPipelineState) {
+    private init(device: MTLDevice, queue: MTLCommandQueue, format: MTLPixelFormat, pipeline: MTLRenderPipelineState,
+                 checkPipeline: MTLRenderPipelineState?) {
         self.device = device
         self.queue = queue
+        self.format = format
         self.pipeline = pipeline
+        self.checkPipeline = checkPipeline
     }
 
-    /// With the completion-handler form of `makeRenderPipelineState`, so the compile never waits on the caller's thread.
-    nonisolated static func make() async -> MetalCurlRenderer? {
-        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
-              let library = device.makeDefaultLibrary(),
+    /// The drawable's format for a screen: extended-range on a P3 screen (every iPhone and iPad Gatefold runs on).
+    nonisolated static func screenFormat(wideGamut: Bool) -> MTLPixelFormat { wideGamut ? wideFormat : pixelFormat }
+
+    /// The colour space a drawable in `format` holds: extended sRGB for the extended-range format, else sRGB.
+    nonisolated static func colorspace(for format: MTLPixelFormat) -> CGColorSpace? {
+        CGColorSpace(name: format == wideFormat ? CGColorSpace.extendedSRGB : CGColorSpace.sRGB)
+    }
+
+    /// The curl's pipeline as it is made into `format`, on `device`'s default library.
+    nonisolated private static func descriptor(on device: MTLDevice, format: MTLPixelFormat) -> MTLRenderPipelineDescriptor? {
+        guard let library = device.makeDefaultLibrary(),
               let vertex = library.makeFunction(name: "metalCurlVertex"),
               let fragment = library.makeFunction(name: "metalCurlFragment") else { return nil }
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.label = "Page curl"
         descriptor.vertexFunction = vertex
         descriptor.fragmentFunction = fragment
-        descriptor.colorAttachments[0].pixelFormat = pixelFormat
-        let pipeline: MTLRenderPipelineState? = await withCheckedContinuation { c in
-            device.makeRenderPipelineState(descriptor: descriptor) { state, error in
-                if let error { readerLog.notice("metal curl: the pipeline failed: \(error.localizedDescription, privacy: .public)") }
-                c.resume(returning: state)
+        descriptor.colorAttachments[0].pixelFormat = format
+        return descriptor
+    }
+
+    /// Where the pipeline is asked for: a utility queue, so the compiler service it asks inherits a low priority and
+    /// can't compete with the first page. On CI's fresh simulator the compile took 27 to 40 s (#1059's verify, PR 2's
+    /// probe run 47644157215), and that launch's first page showed no words for 200 reads meanwhile.
+    nonisolated private static let asking = DispatchQueue(label: "Page curl pipeline", qos: .utility)
+
+    /// Made on `asking`, so the compile never waits on the caller's thread and runs at utility priority, with the
+    /// throwing `makeRenderPipelineState`: a descriptor the device rejects comes back as an error, and the caller makes
+    /// the 8-bit pipeline instead. The completion-handler form aborted the app on one: CI's simulator, asked for the
+    /// extended-range pipeline, crashed every launch of probe run 47751100451 in Metal's descriptor check. Into `format`
+    /// on screen; with `checks` (the pixel check, UI tests only) also into 8-bit sRGB when `format` is another.
+    nonisolated static func make(format: MTLPixelFormat = pixelFormat, checks: Bool = false) async -> MetalCurlRenderer? {
+        let formats = checks && format != pixelFormat ? [format, pixelFormat] : [format]
+        let made: (MTLDevice, MTLCommandQueue, [MTLRenderPipelineState])? = await withCheckedContinuation { c in
+            asking.async {
+                guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+                    return c.resume(returning: nil)
+                }
+                readerLog.notice("metal curl: making the pipeline on \(device.name, privacy: .public), \(family(of: device), privacy: .public)")
+                // Never asked of a device that can't render into it: Metal's check aborts rather than throw (`prepare`).
+                if formats.contains(wideFormat), !rendersWide(on: device) { return c.resume(returning: nil) }
+                c.resume(returning: compile(formats, on: device).map { (device, queue, $0) })
             }
         }
-        guard let pipeline else { return nil }
-        return MetalCurlRenderer(device: device, queue: queue, pipeline: pipeline)
+        guard let (device, queue, states) = made, let pipeline = states.first else { return nil }
+        return MetalCurlRenderer(device: device, queue: queue, format: format, pipeline: pipeline,
+                                 checkPipeline: states.count > 1 ? states[1] : nil)
+    }
+
+    /// Whether this device renders into the extended-range formats (`bgr10_xr`): Apple3 and later do, Apple2 doesn't
+    /// (Apple's Metal Feature Set Tables, 2026-10-23, page 15). CI's simulator reports Apple2.
+    nonisolated static var rendersWide: Bool { MTLCreateSystemDefaultDevice().map(rendersWide(on:)) ?? false }
+
+    nonisolated static func rendersWide(on device: MTLDevice) -> Bool { device.supportsFamily(.apple3) }
+
+    /// The newest Apple GPU family `device` reports, for the log: Apple3 and later render into the extended-range
+    /// formats, Apple2 doesn't (Apple's Metal Feature Set Tables, 2026-10-23, page 15).
+    nonisolated static func family(of device: MTLDevice) -> String {
+        let families: [(MTLGPUFamily, String)] = [(.apple9, "Apple9"), (.apple8, "Apple8"), (.apple7, "Apple7"), (.apple6, "Apple6"),
+                                                  (.apple5, "Apple5"), (.apple4, "Apple4"), (.apple3, "Apple3"), (.apple2, "Apple2")]
+        return families.first { device.supportsFamily($0.0) }.map { "family \($0.1)" } ?? "no Apple family"
+    }
+
+    /// Each format's pipeline in turn, or nil if one wasn't made.
+    nonisolated private static func compile(_ formats: [MTLPixelFormat], on device: MTLDevice) -> [MTLRenderPipelineState]? {
+        var made: [MTLRenderPipelineState] = []
+        for format in formats {
+            guard let descriptor = descriptor(on: device, format: format) else { return nil }
+            do {
+                made.append(try device.makeRenderPipelineState(descriptor: descriptor))
+            } catch {
+                readerLog.notice("metal curl: the pipeline into \(format.rawValue, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+                return nil
+            }
+        }
+        return made
     }
 
     /// A picture as a texture, off main, holding what the SwiftUI curl's layer holds: 8-bit sRGB for an sRGB picture, and
@@ -125,15 +350,16 @@ final class MetalCurlRenderer: Sendable {
         var ink: SIMD4<Float>
     }
 
-    /// One frame into `target`: the drawable on screen, or a texture for the pixel check.
+    /// One frame into `target`: the drawable on screen, or a texture for the pixel check, with the pipeline for its format.
     nonisolated func encode(_ uniforms: Uniforms, top: MTLTexture, beneath: MTLTexture?, into target: MTLTexture,
                             commands: MTLCommandBuffer) {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
-        guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
-        encoder.setRenderPipelineState(pipeline)
+        let state = target.pixelFormat == format ? pipeline : checkPipeline
+        guard let state, let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
+        encoder.setRenderPipelineState(state)
         var u = uniforms
         encoder.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
         encoder.setFragmentTexture(top, index: 0)
@@ -229,7 +455,7 @@ final class MetalCurlView: UIView {
     func begin() {
         guard top != nil, let renderer = MetalCurl.renderer else { return }
         frame = superview?.bounds ?? frame
-        metalLayer.device = renderer.device
+        adopt(renderer)
         metalLayer.contentsScale = window?.screen.scale ?? traitCollection.displayScale
         metalLayer.drawableSize = CGSize(width: bounds.width * metalLayer.contentsScale, height: bounds.height * metalLayer.contentsScale)
         framesDrawn = 0
@@ -242,6 +468,19 @@ final class MetalCurlView: UIView {
         link.add(to: .main, forMode: .common)
         self.link = link
     }
+
+    /// The layer takes the device and the drawable format of the pipeline that will draw into it, never the screen's
+    /// format at the moment: a drawable in another format than the pipeline's is a Metal validation failure, or a curl
+    /// that never draws (a window moved to an external sRGB display under a P3 pipeline, for one).
+    func adopt(_ renderer: MetalCurlRenderer) {
+        metalLayer.device = renderer.device
+        guard metalLayer.pixelFormat != renderer.format else { return }
+        metalLayer.pixelFormat = renderer.format
+        metalLayer.colorspace = MetalCurlRenderer.colorspace(for: renderer.format)
+    }
+
+    /// The drawable format the layer has now, for the tests.
+    var drawableFormat: MTLPixelFormat { metalLayer.pixelFormat }
 
     /// Stops the display link and lets the turn's textures go, at the landing.
     func end() {
@@ -262,7 +501,9 @@ final class MetalCurlView: UIView {
         guard model.isActive, let renderer = MetalCurl.renderer, let top else { return }
         uploadBeneathIfNew(renderer)
         let finger = model.drawnFinger(at: time)
-        if CurlDrawn.probing { CurlDrawn.edge = Double(finger.x / max(1, model.size.width)) }
+        if CurlDrawn.probing { model.drawnEdge = Double(finger.x / max(1, model.size.width)) }
+        // A renderer made again mid-curl (`MetalCurl.remakeWide`) draws into its own format.
+        if metalLayer.pixelFormat != renderer.format { adopt(renderer) }
         guard let drawable = metalLayer.nextDrawable(), let commands = renderer.queue.makeCommandBuffer() else { return }
         let ready = beneath != nil && beneathImage === model.beneath
         let u = model.uniforms(finger: finger, scale: metalLayer.contentsScale, beneathReady: ready)
@@ -288,8 +529,10 @@ final class MetalCurlView: UIView {
 }
 
 extension MetalCurlRenderer {
-    /// One frame drawn off screen and read back, for the pixel check (`MetalCurlCheck`). Waits for the GPU.
+    /// One frame drawn off screen and read back, for the pixel check (`MetalCurlCheck`), in 8-bit sRGB as SwiftUI's
+    /// drawing is read. Waits for the GPU. Nil when the renderer was made without the check's pipeline.
     nonisolated func image(_ uniforms: Uniforms, top: MTLTexture, beneath: MTLTexture?, width: Int, height: Int) -> CGImage? {
+        guard format == Self.pixelFormat || checkPipeline != nil else { return nil }
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Self.pixelFormat, width: width, height: height, mipmapped: false)
         descriptor.usage = .renderTarget
         descriptor.storageMode = .shared
