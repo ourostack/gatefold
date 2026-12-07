@@ -8629,14 +8629,19 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
           }).length; })()
         """
         var count = 0
+        for web in Self.webViewsOnScreen(in: navigator.view) {
+            if let n = (try? await web.evaluateJavaScript(js)) as? Int { count += n }
+        }
+        return count
+    }
+
+    /// For UI tests' probes: the web views he can see under `host`.
+    static func webViewsOnScreen(in host: UIView) -> [WKWebView] {
         func walk(_ v: UIView) -> [WKWebView] {
             if let w = v as? WKWebView { return w.isHidden || w.alpha < 0.01 ? [] : [w] }
             return v.subviews.flatMap(walk)
         }
-        for web in walk(navigator.view) {
-            if let n = (try? await web.evaluateJavaScript(js)) as? Int { count += n }
-        }
-        return count
+        return walk(host)
     }
 
     // MARK: Helpers
