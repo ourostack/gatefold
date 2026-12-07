@@ -120,7 +120,8 @@ final class FeelReaderUITests: XCTestCase {
         let close = el("reader.close")
         let guardUntil = Date().addingTimeInterval(HangGuard.seconds(reads: 40))
         var came = false
-        for _ in 0..<40 where Date() < guardUntil {
+        for read in 0..<40 where Date() < guardUntil {
+            if AppGone.ended(app, up ? "the controls coming up" : "the controls going away", read: read) { return false }
             if close.exists == up { came = true; break }
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
@@ -223,6 +224,7 @@ final class FeelReaderUITests: XCTestCase {
         var last = "", same = 0
         let guardUntil = Date().addingTimeInterval(HangGuard.seconds(reads: 240))
         for read in 0..<240 {
+            if AppGone.ended(app, "the page's settle", read: read) { return nil }
             guard Date() < guardUntil else {
                 XCTFail("the page never settled: \(read) reads, ready \(ready)")
                 return nil

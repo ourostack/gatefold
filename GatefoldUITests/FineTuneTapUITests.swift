@@ -63,6 +63,7 @@ final class FineTuneTapUITests: XCTestCase {
         -> (changed: Bool, reads: Int, hung: Bool) {
         let hung = Date().addingTimeInterval(HangGuard.seconds(reads: Self.landReads))
         for read in 1...Self.landReads {
+            if AppGone.ended(app, "a switch's change", read: read) { return (false, read, true) }
             let now = value(toggle)
             if now != before, now != "?" { return (true, read, false) }
             if Date() > hung { return (false, read, true) }
@@ -118,6 +119,7 @@ final class FineTuneTapUITests: XCTestCase {
         let reflow = app.descendants(matching: .any)["reader.reflow"].firstMatch
         var now = ""
         for read in 1...Self.landReads {
+            if AppGone.ended(app, "\(what): its reflow", read: read) { return }
             now = (reflow.value as? String) ?? ""
             if (Int(now.split(separator: " ").first ?? "") ?? 0) > before {
                 if now.hasSuffix("settled") {
@@ -221,6 +223,7 @@ final class FineTuneTapUITests: XCTestCase {
         let hung = Date().addingTimeInterval(HangGuard.seconds(reads: 2 * Self.turnReads))
         var frame = upright, turnedAfter: Int?, held = 0
         for read in 1...(2 * Self.turnReads) {
+            if AppGone.ended(app, "the window's turn", read: read) { return (upright, nil, read, true) }
             let now = app.windows.firstMatch.frame
             if let at = turnedAfter {
                 held = now.size == frame.size ? held + 1 : 0

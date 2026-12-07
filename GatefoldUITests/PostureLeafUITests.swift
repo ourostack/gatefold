@@ -111,6 +111,7 @@ final class PostureLeafUITests: XCTestCase {
         if hung { return (false, 0) }
         let guardEnds = Date().addingTimeInterval(HangGuard.seconds(reads: reads))
         for read in 1...reads {
+            if AppGone.ended(app, "readsUntil", read: read) { hung = true; return (false, read) }
             if done() { return (true, read) }
             if Date() > guardEnds { hung = true; return (false, read) }
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))

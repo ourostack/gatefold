@@ -41,6 +41,7 @@ final class PlaceUndoUITests: XCTestCase {
     /// if they never do).
     private func readsUntilWords(changeFrom old: String, atMost: Int, every interval: TimeInterval = 0.25) -> Int {
         for read in 1...atMost {
+            if AppGone.ended(app, "a change of words", read: read) { return atMost + 1 }
             RunLoop.current.run(until: Date().addingTimeInterval(interval))
             let now = visibleText
             if !now.isEmpty, now != old { return read }
@@ -61,6 +62,7 @@ final class PlaceUndoUITests: XCTestCase {
         if hung { return (false, 0) }
         let guardEnds = Date().addingTimeInterval(HangGuard.seconds(reads: reads))
         for read in 1...reads {
+            if AppGone.ended(app, "a wait", read: read) { hung = true; return (false, read) }
             if done() { return (true, read) }
             if Date() > guardEnds {
                 hung = true

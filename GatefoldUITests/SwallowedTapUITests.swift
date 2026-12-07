@@ -203,6 +203,7 @@ final class SwallowedTapUITests: XCTestCase {
     private func readsUntil(reads: Int, _ what: String, _ done: () -> Bool) -> (ok: Bool, reads: Int) {
         let guardEnds = Date().addingTimeInterval(HangGuard.seconds(reads: reads))
         for read in 1...reads {
+            if AppGone.ended(XCUIApplication(), what, read: read) { return (false, read) }
             if done() { return (true, read) }
             if Date() > guardEnds {
                 XCTFail("hang: \(what): \(read) of its \(reads) reads ran past the hang guard")
