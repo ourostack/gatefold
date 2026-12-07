@@ -659,6 +659,9 @@ jobs:
             [ ! -e "$app/Gatefold.debug.dylib" ] \
               || { echo "::error title=Test build::Gatefold.debug.dylib is in the app: ENABLE_DEBUG_DYLIB=NO didn't hold"; exit 1; }
           fi
+          # What every simulator job installs: Debug's debug dylib alone was 126 MB of a 189 MB app.
+          bundle="$(ls -d "$RUNNER_TEMP"/dd/Build/Products/*-iphonesimulator/Gatefold.app | head -1)"
+          echo "::notice title=App bundle::$(du -sk "$bundle" | cut -f1) KB, $(du -sk "$bundle/PlugIns" 2>/dev/null | cut -f1) KB of it PlugIns, debug dylib $( [ -e "$bundle/Gatefold.debug.dylib" ] && du -sk "$bundle/Gatefold.debug.dylib" | cut -f1 || echo none) KB"
           # The merge queue's build only proves it compiles: no shard or unit test downloads it (`unit`'s `if`).
           if [ "$TESTS" = true ]; then tar -czf "$RUNNER_TEMP/products.tgz" -C "$RUNNER_TEMP/dd/Build" Products; fi
       - uses: actions/upload-artifact@v4
