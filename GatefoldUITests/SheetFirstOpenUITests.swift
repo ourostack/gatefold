@@ -76,6 +76,9 @@ final class SheetFirstOpenUITests: XCTestCase {
     func testYourPageFirst2() { run(plainFirst: false) }
     func testYourPageFirst3() { run(plainFirst: false) }
     func testYourPageFirst4() { run(plainFirst: false) }
+    func testProfiled1() { run(plainFirst: true, profiled: true) }
+    func testProfiled2() { run(plainFirst: true, profiled: true) }
+    func testProfiled3() { run(plainFirst: true, profiled: true) }
     func testPlainFirst1() { run(plainFirst: true) }
     func testPlainFirst2() { run(plainFirst: true) }
     func testPlainFirst3() { run(plainFirst: true) }
@@ -83,10 +86,10 @@ final class SheetFirstOpenUITests: XCTestCase {
 
     func testSearchOpensAsFastTheFirstTime() { run(plainFirst: true) }
 
-    private func run(plainFirst: Bool) {
+    private func run(plainFirst: Bool, profiled: Bool = false) {
         app.launchArguments = common + ["-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
                                         "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.52"]
-        app.launchEnvironment = clock.environment()
+        app.launchEnvironment = clock.environment(profiles: profiled)
         app.launch()
         _ = ReaderReads.settle(app, "the opened page") { print("FIRSTOPEN \($0)") }
 
@@ -129,7 +132,14 @@ final class SheetFirstOpenUITests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(open == 1 ? Self.quiet : 1))
             // Nothing reads the app between the open and the frames' end: a read, a tap's included, has the app
             // describe its screen on main, which would be counted as the open's.
-            let times = clock.frames(tail: Self.tail) { clock.open("search") }
+            var times: [Double]?
+            if profiled {
+                let (t, profile) = clock.profile(tail: Self.tail) { clock.open("search") }
+                times = t
+                for line in (profile ?? "no profile").split(separator: "\n") { print("RESTPROFILE open \(open) | \(line)") }
+            } else {
+                times = clock.frames(tail: Self.tail) { clock.open("search") }
+            }
             guard let times else {
                 XCTFail("open \(open): the app's frame log did not answer")
                 return

@@ -346,9 +346,17 @@ final class MainThreadWatch: @unchecked Sendable {
     private func endProfile() -> String {
         let started = profileStarted.formatted(.iso8601.time(includingFractionalSeconds: true).timeZone(separator: .omitted))
         let (stacks, times) = endProfileStacks()
+        // Probe only: every busy sample of the first second, whole, innermost first.
+        let t0 = times.first ?? 0
+        var rawLines: [String] = []
+        for (i, (stack, time)) in zip(stacks, times).enumerated() where time - t0 < 1.0 {
+            if stack.prefix(8).contains(where: { $0.contains("__CFRunLoopServiceMachPort") }) { continue }
+            rawLines.append(String(format: "RAW %d %.1f | ", i, (time - t0) * 1000) + stack.joined(separator: " < "))
+        }
+        let raw = rawLines.joined(separator: "\n")
         return "started \(started) UTC\n" + StackProfile(samples: stacks, every: Self.profileEvery, times: times)
             .text(top: 80, ours: "(Gatefold", holds: 3, paths: Self.profilePaths, beneath: Self.profileBeneath,
-                  phases: Self.profilePhases)
+                  phases: Self.profilePhases) + raw + "\n"
     }
 
     /// Stops the profile and hands back its samples' stacks, each frame named `symbol (image)`, and their times.
