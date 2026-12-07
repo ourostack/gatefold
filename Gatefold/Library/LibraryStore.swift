@@ -20,6 +20,14 @@ final class LibraryStore {
     @ObservationIgnored private var indexLoad: IndexLoad?
     /// Whether the books have been read since the store was made, so the index's decode has been waited for.
     var indexJoined: Bool { indexLoad == nil }
+    /// Whether the index's decode is done, said on main as it ends; observed, so a view that asked before is told.
+    private(set) var indexDecoded = false
+    /// How many books are on the device, or nil while the index is still being decoded: the root view asks as it is
+    /// first built, before a reopen's first frame, which must not wait for the decode (`indexDecoded`).
+    var onDeviceCount: Int? {
+        guard indexDecoded || indexJoined || indexLoad?.isDone == true else { return nil }
+        return books.filter(\.isOnDevice).count
+    }
     /// Tests: whether the index was decoded on the main thread (nil if there was none to decode).
     @ObservationIgnored private(set) var indexDecodedOnMain: Bool?
     /// Whether the shelf saved from last time was empty at launch (`loadedEmpty`).
@@ -901,7 +909,9 @@ final class LibraryStore {
     private func load() {
         lastSynced = settings.object(forKey: Self.lastSyncedKey) as? Date
         IndexWrites.waitForWrites()
-        indexLoad = IndexLoad(index: indexURL, books: booksDir, covers: coversDir)
+        indexLoad = IndexLoad(index: indexURL, books: booksDir, covers: coversDir) { [weak self] in
+            Task { @MainActor in self?.indexDecoded = true }
+        }
     }
 
     /// The books once the index's decode has been waited for, and the covers on disk being read (`readCovers`). The
@@ -1053,7 +1063,8 @@ final class IndexLoad: @unchecked Sendable {
     /// Tests only: run before the decode, to hold it back (`LaunchOptions.holdIndexDecodeMs` in UI tests).
     nonisolated(unsafe) static var holdForTest: (@Sendable () -> Void)?
 
-    init(index: URL, books: URL, covers: URL) {
+    /// `decoded` is called off main as the decode ends.
+    init(index: URL, books: URL, covers: URL, decoded: (@Sendable () -> Void)? = nil) {
         let hold = Self.holdForTest ?? LaunchOptions.holdIndexDecodeMs.map { ms in
             { Thread.sleep(forTimeInterval: Double(ms) / 1000) }
         }
@@ -1076,6 +1087,7 @@ final class IndexLoad: @unchecked Sendable {
             }
             lock.withLock { read = got; finished = true }
             done.signal()
+            decoded?()
         }
     }
 

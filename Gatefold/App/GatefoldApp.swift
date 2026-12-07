@@ -597,7 +597,9 @@ struct RootView: View {
             // The zoom's swipe-to-dismiss would take edge drags meant for turning back a page.
             .interactiveDismissDisabled()
         }
-        .onChange(of: app.library.books.filter(\.isOnDevice).count, initial: true) { _, count in
+        // Nil while the index decodes: this is asked as the view is first built, before a reopen's first frame.
+        .onChange(of: app.library.onDeviceCount, initial: true) { _, count in
+            guard let count else { return }
             let id = app.openBookID
             let book = id.flatMap { app.library.book($0) }
             // Every firing while a book is asked for, with what the open below checks (gatefold#432: a launch's
