@@ -128,6 +128,10 @@ TELEMETRY_EVENTS = {
     # each bucket, the longest's bucket (also in millisecond buckets, #1070), and whether it was the first open since
     # launch (#832). Performance data.
     "gatefold_open_holds": {"NSPrivacyCollectedDataTypePerformanceData"},
+    # A sheet's open in the reader (Search, Contents, Your Page, a highlight's card, a note, sign-in): which sheet by
+    # its fixed name, the longest gap between frames in the 1.5 s after he asked for it in a few steps, and whether it
+    # was the first of that sheet and the first sheet since launch (#1122). Performance data.
+    "gatefold_sheet_open": {"NSPrivacyCollectedDataTypePerformanceData"},
     # How long chapter requests took to reach the reader's server after their load began, counted by bucket for a web
     # view's first document and a later one, sent every 50 loads, on closing the book and on leaving the app (#832).
     # Performance data.

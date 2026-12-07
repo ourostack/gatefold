@@ -314,6 +314,24 @@ final class GatefoldTelemetry: @unchecked Sendable {
         return p
     }
 
+    /// A sheet's open (`SheetOpenHold`, gatefold#1122): which sheet by its fixed name, the longest gap between frames
+    /// in the 1.5 s after he asked for it in `SheetOpenHold.bucket`'s steps, and whether it was the first open of that
+    /// sheet in the launch and the launch's first sheet of any kind. Counts only: never the sheet's words or the book.
+    static func sheetOpenProperties(sheet: ReaderSheet, longestMs: Int, firstOfSheet: Bool,
+                                    firstSheet: Bool) -> [String: Value] {
+        ["sheet": .string(sheet.rawValue),
+         "longest_hold": .string(SheetOpenHold.bucket(ms: longestMs)),
+         "first_of_sheet": .bool(firstOfSheet),
+         "first_sheet": .bool(firstSheet)]
+    }
+
+    /// A sheet's open, sent now (`sheetOpenProperties`).
+    func captureSheetOpen(_ sheet: ReaderSheet, longestMs: Int, firstOfSheet: Bool, firstSheet: Bool) {
+        capture("gatefold_sheet_open", properties: Self.sheetOpenProperties(sheet: sheet, longestMs: longestMs,
+                                                                            firstOfSheet: firstOfSheet,
+                                                                            firstSheet: firstSheet))
+    }
+
     /// The page count behind an open book (`PageCountTime`): its time in all and per chapter and the book's chapters,
     /// each in wide steps; its counters; whether every chapter was counted; and whether it gave way to his turns, which
     /// adds their time to its own. Counts only, nothing about the book.

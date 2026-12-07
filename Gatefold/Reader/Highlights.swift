@@ -546,6 +546,9 @@ private struct HighlightLayer: ViewModifier {
             .sheet(item: $store.draft) { draft in
                 NoteEditor(model: model, draft: draft)
             }
+            // Each card's and note's open, timed for counts-only telemetry (gatefold#1122).
+            .onChange(of: store.active != nil) { _, shown in if shown { SheetHoldWatch.asked(.highlight) } }
+            .onChange(of: store.draft != nil) { _, shown in if shown { SheetHoldWatch.asked(.note) } }
             .onChange(of: model.theme) { store.draw() }
             .onChange(of: model.pageReady) { store.draw() }
             .onChange(of: model.location) { store.measureSoon() }

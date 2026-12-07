@@ -1,2 +1,2 @@
 main|iPad Pro 13-inch
-iPad Pro 13-inch	300	# an estimate: as testALongPressIsNeverATap (300), with the 2 s seam
+iPad Pro 13-inch	286	# slowest in 10 main runs of ipad-taps-rest (runs 47623888326 to 47742408817, 2026-12-06 to 12-07), median 247

@@ -353,7 +353,13 @@ struct ReaderScreen: View {
         }
         .persistentSystemOverlays(model.chromeVisible ? .automatic : .hidden)
         .animation(reduceMotion ? .easeOut(duration: 0.2) : Motion.open, value: showAppearance)
-        .onChange(of: showAppearance, initial: true) { _, open in model.tuning = open }
+        .onChange(of: showAppearance, initial: true) { old, open in
+            model.tuning = open
+            if open, !old { SheetHoldWatch.asked(.yourPage) }
+        }
+        // Each sheet's open, timed for counts-only telemetry (gatefold#1122).
+        .onChange(of: reconnecting) { _, shown in if shown { SheetHoldWatch.asked(.signIn) } }
+        .onChange(of: showSearch) { _, shown in if shown { SheetHoldWatch.asked(.search) } }
         .sheet(isPresented: $reconnecting) {
             NavigationStack { SignInFlow(prefilledEmail: app.needsReconnect, onDone: { reconnecting = false }) }
         }
@@ -361,7 +367,12 @@ struct ReaderScreen: View {
             SearchSheet(model: model)
         }
         // A jump still on its way with no veil over the page gives way to him opening Contents (gatefold#254).
-        .onChange(of: showContents) { _, shown in if shown { model.contentsOpened() } }
+        .onChange(of: showContents) { _, shown in
+            if shown {
+                SheetHoldWatch.asked(.contents)
+                model.contentsOpened()
+            }
+        }
         .sheet(isPresented: $showContents) {
             ContentsSheet(model: model)
         }

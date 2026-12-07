@@ -1,2 +1,2 @@
 main|iPad Pro 13-inch
-iPad Pro 13-inch	330	# an estimate: openBook and turns to prose as testALongPressIsNeverATap (300), with three presses and main held 0.9 s in each
+iPad Pro 13-inch	427	# slowest in 10 main runs of ipad-taps-rest (runs 47623888326 to 47742408817, 2026-12-06 to 12-07), median 352
