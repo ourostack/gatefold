@@ -604,6 +604,28 @@ struct GatefoldPlaceTelemetryTests {
         #expect(p["loads"] == .int(0))
     }
 
+    /// A chapter page's waits from its load's start until shown (gatefold#94): a count for each kind and bucket, the
+    /// loads in all, and why it was sent. Nothing about the book or the chapter.
+    @Test func theShownWaitsSendOnlyCounts() {
+        var waits = ShownWaits()
+        waits.began(1, kind: .first, ms: 0)
+        waits.began(2, kind: .later, ms: 10_000)
+        waits.shown(1, ms: 4_500)
+        waits.shown(2, ms: 11_300)
+        let p = GatefoldTelemetry.shownWaitsProperties(waits.take(), sent: .left)
+        var keys: Set<String> = ["loads", "sent"]
+        for kind in ["first", "later"] {
+            for bucket in ["lt250", "250_500", "500_1000", "1000_2000", "2000_4000", "4000_8000", "ge8000"] {
+                keys.insert("\(kind)_\(bucket)")
+            }
+        }
+        #expect(Set(p.keys) == keys)
+        #expect(p["first_4000_8000"] == .int(1))
+        #expect(p["later_1000_2000"] == .int(1))
+        #expect(p["loads"] == .int(2))
+        #expect(p["sent"] == .string("left"))
+    }
+
     /// A turn's longest frame lands in the bucket whose range holds it: <50, 50-100, 100-200, 200-400, >=400 ms.
     @Test func aTurnsLongestFrameIsBucketedByItsRange() {
         #expect(TurnFrames.bucket(ms: 0) == .under50)
