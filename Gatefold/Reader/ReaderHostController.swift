@@ -8626,8 +8626,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return count
     }
 
-    /// For UI tests' probes: the web views he can see under `host`. Not the chapter kept off screen beside the page
-    /// (#1142): its new page process can still be launching or loading, and a script sent to it waits seconds for that.
+    /// The web views he can see under `host`. Not the chapter kept off screen beside the page (#1142): its new page
+    /// process can still be launching or loading, and a script sent to it waits seconds for that.
     static func webViewsOnScreen(in host: UIView) -> [WKWebView] {
         func walk(_ v: UIView) -> [WKWebView] {
             if let w = v as? WKWebView {
@@ -8661,16 +8661,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     func lineTop(crossing band: ClosedRange<CGFloat>, across: ClosedRange<CGFloat>? = nil) async -> CGFloat? {
         let host = navigator.view!
         var best: CGFloat?
-        func walk(_ v: UIView) {
-            if let web = v as? WKWebView {
-                if !web.isHidden, web.alpha > 0.01, web.convert(web.bounds, to: host).intersects(host.bounds) { webs.append(web) }
-                return
-            }
-            v.subviews.forEach(walk)
-        }
-        var webs: [WKWebView] = []
-        walk(host)
-        for web in webs {
+        for web in Self.webViewsOnScreen(in: host) {
             guard let window = web.window else { continue }
             // Through the web view's own conversion both ways: the page steps back (scaled 0.96) while
             // the controls are up, and a line's offset inside it shrinks with it.
@@ -8701,17 +8692,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Only for the UI tests' chrome-backing probe.
     func textLines(in rect: CGRect) async -> [CGRect] {
         let host = navigator.view!
-        var webs: [WKWebView] = []
-        func walk(_ v: UIView) {
-            if let web = v as? WKWebView {
-                if !web.isHidden, web.alpha > 0.01, web.convert(web.bounds, to: host).intersects(host.bounds) { webs.append(web) }
-                return
-            }
-            v.subviews.forEach(walk)
-        }
-        walk(host)
         var lines: [CGRect] = []
-        for web in webs {
+        for web in Self.webViewsOnScreen(in: host) {
             guard let window = web.window else { continue }
             let a = web.convert(CGPoint(x: rect.minX, y: rect.minY), from: window)
             let b = web.convert(CGPoint(x: rect.maxX, y: rect.maxY), from: window)
