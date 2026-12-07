@@ -32,6 +32,29 @@ extension Color {
     }
 }
 
+/// Quiet words (`QuietInk`): black by day and white by night at the least opacity that reads at 4.5:1 on every panel's
+/// glass and on the shelf, and more under Increase Contrast. In place of `.secondary`, which read 2.9:1 to 3.9:1 there.
+struct QuietStyle: ShapeStyle {
+    func resolve(in environment: EnvironmentValues) -> some ShapeStyle {
+        let dark = environment.colorScheme == .dark
+        return (dark ? Color.white : Color.black)
+            .opacity(QuietInk.opacity(dark: dark, increased: environment.colorSchemeContrast == .increased))
+    }
+}
+
+extension ShapeStyle where Self == QuietStyle {
+    static var quiet: QuietStyle { QuietStyle() }
+}
+
+extension UIColor {
+    /// A field's prompt in quiet words: on the field's own fill, which is lighter than the glass by night.
+    static let quietPrompt = UIColor { traits in
+        let dark = traits.userInterfaceStyle == .dark, high = traits.accessibilityContrast == .high
+        let opacity = dark ? (high ? QuietInk.nightIncreased : QuietInk.nightPrompt) : QuietInk.opacity(dark: false, increased: high)
+        return UIColor(white: dark ? 1 : 0, alpha: opacity)
+    }
+}
+
 extension ReaderTheme {
     var background: Color { Color(hex: palette.background) }
     var text: Color { Color(hex: palette.text) }

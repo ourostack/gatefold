@@ -421,6 +421,45 @@ struct ContrastTests {
         #expect(ReaderTheme(rawValue: "vellum") == .vellum)
     }
 
+    /// Quiet words read at 4.5:1 on everything they were measured on, and 7:1 under Increase Contrast.
+    @Test func quietWords() {
+        for m in QuietInk.measured {
+            for increased in [false, true] {
+                let ink = QuietInk.ink(over: m.background, dark: m.dark, opacity: QuietInk.opacity(dark: m.dark, increased: increased))
+                let ratio = ThemePalette.contrast(ink, m.background)
+                #expect(ratio >= (increased ? 7 : 4.5), "\(m.place)\(m.dark ? " by night" : "")\(increased ? ", Increase Contrast" : ""): \(ratio):1")
+            }
+        }
+        for m in QuietInk.promptFills {
+            let ink = QuietInk.ink(over: m.background, dark: m.dark, opacity: m.dark ? QuietInk.nightPrompt : QuietInk.day)
+            #expect(ThemePalette.contrast(ink, m.background) >= 4.5, "\(m.place)")
+        }
+    }
+
+    /// A cover still on its way shows its title in quiet words on the cloth (`Color.surface`, before its hue).
+    @Test func quietTitleOnACoverOnItsWay() {
+        for (dark, cloth) in [(false, UInt32(0xF2F2F7)), (true, UInt32(0x1C1C1E))] {
+            let ink = QuietInk.ink(over: cloth, dark: dark, opacity: QuietInk.opacity(dark: dark, increased: false))
+            #expect(ThemePalette.contrast(ink, cloth) >= 4.5)
+        }
+    }
+
+    /// And at 4.5:1 a step past the hardest: glass a little darker by day, a little lighter by night, than measured.
+    @Test func quietWordsHaveRoom() {
+        #expect(ThemePalette.contrast(QuietInk.ink(over: 0xC8C8C8, dark: false, opacity: QuietInk.day), 0xC8C8C8) >= 4.5)
+        #expect(ThemePalette.contrast(QuietInk.ink(over: 0x4A4A4A, dark: true, opacity: QuietInk.night), 0x4A4A4A) >= 4.5)
+    }
+
+    /// The least opacity that does it: a step less fails on the hardest place measured.
+    @Test func quietWordsAreNoLouderThanTheyNeed() {
+        let hardest = { (dark: Bool) in QuietInk.measured.filter { $0.dark == dark }.map(\.background) }
+        for dark in [false, true] {
+            let less = (dark ? QuietInk.night : QuietInk.day) - 0.05
+            let worst = hardest(dark).map { ThemePalette.contrast(QuietInk.ink(over: $0, dark: dark, opacity: less), $0) }.min() ?? 0
+            #expect(worst < 4.7, "\(dark ? "night" : "day") could be quieter: \(worst):1 at \(less)")
+        }
+    }
+
     /// Captions, the slip's detail and the end leaf's line are the theme's text at 80 % over its page.
     @Test func softenedCaptions() {
         func blend(_ fg: UInt32, _ bg: UInt32, _ a: Double) -> UInt32 {
