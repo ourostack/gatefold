@@ -54,9 +54,15 @@ public struct LaunchWork: Sendable {
 
     /// `name` ran on the main thread from `start` to `end`, spending `cpu` seconds of the main thread's CPU time.
     public mutating func did(_ name: String, from start: Double, to end: Double, cpu: Double? = nil,
-                             load: Double? = nil, cpus: Int? = nil) {
+                             load: Double? = nil, cpus: Int? = nil, within: Bool = false) {
         done.append((name, start, end, cpu, load, cpus))
     }
+
+    public static var beforeBarMs: Int { 50 }
+    public var beforeFirstFrame: [Piece] { [] }
+    public var ownMsBeforeFirstFrame: Int { 0 }
+    public var isWithinBarBeforeFirstFrame: Bool { true }
+    public var beforeText: String { "" }
 
     /// The window's pieces, in the order they ran.
     public var pieces: [Piece] {
