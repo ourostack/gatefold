@@ -943,6 +943,11 @@ enum ReaderJS {
     static let moveReportHeard = "window.gatefoldMoveReportHeard = true; true"
     /// UI tests only: the stale report held back (`loseMoveReport`'s `held`) may reach Readium now.
     static let staleReportLetGo = "window.gatefoldStaleReportHeld = false; true"
+    /// UI tests only (`-GatefoldLoseMoveReport <progression>`): asks the page for the report the hook turns into the stale
+    /// place, while the restore's first cover waits for it (`ReaderHostController.letTheStaleReportReachReadium`).
+    static func askForTheStaleReport(stale: Double) -> String {
+        reportScroll
+    }
 
     /// UI tests only (`LaunchOptions.loseTurnReport`): once `loseReportsFromNow` has run, Readium's script tells Readium
     /// nothing more of where the page is (`progressionChanged`), so Readium keeps naming the page it last heard of.
