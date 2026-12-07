@@ -62,7 +62,7 @@ while :; do
     # costed from two samples' difference (gatefold#94: a web view waiting in the window keeps its page process busy?).
     for p in $(pgrep -x Gatefold) $(pgrep -x com.apple.WebKit.WebContent); do ps -o pid=,time=,comm= -p "$p"; done | awk '
       { n = split($2, t, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + t[i]
-        c = $3; sub(/.*\//, "", c); sub(/^com\.apple\.WebKit\./, "", c)
+        c = $0; sub(/^ *[0-9]+ +[0-9:.]+ +/, "", c); sub(/.*\//, "", c); sub(/^com\.apple\.WebKit\./, "", c)
         out = out sprintf("%s%s %d %.2f s", sep, c, $1, s); sep = ", " }
       END { printf "reader cpu time: %s\n", NR ? out : "none" }'
     : > "$tmp/top"
