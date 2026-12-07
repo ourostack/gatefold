@@ -88,6 +88,30 @@ final class ViewAnimationLedgerTests: XCTestCase {
         XCTAssertEqual(open("opacity", 0.45), 1, "and closes nothing: there is nothing to pair it to")
     }
 
+    /// UIKit's block state can be told an animation started or stopped with an object that isn't a CAAnimation: the
+    /// swing-open's `UIViewPropertyAnimator` completion did, and the ledger's pairing of copies sent it a CAAnimation's
+    /// message, and the app ended in every unfold and two place shards (main run 47887912628: `doesNotRecognizeSelector:`
+    /// < `describe` < `pairCopy` < `stopped`). Such an object is taken as no animation: the count changes, as XCTest's
+    /// does, and nothing is kept open or paired.
+    func testAStopWithAnObjectThatIsNoAnimationTakesOneFromTheCountAndPairsNothing() {
+        let animation = CABasicAnimation(keyPath: "opacity")
+        animation.fromValue = 1
+        animation.duration = 0.55
+        let block = NSObject()
+        defer { ViewAnimationLedger.forget(animation) }
+        _ = ViewAnimationLedger.takeNotes()
+
+        ViewAnimationLedger.started(animation, by: block)
+        let before = ViewAnimationLedger.count
+        ViewAnimationLedger.started(NSObject(), by: block)
+        XCTAssertEqual(ViewAnimationLedger.count, before + 1, "a start with another object adds one, as XCTest's count does")
+        ViewAnimationLedger.stopped(NSObject(), by: block)
+        ViewAnimationLedger.stopped(NSObject(), by: block)
+        XCTAssertEqual(ViewAnimationLedger.count, before - 1, "each stop with another object takes one away")
+        XCTAssertEqual(open("opacity", 0.55), 1, "and closes nothing: there is nothing to pair it to")
+        XCTAssertTrue(ViewAnimationLedger.takeNotes().allSatisfy { !$0.contains("paired") }, "and notes no pairing")
+    }
+
     /// XCTest keeps one count, not a set (`+[XCTAnimationsIdleNotifier animationDidStart]` adds one, its
     /// `animationDidStop` takes one away, never below none), so an animation that starts twice and stops once holds
     /// every tap after it. The ledger counts the same way, and says which one it was. The starts and the stop go
