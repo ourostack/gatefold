@@ -1034,19 +1034,31 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// `limit`, the scroll view is used as it is and the log says so.
     func screenTakesThePagesWidth(within limit: Duration? = nil) async {
         guard let web = Self.webViewOnScreen(in: navigator.view) else { return }
+        _ = await scrollViewTakesThePagesLength(web, across: true, within: limit)
+    }
+
+    /// `screenTakesThePagesWidth` for any web view and either way its pages run: true once `web`'s scroll view's content
+    /// is as long as its page's document (scrollWidth across, scrollHeight down), at once if it already is or the page
+    /// doesn't answer; false past `limit`. The last resort's reused, hidden web view kept the content size of the page it
+    /// showed before, a one-page cover, and a native move there is bounded by it (#1097).
+    @discardableResult
+    func scrollViewTakesThePagesLength(_ web: WKWebView, across: Bool, within limit: Duration? = nil) async -> Bool {
         let scroll = web.scrollView
-        let script = "document.scrollingElement ? document.scrollingElement.scrollWidth : -1"
-        let pageWidth: @MainActor () async -> Double? = {
+        let script = across
+            ? "document.scrollingElement ? document.scrollingElement.scrollWidth : -1"
+            : "document.scrollingElement ? document.scrollingElement.scrollHeight : -1"
+        let length: @MainActor () -> Double = { Double(across ? scroll.contentSize.width : scroll.contentSize.height) }
+        let pageLength: @MainActor () async -> Double? = {
             ((try? await web.evaluateJavaScript(script)) as? NSNumber).map(\.doubleValue).flatMap { $0 > 0 ? $0 : nil }
         }
-        guard let first = await pageWidth(), abs(Double(scroll.contentSize.width) - first) >= 1 else { return }
+        guard let first = await pageLength(), abs(length() - first) >= 1 else { return true }
         let started = ContinuousClock.now
-        let stale = Int(scroll.contentSize.width)
+        let stale = Int(length())
         let once = AnswerOnce<Bool>()
         let ask: @MainActor () -> Void = {
             Task { @MainActor in
-                guard let width = await pageWidth() else { return }
-                if abs(Double(scroll.contentSize.width) - width) < 1 { once.resume(true) }
+                guard let page = await pageLength() else { return }
+                if abs(length() - page) < 1 { once.resume(true) }
             }
         }
         let watch = scroll.observe(\.contentSize, options: [.new]) { _, _ in MainActor.assumeIsolated { ask() } }
@@ -1059,8 +1071,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let took = await withCheckedContinuation { once.wait($0) } ?? false
         watch.invalidate()
         deadline.cancel()
-        let page = await pageWidth() ?? -1
-        readerLog.notice("screen: the scroll view was \(stale, privacy: .public) pt wide, the page \(Int(first), privacy: .public) pt; \(took ? "it took the page's width" : "it never took the page's width", privacy: .public) after \(ReaderModel.ms(since: started), privacy: .public) ms (now \(Int(scroll.contentSize.width), privacy: .public) of \(Int(page), privacy: .public) pt)")
+        let page = await pageLength() ?? -1
+        let way = across ? "wide" : "tall"
+        readerLog.notice("screen: the scroll view was \(stale, privacy: .public) pt \(way, privacy: .public), the page \(Int(first), privacy: .public) pt; \(took ? "it took the page's length" : "it never took the page's length", privacy: .public) after \(ReaderModel.ms(since: started), privacy: .public) ms (now \(Int(length()), privacy: .public) of \(Int(page), privacy: .public) pt)")
+        return took
     }
 
     /// Puts `page`'s scroll view on the page that holds `progression` of its file, and waits on the scroll view's own
@@ -5971,7 +5985,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard stillCurrent() else { return false }
         let scroll = web.scrollView
         let width = scroll.bounds.width, height = scroll.bounds.height
-        if Self.pagesRunAcross(scroll) {
+        if pagesRunAcross {
             let pages = Int((scroll.contentSize.width / max(1, width)).rounded())
             var page = LastResort.page(at: fraction, of: pages)
             if navigator.settings.readingProgression == .rtl { page = max(0, pages - 1 - page) }
@@ -6027,7 +6041,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             readerLog.notice("place: the last resort's looks read \(docs.joined(separator: ", then "), privacy: .public); the web view's committed document \(committed, privacy: .public)\(committed == chapter ? ", the chapter's" : ", not the chapter's \(chapter)", privacy: .public)")
         }
         let scroll = web.scrollView
-        let across = Self.pagesRunAcross(scroll), rtl = navigator.settings.readingProgression == .rtl
+        let across = pagesRunAcross, rtl = navigator.settings.readingProgression == .rtl
         var looks = 0
         while true {
             if await scrollsAgree(web, after: .scrollView) == false {
@@ -6057,9 +6071,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 shown = Double(scroll.contentOffset.y + scroll.adjustedContentInset.top)
             }
             let miss = LastResort.miss(box: box, pageScroll: pageScroll, shownFrom: shown, pageWidth: size)
-            let agree = abs(pageScroll - elementScroll) <= 0.5 && abs(pageScroll - shown) <= 0.5
-            readerLog.notice("place: the last resort's check measured his anchor's box at \(String(format: "%.0f", box), privacy: .public), the page's scroll \(String(format: "%.0f", pageScroll), privacy: .public), its scrolling element's \(String(format: "%.0f", elementScroll), privacy: .public), pageLeft \(String(format: "%.0f", at[6]), privacy: .public), the scroll view at \(String(format: "%.0f", shown), privacy: .public), \(String(format: "%.0f", at[7]), privacy: .public) across, at \(String(format: "%.0f", at[9]), privacy: .public) ms: \(miss, privacy: .public) pages off, \(agree ? "the three agreeing" : "the three apart", privacy: .public)")
+            let pageLength = across ? at[7] : at[8]
+            let content = Double(across ? scroll.contentSize.width : scroll.contentSize.height)
+            let sized = abs(content - pageLength) <= 1
+            let agree = abs(pageScroll - elementScroll) <= 0.5 && abs(pageScroll - shown) <= 0.5 && sized
+            readerLog.notice("place: the last resort's check measured his anchor's box at \(String(format: "%.0f", box), privacy: .public), the page's scroll \(String(format: "%.0f", pageScroll), privacy: .public), its scrolling element's \(String(format: "%.0f", elementScroll), privacy: .public), pageLeft \(String(format: "%.0f", at[6]), privacy: .public), the scroll view at \(String(format: "%.0f", shown), privacy: .public), \(across ? "across" : "down", privacy: .public) the page \(String(format: "%.0f", pageLength), privacy: .public) long and the scroll view's content \(String(format: "%.0f", content), privacy: .public), at \(String(format: "%.0f", at[9]), privacy: .public) ms: \(miss, privacy: .public) pages off, \(agree ? "the three agreeing" : "the three apart", privacy: .public)")
             if agree { return miss }
+            // A native move is bounded by the scroll view's content, so it must have the page's length first.
+            if !sized { await scrollViewTakesThePagesLength(web, across: across, within: .seconds(1)) }
             if looks >= LastResort.checkMoves {
                 readerLog.notice("place: the last resort's check: the page's scroll, its scrolling element's and the scroll view still apart after \(looks, privacy: .public) looks, the limit; measured as it stands")
                 return miss
@@ -6095,7 +6114,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private func scrollsAgree(_ web: WKWebView, after moved: ScrollMover) async -> Bool? {
         if scriptsDeadForTest { return nil }
         let scroll = web.scrollView
-        let across = Self.pagesRunAcross(scroll), rtl = navigator.settings.readingProgression == .rtl
+        let across = pagesRunAcross, rtl = navigator.settings.readingProgression == .rtl
         // The scroll view's offset in the page's own terms: right to left, WebKit's scrollX runs from 0 at the right.
         let inPageTerms: @MainActor () -> Double = {
             across
@@ -6126,7 +6145,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// pages run), heard on its `contentOffset` (KVO); false if it doesn't within a second.
     private func scrollViewReaches(_ web: WKWebView, pageScroll to: Double) async -> Bool {
         let scroll = web.scrollView
-        let across = Self.pagesRunAcross(scroll), rtl = navigator.settings.readingProgression == .rtl
+        let across = pagesRunAcross, rtl = navigator.settings.readingProgression == .rtl
         // The scroll view's offset in the page's own terms: right to left, WebKit's scrollX runs from 0 at the right.
         let inPageTerms: @MainActor () -> Double = {
             across
@@ -6148,16 +6167,18 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return await withCheckedContinuation { once.wait($0) } ?? false
     }
 
-    /// Whether the page's pages run across (columns) rather than down (scroll mode).
-    private static func pagesRunAcross(_ scroll: UIScrollView) -> Bool {
-        scroll.contentSize.width > scroll.bounds.width * 1.01 || scroll.bounds.height <= 0
-    }
+    /// Whether the page's pages run across (columns) rather than down (scroll mode), as Readium lays them out. Not from
+    /// the scroll view's content size: a reused, hidden web view's scroll view can still have the size of the page it
+    /// showed before (a one-page cover), and the last resort then measured his anchor down the page, by its top, and
+    /// found him on screen with his anchor 9 pages across (run 47718999012: "box at 279", its top, while its left was
+    /// 4218).
+    private var pagesRunAcross: Bool { !navigator.settings.scroll }
 
     /// Moves the page by `pages` whole pages, across or down as its pages run, within its content.
     private func scrollPages(_ web: WKWebView, by pages: Int) {
         let scroll = web.scrollView
         let width = scroll.bounds.width, height = scroll.bounds.height
-        if Self.pagesRunAcross(scroll) {
+        if pagesRunAcross {
             let x = min(max(0, scroll.contentOffset.x + CGFloat(pages) * width), max(0, scroll.contentSize.width - width))
             scroll.setContentOffset(CGPoint(x: x, y: scroll.contentOffset.y), animated: false)
         } else {
