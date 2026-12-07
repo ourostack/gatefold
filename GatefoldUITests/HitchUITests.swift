@@ -188,6 +188,31 @@ final class HitchUITests: XCTestCase {
 
     // MARK: What main does
 
+    /// Probe (main run 47925560180): what main spends the first turn into a chapter kept ready doing, against a plain
+    /// turn before it and the crossings after it. The first crossing was the slowest in every main run (255, 245 and 426
+    /// ms to the page beneath, against 41 to 265 for the later ones). Each turn is profiled on its own.
+    func testProfileFirstCrossing() {
+        guard launch(at: "0.477", profiles: true) else { return }
+        for x in [0.07, 0.93] {
+            tap(at: CGVector(dx: x, dy: 0.5))
+            settle("warm turn")
+        }
+        var crossings = 0, turns = 0
+        while crossings < 3, turns < 20 {
+            let forward = crossings % 2 == 0
+            let before = shownFile, turn = turnWait.turn
+            profile("turn \(turns) \(forward ? "forward" : "back") (profiled)", tail: 2) {
+                tap(at: CGVector(dx: forward ? 0.93 : 0.07, dy: 0.5))
+            }
+            settle("chapter turn")
+            turns += 1
+            let crossed = shownFile != before && !before.isEmpty
+            let wait = turnWait(after: turn)
+            print("HITCH-CROSS turn \(turns - 1) crossed \(crossed) crossing \(crossed ? crossings + 1 : 0) beneath \(wait?.ms ?? -1) ms")
+            if crossed { crossings += 1 }
+        }
+    }
+
     /// What main spends a plain turn doing: six taps forward in one log, a still page's log first to set against
     /// them. Profiled, so its frames are not counted with the census's.
     func testProfileTurns() {
