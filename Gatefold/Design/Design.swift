@@ -221,6 +221,8 @@ enum LaunchOptions {
     /// UI tests only: no book opens behind the shelf, as on a shelf with no book of Reading Now on the device; the
     /// web warm-up still runs.
     static var noWarmReaders: Bool { isUITest && defaults.bool(forKey: "GatefoldNoWarmReaders") }
+    /// Probe only: behind-shelf books take the test pictures they took before.
+    static var warmPictureChecks: Bool { isUITest && defaults.bool(forKey: "GatefoldWarmPictureChecks") }
     /// UI tests only: the app's Metal shader cache is cleared before anything draws, as after an install, so the curl's
     /// pipelines are built again (`ShaderCache`, `FirstTurnUITests`).
     static var clearMetalCache: Bool { isUITest && defaults.bool(forKey: "GatefoldClearMetalCache") }

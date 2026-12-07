@@ -57,6 +57,31 @@ final class ShelfFlickUITests: XCTestCase {
         judge("returning", returning, against: returningBar)
     }
 
+    /// Probe: the same launches with the behind-shelf pictures as before (`-GatefoldWarmPictureChecks`), each twice,
+    /// and a profile of each.
+    func testProbeTheShelfFlicksWithAndWithoutBehindShelfPictures() {
+        let app = XCUIApplication()
+        let checks = ["-GatefoldWarmPictureChecks", "YES"]
+        var bars: [String: [Flicked]] = [:], arms: [(String, Flicked)] = []
+        for round in 1...2 {
+            bars["fresh", default: []].append(launchAndFlick(app, "fresh, none behind \(round)", Self.common + Self.fresh + Self.noWarm))
+            arms.append(("fresh", launchAndFlick(app, "fresh \(round)", Self.common + Self.fresh)))
+            arms.append(("returning", launchAndFlick(app, "returning \(round)", Self.common, opensFirstWarm: true)))
+            bars["returning", default: []].append(launchAndFlick(app, "returning, none behind \(round)", Self.common + Self.noWarm))
+            arms.append(("fresh checks", launchAndFlick(app, "fresh checks \(round)", Self.common + Self.fresh + checks)))
+            arms.append(("returning checks", launchAndFlick(app, "returning checks \(round)", Self.common + checks, opensFirstWarm: true)))
+        }
+        _ = launchAndFlick(app, "fresh profiled", Self.common + Self.fresh, profiled: true)
+        _ = launchAndFlick(app, "returning profiled", Self.common, profiled: true)
+        for (name, flicked) in arms {
+            let kind = name.hasPrefix("fresh") ? "fresh" : "returning"
+            for bar in bars[kind] ?? [] {
+                print(String(format: "SHELFPROBE %@ | longest %.0f vs %.0f | hitch %.0f vs %.0f", name, flicked.longestMs,
+                             bar.longestMs, flicked.hitchMs, bar.hitchMs))
+            }
+        }
+    }
+
     func judge(_ arm: String, _ flicked: Flicked, against bar: Flicked) {
         guard flicked.measured, bar.measured else {
             XCTFail("\(arm): frames were logged")

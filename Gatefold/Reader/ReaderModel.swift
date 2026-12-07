@@ -1214,7 +1214,7 @@ final class ReaderModel {
         }
         host?.resumeIfUncovered(all: true)
         if LaunchOptions.isUITest { host?.notePageWebView() }
-        if LaunchOptions.isUITest, !isWarming, let host {
+        if LaunchOptions.isUITest, !isWarming || LaunchOptions.warmPictureChecks, let host {
             let restoring = keeper.reflowing != nil, hidden = host.pageHiddenByRestore
             Task { await host.checkLiftedPage(forced: forced, restoring: restoring, hidden: hidden) }
         }

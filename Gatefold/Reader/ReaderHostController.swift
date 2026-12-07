@@ -9060,7 +9060,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if await askPageReady(why: why, deadline: deadline) {
             readerLog.notice("pictures: a wait for a settled page (its picture not kept), \(why, privacy: .public) took no pictures in 0 looks")
             // Not behind the shelf: no one sees that page until a tap, and its two pictures held the shelf's frames.
-            if LaunchOptions.isUITest, weakModel?.isWarming != true { await checkReadyPage(why: why) }
+            if LaunchOptions.isUITest, (weakModel?.isWarming != true || LaunchOptions.warmPictureChecks) { await checkReadyPage(why: why) }
         } else {
             await waitForSettledPage(why: "\(why) (ready fallback)")
         }
