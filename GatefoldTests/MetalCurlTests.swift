@@ -174,8 +174,10 @@ import UIKit
     /// and the app goes on. Asked anyway, Metal's check of the descriptor aborted every launch on CI's simulator (probe
     /// runs 47751100451 and 47754290884), the throwing form too.
     @Test(.enabled(if: !MetalCurlRenderer.rendersWide)) func aDeviceWithoutExtendedRangeIsNeverAskedForIt() async {
-        #expect(await MetalCurlRenderer.make(format: .bgr10_xr) == nil, "no extended-range pipeline on this device")
-        #expect(await MetalCurlRenderer.make() != nil, "the 8-bit one is made")
+        let wide = await MetalCurlRenderer.make(format: .bgr10_xr)
+        let narrow = await MetalCurlRenderer.make()
+        #expect(wide == nil, "no extended-range pipeline on this device")
+        #expect(narrow != nil, "the 8-bit one is made")
     }
 
     /// The first frame of `m`'s curl drawn into the renderer's screen format, as a drawable is, and its colour at `at`
