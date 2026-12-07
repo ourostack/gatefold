@@ -652,6 +652,60 @@ enum ReaderJS {
     });
     """
 
+    /// Answers once the page's layout has what it is laid out from: the document's load (`readyState` "complete", or
+    /// its `load` event), every stylesheet `<link>` loaded or failed, and its fonts ready. Or at `ms`, whichever is
+    /// first; a wait the load ended, one task after it. Heard on those events alone, never on frames: a hidden page may
+    /// get no `requestAnimationFrame` (ourostack/swift-toolkit#42), and a wait for frames would always run to its limit
+    /// there. A page measured before
+    /// its stylesheets came was laid out again once they did, and his anchor moved two pages on after the last resort's
+    /// check had found it on screen (run 47676665399). A function body for `callAsyncJavaScript`. Answers
+    /// `{ended, ms, waiting}` (`settleAnswer`): `ended` is "settled" or "limit", `waiting` what was still owed then.
+    static let layoutSettled = """
+    const began = performance.now();
+    const owed = new Set();
+    const waits = [];
+    const owe = (name, promise) => {
+      owed.add(name);
+      waits.push(promise.then(() => owed.delete(name), () => owed.delete(name)));
+    };
+    // A wait the load ended ends a task after it, so work the page's own load handlers set going in a task is in by
+    // then: this listener runs after theirs (gatefold#1097).
+    if (document.readyState !== 'complete') {
+      owe('load', new Promise((done) => addEventListener('load', () => setTimeout(done, 0), { once: true })));
+    }
+    // A link whose sheet is null hasn't loaded, or failed. Once the document's load has come, a parser's link has
+    // done one or the other, so only a link before then is waited on: a failed one never fires again.
+    if (document.readyState !== 'complete') {
+      Array.from(document.querySelectorAll('link[rel~="stylesheet"]')).forEach((link, i) => {
+        if (link.sheet || link.disabled) return;
+        owe('stylesheet ' + (link.getAttribute('href') || i), new Promise((done) => {
+          link.addEventListener('load', done, { once: true });
+          link.addEventListener('error', done, { once: true });
+        }));
+      });
+    }
+    if (document.fonts && document.fonts.status !== 'loaded') owe('fonts', document.fonts.ready);
+    const all = Promise.all(waits).then(() => 'settled');
+    const limit = new Promise((done) => setTimeout(() => done('limit'), ms));
+    const ended = await Promise.race([all, limit]);
+    return { ended: ended, ms: Math.round(performance.now() - began), waiting: Array.from(owed) };
+    """
+
+    /// `layoutSettled`'s answer: "settled" or "limit", how long it waited, and what it was still owed at the limit.
+    struct LayoutSettle: Equatable {
+        var ended: String
+        var ms: Int
+        var waiting: [String]
+        var settled: Bool { ended == "settled" }
+    }
+
+    /// `layoutSettled`'s answer, as `callAsyncJavaScript` hands it back; nil for anything else.
+    static func settleAnswer(_ reply: Any?) -> LayoutSettle? {
+        guard let dict = reply as? [String: Any], let ended = dict["ended"] as? String,
+              let ms = (dict["ms"] as? NSNumber)?.intValue else { return nil }
+        return LayoutSettle(ended: ended, ms: ms, waiting: dict["waiting"] as? [String] ?? [])
+    }
+
     /// The scripts the reader adds to each of its pages, run at the page's start (`ReaderHostController`'s
     /// `setupUserScripts`).
     static let pageStartScripts: [String] = [picturesPaintWhole]

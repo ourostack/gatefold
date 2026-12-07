@@ -359,6 +359,31 @@ final class GatefoldTelemetry: @unchecked Sendable {
         keep(Deferred(event: "gatefold_server_waits", properties: Self.serverWaitsProperties(counts, sent: sent)))
     }
 
+    /// A chapter page's waits from its load's start until it was shown (`ShownWaits`, gatefold#94): for a web view's
+    /// first document and a later one, such as a turn's crossing into the next chapter, how many loads in each bucket;
+    /// the loads in all; and why it was sent. Counts only, nothing about the book.
+    static func shownWaitsProperties(_ counts: ShownWaits.Counts, sent: TurnFrames.Sent) -> [String: Value] {
+        var p: [String: Value] = ["loads": .int(counts.loads), "sent": .string(sent.rawValue)]
+        for kind in ServerWaits.Kind.allCases {
+            for bucket in ServerWaits.Bucket.allCases {
+                p["\(kind.rawValue)_\(bucket.rawValue)"] = .int(counts.count(kind, bucket))
+            }
+        }
+        return p
+    }
+
+    /// A chapter page's waits until shown, sent now (`shownWaitsProperties`). Nothing when nothing is counted.
+    func capture(_ counts: ShownWaits.Counts, sent: TurnFrames.Sent) {
+        guard !counts.isEmpty else { return }
+        capture("gatefold_shown_waits", properties: Self.shownWaitsProperties(counts, sent: sent))
+    }
+
+    /// A chapter page's waits until shown, kept for the next launch or return: he left the app, and iOS may end it first.
+    func captureLater(_ counts: ShownWaits.Counts, sent: TurnFrames.Sent) {
+        guard !counts.isEmpty else { return }
+        keep(Deferred(event: "gatefold_shown_waits", properties: Self.shownWaitsProperties(counts, sent: sent)))
+    }
+
     /// Turns' longest frames, counted (`TurnFrames`): for each kind (the first after the open, a tap's, a swipe's) and
     /// bucket of longest frame, how many turns; how many began with their leaf ready, being made, or neither; the leaves
     /// pictured by main's time for each; the turns in all; and why it was sent. Counts only, nothing about the book.
