@@ -2108,7 +2108,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     }
 
     /// UI tests: which web view shows the page now (`ReaderModel.pageWebViewProbe`). Each web view is numbered as it is
-    /// first seen, by a tag it carries, never by its address, which a new web view can take over from a freed one.
+    /// first seen, by a tag it carries, never by its address, which a new web view can take over from a freed one. Its
+    /// documents count the chapters it has held, this one included: more than one, it held a chapter before.
     func notePageWebView() {
         guard let model = weakModel, let page = navigator.viewIfLoaded, let web = Self.webViewOnScreen(in: page) else { return }
         let number: Int
@@ -2120,8 +2121,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             objc_setAssociatedObject(web, &Self.webViewNumberKey, number, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         }
         let file = web.url?.lastPathComponent ?? "none"
-        model.pageWebViewProbe = "\(file) in web view \(number)"
-        readerLog.notice("UI test: the page is \(file, privacy: .public) in web view \(number, privacy: .public)")
+        let list = web.backForwardList
+        let documents = list.backList.count + (list.currentItem == nil ? 0 : 1)
+        model.pageWebViewProbe = "\(file) in web view \(number), documents \(documents)"
+        readerLog.notice("UI test: the page is \(model.pageWebViewProbe, privacy: .public)")
     }
 
     /// UI tests: what the reader's view shows now, copied as the screen last drew it (`drawHierarchy`, no new
