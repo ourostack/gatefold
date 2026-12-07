@@ -1766,9 +1766,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return "\(origin.rawValue), \(loaded ? "loaded first" : "taken before it loaded")"
     }
 
-    /// UI tests: `firstSpreadWarmth`, as `reader.warmPage`.
+    /// UI tests: `firstSpreadWarmth`, as `reader.warmPage`, and how long after the book's parse the reader came up, in
+    /// ms, as `reader.upAfterParse` (`ReaderModel.upAfterParseMs`).
     func markWarmthForTest() {
         markForTest("reader.warmPage", firstSpreadWarmth)
+        if let ms = weakModel?.upAfterParseMs { markForTest("reader.upAfterParse", "\(ms)") }
     }
 
     private static func firstWebView(in view: UIView) -> WKWebView? {

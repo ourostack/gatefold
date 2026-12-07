@@ -115,6 +115,19 @@ final class ReaderModel {
     let openedAt = Date()
     /// When the reader asked for the book: the tap, for a book opened ahead of it behind the shelf.
     var askedAt = Date()
+    /// An open from the shelf or a launch: when its book was parsed, and when the reader came up over the shelf.
+    @ObservationIgnored var parsedAt: Date?
+    @ObservationIgnored var shownAt: Date? {
+        didSet {
+            guard let ms = upAfterParseMs, oldValue == nil else { return }
+            readerLog.notice("open: the reader up \(ms, privacy: .public) ms after the parse")
+        }
+    }
+    /// How long after its book's parse the reader came up: what he waits on with nothing new on screen.
+    var upAfterParseMs: Int? {
+        guard let parsedAt, let shownAt else { return nil }
+        return Int(shownAt.timeIntervalSince(parsedAt) * 1000)
+    }
     /// The shelf state a warm open was made for; a change opens it afresh.
     var warmKey: String?
     /// Opened ahead of a tap, behind the shelf: everything up to the first page, nothing the reader

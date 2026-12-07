@@ -775,6 +775,7 @@ struct RootView: View {
             defer { opening = false }
             do {
                 let publication = try await BookOpener.shared.open(url)
+                let parsed = Date()
                 readerLog.notice("open: parsed after \(Date().timeIntervalSince(asked), privacy: .public) s")
                 // The reader is made once the warm page is up, so its first spread's request goes to a page process
                 // through its start-up that has loaded QuickLook (`WebWarmup.startForOpen`). The cap is for a process
@@ -787,6 +788,7 @@ struct RootView: View {
                 }
                 let model = ReaderModel(book: book, publication: publication, app: app)
                 model.askedAt = asked
+                model.parsedAt = parsed
                 if book.id == app.reopenBookID {
                     // Reopening: no zoom from the shelf; the reader comes up over his page's picture.
                     app.reopenBookID = nil
@@ -809,6 +811,7 @@ struct RootView: View {
                     model.zoomsFromCover = app.zoomsFromCover(book.id)
                     reader = model
                 }
+                model.shownAt = Date()
                 app.activeReader = model
                 app.openBookID = book.id
             } catch {
