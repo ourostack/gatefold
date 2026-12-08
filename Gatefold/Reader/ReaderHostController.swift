@@ -808,7 +808,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     func prepareStandby(at locator: Locator) {
         if let standby, standby.locator == locator { return }
         dropStandby()
+        let takesKept = EPUBNavigatorViewController.hasWarmWebView
         guard !closed, isViewLoaded, let next = try? Self.makeNavigator(publication: publication, at: locator, preferences: preferences) else { return }
+        noteBehindThePage(takesKept: takesKept)
         let started = ContinuousClock.now
         // The page's own bands (`navigatorContentInset`), as the counters have them, before its view loads.
         // Without them it laid out for a taller page, and once swapped in Readium asked for the bands and
@@ -1644,12 +1646,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // process launches for a count's 3 counters, where 3 do.
         var opening: [ObjectIdentifier: ReadiumShared.Link] = [:]
         var fresh: [EPUBNavigatorViewController] = []
+        // One web view is kept at most, for the first spread made next.
+        var keptLeft = EPUBNavigatorViewController.hasWarmWebView
         for _ in kept.count..<wanted {
             guard let link = queue.next() else { break }
             guard let counting = try? Self.makeNavigator(publication: publication, at: Self.start(of: link), preferences: preferences) else {
                 queue.putBack(link)
                 continue
             }
+            noteBehindThePage(takesKept: keptLeft)
+            keptLeft = false
             opening[ObjectIdentifier(counting)] = link
             fresh.append(counting)
         }
@@ -1702,7 +1708,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                             // book never had numbers): the chapter is counted again, and this counter is replaced.
                             guard !Task.isCancelled, let self else { return }
                             queue.retry(link, unanswered: true)
+                            let takesKept = EPUBNavigatorViewController.hasWarmWebView
                             guard let fresh = try? Self.makeNavigator(publication: self.publication, at: nil, preferences: self.preferences) else { return }
+                            self.noteBehindThePage(takesKept: takesKept)
                             readerLog.notice("pages: a counter stopped answering in \(link.url().removingFragment().string, privacy: .public) while the others answered \(pulse.answers, privacy: .public) times; a fresh one takes its place")
                             self.countersMadeForTest += 1
                             self.noteMadeForTest(fresh)
@@ -6967,6 +6975,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Tests: each counter made, in order, by identity. A count's counters are let go as it ends, so a test reads what
     /// they did from these and `firstChapterProcessesForTest`, which outlive them, not from the counters it holds now.
     private(set) var countersMadeIDsForTest: [ObjectIdentifier] = []
+    /// Tests: when each web view behind the page that started a page process of its own was made: a counter or the
+    /// standby page made with no kept web view for its first spread to take (`EPUBNavigatorViewController.hasWarmWebView`).
+    private(set) var launchesForTest: [ContinuousClock.Instant] = []
+    /// Notes a navigator behind the page made now, `takesKept` when its first spread takes the kept web view.
+    private func noteBehindThePage(takesKept: Bool) {
+        if !takesKept { launchesForTest.append(.now) }
+    }
     private func noteMadeForTest(_ counting: EPUBNavigatorViewController) {
         let id = ObjectIdentifier(counting)
         countersMadeIDsForTest.append(id)

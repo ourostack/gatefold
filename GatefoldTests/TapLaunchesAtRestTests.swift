@@ -1,0 +1,52 @@
+import Foundation
+import Testing
+import UIKit
+@testable import Gatefold
+
+/// His tap on a book waiting open behind the shelf started its page count and its standby page at once: three to four
+/// web views behind the page, each a web content process launched as the zoom brought the page up. On CI's iPad, with
+/// accessibility off (no XCTest), main then went 1931 ms without running, with 20 ms of its own CPU, at a load of 38.6
+/// on 3 CPUs, and the open's longest frame was 2436 ms (probe run 47985940163). A device shows smaller holds from the
+/// same cause, so this counts the launches, not milliseconds: none from his tap until the zoom and his first turn are
+/// over. The count still gets its counters once he is at rest.
+@MainActor @Suite(.serialized) struct TapLaunchesAtRestTests {
+    @Test(.timeLimit(.minutes(5))) func aTappedBookLaunchesNoPageProcessInTheZoomOrItsFirstTurn() async throws {
+        let rig = try await LastResortHostTests.rig("tap-launches")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        // Slide turns: the same pause of the count as a curl's, without the curl's pictures.
+        rig.model.setPreferences { $0.pageTurn = .slide }
+        let here = try #require(host.navigator.currentLocation)
+        let madeBefore = host.countersMadeForTest
+
+        // His tap: the count and the standby page are asked for as the zoom begins.
+        let tap = ContinuousClock.now
+        host.becameTheOpenBook()
+        await rig.model.refreshScreenNumbers(recount: true)
+        host.prepareStandby(at: here)
+
+        // The zoom, then his first turn.
+        try await Task.sleep(for: .seconds(1))
+        _ = host.turn(forward: true)
+        let began = ContinuousClock.now + .seconds(5)
+        while !host.isTurningForTest, ContinuousClock.now < began { try await Task.sleep(for: .milliseconds(20)) }
+        let ended = ContinuousClock.now + .seconds(20)
+        while host.isTurningForTest, ContinuousClock.now < ended { try await Task.sleep(for: .milliseconds(50)) }
+        let turnEnded = ContinuousClock.now
+        let launches = host.launchesForTest.filter { $0 >= tap && $0 <= turnEnded }
+        print("TAPLAUNCH zoom and first turn: \(launches.count) launches at \(launches.map { String(format: "%.2f", Double(($0 - tap) / .milliseconds(1)) / 1000) }) s after the tap; turn ended \(String(format: "%.2f", Double((turnEnded - tap) / .milliseconds(1)) / 1000)) s after it; counters made \(host.countersMadeForTest - madeBefore)")
+        #expect(launches.isEmpty, "\(launches.count) page processes launched behind the page in the zoom or the first turn")
+
+        // At rest the count gets its counters, one at a time: it ends, or has made its three, within 20 s.
+        let rest = ContinuousClock.now + .seconds(20)
+        while host.countingForTest, host.countersMadeForTest - madeBefore < 3, ContinuousClock.now < rest {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let made = host.countersMadeForTest - madeBefore
+        let after = host.launchesForTest.filter { $0 > turnEnded }
+        print("TAPLAUNCH at rest: counters made \(made), still counting \(host.countingForTest); launches at \(after.map { String(format: "%.2f", Double(($0 - tap) / .milliseconds(1)) / 1000) }) s after the tap")
+        #expect(!host.countingForTest || made >= 3, "at rest the count had made only \(made) counters in 20 s")
+        let apart = zip(after, after.dropFirst()).map { $1 - $0 }
+        #expect(apart.allSatisfy { $0 >= .milliseconds(1400) }, "launches at rest came together: \(apart)")
+    }
+}
