@@ -584,6 +584,7 @@ struct RootView: View {
         .task(id: warmKeys) { await warmUp() }
         .task {
             if let tour = LaunchOptions.openTour { await openTour(tour) }
+            if let id = LaunchOptions.tapTour { await tapTour(id) }
         }
         .onChange(of: reader == nil, initial: true) { _, none in app.readerShowing = !none }
         .fullScreenCover(item: $reader) { model in
@@ -693,6 +694,46 @@ struct RootView: View {
         app.openBookID = nil
         app.activeReader = nil
         Task { await app.sendPlaceNow(trigger: .close) }
+    }
+
+    /// Probe (not to merge): `WarmTapProbeUITests`' steps with no XCTest attached, so accessibility stays off and
+    /// nothing reads the app's screen on main: Reading Now's book, once ready behind the shelf and 5 s more, opened as
+    /// his tap would; its first turn 6 s after the tap, then turns 4 s apart until one crosses into the next chapter.
+    /// Each is timed by its own frames (a display link, `FrameHitches`), logged as "taptour:" lines.
+    private func tapTour(_ id: String) async {
+        let shelfAt = Date()
+        var looks = 0
+        while !warm.contains(where: { $0.bookID == id && $0.pageReady }), looks < 6000 {
+            try? await Task.sleep(for: .milliseconds(100))
+            looks += 1
+        }
+        readerLog.notice("taptour: ready behind the shelf \(warm.contains { $0.bookID == id && $0.pageReady }, privacy: .public), \(String(format: "%.1f", Date().timeIntervalSince(shelfAt)), privacy: .public) s after the shelf")
+        try? await Task.sleep(for: .seconds(5))
+        guard let book = app.library.book(id) else { readerLog.notice("taptour: no \(id, privacy: .public)"); return }
+        let tapped = Date()
+        let opened = await TourFrames.during(seconds: 6.6) { open(book) }
+        let ready = reader?.pageReady == true ? "1" : "0"
+        readerLog.notice("taptour: open (the zoom) | \(opened, privacy: .public) | page ready \(ready, privacy: .public)")
+        try? await Task.sleep(for: .seconds(max(0, 6 - Date().timeIntervalSince(tapped))))
+        func file() -> String { String((reader?.shownPlaceProbe ?? "").split(separator: "@").first ?? "") }
+        for turn in 1...40 {
+            guard let model = reader else { break }
+            let before = file()
+            let frames = await TourFrames.during(seconds: 2.5) { _ = model.host?.turn(forward: true) }
+            try? await Task.sleep(for: .seconds(1))
+            let after = file()
+            let crossing = !before.isEmpty && after != before
+            if turn == 1 || crossing {
+                readerLog.notice("taptour: \(crossing ? "turn \(turn), first crossing" : "turn 1", privacy: .public) | \(frames, privacy: .public) | \(String(format: "%.1f", Date().timeIntervalSince(tapped)), privacy: .public) s after the tap")
+            }
+            if crossing { break }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        for _ in 0..<600 where reader?.numberAfterTap == nil { try? await Task.sleep(for: .milliseconds(200)) }
+        readerLog.notice("taptour: first number \(reader?.numberAfterTap.map { String(format: "%.2f", $0) } ?? "never", privacy: .public) s after the tap")
+        // The open's main holds are reported 30 s after the ask (`OpenHolds`).
+        try? await Task.sleep(for: .seconds(max(0, 32 - Date().timeIntervalSince(tapped))))
+        readerLog.notice("taptour: done")
     }
 
     /// Measuring opens without UI automation (which turns on accessibility, and so loads WebKit's
@@ -978,3 +1019,29 @@ enum SystemInsetInjector {
     }
 }
 #endif
+
+/// Probe (not to merge): frame times from a display link on main while `action` runs and `seconds` after it, as the
+/// UI tests' `FrameClock` reads them, summed up as `WarmTapProbeUITests` reports them.
+@MainActor
+private final class TourFrames: NSObject {
+    private var times: [Double] = []
+    @objc private func tick(_ link: CADisplayLink) { times.append(link.timestamp) }
+
+    static func during(seconds: Double, _ action: () -> Void) async -> String {
+        let me = TourFrames()
+        let link = CADisplayLink(target: me, selector: #selector(tick(_:)))
+        link.add(to: .main, forMode: .common)
+        try? await Task.sleep(for: .milliseconds(100))
+        let start = CACurrentMediaTime()
+        action()
+        try? await Task.sleep(for: .seconds(seconds))
+        link.invalidate()
+        let times = me.times.filter { $0 >= start }
+        guard times.count > 1 else { return "no frames" }
+        let h = FrameHitches.analyze(times: times)
+        let gaps = zip(times, times.dropFirst()).filter { $1 - $0 > 0.05 }
+            .map { String(format: "%.0f@%.2f", ($1 - $0) * 1000, $0 - start) }
+        return String(format: "longest %.0f ms at %.2f s | hitch %.0f ms in %.1f s | gaps over 50 ms: %@",
+                      h.longestMs, h.longestAt, h.hitchMs, h.seconds, gaps.joined(separator: " "))
+    }
+}
