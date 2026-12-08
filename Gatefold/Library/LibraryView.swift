@@ -123,6 +123,7 @@ struct LibraryView: View, Equatable {
         ScrollViewReader { proxy in
         #if DEBUG
         let _ = ShelfBuilds.note()
+        let _ = ShelfBuilds.arm(app)
         #endif
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
@@ -1295,6 +1296,38 @@ final class ShelfBuilds {
         guard LaunchOptions.isUITest else { return }
         shared.loadAt = LaunchClock.sinceLaunch
         shared.sinceLoad = 0
+    }
+
+    /// Probe: names each observed value the shelf reads as it changes, armed again at each build; a change heard by
+    /// an arming older than the newest is not logged.
+    private static var armed = 0
+    static func arm(_ app: AppModel) {
+        guard LaunchOptions.isUITest else { return }
+        armed += 1
+        let gen = armed
+        let lib = app.library
+        let reads: [(String, @MainActor () -> Void)] = [
+            ("books", { _ = lib.books }), ("downloads", { _ = lib.downloads }), ("downloadProgress", { _ = lib.downloadProgress }),
+            ("openRequest", { _ = lib.openRequest }), ("covers", { _ = lib.covers }), ("isRefreshing", { _ = lib.isRefreshing }),
+            ("hasRefreshed", { _ = lib.hasRefreshed }), ("lastError", { _ = lib.lastError }), ("syncProblem", { _ = lib.syncProblem }),
+            ("lastSynced", { _ = lib.lastSynced }), ("placesNotSent", { _ = lib.placesNotSent }), ("cloudIsEmpty", { _ = lib.cloudIsEmpty }),
+            ("coverless", { _ = lib.coverless }), ("indexDecoded", { _ = lib.indexDecoded }),
+            ("app.account", { _ = app.account }), ("app.accountInitial", { _ = app.accountInitial }), ("app.hasStarted", { _ = app.hasStarted }),
+            ("app.needsReconnect", { _ = app.needsReconnect }), ("app.readerShowing", { _ = app.readerShowing }),
+            ("app.shelfSizeProbe", { _ = app.shelfSizeProbe }), ("app.hasOnboarded", { _ = app.hasOnboarded }),
+            ("app.openBookID", { _ = app.openBookID }), ("app.reopenBookID", { _ = app.reopenBookID }),
+            ("app.lastArrival", { _ = app.lastArrival }), ("app.handedOver", { _ = app.handedOver }),
+            ("app.reopenQueuedTurn", { _ = app.reopenQueuedTurn }), ("app.coversDrawn", { _ = app.coversDrawn }),
+            ("app.preferences", { _ = app.preferences }),
+        ]
+        for (name, read) in reads {
+            withObservationTracking { read() } onChange: {
+                MainActor.assumeIsolated {
+                    guard gen == armed else { return }
+                    readerLog.notice("shelf why: \(name, privacy: .public) changed at \(String(format: "%.3f", LaunchClock.sinceLaunch), privacy: .public) s")
+                }
+            }
+        }
     }
 
     static func note() {
