@@ -82,10 +82,18 @@ mkdir -p "$out"
 log="$out/reader.log"
 pidf="$out/stream.pid"
 mark="$out/mark"
-if ! xcrun simctl install "$udid" "$app"; then
+# The unit tests' job runs this after its tests, whose host is this same app, already installed: an install of its
+# own took 70 and 81 s of a 2 min check (runs 47891750754, 47882793065). It installs only when the app is missing.
+installStart=$(date +%s)
+if xcrun simctl get_app_container "$udid" "$id" app > /dev/null 2>&1; then
+  note "the app is installed already (the unit tests' host); no install"
+elif ! xcrun simctl install "$udid" "$app"; then
   echo "::error title=Launch check::simctl couldn't install the app, so it was never launched."
   exit 1
+else
+  note "installed in $(($(date +%s) - installStart)) s"
 fi
+[ -n "${SIM_READY_AT:-}" ] && note "the simulator finished booting $((installStart - SIM_READY_AT)) s before this check"
 : > "$log"
 # The stream's own pid is kept, so both it and its filter end with this script (as scripts/ci-warm-metal.sh).
 # shellcheck disable=SC2016
@@ -97,7 +105,7 @@ stop() { kill "$(cat "$pidf" 2>/dev/null)" "$filter" 2>/dev/null; }
 trap stop EXIT INT TERM
 touch "$mark"
 started=$(date +%s)
-if ! xcrun simctl launch "$udid" "$id" -GatefoldUITest YES -GatefoldFakeCloud YES -GatefoldSkipWelcome YES \
+if ! xcrun simctl launch --terminate-running-process "$udid" "$id" -GatefoldUITest YES -GatefoldFakeCloud YES -GatefoldSkipWelcome YES \
   -GatefoldSignedIn YES -GatefoldReset YES -GatefoldDownloadAll YES \
   -GatefoldOpenBook gutenberg-pride-and-prejudice -GatefoldGoTo 0.31 > /dev/null 2> "$out/launch.err"; then
   cat "$out/launch.err" >&2
@@ -127,7 +135,3 @@ fi
 xcrun simctl terminate "$udid" "$id" > /dev/null 2>&1
 stop
 verdict "$mark" "$out" "$gone" "$ready"
-status=$?
-# The unit tests start from a fresh install, with nothing this launch downloaded.
-xcrun simctl uninstall "$udid" "$id" > /dev/null 2>&1 || true
-exit $status
