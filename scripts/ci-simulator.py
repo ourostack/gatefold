@@ -883,7 +883,17 @@ def selftest():
         assert k(builds, **other)[0].startswith(out.get("restore", "-")), f"{other} still restores by the prefix"
     for other in (dict(sdk="27.1"), dict(xcode="27C10")):
         assert not k(builds, **other)[0].startswith(out.get("restore", "-")), f"{other} must not restore by the prefix"
-    assert warm_restore_problems("restore-keys: ${{ steps.warm-key.outputs.restore }}\n") == [], "a fallback passes"
+    # Until warm-sim.yml has saved a seed the new way, which a pull request's and the merge queue's runs can't read
+    # (only main's), a seed saved the old way is restored after every new one misses: a clone that repeats some of its
+    # first boot still beats a first boot, which freezes the runner for 10 min and more (gatefold#404).
+    assert out.get("restore_before") == "warm-sim-1-arm64-iPhone-Duo-24B27.2-xcode-27B52-quiet-", \
+        f"a seed saved the old way, of the same device, runtime, Xcode and CPU, is the last resort: {out}"
+    both = "restore-keys: |\n  ${{ steps.warm-key.outputs.restore }}\n  ${{ steps.warm-key.outputs.restore_before }}\n"
+    assert warm_restore_problems(both) == [], "a fallback to the new recipe, then the old, passes"
+    assert len(warm_restore_problems("restore-keys: ${{ steps.warm-key.outputs.restore }}\n")) == 1, \
+        "a fallback with no old seed after it is found"
+    assert len(warm_restore_problems("restore-keys: |\n  ${{ steps.warm-key.outputs.restore_before }}\n  ${{ steps.warm-key.outputs.restore }}\n")) == 1, \
+        "an old seed tried before a new one is found"
     assert len(warm_restore_problems("key: x\nif: steps.warm.outputs.cache-hit == 'true'\n")) == 2, "both are found"
     assert not warm_restore_problems(UI_TESTS.read_text()), "ui-tests.yml: " + "; ".join(warm_restore_problems(UI_TESTS.read_text()))
     with tempfile.TemporaryDirectory() as d:
