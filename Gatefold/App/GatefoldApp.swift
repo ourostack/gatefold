@@ -689,6 +689,8 @@ struct RootView: View {
         // Stop any landing or settle first, so the place sent below is the last one.
         model.close()
         reopenPicture = nil
+        // Told of his place and session now, before the reader goes, so the close lands on the shelf as it is.
+        app.library.uncoverShelf()
         reader = nil
         app.openBookID = nil
         app.activeReader = nil
@@ -861,6 +863,8 @@ struct RootView: View {
                     reader = model
                 }
                 model.shownAt = Date()
+                // The book covers the shelf: its own writes no longer build the shelf beneath it.
+                app.library.coverShelf()
                 app.activeReader = model
                 app.openBookID = book.id
                 if hostWaits {
