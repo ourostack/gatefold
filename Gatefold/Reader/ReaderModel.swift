@@ -551,6 +551,7 @@ final class ReaderModel {
             guard !numberShown, screenNumbers?.contains(where: { $0 != nil }) == true else { return }
             numberShown = true
             // A reopen's picture carries the kept number, so a number already up counts as at once.
+            firstNumberAt = Date()
             firstNumberDelay = pageShownAt.map { Date().timeIntervalSince($0) } ?? 0
             readerLog.notice("pages: first number after \(Date().timeIntervalSince(self.openedAt), privacy: .public) s from open, \(self.pageShownAt.map { Date().timeIntervalSince($0) } ?? -1, privacy: .public) s from the page showing")
         }
@@ -559,6 +560,13 @@ final class ReaderModel {
     /// Seconds from the page (or the reopen picture) showing to its first number, for the timing test:
     /// the app's own clock, which a slow accessibility read can't stretch.
     private(set) var firstNumberDelay: TimeInterval?
+    @ObservationIgnored private var firstNumberAt: Date?
+    /// Seconds from his tap to the page's first number, 0 for a number there before it (a book counted behind the
+    /// shelf or before); nil until he has tapped and a number has come. By the app's clock, as `firstNumberDelay`.
+    var numberAfterTap: TimeInterval? {
+        guard firstNumberDelay != nil, !isWarming, let at = firstNumberAt else { return nil }
+        return max(0, at.timeIntervalSince(askedAt))
+    }
     /// When the live page took over from the cover or the reopen picture.
     @ObservationIgnored private var pageShownAt: Date?
     private(set) var screenPages: ScreenPageMap?
