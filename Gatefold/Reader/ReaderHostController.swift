@@ -324,6 +324,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var longPresses = LongPresses()
     /// A drag begun while Readium was busy or his jump was held: it lifts no leaf, and turns as a tap does when he lets go.
     private var panWaits = false
+    /// A drag begun under a jump's veil with nothing held: it lifts no leaf, and turns once the veil lifts.
+    private var panWaitsForVeil = false
+    /// A swipe's turn kept until the jump's veil lifts, `forward` or back (`turnOnceVeilLifts`).
+    private var turnAfterVeil: Bool?
     /// UI tests: the frames of a deferred swipe, from the finger down until its turn has finished.
     private var deferredSwipe: DeferredSwipeFrames?
     private var deferredSwipeWatch: TurnFrameWatch?
@@ -5159,7 +5163,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // Readium as a tap's does (`turnWaitsForReadium`).
         panWaits = TurnGate.waitsForReadium(holdingHisJump: refusedJumps.isHolding, readiumBusy: navigator.isNavigating,
                                             turning: isTurning, veiled: veil != nil, jumpStarting: jumpStarting)
-        if panWaits {
+        // Under a jump's veil, nothing held: the drag lifts no leaf either, and its turn waits for the veil to lift.
+        panWaitsForVeil = TurnGate.dragWaitsForVeil(waitsForReadium: panWaits, veiled: veil != nil)
+        if panWaits || panWaitsForVeil {
             if LaunchOptions.isUITest { watchDeferredSwipe(forward: panForward) }
             return
         }
@@ -5178,6 +5184,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             panWaits = false
             deferredSwipe?.add(.lift)
             if complete { turn(forward: panForward, dragBegunWaiting: true) } else { endDeferredSwipe() }
+            return
+        }
+        if panWaitsForVeil {
+            panWaitsForVeil = false
+            deferredSwipe?.add(.lift)
+            if complete { turnOnceVeilLifts(forward: panForward) } else { endDeferredSwipe() }
             return
         }
         guard curl.isActive, curl.top != nil, curl.beneath != nil else {
@@ -7111,7 +7123,26 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var veil: UIView? {
         didSet {
             if veil == nil { veilTappedAt = nil; signMayChange() } else { watchSign() }
+            if veil == nil, let forward = turnAfterVeil {
+                turnAfterVeil = nil
+                // Once whoever lifted it has finished taking it down.
+                Task { @MainActor [weak self] in self?.turnKeptForVeil(forward: forward) }
+            }
         }
+    }
+
+    /// His swipe under a jump's veil turns once the veil lifts (gatefold#1159); the newest swipe's direction wins.
+    private func turnOnceVeilLifts(forward: Bool) {
+        guard veil != nil else { return turnKeptForVeil(forward: forward) }
+        readerLog.notice("turn: \(forward ? "forward" : "back", privacy: .public) waits for the jump's veil to lift (his swipe under it)")
+        turnAfterVeil = forward
+    }
+
+    private func turnKeptForVeil(forward: Bool) {
+        guard !closed else { return endDeferredSwipe() }
+        readerLog.notice("turn: \(forward ? "forward" : "back", privacy: .public) goes, the veil it waited for lifted")
+        deferredSwipe?.add(.turn)
+        turn(forward: forward)
     }
     /// When the jump under the veil was asked for: a veil held `LastResort.veilSignAfter` from then shows the loading
     /// sign, so he can tell his tap took.
@@ -7119,7 +7150,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         didSet { signMayChange() }
     }
     /// A jump has begun (its old page is being pictured for the veil): no tap or swipe turns meanwhile.
-    private var jumpStarting = false
+    private var jumpStarting = false {
+        didSet {
+            // A jump he makes after his swipe is his newest move: the swipe's kept turn gives way to it.
+            guard jumpStarting, let forward = turnAfterVeil else { return }
+            turnAfterVeil = nil
+            readerLog.notice("turn: \(forward ? "forward" : "back", privacy: .public) kept for the veil gives way to a newer jump")
+            endDeferredSwipe()
+        }
+    }
 
     // MARK: Chapter arrival (gatefold#94)
 

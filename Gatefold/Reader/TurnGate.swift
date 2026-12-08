@@ -27,13 +27,16 @@ enum TurnGate {
     }
 
     /// Whether his drag of the page (curl or fade) may begin. While his jump is held under its veil, it begins, and its
-    /// turn waits for Readium as a tap's does (`waitsForReadium`).
+    /// turn waits for Readium as a tap's does (`waitsForReadium`). Under a veil with nothing held (the jump on its way,
+    /// or arrived and not yet lifted), it begins too, and its turn waits for the veil (`dragWaitsForVeil`): kept off, the
+    /// swipe was lost (gatefold#1159). Not while a jump is starting, its old page still being pictured.
     static func dragBegins(holdingHisJump: Bool, veiled: Bool, jumpStarting: Bool) -> Bool {
-        holdingHisJump || !veiled && !jumpStarting
+        holdingHisJump || !jumpStarting
     }
 
-    /// Whether a drag begun now lifts no leaf and turns only once the jump's veil has lifted.
+    /// Whether a drag begun now lifts no leaf and turns only once the jump's veil has lifted: under a veil, unless its
+    /// turn already waits for Readium. Turned at once, it would move the page from wherever the jump has got to (`starts`).
     static func dragWaitsForVeil(waitsForReadium: Bool, veiled: Bool) -> Bool {
-        false
+        !waitsForReadium && veiled
     }
 }
