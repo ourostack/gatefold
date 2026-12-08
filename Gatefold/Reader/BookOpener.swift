@@ -239,6 +239,10 @@ final class BookOpener {
     }
 
     func open(_ url: URL) async throws -> Publication {
+        if LaunchOptions.isUITest, let early, OwnLaunchWork.shared.earlyOpen == nil {
+            OwnLaunchWork.shared.earlyOpen = early.url == url ? "taken \(url.lastPathComponent)"
+                : "passed over \(early.url.lastPathComponent) for \(url.lastPathComponent)"
+        }
         if let early, early.url == url {
             self.early = nil
             return try await early.task.value.publication

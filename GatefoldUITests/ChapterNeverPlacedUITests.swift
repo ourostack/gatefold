@@ -59,18 +59,30 @@ final class ChapterNeverPlacedUITests: XCTestCase {
         return all == 0 ? 0 : Double(dark) / Double(all)
     }
 
-    /// With no chapter kept ready: since #1142 the chapter after his (h-9, which holds XXXVII to XL) is kept loaded
-    /// beside the page, so the jump landed in it at once and loaded nothing that could be lost (main run 47887912628).
+    /// The jump loads its chapter, which loses its load messages. With no chapter kept ready: since #1142 the chapter
+    /// after his (h-9, which holds XXXVII to XL) is kept loaded beside the page, so the jump landed in it at once and
+    /// loaded nothing that could be lost (main run 47887912628).
     func testAJumpsChapterThatNeverPlacesIsReloadedAndShown() {
+        jumpIntoAChapterThatNeverPlaced(["-GatefoldLoseChapterLoad", "YES", "-GatefoldNoChapterKeptReady", "YES"])
+    }
+
+    /// The jump lands in the chapter kept ready beside the page (#1142), whose own load lost its messages before the
+    /// jump, so it never placed: the jump still ends on his place, reloaded, as a jump that loads its chapter does.
+    /// Left alone, the reader replaces the whole page 3 s after the kept chapter stands still, which drops it, and a jump
+    /// after that loads its chapter as usual (dispatch 47913233321); the flag keeps it broken until the jump.
+    func testAJumpIntoTheKeptChapterThatNeverPlacedIsReloadedAndShown() {
+        jumpIntoAChapterThatNeverPlaced(["-GatefoldLoseKeptChapterLoad", "YES"])
+    }
+
+    private func jumpIntoAChapterThatNeverPlaced(_ loses: [String]) {
         app.launchArguments = [
             "-GatefoldUITest", "YES", "-GatefoldFakeCloud", "YES", "-GatefoldSkipWelcome", "YES",
             "-GatefoldSignedIn", "YES", "-GatefoldAllowReopen", "YES", "-GatefoldReset", "YES", "-GatefoldDownloadAll", "YES",
-            "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.52", "-GatefoldLoseChapterLoad", "YES",
-            "-GatefoldNoChapterKeptReady", "YES",
+            "-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.52",
             // The reload's scroll view is at its file's head after it is put on the anchor, as on main's Duo (job
             // 143287943078): the swap must still show the anchor.
             "-GatefoldStandbyScrollAtHead", "YES",
-        ]
+        ] + loses
         app.launch()
         _ = ReaderReads.settle(app, "the opened page") { print("NEVERPLACED \($0)") }
         let opened = inkShare()

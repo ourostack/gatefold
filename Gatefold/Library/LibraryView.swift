@@ -56,8 +56,9 @@ struct LibraryView: View, Equatable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     static let arrivalCap = 12
     @MainActor private static var hasDropped = false
-    /// Whether the shelf saved from last time was empty at launch (set by the app before the first frame).
-    @MainActor static var startedEmpty = true
+    /// Whether the shelf saved from last time was empty at launch: the app's library says (`LibraryStore.loadedEmpty`).
+    @MainActor static var startedEmptyRead: () -> Bool = { true }
+    @MainActor static var startedEmpty: Bool { startedEmptyRead() }
 
     /// The header's measurements, `[drop, width, trailing inset, occlusions]` (`HeldUnderCover`).
     private func headerValues(_ outer: GeometryProxy) -> [CGFloat]? {
@@ -1277,7 +1278,9 @@ struct FinishedColophon: View {
 #if DEBUG
 /// UI tests only: how many times the shelf's scrolling content has been built, so a test can see that turning the iPad
 /// under a book builds none of it again (`ReopenPictureTurnUITests`). Counted on the next turn of the run loop, so the
-/// count never changes state while a view is being updated.
+/// count never changes state while a view is being updated. Each build is logged with when it was built and when it was
+/// counted, so a count over its bar names its builds against the reader's own log (main run 47925560180 counted 3 at
+/// a turn, with the reader's open landing in it, and nothing said which build was which).
 @MainActor @Observable
 final class ShelfBuilds {
     static let shared = ShelfBuilds()
@@ -1285,7 +1288,11 @@ final class ShelfBuilds {
 
     static func note() {
         guard LaunchOptions.isUITest else { return }
-        DispatchQueue.main.async { shared.count += 1 }
+        let built = LaunchClock.sinceLaunch
+        DispatchQueue.main.async {
+            shared.count += 1
+            readerLog.notice("shelf build \(shared.count, privacy: .public): built at \(String(format: "%.3f", built), privacy: .public) s, counted at \(String(format: "%.3f", LaunchClock.sinceLaunch), privacy: .public) s after launch")
+        }
     }
 }
 #endif
