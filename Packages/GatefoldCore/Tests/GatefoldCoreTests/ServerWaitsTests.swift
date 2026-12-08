@@ -93,4 +93,21 @@ struct ServerWaitsTests {
         #expect(counts.loads == 0)
         #expect(!counts.isEmpty)
     }
+
+    /// gatefold#94: the chapter kept beside the page after an open has no running page process to reuse, and on CI's
+    /// simulators it waited 4.4 to 7.1 s on a new one (run 47864659471). Whether a phone waits as long decides whether a
+    /// process started before the open is worth its memory, so its wait is counted in buckets of its own, besides its
+    /// count as a web view's first document. Not another load.
+    @Test func theOpensFirstNeighbourCountsInBucketsOfItsOwn() {
+        var waits = ServerWaits()
+        waits.add(.first, ms: 5_800)
+        waits.openNeighbour(ms: 5_800)
+        waits.add(.later, ms: 90)
+        let counts = waits.take()
+        #expect(counts.openNeighbour(.to8000) == 1)
+        #expect(counts.openNeighbour(.under250) == 0)
+        #expect(counts.count(.first, .to8000) == 1, "still a web view's first document")
+        #expect(counts.loads == 2, "not another load")
+        #expect(waits.take().openNeighbour(.to8000) == 0, "taken, it starts again")
+    }
 }

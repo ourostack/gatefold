@@ -20,6 +20,10 @@ final class ChapterJumpProcessUITests: XCTestCase {
 
     private func el(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
     private var webViewProbe: String { (el("reader.pageWebView").value as? String) ?? "" }
+    /// How long each of the page's chapter requests waited to reach the server, in ms, in order (`reader.requestWaits`).
+    private var requestWaits: [Int] {
+        ((el("reader.requestWaits").value as? String) ?? "").split(separator: ",").compactMap { Int($0) }
+    }
 
     /// Reads of the app until `done`, each at least 0.2 s apart; the hang guard only catches a hang.
     private func readsUntil(reads: Int, _ done: () -> Bool) -> (ok: Bool, reads: Int, hung: Bool) {
@@ -40,6 +44,11 @@ final class ChapterJumpProcessUITests: XCTestCase {
         guard view.count == 2, let documents = Int(view[1]) else { return nil }
         return (halves[0], view[0], documents)
     }
+
+    /// How long a jump's chapter request, and the request of the chapter then kept beside it, may take to reach the
+    /// server, in ms: guards on gatefold#94's gain, well under what each took before it. The goal is 150 (gatefold#1155).
+    private static let jumpRequestBar = 800
+    private static let besideRequestBar = 1000
 
     func testAJumpToAnotherChapterKeepsItsWebView() {
         app.launchArguments = [
@@ -69,6 +78,7 @@ final class ChapterJumpProcessUITests: XCTestCase {
             guard let row = jump == 1 ? inView.last : inView.first else { XCTFail("a chapter row in view for jump \(jump)"); return }
             let was = webViewProbe
             let seenBefore = Int((el("reader.webViewsSeen").value as? String) ?? "") ?? 0
+            let waitsBefore = requestWaits.count
             let tapped = Date()
             row.tap()
             let arrived = readsUntil(reads: 300) { webViewProbe != was && parts(webViewProbe)?.file != parts(was)?.file }
@@ -80,6 +90,29 @@ final class ChapterJumpProcessUITests: XCTestCase {
             let landed = Int(parts(webViewProbe)?.webView ?? "") ?? .max
             XCTAssertLessThanOrEqual(landed, seenBefore,
                                      "jump \(jump) loaded in a web view made after the tap, \(seenBefore) seen before it: \(webViewProbe)")
+            // A jump onto the chapter kept beside his lands in that web view, which already holds it: no request is made,
+            // and the neighbours it needs are already loaded (Duo, probe run 47891351044: h-8 to h-9 in web view 2, no
+            // request). A chapter's page shows only once its document is served, so a load's request has reached the
+            // server by the time the jump arrives.
+            guard requestWaits.count > waitsBefore else {
+                print("CHAPTERJUMP jump \(jump): landed in the web view kept beside his, which held its chapter: no request")
+                _ = ReaderReads.settle(app, "jump \(jump)'s page") { print("CHAPTERJUMP \($0)") }
+                continue
+            }
+            // The jump's chapter request reaches the server soon: the web view it loads in waits for it in the window
+            // (ourostack/swift-toolkit's WebViewPark). Out of the window, its page process lost its visibility, and the
+            // request waited 591 to 972 ms, 3539 ms once (gatefold#94). With it, 164 to 745 ms on the iPad and 183 to 246
+            // ms on the Duo (probe run 47891351044). These bars guard that gain; 150 ms is the goal (gatefold#1155).
+            let wait = requestWaits[waitsBefore]
+            print("CHAPTERJUMP jump \(jump): its request reached the server \(wait) ms after it was made; waits \(requestWaits)")
+            XCTAssertLessThanOrEqual(wait, Self.jumpRequestBar, "jump \(jump)'s chapter request waited to reach the server (gatefold#94)")
+            // So does the chapter then kept ready beside it: it loads in the web view of the one kept beside his old page.
+            // In a web view of its own, it waited on a new page process, 4.4 to 7.1 s (run 47864659471); with it, 57 to
+            // 359 ms (probe run 47891351044).
+            let beside = readsUntil(reads: 100) { requestWaits.count > waitsBefore + 1 }
+            let besideWait = beside.ok ? requestWaits[waitsBefore + 1] : nil
+            print("CHAPTERJUMP jump \(jump): the chapter kept beside it reached the server \(besideWait.map { "\($0) ms" } ?? "never") after it was asked for")
+            XCTAssertLessThanOrEqual(besideWait ?? .max, Self.besideRequestBar, "jump \(jump)'s chapter kept beside it waited to reach the server (gatefold#94)")
             _ = ReaderReads.settle(app, "jump \(jump)'s page") { print("CHAPTERJUMP \($0)") }
         }
     }

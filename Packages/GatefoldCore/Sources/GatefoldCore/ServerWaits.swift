@@ -9,6 +9,10 @@
 /// request still hadn't reached the server when it had stood still 15 s is counted by kind (`unreached(_:)`): the
 /// stall before the server, which no wait above counts, since a wait is counted only as its request arrives.
 ///
+/// The chapter kept beside the page after an open is counted again in buckets of its own (`openNeighbour(ms:)`,
+/// gatefold#94): it has no running page process to reuse, and on CI's simulators it waited 4.4 to 7.1 s on a new one
+/// (run 47864659471). A phone's wait decides whether a process started before the open is worth its memory.
+///
 /// The app adds each request as it reaches the server, from the book's open until it closes. Every `batch` loads `add`
 /// hands back a summary to send and starts the next; on closing the book or leaving the app, `take` hands back the rest.
 public struct ServerWaits: Sendable, Equatable {
@@ -34,18 +38,25 @@ public struct ServerWaits: Sendable, Equatable {
         public private(set) var unansweredStopped = 0
         /// Requests that hadn't reached the server when their load stood still, by kind (`ServerWaits.unreached(_:)`).
         private var unreachedByKind: [Kind: Int] = [:]
+        /// The open's first neighbour's wait, by bucket (`ServerWaits.openNeighbour(ms:)`).
+        private var openNeighbourByBucket: [Bucket: Int] = [:]
         public init() {}
         public func count(_ kind: Kind, _ bucket: Bucket) -> Int { counts[kind]?[bucket] ?? 0 }
+        /// The open's first neighbour's waits in `bucket` (`ServerWaits.openNeighbour(ms:)`).
+        public func openNeighbour(_ bucket: Bucket) -> Int { openNeighbourByBucket[bucket] ?? 0 }
         public func unanswered(_ stage: RequestServe.Stage) -> Int { unansweredByStage[stage] ?? 0 }
         /// Requests that hadn't reached the server when their load stood still (`ServerWaits.unreached(_:)`).
         public func unreached(_ kind: Kind) -> Int { unreachedByKind[kind] ?? 0 }
         /// Nothing to send.
-        public var isEmpty: Bool { loads == 0 && unansweredByStage.isEmpty && unreachedByKind.isEmpty }
+        public var isEmpty: Bool {
+            loads == 0 && unansweredByStage.isEmpty && unreachedByKind.isEmpty && openNeighbourByBucket.isEmpty
+        }
         mutating func add(_ kind: Kind, _ bucket: Bucket) {
             counts[kind, default: [:]][bucket, default: 0] += 1
             loads += 1
         }
         mutating func addUnreached(_ kind: Kind) { unreachedByKind[kind, default: 0] += 1 }
+        mutating func addOpenNeighbour(_ bucket: Bucket) { openNeighbourByBucket[bucket, default: 0] += 1 }
         mutating func addUnanswered(_ serve: RequestServe) {
             unansweredByStage[serve.stage, default: 0] += 1
             if serve.stopped { unansweredStopped += 1 }
@@ -89,6 +100,13 @@ public struct ServerWaits: Sendable, Equatable {
     /// its wait is counted then.
     public mutating func unreached(_ kind: Kind) {
         counts.addUnreached(kind)
+    }
+
+    /// The request of the chapter kept beside the page after the open reached the server `ms` after its load was first
+    /// seen (gatefold#94): counted in buckets of its own, once an open. Not another load: the app also adds it as the
+    /// first document of its web view.
+    public mutating func openNeighbour(ms: Int) {
+        counts.addOpenNeighbour(Self.bucket(ms: ms))
     }
 
     /// What is counted and not yet sent, and a fresh start. Empty (`isEmpty`) when there is nothing to send.

@@ -631,19 +631,22 @@ struct GatefoldPlaceTelemetryTests {
     @Test func theServerWaitsSendOnlyCounts() {
         var waits = ServerWaits()
         waits.add(.first, ms: 5_800)
+        waits.openNeighbour(ms: 5_800)
         waits.add(.later, ms: 128)
         let p = GatefoldTelemetry.serverWaitsProperties(waits.take(), sent: .closed)
         var keys: Set<String> = ["loads", "sent", "unanswered_stopped", "unreached_first", "unreached_later"]
         for stage in ["started", "resource_ready", "length_read", "file_opened", "body_read", "read_done", "response_sent"] {
             keys.insert("unanswered_\(stage)")
         }
-        for kind in ["first", "later"] {
+        // The chapter kept beside the page after an open (gatefold#94), apart from every other first document.
+        for kind in ["first", "later", "open_neighbour"] {
             for bucket in ["lt250", "250_500", "500_1000", "1000_2000", "2000_4000", "4000_8000", "ge8000"] {
                 keys.insert("\(kind)_\(bucket)")
             }
         }
         #expect(Set(p.keys) == keys)
         #expect(p["first_4000_8000"] == .int(1))
+        #expect(p["open_neighbour_4000_8000"] == .int(1))
         #expect(p["later_lt250"] == .int(1))
         #expect(p["loads"] == .int(2))
         #expect(p["sent"] == .string("closed"))
