@@ -26,13 +26,17 @@ while :; do
     for p in $(pgrep -x Gatefold) $(pgrep -x com.apple.WebKit.WebContent); do
       footprint -p "$p" 2>/dev/null | awk 'NR == 2 { for (i = 1; i <= NF; i++) if ($i == "Footprint:") { v = $(i + 1); u = $(i + 2) } } END { if (u == "KB") v /= 1024; if (u == "GB") v *= 1024; if (u == "B") v = 0; printf "%.0f\n", v }'
     done | awk '{ t += $1; s = s sep $1; sep = " + " } END { printf "reader footprint: %d MB (%s; the app first)\n", t, NR ? s : "none" }'
-    ps -Ao pid=,pcpu=,nice=,comm= > "$tmp/procs"
-    # One line per thread; its last two fields are the process and the thread's state (R runnable, U blocked).
-    ps -AM -o pid=,state= > "$tmp/threads"
-    awk -v ncpu="$(sysctl -n hw.ncpu)" -v top="$tmp/top" '
+    ps -Ao pid=,ppid=,pcpu=,nice=,comm= > "$tmp/procs"
+    # One line per thread; its last three fields are the process, its parent and the thread's state (R runnable, U
+    # blocked). The sampler's own commands (this ps, whose thread is runnable as it looks) are left out of every count:
+    # they added one runnable thread to each sample, and the settle's bar is 6 (scripts/ci-settle.sh).
+    ps -AM -o pid=,ppid=,state= > "$tmp/threads"
+    : > "$tmp/who"
+    awk -v ncpu="$(sysctl -n hw.ncpu)" -v top="$tmp/top" -v who="$tmp/who" -v me="$$" '
       FNR == NR {
-        pid = $1; cpu = $2; nice = $3
-        sub(/^ *[0-9]+ +[0-9.]+ +-?[0-9]+ +/, "")
+        pid = $1; parent[pid] = $2; cpu = $3; nice = $4
+        sub(/^ *[0-9]+ +[0-9]+ +[0-9.]+ +-?[0-9]+ +/, "")
+        path[pid] = $0
         name = $0; sub(/.*\//, "", name); names[pid] = name
         sim[pid] = $0 ~ /RuntimeRoot\/|CoreSimulator\/Devices\//
         procs++; sprocs += sim[pid]
@@ -43,18 +47,38 @@ while :; do
         next
       }
       FNR > 1 {
-        pid = $(NF - 1); all++
+        pid = $(NF - 2)
+        if ($(NF - 1) == me || pid == me) { mine++; next }
+        all++
         if ($NF ~ /^R/) { run++; if (!byproc[pid]++) { rprocs++; if (sim[pid]) srprocs++ }; if (sim[pid]) srun++ }
         else if ($NF ~ /^U/) blocked++
       }
       END {
         printf "cpu: host %d%%, simulator %d%% of %d%%; threads %d, runnable %d (simulator %d), blocked %d\n",
           hcpu, scpu, ncpu * 100, all, run, srun, blocked
-        printf "processes: %d (simulator %d), with a runnable thread %d (simulator %d)\n", procs, sprocs, rprocs, srprocs
+        printf "processes: %d (simulator %d), with a runnable thread %d (simulator %d); the sampler'"'"'s own %d threads left out\n", procs, sprocs, rprocs, srprocs, mine
         printf "nice: %s; simulator processes lowered %d of %d\n", (apps == "" ? "no app or agent" : substr(apps, 3)), lowered, own
         for (p in byproc) printf "%d %s%s\n", byproc[p], (p in names ? names[p] : p), (sim[p] ? "*" : "") > top
+        # Who holds the count: each process outside the simulator'"'"'s paths with 2 or more runnable threads, by its
+        # path and its parents up to launchd_sim or launchd, for `who:` below. Simulator daemons are host processes
+        # under launchd_sim, so a path the simulator test misses still shows there.
+        for (p in byproc) if (byproc[p] >= 2 && !sim[p] && p in path) {
+          chain = ""; q = parent[p]
+          for (i = 0; i < 8 && q != "" && q > 0; i++) {
+            chain = chain sprintf(" < %s (%s)", (q in path ? path[q] : "?"), q)
+            if (names[q] == "launchd_sim" || q == 1) break
+            q = parent[q]
+          }
+          printf "%s who: %s (pid %s, %d runnable)%s\n", p, path[p], p, byproc[p], chain > who
+        }
       }' "$tmp/procs" "$tmp/threads"
     { printf "%s" "$(date -u +%T)"; sort -rn "$tmp/top" 2>/dev/null | awk '{ $1 = $1; printf " %s,", $0 }' | sed 's/,$//'; echo; } >> "$out.threads"
+    # Once a process: the first sample it held 2 or more runnable threads outside the simulator'"'"'s paths.
+    while read -r pid line; do
+      grep -qx "$pid" "$tmp/seen" 2>/dev/null && continue
+      echo "$pid" >> "$tmp/seen"
+      echo "$(date -u +%T) $line" >> "$out.threads"
+    done < "$tmp/who"
     printf "runnable threads (* in the simulator):"
     sort -rn "$tmp/top" 2>/dev/null | head -8 | awk '{ $1 = $1; printf " %s,", $0 }' | sed 's/,$//'
     echo
