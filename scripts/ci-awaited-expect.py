@@ -24,6 +24,9 @@ merge with main, so its first parent is main and the diff is what the pull reque
 
 from __future__ import annotations
 
+import contextlib
+import io
+import os
 import re
 import subprocess
 import sys
@@ -151,10 +154,15 @@ def problems(files: dict[str, str], added: dict[str, set[int]]) -> list[str]:
     return found
 
 
-def check(base: str, head: str) -> int:
-    diff = git(["diff", "-U0", "--no-color", "--no-ext-diff", base, head, "--", "*.swift"])
+def default_base(env: dict[str, str]) -> str:
+    """The base `check` diffs from when none is given: HEAD's first parent, as CI reads it."""
+    return "HEAD^1"
+
+
+def check(base: str, head: str, repo: Path | None = None) -> int:
+    diff = git(["diff", "-U0", "--no-color", "--no-ext-diff", base, head, "--", "*.swift"], repo)
     added = added_lines(diff)
-    files = {p: git(["show", f"{head}:{p}"]) for p in added}
+    files = {p: git(["show", f"{head}:{p}"], repo) for p in added}
     found = problems(files, added)
     for line in found:
         path, number, text = line.split(":", 2)
@@ -234,6 +242,24 @@ struct T {
         spans = [(a, b, m) for a, b, m, _ in calls(new)]
         if (5, 7, "expect") not in spans or (16, 19, "expect") not in spans:
             failures.append(f"a call's span is its first line to its closing parenthesis: {spans}")
+
+        # A branch whose red commit adds an awaited #expect and whose fix comes after it, as ci-offline.sh checks it
+        # before a push: the red commit is not HEAD's first parent's diff, so HEAD^1..HEAD alone never sees it (the
+        # rotation lane's #1174). ci-offline.sh names the branch's merge base with origin/main in CI_OFFLINE_BASE.
+        git(["checkout", "-q", "-b", "branch"], repo)
+        (repo / "Red.swift").write_text("import Testing\n@Test func red() async {\n    #expect(await f() == 1)\n}\n")
+        git(["add", "."], repo)
+        git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "red"], repo)
+        (repo / "Fix.swift").write_text("func f() async -> Int { 1 }\n")
+        git(["add", "."], repo)
+        git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "fix"], repo)
+        fork = git(["merge-base", "main", "HEAD"], repo).strip()
+        for what, env, want in (("ci-offline.sh's run, from the branch's merge base", {"CI_OFFLINE_BASE": fork}, 1),
+                                ("CI's run, HEAD's first parent (no CI_OFFLINE_BASE)", {}, 0)):
+            with contextlib.redirect_stdout(io.StringIO()):
+                got = check(default_base(env), "HEAD", repo)
+            if got != want:
+                failures.append(f"{what}: check exits {got}, want {want} (base {default_base(env)})")
     for line in failures:
         print(f"selftest: {line}")
     print("ci-awaited-expect selftest: " + ("FAILED" if failures else "ok"))
@@ -248,7 +274,7 @@ def main(argv: list[str]) -> int:
         if len(argv) % 2 == 0 or set(opts) - {"--base", "--head"}:
             print(__doc__)
             return 2
-        return check(opts.get("--base", "HEAD^1"), opts.get("--head", "HEAD"))
+        return check(opts.get("--base", default_base(dict(os.environ))), opts.get("--head", "HEAD"))
     print(__doc__)
     return 2
 
