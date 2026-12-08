@@ -1,0 +1,4 @@
+main|iPad Pro 13-inch|ipad-reviewer-rest
+main|iPhone Duo
+iPad Pro 13-inch	110	# an estimate until CI has timed it: the reopen test's two launches, 104 s in run 47914866273
+iPhone Duo	150	# an estimate until CI has timed it

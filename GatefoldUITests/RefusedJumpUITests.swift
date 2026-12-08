@@ -123,10 +123,12 @@ final class RefusedJumpUITests: XCTestCase {
     /// His swipe made while his third scrub is held behind the chapter's load: its turn waits for Readium, as a
     /// tap's does, and replaces the held scrub. The app records every display frame from his finger down until the turn
     /// has finished (`reader.deferredSwipe`): no leaf lifts while it waits (so none freezes mid-page), and once it goes
-    /// the leaf runs to the far side, never back (so none snaps back as though the swipe failed).
+    /// the leaf runs to the far side, never back (so none snaps back as though the swipe failed). The chapter is 4 s
+    /// slow so the scrub is still held when XCTest's swipe lands: with 2 s, the hold ended 1.5 s after the third scrub,
+    /// and the swipe touched down 2.4 s after it (main run 47887912628; 1.0 s in run 47844143883).
     func testADeferredSwipeShowsNoFrozenLeafAndTurnsWhole() {
         let what = "a deferred swipe"
-        launch(["-GatefoldPageTurn", "curl", "-GatefoldProbeJumps", "0.25@0,0.28@1.0,0.27@1.6", "-GatefoldSlowChapterSeconds", "2"])
+        launch(["-GatefoldPageTurn", "curl", "-GatefoldProbeJumps", "0.25@0,0.28@1.0,0.27@1.6", "-GatefoldSlowChapterSeconds", "4"])
         XCTAssertTrue(readsUntil(reads: 100) { value("reader.hisJumps").hasPrefix("targets ") && value("reader.hisJumps").split(separator: ";")[0].split(separator: " ").count == 4 },
                       "\(what): the probe's three scrubs weren't made; reader.hisJumps reads \(value("reader.hisJumps"))")
         shoot("\(what): before the swipe, the third scrub held")

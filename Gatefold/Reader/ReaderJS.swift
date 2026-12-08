@@ -943,6 +943,20 @@ enum ReaderJS {
     static let moveReportHeard = "window.gatefoldMoveReportHeard = true; true"
     /// UI tests only: the stale report held back (`loseMoveReport`'s `held`) may reach Readium now.
     static let staleReportLetGo = "window.gatefoldStaleReportHeld = false; true"
+    /// UI tests only (`-GatefoldLoseMoveReport <progression>`): sends Readium the stale place at once, while the restore's
+    /// first cover waits for it (`ReaderHostController.letTheStaleReportReachReadium`). Not through a scroll event: Readium's
+    /// script reports a scroll only from its next frame, and on main run 47925560180 the page drew none through the wait's
+    /// 3 s. Posted through the hook, which passes it on as the stale place.
+    static func askForTheStaleReport(stale: Double) -> String {
+        """
+        (function () {
+          var root = document.scrollingElement, width = root && root.scrollWidth;
+          var span = width ? window.innerWidth / width : 0;
+          window.webkit.messageHandlers.progressionChanged.postMessage({ first: \(stale), last: Math.min(1, \(stale) + span) });
+          return true;
+        })()
+        """
+    }
 
     /// UI tests only (`LaunchOptions.loseTurnReport`): once `loseReportsFromNow` has run, Readium's script tells Readium
     /// nothing more of where the page is (`progressionChanged`), so Readium keeps naming the page it last heard of.

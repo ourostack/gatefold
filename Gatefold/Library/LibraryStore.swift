@@ -9,7 +9,29 @@ import UIKit
 /// under Application Support, so the app is a whole reader without any account (design brief D8).
 @MainActor @Observable
 final class LibraryStore {
-    private(set) var books: [LibraryBook] = []
+    /// Every book on the shelf. The saved index is decoded off the main thread as the store is made (`IndexLoad`); the
+    /// first read or change of the books waits for it, so nothing ever sees a shelf the index hasn't filled.
+    private(set) var books: [LibraryBook] {
+        get { joinIndex(); return loaded }
+        set { joinIndex(); loaded = newValue }
+    }
+    private var loaded: [LibraryBook] = []
+    /// The index being decoded off the main thread, until the books are first read.
+    @ObservationIgnored private var indexLoad: IndexLoad?
+    /// Whether the books have been read since the store was made, so the index's decode has been waited for.
+    var indexJoined: Bool { indexLoad == nil }
+    /// Whether the index's decode is done, said on main as it ends; observed, so a view that asked before is told.
+    private(set) var indexDecoded = false
+    /// How many books are on the device, or nil while the index is still being decoded: the root view asks as it is
+    /// first built, before a reopen's first frame, which must not wait for the decode (`indexDecoded`).
+    var onDeviceCount: Int? {
+        guard indexDecoded || indexJoined || indexLoad?.isDone == true else { return nil }
+        return books.filter(\.isOnDevice).count
+    }
+    /// Tests: whether the index was decoded on the main thread (nil if there was none to decode).
+    @ObservationIgnored private(set) var indexDecodedOnMain: Bool?
+    /// Whether the shelf saved from last time was empty at launch (`loadedEmpty`).
+    @ObservationIgnored private var emptyAtLoad: Bool?
     private(set) var downloads: [String: DownloadState] = [:]
     /// When each download under way began, for the tap telemetry's "downloading for how long".
     private var downloadStarted: [String: Date] = [:]
@@ -28,7 +50,11 @@ final class LibraryStore {
     /// and is neither fetched nor taken from its book meanwhile.
     private var coversReading: Set<String> = []
     /// The launch's read of the covers on disk, for a test to wait on.
-    @ObservationIgnored private(set) var coversRead: Task<Void, Never>?
+    var coversRead: Task<Void, Never>? {
+        joinIndex()
+        return coversReadTask
+    }
+    @ObservationIgnored private var coversReadTask: Task<Void, Never>?
     private(set) var isRefreshing = false
     /// The Cloud has answered at least once since launch, so an empty shelf really is empty.
     private(set) var hasRefreshed = false
@@ -883,16 +909,50 @@ final class LibraryStore {
     private func load() {
         lastSynced = settings.object(forKey: Self.lastSyncedKey) as? Date
         IndexWrites.waitForWrites()
-        guard let data = try? Data(contentsOf: indexURL),
-              let saved = try? JSONDecoder().decode([LibraryBook].self, from: data) else { return }
-        books = saved.map { book in
-            var b = book
-            if let name = b.fileName, !FileManager.default.fileExists(atPath: booksDir.appending(path: name).path) {
-                b.fileName = nil
-            }
-            return b
+        indexLoad = IndexLoad(index: indexURL, books: booksDir, covers: coversDir) { [weak self] in
+            Task { @MainActor in self?.indexDecoded = true }
         }
-        readCovers()
+    }
+
+    /// The books once the index's decode has been waited for, and the covers on disk being read (`readCovers`). The
+    /// wait is measured: at launch it is our own work's, though main only waits.
+    private func joinIndex() {
+        guard let load = indexLoad else { return }
+        indexLoad = nil
+        let read = OwnLaunchWork.measure("library: the index's decode") { load.wait() }
+        indexDecodedOnMain = read.decodedOnMain
+        if emptyAtLoad == nil { emptyAtLoad = read.books.isEmpty }
+        // Straight into storage: the books are being read, by a view's body perhaps, and are only now what they were.
+        _loaded = read.books
+        readCovers(read.covers)
+    }
+
+    /// Whether the shelf saved from last time was empty at launch (the shelf drops its covers in only if it was).
+    var loadedEmpty: Bool {
+        joinIndex()
+        return emptyAtLoad ?? loaded.isEmpty
+    }
+
+    /// His book's file on the device and his place in it, from the saved index, read without waiting for its decode: a
+    /// reopen needs these before its first frame, and nothing else of the shelf (`AppModel`, `RootView`).
+    struct Record: Equatable {
+        let fileURL: URL?
+        let place: String?
+    }
+
+    func record(_ id: String) -> Record? {
+        if indexJoined || indexLoad?.isDone == true {
+            guard let book = book(id) else { return nil }
+            return Record(fileURL: fileURL(of: book), place: book.locatorJSON)
+        }
+        return OwnLaunchWork.measure("library: his book's record") {
+            guard let data = try? Data(contentsOf: indexURL),
+                  let all = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+                  let found = all.first(where: { $0["id"] as? String == id }) else { return nil }
+            let file = (found["fileName"] as? String).map { booksDir.appending(path: $0) }
+                .flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+            return Record(fileURL: file, place: found["locatorJSON"] as? String)
+        }
     }
 
     /// The longer side a cover is read at: the 600 by 900 it is saved at (`prepared`), never more. The shelf draws it
@@ -904,12 +964,10 @@ final class LibraryStore {
     /// commit: 181 s over 94 holds of 1 s or more in 7 main runs, most just after "shelf placement" (desk evidence
     /// jank-rank, main-holds-by-view-2026-12-04.md). All at once, not one by one: a shelf filling in cover by cover
     /// flickers, and the whole read takes a few frames. Until then each shows its placeholder.
-    private func readCovers() {
-        let wanted = books.map { ($0.id, coversDir.appending(path: "\($0.id).jpg")) }
-            .filter { FileManager.default.fileExists(atPath: $0.1.path) }
+    private func readCovers(_ wanted: [(String, URL)]) {
         guard !wanted.isEmpty else { return }
-        coversReading = Set(wanted.map(\.0))
-        coversRead = Task { [weak self] in
+        _coversReading = Set(wanted.map(\.0))
+        coversReadTask = Task { [weak self] in
             let read = await Task.detached(priority: .userInitiated) { await Self.decodedCovers(wanted) }.value
             self?.coversArrived(read)
         }
@@ -944,6 +1002,9 @@ final class LibraryStore {
 
     /// Clears everything (DEBUG launch option for tests and screenshots).
     func wipe() {
+        // The index on its way is the one being cleared: its decode isn't waited for.
+        indexLoad = nil
+        if emptyAtLoad == nil { emptyAtLoad = true }
         books = []
         covers = [:]
         coversReading = []
@@ -980,5 +1041,62 @@ enum ShelfFront {
         guard let presented = (windows.first(where: \.isKeyWindow) ?? windows.first)?.rootViewController?.presentedViewController
         else { return false }
         return !presented.isBeingDismissed
+    }
+}
+
+/// The shelf's saved index read and decoded off the main thread, with the files and covers its books have on the
+/// device. Its first decode in a launch costs the launch's first use of its types (14 to 17 ms for 8 books on CI's
+/// loaded iPad, the same bytes again 0 to 1 ms; probe run 47897037247), which main no longer pays.
+final class IndexLoad: @unchecked Sendable {
+    struct Read {
+        var books: [LibraryBook] = []
+        /// Each book's cover on disk, by id.
+        var covers: [(String, URL)] = []
+        var decodedOnMain: Bool?
+    }
+
+    private let done = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var read = Read()
+    private var finished = false
+
+    /// Tests only: run before the decode, to hold it back (`LaunchOptions.holdIndexDecodeMs` in UI tests).
+    nonisolated(unsafe) static var holdForTest: (@Sendable () -> Void)?
+
+    /// `decoded` is called off main as the decode ends.
+    init(index: URL, books: URL, covers: URL, decoded: (@Sendable () -> Void)? = nil) {
+        let hold = Self.holdForTest ?? LaunchOptions.holdIndexDecodeMs.map { ms in
+            { Thread.sleep(forTimeInterval: Double(ms) / 1000) }
+        }
+        // At the main thread's own quality of service: main may be waiting on it.
+        DispatchQueue.global(qos: .userInteractive).async { [self] in
+            hold?()
+            var got = Read()
+            if let data = try? Data(contentsOf: index),
+               let saved = try? JSONDecoder().decode([LibraryBook].self, from: data) {
+                got.decodedOnMain = Thread.isMainThread
+                got.books = saved.map { book in
+                    var b = book
+                    if let name = b.fileName, !FileManager.default.fileExists(atPath: books.appending(path: name).path) {
+                        b.fileName = nil
+                    }
+                    return b
+                }
+                got.covers = got.books.map { ($0.id, covers.appending(path: "\($0.id).jpg")) }
+                    .filter { FileManager.default.fileExists(atPath: $0.1.path) }
+            }
+            lock.withLock { read = got; finished = true }
+            done.signal()
+            decoded?()
+        }
+    }
+
+    /// Whether the decode has ended.
+    var isDone: Bool { lock.withLock { finished } }
+
+    /// The read, once it has ended. Called once.
+    func wait() -> Read {
+        done.wait()
+        return lock.withLock { read }
     }
 }

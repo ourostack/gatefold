@@ -235,6 +235,39 @@ struct PageReadyScriptTests {
         #expect(ask.answers.first??.settled == true)
     }
 
+    /// A web view whose spread's own load has yet to commit is still loading, though WebKit says it isn't: Reading Now's
+    /// first book, handed the warm-up's web view before it loaded, sat with `isLoading` false while its chapter's
+    /// request took 5.4 to 5.7 s to reach the server, the wait took it as loaded, Readium kept it hidden past the show's
+    /// 2 s, and the fallback's pictures held main 505 to 2103 ms (probe run 47917929639). The show's share starts once
+    /// the load has committed.
+    @Test func aPageWhoseOwnLoadHasNotCommittedIsStillLoading() async throws {
+        let server = Server()
+        server.pages["/c.html"] = "<!doctype html><html><body><p>Committed late.</p></body></html>"
+        let (web, window, loaded) = try await show("/c.html", server: server)
+        defer { window?.isHidden = true; withExtendedLifetime(loaded) {} }
+        try #require(!web.isLoading, "WebKit says the page isn't loading")
+        web.scrollView.alpha = 0
+        final class Result { var ask: ReaderHostController.ReadyAsk?; var committed = false }
+        let result = Result()
+        Task { @MainActor in
+            result.ask = await ReaderHostController.askReadyOnceLoaded([web], loadLimit: .seconds(8), deadline: .seconds(2),
+                                                                       notYetLoaded: { _ in !result.committed })
+        }
+        // Past the show's 2 s share, still uncommitted: no fallback yet.
+        try? await Task.sleep(for: .milliseconds(2500))
+        #expect(result.ask == nil, "no answer and no fallback while the page's own load has yet to commit")
+        result.committed = true
+        try? await Task.sleep(for: .milliseconds(300))
+        web.scrollView.alpha = 1
+        await until(5) { result.ask != nil }
+        let ask = try #require(result.ask)
+        #expect(ask.loaded)
+        #expect(ask.loadMs >= 2400, "the load counted until it committed: \(ask.loadMs) ms")
+        #expect(ask.shown, "the show's share started at the commit")
+        #expect(!ask.timedOut)
+        #expect(ask.answers.first??.settled == true)
+    }
+
     /// A page Readium still keeps hidden is asked once Readium shows it. Readium keeps a spread's scroll view at alpha 0
     /// until its load is done and it has gone to its place (`EPUBSpreadView.showSpread`), and the page can say it's
     /// ready before then: 7 of 30 reveals that waited on their chapter's load lifted onto bare paper (verify run

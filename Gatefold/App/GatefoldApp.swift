@@ -555,6 +555,17 @@ struct RootView: View {
                     .allowsHitTesting(false)
             }
         }
+        // UI tests only: what the first open did with the launch's early open (`BookOpener.openEarly`).
+        .overlay(alignment: .topLeading) {
+            if LaunchOptions.isUITest, let early = OwnLaunchWork.shared.earlyOpen {
+                Text("early open")
+                    .font(.system(size: 1))
+                    .opacity(0.01)
+                    .accessibilityIdentifier("launch.earlyOpen")
+                    .accessibilityValue(early)
+                    .allowsHitTesting(false)
+            }
+        }
         // UI tests only: main's time decoding a JPEG from launch to the 5 s after the first frame, and the covers then
         // on the shelf (`LaunchOptions.launchProfile`).
         .overlay(alignment: .topLeading) {
@@ -586,7 +597,9 @@ struct RootView: View {
             // The zoom's swipe-to-dismiss would take edge drags meant for turning back a page.
             .interactiveDismissDisabled()
         }
-        .onChange(of: app.library.books.filter(\.isOnDevice).count, initial: true) { _, count in
+        // Nil while the index decodes: this is asked as the view is first built, before a reopen's first frame.
+        .onChange(of: app.library.onDeviceCount, initial: true) { _, count in
+            guard let count else { return }
             let id = app.openBookID
             let book = id.flatMap { app.library.book($0) }
             // Every firing while a book is asked for, with what the open below checks (gatefold#432: a launch's
@@ -646,7 +659,7 @@ struct RootView: View {
         let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow ?? ($0 as? UIWindowScene)?.windows.first }.first
         let full = window?.bounds.size ?? size
         let theme = app.preferences.effective(for: id).resolvedTheme(systemIsDark: colorScheme == .dark)
-        reopenPicture = ReopenSnapshot.load(book: id, size: full, theme: theme, place: app.library.book(id)?.locatorJSON)
+        reopenPicture = ReopenSnapshot.load(book: id, size: full, theme: theme, place: app.library.record(id)?.place)
         reopenFound = reopenPicture
         readerLog.notice("reopen: \(id, privacy: .public) at \(Int(full.width), privacy: .public)x\(Int(full.height), privacy: .public), picture \(reopenPicture != nil, privacy: .public), at \(LaunchClock.sinceLaunch, privacy: .public) s after launch")
     }

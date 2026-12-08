@@ -23,6 +23,9 @@ final class OwnLaunchWork {
     /// UI tests only (`LaunchOptions.launchProfile`): main's time decoding a JPEG from launch until the window closed,
     /// `ms|samples N|first <frames>`, the frames the first such sample's innermost, `<` between them.
     private(set) var mainDecode: String?
+    /// UI tests only: what the first open did with the launch's early open (`BookOpener.openEarly`): `taken <file>`, or
+    /// `passed over <file> for <file>`.
+    var earlyOpen: String?
     @ObservationIgnored private var work = LaunchWork()
     /// Our own work before the first frame so far (`LaunchWork.ownMsBeforeFirstFrame`): whole once the first frame is
     /// in, as each of its pieces started before it. Sent with the launch's hold (`LaunchHoldWatch`).

@@ -59,7 +59,11 @@ import WebKit
         /// `hangGuard` has passed with more still held (only so a leak fails rather than hangs).
         func alive(leaving: Int = 0, hangGuard: Duration = .seconds(120)) async -> Int {
             let signal = self.signal
-            let guardTask = Task { try? await Task.sleep(for: hangGuard); signal.finish() }
+            // Only a guard that ran out ends the stream: one cancelled as its wait ended must leave it open for the next.
+            let guardTask = Task {
+                guard (try? await Task.sleep(for: hangGuard)) != nil else { return }
+                signal.finish()
+            }
             defer { guardTask.cancel() }
             if gone < held.count - leaving {
                 for await _ in events {
@@ -129,6 +133,27 @@ import WebKit
 
     /// Retired once its page has loaded. This passed on Readium 3.11.1 before the fix too (run 42509490935):
     /// it guards the plain path; the mid-load case below is the one that leaked.
+    /// The watch waits for each release however many times it is asked. Its first wait's hang guard, cancelled as that
+    /// wait ended, still closed the stream of releases, so every later wait returned at once: a web view the memory
+    /// warning freed a moment after it was posted counted as leaked (#1158's run 47912165014, gatefold#1161).
+    @Test func aSecondWaitWaitsForAReleaseThatComesLater() async throws {
+        let releases = Releases()
+        var first: UIView? = UIView()
+        var second: UIView? = UIView()
+        releases.watch([first!, second!])
+        first = nil
+        let afterTheFirst = await releases.alive(leaving: 1)
+        #expect(afterTheFirst == 1, "the first wait didn't see the first release")
+        // Held only by this task, which lets go 200 ms after the second wait begins.
+        Task { @MainActor [second] in
+            try? await Task.sleep(for: .milliseconds(200))
+            withExtendedLifetime(second) {}
+        }
+        second = nil
+        let afterTheSecond = await releases.alive(hangGuard: .seconds(10))
+        #expect(afterTheSecond == 0, "the second wait returned before the release that came 200 ms later")
+    }
+
     @Test func retiredNavigatorsLetGoOfTheirWebViews() async throws {
         let publication = try await HighlightTests.publication()
         // In the app's scene, as the reader's window is.
