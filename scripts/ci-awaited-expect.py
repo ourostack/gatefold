@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fails a change that adds a Swift Testing `#expect` or `#require` whose condition awaits.
 
-    python3 -I scripts/ci-awaited-expect.py check [--base <rev>] [--head <rev>]   # default: HEAD's first parent..HEAD
+    python3 -I scripts/ci-awaited-expect.py check [--base <rev>] [--head <rev>]   # default: $CI_OFFLINE_BASE, else HEAD's first parent; ..HEAD
     python3 -I scripts/ci-awaited-expect.py --selftest
 
 Swift Testing doesn't expand an expression that holds `await`, so when one fails it prints only
@@ -19,7 +19,10 @@ edits it. Strings and comments are skipped, so a message that says "await" is fi
 `#expect(throws:)` with its closure, whose values Swift Testing doesn't print anyway.
 
 The App workflow's offline "CI scripts" job runs `check` on a checkout two commits deep: on a pull request HEAD is its
-merge with main, so its first parent is main and the diff is what the pull request adds.
+merge with main, so its first parent is main and the diff is what the pull request adds. Run before a push by
+scripts/ci-offline.sh, HEAD is the branch's last commit, so its first parent would leave out every commit under it (a red
+commit under its fix, the rotation lane's #1174): ci-offline.sh sets CI_OFFLINE_BASE to the branch's merge base with
+origin/main, and the check diffs from there.
 """
 
 from __future__ import annotations
@@ -155,8 +158,9 @@ def problems(files: dict[str, str], added: dict[str, set[int]]) -> list[str]:
 
 
 def default_base(env: dict[str, str]) -> str:
-    """The base `check` diffs from when none is given: HEAD's first parent, as CI reads it."""
-    return "HEAD^1"
+    """The base `check` diffs from when none is given: CI_OFFLINE_BASE when ci-offline.sh set it (the branch's merge base
+    with origin/main), else HEAD's first parent, as CI reads it."""
+    return env.get("CI_OFFLINE_BASE") or "HEAD^1"
 
 
 def check(base: str, head: str, repo: Path | None = None) -> int:
