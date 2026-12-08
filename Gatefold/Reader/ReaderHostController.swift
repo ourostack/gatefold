@@ -307,9 +307,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// turn, and never behind the shelf (it loads at his tap, `becameTheOpenBook`); a jump drops it, and the navigator reports the page in view before it loads the new place's own
     /// (ourostack/swift-toolkit's preload).
     /// True when it asked the navigator for the chapter (a web view beside the page, so a page process launched).
-    @discardableResult func prepareNextChapter() -> Bool {
+    /// `besideCount`: the open's kept chapter, which goes ahead of a count whose counters wait for its launch
+    /// (`keptChapterOwed`).
+    @discardableResult func prepareNextChapter(besideCount: Bool = false) -> Bool {
         let forward = navigator.currentLocation?.locations.progression.map { $0 >= 0.5 } ?? lastTurnForward
-        guard !LaunchOptions.noChapterKeptReady, let model = weakModel, model.pageReady, !model.isClosed, !model.isWarming, !isTurning, counter == nil, !countPausedForTurns,
+        guard !LaunchOptions.noChapterKeptReady, let model = weakModel, model.pageReady, !model.isClosed, !model.isWarming, !isTurning, counter == nil || besideCount, !countPausedForTurns,
               chapterReadyForward != forward else { return false }
         chapterReadyForward = forward
         chapterAsksForTest.append(.now)
@@ -348,24 +350,31 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         openedAt = deadlines.now
         launchUnderWay = nil
         clearTapOnSettle = false
+        keptChapterOwed = true
+        keptOwedHeldSince = nil
     }
 
     /// The open's cover is off: the chapter beside his page loads, taking the first launch while the open is staged.
     func keepChapterReadyAfterOpen() {
-        // Once one was asked for at this open, the next (a turn's landing) goes as it always did.
-        guard openedAt != nil, chapterLaunch == nil, chapterReadyForward == nil else { prepareNextChapter(); return }
+        // Once one was asked for at this open, or its bound passed, the next (a turn's landing) goes as it always did.
+        guard openedAt != nil, keptChapterOwed, chapterLaunch == nil else { prepareNextChapter(); return }
+        // Ahead of the count's counters: the chapter he may turn into next comes before the numbers. It is owed until
+        // it holds the launch or waits first in line, so no counter's launch slips in between.
+        keptChapterOwed = false
+        keptOwedHeldSince = nil
         guard launchMustWait else { keepChapter(launchingNow("kept chapter")); return }
-        // Ahead of the count's counters: the chapter he may turn into next comes before the numbers.
+        keptChapterOwed = true
         Task { @MainActor [weak self] in
-            let launch = await self?.untilRest("kept chapter", first: true)
             guard let self else { return }
+            self.keptChapterOwed = false
+            let launch = await self.untilRest("kept chapter", first: true)
             guard !self.closed else { self.launchSettled(launch); return }
             self.keepChapter(launch)
         }
     }
 
     private func keepChapter(_ launch: Int?) {
-        if prepareNextChapter(), let launch {
+        if prepareNextChapter(besideCount: true), let launch {
             chapterLaunch = (launch, nil)
         } else {
             launchSettled(launch)
@@ -1701,10 +1710,22 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var openedAt: ContinuousClock.Instant?
     /// Since when launches behind the page wait for rest: his tap on a warm book, or an open from the shelf.
     private var stagedSince: ContinuousClock.Instant? { tappedWarmAt ?? openedAt }
+    /// An open from the shelf is staged and the chapter kept beside the page hasn't taken its launch: other launches
+    /// behind the page wait for it, from the first that waits until `keptChapterBound`. Without it the count, asked for
+    /// as the page took its layout, launched its counters before the cover lifted and the chapter was asked for: in
+    /// the unit test's open 0.52 s before (dispatch 48066031972).
+    private var keptChapterOwed = false
+    /// When the first launch began waiting for the open's kept chapter.
+    private var keptOwedHeldSince: ContinuousClock.Instant?
+    /// How long launches wait for the open's kept chapter to be asked for, if his page's cover never lifts: as long as
+    /// one launch may take (`launchBound`).
+    static let keptChapterBound: Duration = launchBound
     /// Launches behind the page no longer wait for rest: whatever waited goes (`restChanged`).
     private func unstage() {
         tappedWarmAt = nil
         openedAt = nil
+        keptChapterOwed = false
+        keptOwedHeldSince = nil
         restChanged()
     }
     /// The zoom that brought the page up after his tap is over: the reader appeared (`viewDidAppear`), 1.29 to 1.81 s
@@ -1741,7 +1762,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// over, no turn under way or ended within `turnQuiet`, and no other launch under way.
     private var launchMustWait: Bool {
         guard stagedSince != nil, !closed else { return false }
-        return !zoomOver || isTurning || launchUnderWay != nil
+        return !zoomOver || isTurning || launchUnderWay != nil || keptChapterOwed && openedAt != nil
             || lastTurnEnded.map { deadlines.now - $0 < Self.turnQuiet } == true
     }
 
@@ -1755,6 +1776,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let id = restWaitersMade
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (go: CheckedContinuation<Int?, Never>) in
+                if keptChapterOwed, keptOwedHeldSince == nil { keptOwedHeldSince = deadlines.now }
                 restWaiters.insert((id, go, kind, deadlines.now), at: first ? 0 : restWaiters.endIndex)
                 restChanged()
             }
@@ -1811,9 +1833,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard !isTurning, !closed else { return }
         var due: [ContinuousClock.Instant] = []
         if let ended = lastTurnEnded, turnsBusy, !quietWaiters.isEmpty || !restWaiters.isEmpty { due.append(ended + Self.turnQuiet) }
-        if !restWaiters.isEmpty, let tapped = tappedWarmAt {
-            if !zoomOver { due.append(tapped + Self.zoomBound) }
+        if !restWaiters.isEmpty, stagedSince != nil {
+            if !zoomOver, let tapped = tappedWarmAt { due.append(tapped + Self.zoomBound) }
             if let launch = launchUnderWay { due.append(launch.at + Self.launchBound) }
+            if keptChapterOwed, let held = keptOwedHeldSince { due.append(held + Self.keptChapterBound) }
         }
         guard let soonest = due.min() else { return }
         let deadlines = self.deadlines
@@ -1830,6 +1853,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             zoomOver = true
             readerLog.notice("open: the reader hadn't appeared \(Int(Self.zoomBound / .milliseconds(1)), privacy: .public) ms after his tap; the zoom counts as over")
             GatefoldTelemetry.shared.capture("gatefold_rest_bound", properties: ["bound": .string("zoom")])
+        }
+        if keptChapterOwed, let held = keptOwedHeldSince, now - held >= Self.keptChapterBound {
+            keptChapterOwed = false
+            keptOwedHeldSince = nil
+            readerLog.notice("rest: the open's kept chapter wasn't asked for \(Int(Self.keptChapterBound / .milliseconds(1)), privacy: .public) ms after a launch began waiting for it; the rest may launch")
+            GatefoldTelemetry.shared.capture("gatefold_rest_bound", properties: ["bound": .string("kept")])
         }
         if let launch = launchUnderWay, now - launch.at >= Self.launchBound {
             readerLog.notice("rest: launch \(launch.token, privacy: .public) (\(launch.kind, privacy: .public)) hadn't asked for its page \(Int(Self.launchBound / .milliseconds(1)), privacy: .public) ms on; the next may launch")
