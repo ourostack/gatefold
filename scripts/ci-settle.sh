@@ -32,20 +32,28 @@ while :; do
   waited=$((elapsed / 1000))
   count="$(grep -c '^== [0-9]' "$log" 2>/dev/null)" || count=0
   if [ "$count" -gt "$seen" ]; then
-    # `== HH:MM:SS { 1m 5m 15m }`, then its `cpu: ... runnable N (simulator M) ...` line. A sample counts once its
-    # cpu line is written; until then it is read again on the next look.
-    last="$(awk '/^== [0-9]/ { at = $2; load = $4; run = "" } /^cpu: / { run = $0; sub(/.*runnable /, "", run); sub(/ .*/, "", run) } END { print at, (run == "" ? "-" : run), load }' "$log")"
-    run="$(echo "$last" | awk '{ print $2 }')"
-    if [ "$run" = "-" ]; then
-      seen=$((count - 1))
-    else
-      seen="$count"
+    # Every sample after the ones already read, in order, as `at runnable load`: `== HH:MM:SS { 1m 5m 15m }`, then its
+    # `cpu: ... runnable N (simulator M) ...` line. Each counts, however many landed since the last look: read only the
+    # newest, two quiet samples in one look counted as one (#1169's run 47976743270). The newest without its cpu line
+    # yet (`-`) is read again on the next look; an older one without it (`x`, its sampler cut short) counts for nothing.
+    samples="$(awk -v from="$seen" '
+      /^== [0-9]/ { if (n > from && at != "") print at, (run == "" ? "x" : run), load; n++; at = $2; load = $4; run = "" }
+      /^cpu: / { run = $0; sub(/.*runnable /, "", run); sub(/ .*/, "", run) }
+      END { if (n > from && at != "") print at, (run == "" ? "-" : run), load }' "$log")"
+    while read -r at run load; do
+      [ -n "$at" ] || continue
+      [ "$run" = "-" ] && break
+      seen=$((seen + 1))
+      [ "$run" = "x" ] && continue
+      last="$at $run $load"
       if [ "$run" -lt "$bar" ]; then under=$((under + 1)); else under=0; fi
       if [ "$under" -ge 2 ]; then
         echo "settled after ${waited} s: ${run} runnable threads, under ${bar} (2 x ${cpus} CPUs) twice in a row; last sample ${last} (at, runnable, 1-minute load)"
         exit 0
       fi
-    fi
+    done <<SAMPLES
+$samples
+SAMPLES
   fi
   if [ "$elapsed" -ge $((cap * 1000)) ]; then
     echo "not settled by the cap, ${cap} s: last sample ${last} (at, runnable threads, 1-minute load); bar ${bar} runnable"

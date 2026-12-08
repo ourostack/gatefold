@@ -34,6 +34,11 @@ log="$work/busy-last.log"; : > "$log"
 sample "$log" 01:41:00 50.00 5; sample "$log" 01:41:20 50.00 4; sample "$log" 01:41:40 60.00 40
 out="$(CI_SETTLE_SEEN=0 sh "$here/ci-settle.sh" "$log" 20)"
 expect "two quiet samples settle it before a busy one after them" "$out" "^settled after 0 s: 4 runnable.*last sample 01:41:20 4 50.00"
+# A sample cut short (no cpu line) with others after it counts for nothing and holds nothing up.
+log="$work/cut.log"; : > "$log"
+printf '== 01:41:00 { 50.00 40.00 30.00 }\nmemory: free 40%%\n' >> "$log"; sample "$log" 01:41:20 50.00 4; sample "$log" 01:41:40 50.00 3
+out="$(CI_SETTLE_SEEN=0 sh "$here/ci-settle.sh" "$log" 20)"
+expect "a sample cut short before later ones is passed over" "$out" "^settled after 0 s: 3 runnable.*last sample 01:41:40 3 50.00"
 
 # 3. A sample whose cpu line isn't written yet is read again, not taken as 0 runnable or an error. Both samples are
 # there before it starts, and the cpu line comes 0.5 s later: a look before it waits, one after it settles.
