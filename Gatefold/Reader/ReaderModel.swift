@@ -134,7 +134,8 @@ final class ReaderModel {
     /// The shelf state a warm open was made for; a change opens it afresh.
     var warmKey: String?
     /// Opened ahead of a tap, behind the shelf: everything up to the first page, nothing the reader
-    /// would notice (no session, no Cloud check, no slip) until `activate()`.
+    /// would notice (no session, no Cloud check, no slip) and nothing past it (no page count, no Cloud place's page,
+    /// no next chapter, each its own web views while he flicks the shelf) until `activate()`.
     private(set) var isWarming = false
     private var activation: CheckedContinuation<Void, Never>?
     private var loadStarted = false
@@ -166,6 +167,15 @@ final class ReaderModel {
         } else if hasMoved, moves != recordedMoves, landingMove == nil {
             // (A landing still waiting on a reflow records itself.)
             Task { [weak self] in await self?.keepMoveMadeBehindTheShelf() }
+        }
+        if standbyOwed != nil {
+            // Behind the shelf it waited for him: it loads once the zoom has brought the page up.
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(600))
+                guard let self, !self.isClosed, self.pageReady, let owed = self.standbyOwed else { return }
+                self.standbyOwed = nil
+                self.page?.prepareStandby(at: owed)
+            }
         }
         if let landed = pendingLanded {
             pendingLanded = nil
@@ -551,6 +561,7 @@ final class ReaderModel {
             guard !numberShown, screenNumbers?.contains(where: { $0 != nil }) == true else { return }
             numberShown = true
             // A reopen's picture carries the kept number, so a number already up counts as at once.
+            firstNumberAt = Date()
             firstNumberDelay = pageShownAt.map { Date().timeIntervalSince($0) } ?? 0
             readerLog.notice("pages: first number after \(Date().timeIntervalSince(self.openedAt), privacy: .public) s from open, \(self.pageShownAt.map { Date().timeIntervalSince($0) } ?? -1, privacy: .public) s from the page showing")
         }
@@ -559,6 +570,13 @@ final class ReaderModel {
     /// Seconds from the page (or the reopen picture) showing to its first number, for the timing test:
     /// the app's own clock, which a slow accessibility read can't stretch.
     private(set) var firstNumberDelay: TimeInterval?
+    @ObservationIgnored private var firstNumberAt: Date?
+    /// Seconds from his tap to the page's first number, 0 for a number there before it (a book counted behind the
+    /// shelf or before); nil until he has tapped and a number has come. By the app's clock, as `firstNumberDelay`.
+    var numberAfterTap: TimeInterval? {
+        guard firstNumberDelay != nil, !isWarming, let at = firstNumberAt else { return nil }
+        return max(0, at.timeIntervalSince(askedAt))
+    }
     /// When the live page took over from the cover or the reopen picture.
     @ObservationIgnored private var pageShownAt: Date?
     private(set) var screenPages: ScreenPageMap?
@@ -1034,7 +1052,8 @@ final class ReaderModel {
     /// with the Cloud ahead showed only by the cover's forced reveal (13 to 28 s after the tap), and at 55344d8 both
     /// pages were still loading 52 s after it. Like the page count, it waits until the first page is up.
     private func prepareStandbyOnceShown(_ locator: Locator) {
-        guard pageReady else { standbyOwed = locator; return }
+        // Nor behind the shelf: it loads at his tap (`activate`).
+        guard pageReady, !isWarming else { standbyOwed = locator; return }
         standbyOwed = nil
         page?.prepareStandby(at: locator)
     }
@@ -1228,7 +1247,7 @@ final class ReaderModel {
         // Checked once the cover has lifted, never before: the cover never waits on it.
         if keeper.reflowing == nil, let page { Task { await page.checkReadiumAtOpenLift() } }
         if anchorPutOff { anchorPutOff = false; Task { await captureAnchor() } }
-        if let owed = standbyOwed, !isClosed { standbyOwed = nil; page?.prepareStandby(at: owed) }
+        if let owed = standbyOwed, !isClosed, !isWarming { standbyOwed = nil; page?.prepareStandby(at: owed) }
         foldOnceSeen()
         page?.keepKeys()
         if reopenPicture == nil {
