@@ -189,6 +189,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             guard oldValue != isTurning else { return }
             // A turn's scripts go first; once it has landed, the pages either side of the new one are read.
             if isTurning { neighbourRead?.cancel() } else { readNeighboursSoon() }
+            // A turn ends a pre-draw at once; once it has landed, one owed is drawn.
+            if isTurning { endPredraw("a turn") } else { predrawOwedIfIdle() }
             // A turn that didn't take the ready leaf (a slide, a swing) leaves it on a page that is going.
             if isTurning { readyLeaf.drop(.turn) }
             // A recovered press's menu stands over the page it was on: a turn takes it.
@@ -272,6 +274,89 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var lastTurnForward = true
     /// Which chapter the navigator keeps loaded beside the page: nil none, true the one after, false the one before.
     private var chapterReadyForward: Bool?
+
+    // MARK: Drawing the kept chapter once (probe)
+
+    /// Spreads drawn once already, so each kept chapter is drawn at most once.
+    private var predrawnIDs = Set<Int>()
+    /// A kept chapter that loaded while the reader was busy: drawn once he is idle.
+    private var predrawOwed: Int?
+    /// The pre-draw under way: the web view, its spread's view, and what they were before it.
+    private var predrawing: (web: WKWebView, spread: UIView, alpha: CGFloat, touches: Bool, voiceOver: Bool,
+                             started: CFTimeInterval, mainMs: Double)?
+
+    /// Nothing under way that a pre-draw could hold: the page is up, no turn, count or scroll.
+    private var idleForPredraw: Bool {
+        guard let model = weakModel else { return false }
+        return model.pageReady && !model.isClosed && !model.isWarming && !closed && !isTurning && counter == nil
+            && !countPausedForTurns && RunLoop.current.currentMode != .tracking
+    }
+
+    private func predrawOwedIfIdle() {
+        guard let id = predrawOwed, let load = navigator.spreadLoads.first(where: { $0.id == id && $0.isLoaded }) else { return }
+        predrawKept(load)
+    }
+
+    /// Draws the chapter kept beside the page once, while the reader is idle, so the first turn into it finds it drawn
+    /// (probe: `LaunchOptions.preDraw`). `snapshot` asks WebKit for a picture of it; `expose` brings its spread into the
+    /// pagination's bounds, beneath the page at alpha 0.01, until the page has drawn 3 frames: WebKit draws only the
+    /// part of a web view inside its enclosing scroll view's bounds (`-[WKWebView _visibleContentRect]`).
+    private func predrawKept(_ load: EPUBNavigatorViewController.SpreadLoad) {
+        guard let mode = LaunchOptions.preDraw, load.isLoaded, !predrawnIDs.contains(load.id), predrawing == nil,
+              let host = navigator.viewIfLoaded, !Self.webViewsOnScreen(in: host).contains(load.webView) else { return }
+        guard idleForPredraw else { predrawOwed = load.id; return }
+        predrawOwed = nil
+        predrawnIDs.insert(load.id)
+        let web = load.webView, id = load.id, started = CACurrentMediaTime()
+        switch mode {
+        case "snapshot":
+            let config = WKSnapshotConfiguration()
+            config.afterScreenUpdates = false
+            web.takeSnapshot(with: config) { image, _ in
+                let ms = Int(((CACurrentMediaTime() - started) * 1000).rounded())
+                readerLog.notice("pre-draw: snapshot of spread \(id, privacy: .public) in \(ms, privacy: .public) ms, \(image == nil ? "no picture" : "a picture", privacy: .public)")
+            }
+            let main = (CACurrentMediaTime() - started) * 1000
+            readerLog.notice("pre-draw: snapshot of spread \(id, privacy: .public) asked, main \(String(format: "%.1f", main), privacy: .public) ms")
+        case "expose":
+            guard let spread = sequence(first: web as UIView, next: { $0.superview }).first(where: { $0.superview is UIScrollView }),
+                  let scroller = spread.superview as? UIScrollView, spread !== web,
+                  !spread.frame.intersects(scroller.bounds) else { return }
+            predrawing = (web, spread, web.alpha, spread.isUserInteractionEnabled, spread.accessibilityElementsHidden, started, 0)
+            // At alpha 0.01 UIKit still hit-tests it and VoiceOver still reads it.
+            spread.isUserInteractionEnabled = false
+            spread.accessibilityElementsHidden = true
+            web.alpha = 0.01
+            spread.transform = CGAffineTransform(translationX: scroller.bounds.minX - spread.frame.minX, y: 0)
+            web.setNeedsLayout()
+            web.layoutIfNeeded()
+            predrawing?.mainMs = (CACurrentMediaTime() - started) * 1000
+            web.callAsyncJavaScript(ReaderJS.threeFrames, arguments: [:], in: nil, in: .defaultClient) { [weak self] _ in
+                self?.endPredraw("its frames")
+            }
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(600))
+                self?.endPredraw("its deadline")
+            }
+        default: return
+        }
+    }
+
+    /// Puts the spread drawn by `expose` back where it was.
+    private func endPredraw(_ why: String) {
+        guard let drawn = predrawing else { return }
+        predrawing = nil
+        let at = CACurrentMediaTime()
+        drawn.spread.transform = .identity
+        drawn.web.alpha = drawn.alpha
+        drawn.spread.isUserInteractionEnabled = drawn.touches
+        drawn.spread.accessibilityElementsHidden = drawn.voiceOver
+        drawn.web.setNeedsLayout()
+        drawn.web.layoutIfNeeded()
+        let main = drawn.mainMs + (CACurrentMediaTime() - at) * 1000
+        let ms = Int(((CACurrentMediaTime() - drawn.started) * 1000).rounded())
+        readerLog.notice("pre-draw: expose ended by \(why, privacy: .public) after \(ms, privacy: .public) ms, main \(String(format: "%.1f", main), privacy: .public) ms")
+    }
 
     /// Keeps the chapter beside the nearer end of the one he's in loaded beside the page, so a turn across that end finds
     /// it ready. With none, the leaf lay flat over his old page for 1.4 s while the next chapter loaded into the page's
@@ -1898,6 +1983,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         dropPausedCounters("the count stopped")
         Self.countingTurns.done(self)
         prepareNextChapter()
+        predrawOwedIfIdle()
     }
 
     /// Pauses the count for a turn, keeping its counters for the count to take up again on this layout. Retired, each
@@ -2161,6 +2247,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         super.viewWillTransition(to: size, with: coordinator)
         // `size` is the window's; the page's own new size is known only at its next layout.
         guard !closed else { return }
+        endPredraw("a layout change")
         readyLeaf.drop(.moved)
         if LaunchOptions.isUITest { watchTurnFrames() }
         holdTurnPicture()
@@ -7540,7 +7627,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         case .answered:
             guard !load.isLoaded, let wait = stalledLoads.answered(load.id, ms: ms) else { return }
             waitOnStalled(load.id, for: wait)
-        case .loaded: endStalled(load.id, .loaded, ms: ms)
+        case .loaded:
+            endStalled(load.id, .loaded, ms: ms)
+            predrawKept(load)
         case .failed: endStalled(load.id, .failed, ms: ms)
         case .cleared: endStalled(load.id, .gone, ms: ms)
         }

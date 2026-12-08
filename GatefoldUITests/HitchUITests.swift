@@ -191,24 +191,36 @@ final class HitchUITests: XCTestCase {
     /// Probe (main run 47925560180): what main spends the first turn into a chapter kept ready doing, against a plain
     /// turn before it and the crossings after it. The first crossing was the slowest in every main run (255, 245 and 426
     /// ms to the page beneath, against 41 to 265 for the later ones). Each turn is profiled on its own.
-    func testProfileFirstCrossing() {
-        guard launch(at: "0.477", profiles: true) else { return }
-        for x in [0.07, 0.93] {
+    func testProfileFirstCrossing() { firstCrossing("none, profiled", profiles: true) }
+
+    /// The pre-draw probe's arms, in one run on one runner: none first and last, so the order shows apart from the arms.
+    /// Each opens the book three times, for three first crossings.
+    func testPreDrawArm1None() { for open in 1...3 { firstCrossing("none open \(open)") } }
+    func testPreDrawArm2Snapshot() { for open in 1...3 { firstCrossing("snapshot open \(open)", more: ["-GatefoldPreDraw", "snapshot"]) } }
+    func testPreDrawArm3Expose() { for open in 1...3 { firstCrossing("expose open \(open)", more: ["-GatefoldPreDraw", "expose"]) } }
+    func testPreDrawArm4NoneAgain() { for open in 1...3 { firstCrossing("none again open \(open)") } }
+
+    /// Two plain turns, then turns back and forth until three crossings, each one's page beneath printed
+    /// (`HITCH-CROSS`). The first crossing is the only one into a web view never shown.
+    private func firstCrossing(_ arm: String, profiles: Bool = false, more: [String] = []) {
+        guard launch(at: "0.477", profiles: profiles, more: more) else { return }
+        for (i, x) in [0.07, 0.93].enumerated() {
+            let turn = turnWait.turn
             tap(at: CGVector(dx: x, dy: 0.5))
             settle("warm turn")
+            print("HITCH-CROSS arm \(arm) warm turn \(i) beneath \(turnWait(after: turn)?.ms ?? -1) ms")
         }
         var crossings = 0, turns = 0
         while crossings < 3, turns < 20 {
             let forward = crossings % 2 == 0
             let before = shownFile, turn = turnWait.turn
-            profile("turn \(turns) \(forward ? "forward" : "back") (profiled)", tail: 2) {
-                tap(at: CGVector(dx: forward ? 0.93 : 0.07, dy: 0.5))
-            }
+            let tapIt = { self.tap(at: CGVector(dx: forward ? 0.93 : 0.07, dy: 0.5)) }
+            if profiles { profile("turn \(turns) \(forward ? "forward" : "back") (profiled)", tail: 2, tapIt) } else { tapIt() }
             settle("chapter turn")
             turns += 1
             let crossed = shownFile != before && !before.isEmpty
             let wait = turnWait(after: turn)
-            print("HITCH-CROSS turn \(turns - 1) crossed \(crossed) crossing \(crossed ? crossings + 1 : 0) beneath \(wait?.ms ?? -1) ms")
+            print("HITCH-CROSS arm \(arm) turn \(turns - 1) crossed \(crossed) crossing \(crossed ? crossings + 1 : 0) beneath \(wait?.ms ?? -1) ms")
             if crossed { crossings += 1 }
         }
     }

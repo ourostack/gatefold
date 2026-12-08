@@ -218,6 +218,9 @@ enum LaunchOptions {
     /// UI tests only: no chapter is kept ready beside the page (`ReaderHostController.prepareNextChapter`), as before
     /// it, so `HitchUITests` can time crossings and frames both ways on one runner.
     static var noChapterKeptReady: Bool { isUITest && defaults.bool(forKey: "GatefoldNoChapterKeptReady") }
+    /// UI tests only (probe): how the chapter kept beside the page is drawn once while the reader is idle
+    /// (`ReaderHostController.predrawKept`): `snapshot` or `expose`; none when unset.
+    static var preDraw: String? { isUITest ? defaults.string(forKey: "GatefoldPreDraw") : nil }
     /// UI tests only: no book opens behind the shelf, as on a shelf with no book of Reading Now on the device; the
     /// web warm-up still runs.
     static var noWarmReaders: Bool { isUITest && defaults.bool(forKey: "GatefoldNoWarmReaders") }

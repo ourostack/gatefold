@@ -733,6 +733,11 @@ enum ReaderJS {
     /// frames, or after 2.5 s, it answers anyway, unsettled. A function body for `callAsyncJavaScript`: the host's
     /// await is the signal, and a document replaced while it waits fails the call. Answers `{href, frames, settled}`
     /// (`readyAnswer`).
+    /// Answers once the page has drawn three frames (`ReaderHostController.predrawKept`).
+    static let threeFrames = """
+    return await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => done(true)))));
+    """
+
     static let pageReady = """
     let frames = 0, quiet = 0, over = false, watch = null;
     const work = (async () => {
