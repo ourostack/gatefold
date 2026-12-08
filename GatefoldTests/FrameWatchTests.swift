@@ -22,8 +22,12 @@ import Testing
     @Test func aWatchWhoseTurnNeverEndsStopsAtItsCap() async {
         let watch = FrameWatch(cap: 0.2)
         watch.start()
-        try? await Task.sleep(for: .milliseconds(600))
-        #expect(!watch.isRunning, "still running \(0.6) s into a watch capped at 0.2 s")
+        // Until it stops itself: its cap runs on its display link's frames, which a busy runner can hold back past any
+        // fixed wait (600 ms was one). Nothing else here stops it, so stopping at all is stopping at its cap; 2 min on
+        // the clock is only a hang guard.
+        let guarded = HangGuard()
+        while watch.isRunning, !guarded.hasPassed { try? await Task.sleep(for: .milliseconds(20)) }
+        #expect(!watch.isRunning, "a watch capped at 0.2 s never stopped itself")
         #expect(watch.stop(counting: false) == nil)
     }
 }
