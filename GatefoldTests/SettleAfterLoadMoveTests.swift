@@ -63,7 +63,8 @@ final class LoadMovePage: ReaderPage {
         let app = AppModel(sync: sync, libraryRoot: URL.temporaryDirectory.appending(path: "settle-move-\(UUID().uuidString)"))
         await app.library.refresh()
         let publication = try await ReaderSyncTests.publication()
-        var saved = try #require(await ReaderSyncTests.locate(publication, 0.2))
+        let located = await ReaderSyncTests.locate(publication, 0.2)
+        var saved = try #require(located)
         saved = saved.copy(text: { $0 = Locator.Text(highlight: Self.his) })
         let id = ReaderSyncTests.frankenstein.fastHash
         app.library.recordPlace(bookID: id, locatorJSON: try saved.jsonString(), totalProgression: saved.locations.totalProgression ?? 0,
