@@ -118,6 +118,8 @@ final class ReaderModel {
     let openedAt = Date()
     /// When the reader asked for the book: the tap, for a book opened ahead of it behind the shelf.
     var askedAt = Date()
+    /// When his first page showed: at its reveal, or at his tap on a book whose page was ready behind the shelf.
+    @ObservationIgnored private(set) var firstPageShownAt: Date?
     /// An open from the shelf or a launch: when its book was parsed, and when the reader came up over the shelf.
     @ObservationIgnored var parsedAt: Date?
     @ObservationIgnored var shownAt: Date? {
@@ -157,7 +159,10 @@ final class ReaderModel {
         OpenHoldWatch.asked()
         readerLog.notice("open: tapped a warm book; page ready \(self.pageReady, privacy: .public)")
         hostController?.becameTheOpenBook()
-        if pageReady { readerLog.notice("first page ready after 0 s (opened ahead of the tap)") }
+        if pageReady {
+            firstPageShownAt = askedAt
+            readerLog.notice("first page ready after 0 s (opened ahead of the tap)")
+        }
         activation?.resume()
         activation = nil
         foldOnceSeen()
@@ -1036,6 +1041,7 @@ final class ReaderModel {
             revealing = false
             guard !pageReady, !isClosed else { return }
             let webView = host?.navigator.firstSpreadWebView?.rawValue
+            if !isWarming { firstPageShownAt = Date() }
             readerLog.notice("first page ready after \(Date().timeIntervalSince(self.isWarming ? self.openedAt : self.askedAt), privacy: .public) s\(self.isWarming ? " (behind the shelf)" : "", privacy: .public); its web view \(self.host?.firstSpreadWarmth ?? "unknown", privacy: .public)")
             host?.markWarmthForTest()
             GatefoldTelemetry.shared.capture("gatefold_open", properties: GatefoldTelemetry.openProperties(
