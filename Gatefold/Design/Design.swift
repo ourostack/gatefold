@@ -415,6 +415,10 @@ enum LaunchOptions {
         guard isUITest, let value = defaults.string(forKey: "GatefoldLoseMoveReport"), value != "NO" else { return nil }
         return value
     }
+    /// UI tests only, with `loseMoveReport`: the page's lost reports stay lost after the lift's stand-in asks again, so
+    /// Readium names the file's start under his page until his next move, as it did until he moved in App run
+    /// 46643836298 (gatefold#1177).
+    static var moveReportLostForGood: Bool { isUITest && defaults.bool(forKey: "GatefoldMoveReportLostForGood") }
     /// UI tests only, with `loseMoveReport`'s stale place: the stale report is held from Readium until the restore's cover
     /// waits for it, so that wait always runs, and as it begins the open's cover is forced ready, as the forced reveal did
     /// on main run 47051996225 when the first chapter took 7.9 s. Without the hold, the stale report reached Readium

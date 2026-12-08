@@ -596,6 +596,13 @@ struct ReaderScreen: View {
                 .accessibilityIdentifier("reader.bookmarked")
                 .accessibilityValue(model.isBookmarked ? "1" : "0")
                 .allowsHitTesting(false)
+            // How many bookmarks the book has (gatefold#1177: a tap on the ribbon removed ones he couldn't see).
+            Text("bookmarks")
+                .font(.system(size: 1))
+                .opacity(0.01)
+                .accessibilityIdentifier("reader.bookmarkCount")
+                .accessibilityValue("\(model.bookmarks.items.count)")
+                .allowsHitTesting(false)
             #if DEBUG
             if LaunchOptions.animationCensus { AnimationCensusProbe().frame(width: 1, height: 1).allowsHitTesting(false) }
             #endif
