@@ -6,7 +6,7 @@ import UIKit
 /// His tap on a book waiting open behind the shelf, with no page count to make (a book counted before), asked for the
 /// chapter beside his page 600 ms after the tap: a web view, and so a page process launched, in the zoom that brings the
 /// page up (1.29 to 1.81 s on CI's iPad, probe run 47985940163). It is asked for once the zoom is over: here the reader's
-/// appearance (`viewDidAppear`), told 1.5 s after the tap. The book is read once first, so its pages are counted.
+/// appearance (`viewDidAppear`), told 1.5 s after the tap. The book's pages are counted before, as a first read leaves them.
 @MainActor @Suite(.serialized) struct TapChapterAtRestTests {
     @Test(.timeLimit(.minutes(8))) func aTappedBookWithNoCountAsksForTheChapterBesideItOnlyOnceTheZoomIsOver() async throws {
         let publication = try await HighlightTests.publication()
@@ -30,21 +30,21 @@ import UIKit
             return host
         }
 
-        // Read once, so its pages are counted: the next open has no count to make.
+        // Counted before: an open lays out its page map, and every chapter in it is recorded, as a count would, so the
+        // next open has no count to make. Counting them for real took 6.4 s of the unit run (48040215817).
         let first = ReaderModel(book: book, publication: publication, app: app)
         let firstHost = try shown(first)
         Task { await first.load() }
-        var counted = false, began = false
-        let countEnds = ContinuousClock.now + .seconds(180)
-        while !counted, ContinuousClock.now < countEnds {
-            try await Task.sleep(for: .milliseconds(200))
-            if firstHost.countingForTest { began = true } else if began, first.pageReady { counted = true }
-        }
-        try #require(counted, "the first open counted its pages within 3 min (began \(began))")
+        let mapped = ContinuousClock.now + .seconds(120)
+        while first.screenPages == nil, ContinuousClock.now < mapped { try await Task.sleep(for: .milliseconds(100)) }
+        let laidOut = first.screenPages
         first.close()
         firstHost.willMove(toParent: nil)
         firstHost.view.removeFromSuperview()
         firstHost.removeFromParent()
+        var map = try #require(laidOut, "the first open laid out its page map within 2 min")
+        for href in map.uncounted { map.record(href: href, columns: 1) }
+        first.pageStore.save(map)
 
         let model = ReaderModel(book: book, publication: publication, app: app)
         defer { model.close() }
