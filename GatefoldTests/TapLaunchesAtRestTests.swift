@@ -37,7 +37,7 @@ import UIKit
         print("TAPLAUNCH zoom and first turn: \(launches.count) launches at \(launches.map { String(format: "%.2f", Double(($0 - tap) / .milliseconds(1)) / 1000) }) s after the tap; turn ended \(String(format: "%.2f", Double((turnEnded - tap) / .milliseconds(1)) / 1000)) s after it; counters made \(host.countersMadeForTest - madeBefore)")
         #expect(launches.isEmpty, "\(launches.count) page processes launched behind the page in the zoom or the first turn")
 
-        // At rest the count gets its counters, one at a time: it ends, or has made its three, within 20 s.
+        // At rest the count gets its counters, one launch at a time: it ends, or has made its three, within 20 s.
         let rest = ContinuousClock.now + .seconds(20)
         while host.countingForTest, host.countersMadeForTest - madeBefore < 3, ContinuousClock.now < rest {
             try await Task.sleep(for: .milliseconds(100))
@@ -46,7 +46,9 @@ import UIKit
         let after = host.launchesForTest.filter { $0 > turnEnded }
         print("TAPLAUNCH at rest: counters made \(made), still counting \(host.countingForTest); launches at \(after.map { String(format: "%.2f", Double(($0 - tap) / .milliseconds(1)) / 1000) }) s after the tap")
         #expect(!host.countingForTest || made >= 3, "at rest the count had made only \(made) counters in 20 s")
-        let apart = zip(after, after.dropFirst()).map { $1 - $0 }
-        #expect(apart.allSatisfy { $0 >= .milliseconds(1400) }, "launches at rest came together: \(apart)")
+        // One at a time: each launch at rest starts once the one before it has loaded its page.
+        let settles = host.launchSettlesForTest
+        let together = zip(after, after.dropFirst()).filter { pair in !settles.contains { $0 >= pair.0 && $0 <= pair.1 } }.count
+        #expect(together == 0, "\(together) launches at rest began before the one before them had loaded its page")
     }
 }
