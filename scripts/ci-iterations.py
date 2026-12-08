@@ -16,14 +16,53 @@ multiply a shard's whole list: a shard's budget is sized for its list once. N ru
 from __future__ import annotations
 
 import os
+import re
 import sys
+from pathlib import Path
 
 MAX = 20  # 20 runs of a 1 to 2 min UI test is 20 to 40 min, inside a shard's step limit; more is a second probe
 
 
 def flags(env: dict[str, str]) -> tuple[list[str], str]:
     """xcodebuild's flags for these inputs, and the error that refuses them ("" when they're fine)."""
-    return [], ""  # not yet: every dispatch runs each test once
+    raw = env.get("ITERATIONS", "").strip()
+    until = env.get("UNTIL_FAILURE", "").strip() == "true"
+    only = env.get("ONLY", "").strip()
+    if raw == "":
+        return [], ("until_failure needs iterations: the most runs before it stops" if until else "")
+    if not raw.isdigit():
+        return [], f"iterations is {raw!r}: give a whole number from 2 to {MAX}"
+    n = int(raw)
+    if n < 2 or n > MAX:
+        return [], f"iterations is {n}: give a whole number from 2 to {MAX} (more runs than that is a second probe)"
+    if not only:
+        return [], "iterations needs only_tests: it repeats the tests a probe names, never a shard's whole list"
+    return ["-test-iterations", str(n)] + (["-run-tests-until-failure"] if until else []), ""
+
+
+def wiring(app: str, ui: str) -> list[str]:
+    """What's missing from the workflows for a dispatch's repeats to reach xcodebuild, as app.yml and ui-tests.yml read."""
+    missing = []
+    need = [
+        ("app.yml's dispatch input iterations", app, r"\n      iterations:\n        description: .*\n        type: string\n"),
+        ("app.yml's dispatch input until_failure", app, r"\n      until_failure:\n        description: .*\n        type: boolean\n"),
+        ("the verify step runs on a dispatch that sets them", app,
+         r"if: github\.event_name == 'workflow_dispatch' && \(.*inputs\.iterations != ''.*inputs\.until_failure\)"),
+        ("the verify step passes them", app, r"ITERATIONS: \$\{\{ inputs\.iterations \}\}\n\s+UNTIL_FAILURE: \$\{\{ inputs\.until_failure \}\}"),
+        ("the verify step refuses a bad request", app, r"python3 -I scripts/ci-iterations\.py check\n"),
+        ("the offline job runs this selftest", app, r"python3 -I scripts/ci-iterations\.py --selftest\n"),
+        ("the shard's test step reads them from the dispatch", ui,
+         r"ITERATIONS: \$\{\{ github\.event_name == 'workflow_dispatch' && github\.event\.inputs\.iterations \|\| '' \}\}"),
+        ("... and until_failure", ui,
+         r"UNTIL_FAILURE: \$\{\{ github\.event_name == 'workflow_dispatch' && github\.event\.inputs\.until_failure \|\| '' \}\}"),
+        ("the step adds the flags to xcodebuild's", ui,
+         r'flags=\$\(python3 -I scripts/ci-iterations\.py args\) \|\| .*\n\s+for f in \$flags; do only\+=\("\$f"\); done'),
+        ("xcodebuild gets them", ui, r'xcodebuild test-without-building .*\n\s+-destination "\$DESTINATION" "\$\{only\[@\]\}"'),
+    ]
+    for what, text, pattern in need:
+        if not re.search(pattern, text):
+            missing.append(what)
+    return missing
 
 
 def selftest() -> int:
@@ -47,6 +86,15 @@ def selftest() -> int:
         got, error = flags(env)
         if got != want or bool(error) != refused:
             failures.append(f"{what}: got {got} {error!r}, want {want}{' and a refusal' if refused else ''}")
+    root = Path(__file__).resolve().parent.parent / ".github" / "workflows"
+    app, ui = (root / "app.yml").read_text(), (root / "ui-tests.yml").read_text()
+    for what in wiring(app, ui):
+        failures.append(f"the workflows don't wire the repeats: {what}")
+    if not wiring("", ""):
+        failures.append("the wiring check finds nothing missing in empty workflows")
+    cut = ui.replace("for f in $flags; do only+=", "for f in $flags; do other+=")
+    if wiring(app, cut) != ["the step adds the flags to xcodebuild's"]:
+        failures.append(f"the wiring check misses flags left out of xcodebuild's: {wiring(app, cut)}")
     for line in failures:
         print(f"selftest: {line}")
     print("ci-iterations selftest: " + ("FAILED" if failures else "ok"))

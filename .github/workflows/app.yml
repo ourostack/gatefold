@@ -76,6 +76,16 @@ on:
         description: With verify_jobs, run only these UI tests (Class or Class/test, space-separated) in the shards it names; for probes
         type: string
         default: ""
+      # A probe's repeats: each test only_tests names runs this many times in its shard, on one Mac (xcodebuild
+      # -test-iterations), in place of that many dispatches. 2 to 20, only with only_tests (scripts/ci-iterations.py).
+      iterations:
+        description: With only_tests, run each of its tests this many times in its shard (2 to 20); empty runs each once
+        type: string
+        default: ""
+      until_failure:
+        description: With iterations, stop a test's repeats at its first failure (-run-tests-until-failure)
+        type: boolean
+        default: false
       # red-main's verify run tests a red main commit dispatched on main, with that commit here: every job checks it out
       # (`ref:` on each checkout, here, in ui-tests.yml and in real-unfold-place.yml; scripts/ci-verify-jobs.py checks
       # them all). A branch made at an older commit whose workflow files differ from main's is refused (HTTP 403:
@@ -495,11 +505,16 @@ jobs:
       # proves nothing for a tree: the proof job skips.
       - id: verify
         name: Which failed jobs this verify run runs (red-main's verify runs only)
-        if: github.event_name == 'workflow_dispatch' && (inputs.verify_jobs != '' || inputs.only_tests != '')
+        if: github.event_name == 'workflow_dispatch' && (inputs.verify_jobs != '' || inputs.only_tests != '' || inputs.iterations != '' || inputs.until_failure)
         env:
           VERIFY_JOBS: ${{ inputs.verify_jobs }}
           # A probe's tests (input only_tests): the named shards run only these, and the check lets them run in no shard.
           ONLY_TESTS: ${{ inputs.only_tests }}
+          # Its repeats (inputs iterations, until_failure): refused here, before any Mac starts, when they're out of
+          # range or have no only_tests (scripts/ci-iterations.py check). ui-tests.yml's test step reads the same inputs.
+          ONLY: ${{ inputs.only_tests }}
+          ITERATIONS: ${{ inputs.iterations }}
+          UNTIL_FAILURE: ${{ inputs.until_failure }}
           TIMEOUTS: ${{ steps.timeouts.outputs.timeouts }}
           # A person's verify run of a branch also runs every shard whose list has a UI test class the branch changes,
           # against main, on every device main runs it on, and fails closed on one no shard lists: #921's verify run
@@ -520,6 +535,7 @@ jobs:
               exit 1
             fi
           fi
+          python3 -I scripts/ci-iterations.py check
           export CHANGED
           python3 -I scripts/ci-verify-jobs.py
       # A dispatch by hand whose verify_jobs the script can't map failed just above. Every macOS job would still start
@@ -734,6 +750,7 @@ jobs:
           python3 -I scripts/ci-runner-faults.py --selftest
           python3 -I scripts/ci-requeue.py --selftest
           python3 -I scripts/ci-verify-jobs.py --selftest
+          python3 -I scripts/ci-iterations.py --selftest
       - name: The review panel names its exported screenshots, and fails on an empty set
         run: python3 -I scripts/ci-panel-shots.py --selftest
       - name: The launch check fails on a crash report since its launch or the app gone, and passes a slow open (main run 47858750721)
