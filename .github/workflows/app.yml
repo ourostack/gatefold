@@ -2502,7 +2502,7 @@ jobs:
           set -o pipefail
           python3 -I scripts/ci-within.py --until "$STEP_UNTIL" -- xcodebuild test-without-building -xctestrun "$XCTESTRUN" \
             -destination "$DESTINATION" \
-            -only-testing:GatefoldTests \
+            -only-testing:GatefoldTests -parallel-testing-enabled YES -parallel-testing-worker-count 1 \
             -resultBundlePath "$RUNNER_TEMP/unit.xcresult" 2>&1 | tee "$RUNNER_TEMP/unit.log" | tail -200
       - name: The app launches with no XCTest, opens a book and doesn't crash
         # A pull request runs no UI shard, so this is its one launch of the app: the way Real unfold launches it
