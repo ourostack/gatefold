@@ -1407,8 +1407,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// What each web view's scroll view was last found to agree with: the document it held and the length both had then,
     /// each way its pages can run (across, its width; down, its height). Cleared by a new document and by any change of
-    /// the scroll view's content size, each of which asks the page again (KVO; nothing polls), so a reused web view's
-    /// scroll view is never taken at a size from its page before. Kept apart by the way they were measured: in Scroll,
+    /// the scroll view's content size (not WebKit setting the size it has), each of which asks the page again (KVO;
+    /// nothing polls), so a reused web view's scroll view is never taken at a size from its page before. Kept apart by the way they were measured: in Scroll,
     /// the late look's wait for the page's width noted the 1376 pt width as agreed, and the next read compared the
     /// scroll view's 31648 pt height with it. The screen read nil until the page was asked again, 1 s a look, and two
     /// such looks took the restore past the reflow's 12 s watchdog: the switch to Scroll never settled (main run
@@ -1453,7 +1453,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
         size.watches = [
             web.observe(\.url, options: [.new]) { _, _ in MainActor.assumeIsolated { changed() } },
-            web.scrollView.observe(\.contentSize, options: [.new]) { _, _ in MainActor.assumeIsolated { changed() } },
+            // Only a size that changed: WebKit sets the scroll view's size on each commit of the page's layers, to the
+            // size it already has when nothing changed length, and the screen read nil until the page answered again
+            // (unit run 48049606503).
+            web.scrollView.observe(\.contentSize, options: [.old, .new]) { _, change in
+                guard change.oldValue != change.newValue else { return }
+                MainActor.assumeIsolated { changed() }
+            },
         ]
         documentSizes[key] = size
         return size

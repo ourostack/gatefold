@@ -93,4 +93,76 @@ import WebKit
         let shown = model.placeAsShown(naming: named)
         #expect(shown == nil, "a jump's check named the screen \(shown.map { "\(Self.file($0.href.string)) @\($0.locations.progression ?? -1)" } ?? "-") off a scroll view still the cover's size")
     }
+
+    /// WebKit sets its scroll view's content size on each commit of the page's layers, to the size it already has when
+    /// nothing changed length. Each set cleared the scroll view's agreement with its document, and the screen read nil
+    /// until the page answered again: a script's round trip, which on a starved runner takes seconds. Unit run
+    /// 48049606503: the unfold's restore had placed his words, and the screen read just after it came back nil
+    /// (`UnfoldRestoreHostTests`, line 69). A set to the same size changes nothing the screen is read from.
+    @Test func aScrollViewSetAgainToTheSizeItHasIsStillReadAsHisScreen() async throws {
+        let publication = try await HighlightTests.publication()
+        let order = publication.readingOrder
+        try #require(order.count > 12, "the book has long chapters")
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 466, height: 678)
+        let root = UIViewController()
+        window.rootViewController = root
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let app = AppModel(sync: FakeSyncService(), libraryRoot: URL.temporaryDirectory.appending(path: "screen-same-size-\(UUID().uuidString)"))
+        let cloud = CloudBook(fastHash: "screen-same-size", name: "pride-and-prejudice.epub", title: "Pride and Prejudice")
+        await app.library.merge([cloud])
+        let entry = try #require(app.library.book("screen-same-size"))
+        let model = ReaderModel(book: entry, publication: publication, app: app)
+        let host = try #require(model.hostController)
+        root.addChild(host)
+        host.view.frame = root.view.bounds
+        root.view.addSubview(host.view)
+        host.didMove(toParent: root)
+        defer {
+            model.close()
+            host.willMove(toParent: nil)
+            host.view.removeFromSuperview()
+            host.removeFromParent()
+        }
+        // 2 min is only a hang guard, kept on the clock (gatefold#751).
+        var deadline = ContinuousClock.now + .seconds(120)
+        while !model.pageReady, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(100)) }
+        try #require(model.pageReady, "the reader finished opening its first page")
+        let chapter = order[10]
+        _ = await host.navigator.go(to: chapter, options: .init(animated: false))
+        var web: WKWebView?
+        deadline = ContinuousClock.now + .seconds(120)
+        while ContinuousClock.now < deadline {
+            let shown = Self.webViews(in: host.navigator.view).first {
+                $0.window != nil && !$0.isHidden && !$0.isLoading && $0.url?.lastPathComponent == Self.file(chapter.href)
+                    && $0.convert($0.bounds, to: host.navigator.view).intersects(host.navigator.view.bounds)
+            }
+            if let shown, host.screenNow() != nil {
+                web = shown
+                break
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let scroll = try #require(web?.scrollView, "the chapter's page loaded and its screen was read")
+
+        // WebKit's own sets, for the record: the page's layers commit as its scroll view moves a page on.
+        var same = 0, changed = 0
+        let count = scroll.observe(\.contentSize, options: [.old, .new]) { _, change in
+            MainActor.assumeIsolated { if change.oldValue == change.newValue { same += 1 } else { changed += 1 } }
+        }
+        scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x + scroll.bounds.width, y: scroll.contentOffset.y), animated: false)
+        try await Task.sleep(for: .seconds(2))
+        count.invalidate()
+        print("SAMESIZE WebKit set the scroll view's content size \(same) times to the size it had and \(changed) times to another, in 2 s after a move of a page")
+        deadline = ContinuousClock.now + .seconds(30)
+        while host.screenNow() == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(100)) }
+        try #require(host.screenNow() != nil, "the screen was read again after the move")
+
+        // A commit that changed no length: the scroll view set again to the size it has.
+        scroll.contentSize = scroll.contentSize
+        let now = host.screenNow()
+        #expect(now != nil, "the scroll view set again to its own \(Int(scroll.contentSize.width)) pt read as no screen")
+    }
 }
