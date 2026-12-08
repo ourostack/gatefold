@@ -374,12 +374,21 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     }
 
     private func keepChapter(_ launch: Int?) {
-        if prepareNextChapter(besideCount: true), let launch {
+        // At the book's first or last chapter there may be none on that side: nothing loads, and a launch held for it
+        // would stall the queue to its bound (the unit tests' book opens at its start).
+        if prepareNextChapter(besideCount: true), let launch, chapterReadyForward.map(hasChapterBeside(forward:)) == true {
             chapterLaunch = (launch, nil)
         } else {
             launchSettled(launch)
             unstageOpenIfNoCount()
         }
+    }
+
+    /// The reading order has a chapter beside his page's on that side.
+    private func hasChapterBeside(forward: Bool) -> Bool {
+        guard let here = navigator.currentLocation.map({ Self.fileName($0.href.string) }),
+              let index = publication.readingOrder.firstIndex(where: { Self.fileName($0.href) == here }) else { return false }
+        return publication.readingOrder.indices.contains(index + (forward ? 1 : -1))
     }
 
     /// The open's kept chapter has launched, and no count is asked for or under way: nothing else launches at the open.
