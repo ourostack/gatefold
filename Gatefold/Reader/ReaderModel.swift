@@ -1632,7 +1632,7 @@ final class ReaderModel {
         }
         foldOwed = false
         slipTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(LaunchOptions.offerFoldSeconds))
+            try? await Task.sleep(for: .seconds(self?.offerFoldSecondsForTest ?? LaunchOptions.offerFoldSeconds))
             guard !Task.isCancelled else { return }
             self?.foldSlip()
         }
@@ -1640,6 +1640,10 @@ final class ReaderModel {
 
     /// An offer whose fold waits for him to see it.
     @ObservationIgnored private var foldOwed = false
+
+    /// Unit tests only: this reader's wait before an unanswered offer folds, in place of `LaunchOptions.offerFoldSeconds`,
+    /// so a test can wait out the fold without waiting 10 s, and without changing it for tests running beside it.
+    @ObservationIgnored var offerFoldSecondsForTest: Double?
 
     /// He can see the offer now (the book tapped, its page up): its wait before folding starts.
     private func foldOnceSeen() {
