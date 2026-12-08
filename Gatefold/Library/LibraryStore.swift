@@ -732,8 +732,9 @@ final class LibraryStore {
         shelfCovered = false
         guard shelfOwed else { return }
         shelfOwed = false
-        let written = loaded
-        loaded = written
+        // Told as a change, though the books are the same value: Observation's setter tells nothing when an Equatable
+        // value is set to itself, and the unit test's watch saw no change from `loaded = loaded` (PR run 48018108953).
+        withMutation(keyPath: \.loaded) {}
     }
 
     /// `place`: the change is his reading place (`save`). `beneath`: the open book's own write, which the shelf
