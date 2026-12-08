@@ -257,7 +257,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     guard let self, !self.closed, !self.turnsBusy, self.countPausedForTurns else { return }
                     self.countPausedForTurns = false
                     let generation = self.pauseGeneration
+                    self.countResuming += 1
                     await self.weakModel?.refreshScreenNumbers(recount: true)
+                    self.countResuming -= 1
                     // No count took them up (none left to count, or another book's turn to count): they go. Unless a
                     // later turn paused the count while this one waited: those are that turn's, for its own resume
                     // (unit run 47609296618: this dropped them, and 6 of 10 resumes made 3 new counters).
@@ -339,6 +341,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var turnsPictured = 0
     /// A count stopped for a turn, to take up again once turns go quiet.
     private var countPausedForTurns = false
+    /// Counts taking up again after turns went quiet, between the pause's end and the count's start
+    /// (`refreshScreenNumbers`): the count is owed, though it has no counter yet.
+    private var countResuming = 0
     /// Each turn's frames: under test, whether a count behind the page costs the turn any; on devices, the turn's
     /// longest frame for `turnFrames`.
     private let frames = FrameWatch()
@@ -1907,7 +1912,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             clearTapOnSettle = true
         } else {
             launchSettled(launch)
-            if counter == nil, !Self.countingTurns.holds(self) { tappedWarmAt = nil; restChanged() }
+            // A count his turn paused, or one taking up again after it, has no counter and has given up its turn among
+            // the books, but still makes its counters after his tap: they wait for rest, one at a time (unit run
+            // 48078738997: let go here, it made three at once beside the standby page's launch).
+            if counter == nil, !countPausedForTurns, countResuming == 0, !Self.countingTurns.holds(self) { tappedWarmAt = nil; restChanged() }
         }
     }
 
