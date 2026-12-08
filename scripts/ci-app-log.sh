@@ -30,7 +30,11 @@ set -u
 split() {
   dir="$1"
   : >> "$dir/place.log"; : >> "$dir/rb.log"; : >> "$dir/reader.log"
-  awk -v place="$dir/place.log" -v rb="$dir/rb.log" -v reader="$dir/reader.log" '
+  : >> "$dir/webkit.log"
+  awk -v place="$dir/place.log" -v rb="$dir/rb.log" -v reader="$dir/reader.log" -v webkit="$dir/webkit.log" '
+    # Probe only (gatefold#94): WebKit'"'"'s loads, process assertions and view state, and runningboardd'"'"'s about its processes.
+    $4 ~ /^runningboardd\[/ && /com\.apple\.WebKit/ { print >> webkit; fflush(webkit); next }
+    $5 ~ /^\[com\.apple\.WebKit:/ { print >> webkit; fflush(webkit); if (!($4 ~ /^Gatefold\[/ && $5 == "[com.apple.WebKit:Process]")) next }
     $4 ~ /^runningboardd\[/ {
       if (tolower($0) ~ /termin|kill|jetsam|exit|reason|invalidat|memory|highwater|limit/) { print >> rb; fflush(rb) }
       next
@@ -81,7 +85,10 @@ EOF
 }
 
 PREDICATE='subsystem == "bot.ouro.gatefold" OR (process == "runningboardd" AND eventMessage CONTAINS "bot.ouro.gatefold")
-        OR (process == "Gatefold" AND subsystem == "com.apple.WebKit" AND category == "Process" AND eventMessage CONTAINS[c] "launch")'
+        OR (process == "Gatefold" AND subsystem == "com.apple.WebKit" AND category == "Process" AND eventMessage CONTAINS[c] "launch")
+        OR (subsystem == "com.apple.WebKit" AND category IN {"ProcessSuspension", "Process", "Loading", "ViewState", "Network"}
+            AND (process == "Gatefold" OR process BEGINSWITH "com.apple.WebKit"))
+        OR (process == "runningboardd" AND eventMessage CONTAINS "com.apple.WebKit")'
 APP_LOG_RESTARTS="${APP_LOG_RESTARTS:-3}"
 APP_LOG_FIRST_LINE_WITHIN="${APP_LOG_FIRST_LINE_WITHIN:-180}"
 

@@ -17,6 +17,11 @@ struct GatefoldApp: App {
         let entered = LaunchClock.sinceLaunch
         let enteredCPU = CPUClock.launchText()
         OwnLaunchWork.measure("app init: Quick Look") { _ = QuickLookLink.keep() }
+        // Probe only (gatefold#94): where the spread loaded beside the page sits while it loads.
+        if let arm = UserDefaults.standard.string(forKey: "GatefoldKeptProbe").flatMap(KeptChapterProbe.init(rawValue:)) {
+            KeptChapterProbe.arm = arm
+            readerLog.notice("probe: kept chapter arm \(arm.rawValue, privacy: .public)")
+        }
         #if DEBUG
         if LaunchOptions.clearMetalCache { ShaderCache.clearForUITest() }
         MainThreadWatch.startIfUITest()

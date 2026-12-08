@@ -432,6 +432,7 @@ jobs:
             ${{ runner.temp }}/place.log
             ${{ runner.temp }}/rb.log
             ${{ runner.temp }}/reader.log
+            ${{ runner.temp }}/webkit.log
             ${{ runner.temp }}/app-log.err
             ${{ runner.temp }}/app-log.stream.err
             ${{ runner.temp }}/warm.log

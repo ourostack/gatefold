@@ -281,7 +281,18 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         /// Asked for while these loads were laid out; its own is the first one after them off the screen.
         case asked(before: Set<Int>)
         case seen(Int)
-        case counted
+        /// Its request's wait is counted; it isn't loaded yet.
+        case counted(Int)
+        /// Loaded: ready to turn into.
+        case ready
+
+        /// Its load, once it is known and until it has loaded.
+        var load: Int? {
+            switch self {
+            case let .seen(id), let .counted(id): id
+            case .asked, .ready: nil
+            }
+        }
     }
     /// Nil until the first chapter kept beside the page is asked for.
     private var openNeighbour: OpenNeighbour?
@@ -7851,11 +7862,21 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             for event in events where event.what == .requestReached {
                 let kind: ServerWaits.Kind = loads.isFirstDocument(event.id) == false ? .later : .first
                 if case let .seen(id) = openNeighbour, id == event.id {
-                    openNeighbour = .counted
+                    openNeighbour = .counted(id)
                     serverWaits.openNeighbour(ms: event.ms)
                     readerLog.notice("chapter load: load \(id, privacy: .public) is the open's first chapter kept beside the page, counted apart (gatefold#94)")
                 }
                 if let batch = serverWaits.add(kind, ms: event.ms) { GatefoldTelemetry.shared.capture(batch, sent: .batch) }
+            }
+            // When he could first turn into the open's chapter kept beside the page: once it has loaded, from his ask
+            // and from his page showing (gatefold#94). Its request's wait above starts when its load is first seen, so
+            // a load held back before its web view is made would shorten that wait without readying it any sooner.
+            if let id = openNeighbour?.load, let model = weakModel, laidOut.first(where: { $0.id == id })?.isLoaded == true {
+                openNeighbour = .ready
+                let fromOpen = Int(Date().timeIntervalSince(model.askedAt) * 1000)
+                let fromShown = model.firstPageShownAt.map { Int(Date().timeIntervalSince($0) * 1000) }
+                readerLog.notice("chapter load: load \(id, privacy: .public), the open's first chapter kept beside the page, is ready to turn into \(fromOpen, privacy: .public) ms after the open, \(fromShown ?? -1, privacy: .public) ms after his page showed (gatefold#94)")
+                markForTest("reader.openNeighbourReady", "\(fromOpen),\(fromShown ?? -1)")
             }
             // A request at the server that stands still unanswered, counted once a load by how far the server got.
             for event in events {
