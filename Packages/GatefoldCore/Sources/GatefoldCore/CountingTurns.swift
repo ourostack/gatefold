@@ -1,19 +1,19 @@
-/// One book counts its pages at a time, and the book on screen goes first.
+/// One book counts its pages at a time, and only a book he has opened: a book opened ahead of his tap, behind the
+/// shelf, waits for the tap.
 ///
 /// A count lays every chapter out in several web views behind the page. Three books opened ahead of a
 /// tap counted at once on CI's iPad (13, 17 and 32 chapters, 168 to 219 s each, all overlapping), and the
-/// app stopped answering until a UI query timed out (gatefold#113). One count at a time takes no longer
-/// in all, since the counts were sharing the same CPU, and the book he opens never waits on the others.
+/// app stopped answering until a UI query timed out (gatefold#113). One at a time, a fresh launch's counts behind
+/// the shelf still held the shelf's frames for up to 1.4 s while he flicked it (probe run 47941870937).
 @MainActor
 public final class CountingTurns {
     private struct Ask {
         weak var owner: AnyObject?
         let id: ObjectIdentifier
         var opened: Bool
-        /// Order of the first ask, so a count that gave way keeps its place among the waiting ones.
+        /// Order of the first ask, so books opened one after another count in that order.
         let order: Int
         var start: @MainActor () -> Void
-        var yield: @MainActor () -> Void
     }
 
     private var holder: Ask?
@@ -25,37 +25,40 @@ public final class CountingTurns {
     /// The book counting now, if any.
     public var counting: ObjectIdentifier? { holder?.id }
 
-    /// `start` runs now when no other book is counting, or once its turn comes. A book on screen
-    /// (`opened`) goes ahead of the books behind the shelf: one of those counting gives way (`yield`, which
-    /// stops its count, keeping what it counted) and starts again later. A second ask by the same book
-    /// replaces its first; the book counting now starts again at once.
-    public func ask(_ owner: AnyObject, opened: Bool, start: @escaping @MainActor () -> Void,
-                    yield: @escaping @MainActor () -> Void = {}) {
+    /// `start` runs now when the book is on screen (`opened`) and no other book is counting, or once its turn comes.
+    /// A book behind the shelf waits until it is opened (`opened(_:)`). A second ask by the same book replaces its
+    /// first; the book counting now starts again at once.
+    public func ask(_ owner: AnyObject, opened: Bool, start: @escaping @MainActor () -> Void) {
         let id = ObjectIdentifier(owner)
         if var current = holder, current.id == id {
-            current.opened = current.opened || opened
             current.start = start
-            current.yield = yield
             holder = current
             start()
             return
         }
         var order: Int
+        var wasOpened = false
         if let i = waiting.firstIndex(where: { $0.id == id }) {
             order = waiting[i].order
+            wasOpened = waiting[i].opened
             waiting.remove(at: i)
         } else {
             asked += 1
             order = asked
         }
-        waiting.append(Ask(owner: owner, id: id, opened: opened, order: order, start: start, yield: yield))
+        waiting.append(Ask(owner: owner, id: id, opened: opened || wasOpened, order: order, start: start))
         next()
     }
 
-    /// `owner` became the book on screen (he tapped a book opened ahead of the tap): its count goes first.
+    /// Whether `owner` is counting or has a count waiting.
+    public func holds(_ owner: AnyObject) -> Bool {
+        let id = ObjectIdentifier(owner)
+        return holder?.id == id || waiting.contains { $0.id == id }
+    }
+
+    /// `owner` became the book on screen (he tapped a book opened ahead of the tap): its count may start.
     public func opened(_ owner: AnyObject) {
         let id = ObjectIdentifier(owner)
-        if holder?.id == id { holder?.opened = true; return }
         guard let i = waiting.firstIndex(where: { $0.id == id }) else { return }
         waiting[i].opened = true
         next()
@@ -74,18 +77,11 @@ public final class CountingTurns {
     private func next() {
         waiting.removeAll { $0.owner == nil }
         if let current = holder, current.owner == nil { holder = nil }
-        guard let pick = waiting.indices.min(by: { rank(waiting[$0]) < rank(waiting[$1]) }) else { return }
-        if let current = holder {
-            // Only the book on screen takes the turn from a book behind the shelf.
-            guard waiting[pick].opened, !current.opened else { return }
-            holder = nil
-            current.yield()
-            waiting.append(current)
-        }
+        guard holder == nil,
+              let pick = waiting.indices.filter({ waiting[$0].opened }).min(by: { waiting[$0].order < waiting[$1].order })
+        else { return }
         let chosen = waiting.remove(at: pick)
         holder = chosen
         chosen.start()
     }
-
-    private func rank(_ ask: Ask) -> (Int, Int) { (ask.opened ? 0 : 1, ask.order) }
 }

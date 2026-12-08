@@ -280,11 +280,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// alone, 5 of 6 crossings back and forth over one end loaded then (iPad probe 47769882113). Halfway through, the
     /// one ahead loads, a chapter's worth of reading before he reaches it.
     /// One chapter, asked for once the page shows and no count or turn is under way, so it never holds the open or a
-    /// turn; a jump drops it, and the navigator reports the page in view before it loads the new place's own
+    /// turn, and never behind the shelf (it loads at his tap, `becameTheOpenBook`); a jump drops it, and the navigator reports the page in view before it loads the new place's own
     /// (ourostack/swift-toolkit's preload).
     func prepareNextChapter() {
         let forward = navigator.currentLocation?.locations.progression.map { $0 >= 0.5 } ?? lastTurnForward
-        guard !LaunchOptions.noChapterKeptReady, let model = weakModel, model.pageReady, !model.isClosed, !isTurning, counter == nil, !countPausedForTurns,
+        guard !LaunchOptions.noChapterKeptReady, let model = weakModel, model.pageReady, !model.isClosed, !model.isWarming, !isTurning, counter == nil, !countPausedForTurns,
               chapterReadyForward != forward else { return }
         chapterReadyForward = forward
         keptChapterLoadForTest = .asked
@@ -1540,8 +1540,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                                          columnsPerScreen: columns, verso: found.verso, pinned: found.pinned))
     }
 
-    /// One book counts at a time, the book on screen first (gatefold#113): three books opened ahead of a
-    /// tap counted behind the shelf at once, eighteen web views, and the app stopped answering for minutes.
+    /// One book counts at a time, and only a book he has opened (gatefold#113): three books opened ahead of a tap
+    /// counted behind the shelf at once, eighteen web views, and the app stopped answering for minutes; one at a time,
+    /// they still held the shelf's frames for up to 1.4 s as he flicked it on a fresh launch (probe run 47941870937).
     static let countingTurns = CountingTurns()
 
     /// Counts each chapter in a second navigator behind this one, laid out as this one is (no verso,
@@ -1549,7 +1550,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// and its turn among the books (`countingTurns`).
     func countPages(_ hrefs: [String], record: @escaping @MainActor (String, Int) -> Void, finished: @escaping @MainActor () -> Void) {
         stopCounters()
-        // What this count has recorded: a count that gave way to the book he opened starts again with the rest.
+        // What this count has recorded: a count asked again (a reflow, a run of turns) starts again with the rest.
         let counted = CountedHrefs()
         countAsk = counted
         let recording: @MainActor (String, Int) -> Void = { href, columns in
@@ -1578,11 +1579,6 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 readerLog.notice("pages: \(self.weakModel?.bookID ?? "?", privacy: .public) takes its turn to count (\(rest.count, privacy: .public) of \(hrefs.count, privacy: .public) chapters)")
                 self.beginCounting(rest, record: recording, finished: finished)
             }
-        }, yield: { [weak self] in
-            readerLog.notice("pages: \(self?.weakModel?.bookID ?? "?", privacy: .public) gives way to the book on screen")
-            counted.waited = true
-            self?.stopCounters()
-            self?.dropPausedCounters("the count gave way to another book")
         })
         if !counted.started {
             counted.waited = true
@@ -1590,7 +1586,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         }
     }
 
-    /// He tapped this book while it waited open behind the shelf: its count goes ahead of the others'.
+    /// He tapped this book while it waited open behind the shelf: its count may start, and the chapter beside his
+    /// page loads once that count is done (`prepareNextChapter`).
     func becameTheOpenBook() {
         if isViewLoaded { Self.sealed(view, false) }
         navigator.animatesLoadingIndicator = true
@@ -1598,6 +1595,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if isViewLoaded { AnimationCensus.tag(view, "open book") }
         #endif
         Self.countingTurns.opened(self)
+        // With no count to make (a book counted before), the chapter beside his page loads once the zoom is over.
+        guard !Self.countingTurns.holds(self) else { return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            self?.prepareNextChapter()
+        }
     }
 
     /// The newest count asked for, so a turn arriving late never starts an older one.

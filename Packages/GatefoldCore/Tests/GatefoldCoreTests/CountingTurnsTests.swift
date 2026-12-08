@@ -29,9 +29,11 @@ struct CountingTurnsTests {
         // He opens the second: it counts, and the others still wait behind the shelf, after it too.
         turns.opened(b)
         #expect([a.started, b.started, c.started] == [0, 1, 0])
+        #expect(turns.holds(a) && turns.holds(b))
         turns.done(b)
         #expect([a.started, c.started] == [0, 0])
         #expect(turns.counting == nil)
+        #expect(!turns.holds(b))
     }
 
     @Test func aBookOpenedOnScreenCountsAtOnce() {
