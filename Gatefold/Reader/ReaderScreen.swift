@@ -1349,6 +1349,12 @@ private struct ShelfBuildsProbe: View {
             .accessibilityIdentifier("reader.shelfBuilds")
             .accessibilityValue("\(ShelfBuilds.shared.count)")
             .allowsHitTesting(false)
+        Text("shelf builds since the page's load")
+            .font(.system(size: 1))
+            .opacity(0.01)
+            .accessibilityIdentifier("reader.shelfBuildsSinceLoad")
+            .accessibilityValue("\(ShelfBuilds.shared.sinceLoad)")
+            .allowsHitTesting(false)
     }
 }
 #endif

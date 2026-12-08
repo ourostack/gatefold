@@ -1285,12 +1285,24 @@ struct FinishedColophon: View {
 final class ShelfBuilds {
     static let shared = ShelfBuilds()
     private(set) var count = 0
+    /// Builds since the newest reader's page began to load (`readerLoads`), by when each was built, not counted: a
+    /// build of the launch counted late is not the load's (`ShelfBeneathUITests`).
+    private(set) var sinceLoad = 0
+    @ObservationIgnored private var loadAt: Double?
+
+    /// A reader's page begins to load (its host's view loaded).
+    static func readerLoads() {
+        guard LaunchOptions.isUITest else { return }
+        shared.loadAt = LaunchClock.sinceLaunch
+        shared.sinceLoad = 0
+    }
 
     static func note() {
         guard LaunchOptions.isUITest else { return }
         let built = LaunchClock.sinceLaunch
         DispatchQueue.main.async {
             shared.count += 1
+            if let at = shared.loadAt, built >= at { shared.sinceLoad += 1 }
             readerLog.notice("shelf build \(shared.count, privacy: .public): built at \(String(format: "%.3f", built), privacy: .public) s, counted at \(String(format: "%.3f", LaunchClock.sinceLaunch), privacy: .public) s after launch")
         }
     }
