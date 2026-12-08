@@ -147,6 +147,35 @@ final class RefusedJumpUITests: XCTestCase {
         near(what, shown, jumps.targets, 1, "the page isn't a page on from the second scrub's")
     }
 
+    /// A swipe made after a jump has arrived and before its veil lifts turns the page once the veil lifts (gatefold#1159).
+    /// In main run 47887912628 that stretch was 0.7 s, and a swipe in it never began: nothing turned and nothing said why.
+    /// Here the veil stays up 3 s after the arrival (`-GatefoldVeilHoldAfterArrival`), so the swipe lands in it on any
+    /// runner, and its limit is long enough not to let it go first.
+    func testASwipeAfterTheJumpArrivesTurnsOnceItsVeilLifts() {
+        let what = "a swipe under an arrived jump's veil"
+        launch(["-GatefoldPageTurn", "curl", "-GatefoldProbeJumps", "0.28@0", "-GatefoldVeilHoldAfterArrival", "3",
+                "-GatefoldVeilLimitSeconds", "20"])
+        XCTAssertTrue(readsUntil(reads: 300) { value("reader.veilArrived") == "1" },
+                      "\(what): the jump never arrived under its veil; reader.veilArrived reads \(value("reader.veilArrived"))")
+        let turnsBefore = turns()
+        el("reader.page").swipeLeft()
+        shoot("\(what): just after the swipe, the veil still up")
+        _ = probeDone(what)
+        let target = hisJumps(what, ends: 1).targets.last.map(Self.place)
+        XCTAssertTrue(readsUntil(reads: 150) { turns() > turnsBefore },
+                      "\(what): the swipe never turned the page; reader.turnWait reads \(value("reader.turnWait"))")
+        let shown = Self.place(landed(what, on: nil))
+        print("REFUSEDJUMP \(what): turns \(turnsBefore) to \(turns()), target \(target.map { "\($0.file)@\($0.progression)" } ?? "none"), shown \(shown.file)@\(shown.progression)")
+        XCTAssertEqual(turns() - turnsBefore, 1, "\(what): the swipe turned \(turns() - turnsBefore) pages")
+        if let target {
+            XCTAssertEqual(shown.file, target.file, "\(what): the page left the jump's chapter")
+            XCTAssertGreaterThan(shown.progression, target.progression, "\(what): the page isn't a page on from the jump's")
+        }
+    }
+
+    /// The turns that have pictured their page beneath (`reader.turnWait`'s first field).
+    private func turns() -> Int { Int(value("reader.turnWait").split(separator: " ").first ?? "") ?? 0 }
+
     /// A jump still refused when its limit runs out (1 s here, the chapter 2 s late): the pill says so, as
     /// Back's does, never a silent flash, and one tap on it sends the jump again, and it lands. The pill comes up over a
     /// page of words, with no veil and no loading sign: here the earlier jump's, once its late chapter has come. Up over

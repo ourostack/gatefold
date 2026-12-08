@@ -25,4 +25,15 @@ enum TurnGate {
         begunWaiting || waitsForReadium(holdingHisJump: holdingHisJump, readiumBusy: readiumBusy, turning: turning, veiled: veiled,
                         jumpStarting: jumpStarting)
     }
+
+    /// Whether his drag of the page (curl or fade) may begin. While his jump is held under its veil, it begins, and its
+    /// turn waits for Readium as a tap's does (`waitsForReadium`).
+    static func dragBegins(holdingHisJump: Bool, veiled: Bool, jumpStarting: Bool) -> Bool {
+        holdingHisJump || !veiled && !jumpStarting
+    }
+
+    /// Whether a drag begun now lifts no leaf and turns only once the jump's veil has lifted.
+    static func dragWaitsForVeil(waitsForReadium: Bool, veiled: Bool) -> Bool {
+        false
+    }
 }

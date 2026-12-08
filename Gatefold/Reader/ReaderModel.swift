@@ -629,6 +629,8 @@ final class ReaderModel {
     /// UI tests: the frames of his last swipe whose turn waited for Readium, and their verdict
     /// (`DeferredSwipeFrames`): "whole; ..." or "not whole; ...". Never set outside UI tests.
     var deferredSwipeProbe = ""
+    /// UI tests: a jump has arrived under its veil (`ReaderHostController.holdVeilAfterArrivalForTest`).
+    var veilArrivedProbe = false
     /// UI tests: the fold's leaf (`UnfoldLeaf`) is on screen.
     @ObservationIgnored var foldLeafUp = false
     /// UI tests: reflows that found their page loaded anew (the chapter thrown away and reloaded; gatefold#302).

@@ -5215,9 +5215,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer is TouchNoticer { return true }
         guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
-        // While his jump is held under its veil, his swipe is his newest move: it begins, and its turn waits as a tap's.
         guard model.pageTurn == .curl || model.pageTurn == .fade, !isTurning,
-              refusedJumps.isHolding || veil == nil && !jumpStarting else { return false }
+              TurnGate.dragBegins(holdingHisJump: refusedJumps.isHolding, veiled: veil != nil, jumpStarting: jumpStarting) else { return false }
         let v = pan.velocity(in: view)
         return abs(v.x) > abs(v.y) * 1.2
     }
@@ -8117,6 +8116,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 arrivedMs = ReaderModel.ms(since: jumpTapped)
                 readerLog.notice("veil: jump \(jump, privacy: .public) arrived \(ReaderModel.ms(since: jumpTapped), privacy: .public) ms after it began (riffle)")
                 if LaunchOptions.isUITest { self.notePageWebView() }
+                await self.holdVeilAfterArrivalForTest()
             }
             await riffleLeaves(from: old, cover: cover, forward: forward, arrived: { arrived }) { [weak self] in
                 await travel.value
@@ -8141,6 +8141,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         let arrivedMs = ReaderModel.ms(since: jumpTapped)
         readerLog.notice("veil: jump \(jump, privacy: .public) arrived \(arrivedMs, privacy: .public) ms after it began")
         if LaunchOptions.isUITest { notePageWebView() }
+        await holdVeilAfterArrivalForTest()
         // Let go of on its way (his tap, or its limit: `abandonVeil`), it has no cover left to picture the page
         // for or fade. The jump is back, so the caller gets it now: picturing the page waited on a chapter still
         // loading, and the jump's way back waited with it (main run 46206398808: a tap let the veil go, the
@@ -8180,6 +8181,16 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             riffled: false, msToArrive: arrivedMs, msToLift: ReaderModel.ms(since: jumpTapped)))
         // Its own cover only: one abandoned meanwhile (`abandonVeil`) may have made way for a newer one.
         if veil === cover { veil = nil; veilJump = nil }
+    }
+    /// UI tests (`-GatefoldVeilHoldAfterArrival`): a jump that has arrived keeps its veil up this long more, so a test
+    /// can act in the stretch between the arrival and the lift (gatefold#1159), and says it has arrived
+    /// (`reader.veilArrived`).
+    private func holdVeilAfterArrivalForTest() async {
+        guard LaunchOptions.isUITest else { return }
+        weakModel?.veilArrivedProbe = true
+        guard let hold = LaunchOptions.veilHoldAfterArrival else { return }
+        readerLog.notice("UI test: the veil stays up \(hold, privacy: .public) s after its jump arrived")
+        try? await Task.sleep(for: .seconds(hold))
     }
     /// The jump whose veil is up, or whose old page is being pictured for one.
     private var veilJump: Int?
