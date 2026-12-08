@@ -2498,11 +2498,18 @@ jobs:
         timeout-minutes: ${{ fromJSON(steps.left_unit.outputs.minutes) }}
         env:
           STEP_UNTIL: ${{ steps.left_unit.outputs.until }}
+          # Swift Testing runs at most 3 tests at a time in the one test process (xcodebuild hands TEST_RUNNER_ settings
+          # on without the prefix). Its tests otherwise run side by side with no limit once parallel testing is on below:
+          # in probe run 48052836337 the step took 9:06 against 15:34 serial, but 29 tests failed on a crowded runner. At
+          # 3, run 48077192077 took 10:06. The setting is experimental: a toolchain that drops it says nothing, and
+          # ParallelWidthTests then fails, its six tests seeing more than 3 of themselves under way at once.
+          TEST_RUNNER_SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: "3"
         run: |
           set -o pipefail
+          # One worker, so no simulator clone: the tests run side by side inside the one test process (the width above).
           python3 -I scripts/ci-within.py --until "$STEP_UNTIL" -- xcodebuild test-without-building -xctestrun "$XCTESTRUN" \
             -destination "$DESTINATION" \
-            -only-testing:GatefoldTests \
+            -only-testing:GatefoldTests -parallel-testing-enabled YES -parallel-testing-worker-count 1 \
             -resultBundlePath "$RUNNER_TEMP/unit.xcresult" 2>&1 | tee "$RUNNER_TEMP/unit.log" | tail -200
       - name: The app launches with no XCTest, opens a book and doesn't crash
         # A pull request runs no UI shard, so this is its one launch of the app: the way Real unfold launches it
