@@ -58,6 +58,7 @@ import json
 import os
 import platform
 import plistlib
+import re
 import signal
 import subprocess
 import sys
@@ -182,7 +183,8 @@ def warm_key(runtimes, prefix, sdk, xcode, machine, labels, week):
     `start` would boot, by its runtime build, the Xcode build and the CPU, so a new runner image misses and boots fresh;
     by the first-boot jobs boot-sim.sh disables (`labels`, `labels_key`), which shape the seed; by
     the ISO week, so a bad seed is replaced within a week; and by the seed's recipe (`warm-sim-2`: saved once its
-    first-boot work quieted, warm-sim.yml), so a seed made the old way is never restored as one."""
+    first-boot work quieted, warm-sim.yml), so a seed made the old way is restored only after every new one misses
+    (`key_output`)."""
     runtime, kind = pick(runtimes, prefix, sdk)
     build = next(r.get("buildversion") or "" for r in runtimes if r.get("identifier") == runtime)
     if not build or not xcode:
@@ -205,8 +207,13 @@ def key_output(k, kind, runtime):
     """`key`'s lines for $GITHUB_OUTPUT, with `restore`: the key up to its labels and week. A shard whose exact key
     misses (a new quiet-sim.labels, a new ISO week, before warm-sim.yml has saved that seed) restores the newest warm
     device of the same type, runtime, Xcode and CPU instead of booting a new one, whose first boot runs the runner into
-    swap (gatefold#404). boot-sim.sh still boots it with this checkout's labels disabled, and `quiet` removes them."""
-    return f"key={k}\nkind={kind}\nruntime={runtime}\nrestore={k.rsplit('-quiet-', 1)[0]}-quiet-"
+    swap (gatefold#404). boot-sim.sh still boots it with this checkout's labels disabled, and `quiet` removes them.
+    `restore_before`, tried last, is the same prefix for a seed saved the old way, as soon as it booted (`warm-sim-1`):
+    until warm-sim.yml has saved one the new way, which a pull request's and the merge queue's runs can't read (only
+    main's), a clone that repeats some of its first boot still beats a first boot."""
+    restore = f"{k.rsplit('-quiet-', 1)[0]}-quiet-"
+    before = "warm-sim-1-" + restore.removeprefix("warm-sim-2-")
+    return f"key={k}\nkind={kind}\nruntime={runtime}\nrestore={restore}\nrestore_before={before}"
 
 
 UI_TESTS = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ui-tests.yml"
@@ -215,8 +222,10 @@ UI_TESTS = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "u
 def warm_restore_problems(text):
     """What in ui-tests.yml keeps a shard from booting the nearest warm device when its own key misses."""
     bad = []
-    if "restore-keys: ${{ steps.warm-key.outputs.restore }}" not in text:
-        bad.append("the warm restore has no `restore-keys: ${{ steps.warm-key.outputs.restore }}`")
+    if not re.search(r"restore-keys: \|\n\s+\$\{\{ steps\.warm-key\.outputs\.restore \}\}\n"
+                     r"\s+\$\{\{ steps\.warm-key\.outputs\.restore_before \}\}\n", text):
+        bad.append("the warm restore's `restore-keys` are not `${{ steps.warm-key.outputs.restore }}` and then "
+                   "`${{ steps.warm-key.outputs.restore_before }}`, one per line")
     if "steps.warm.outputs.cache-hit" in text:
         bad.append("a step reads steps.warm.outputs.cache-hit, which is false on a restore-keys match: read "
                    "steps.warm.outputs.cache-matched-key")
@@ -868,7 +877,7 @@ def selftest():
     k = lambda rts, sdk="27.2", xcode="27B52", labels="abc", week="2026-W47": \
         warm_key(rts, "iPhone Duo", sdk, xcode, "arm64", labels, week)
     # warm-sim-2: the seed is saved once its first-boot work has quieted, not as soon as it booted (warm-sim.yml), so a
-    # clone no longer repeats that work; a seed saved the old way must never be restored as one.
+    # clone no longer repeats that work; a seed saved the old way is never restored under its key.
     assert k(builds) == ("warm-sim-2-arm64-iPhone-Duo-24B27.2-xcode-27B52-quiet-abc-2026-W47", "iPhone-Duo", "iOS-27-2"), \
         "the warm device is keyed by the seed's recipe, and the device and runtime start would boot"
     for other in (dict(sdk="27.1"), dict(xcode="27C10"), dict(labels="def"), dict(week="2026-W48")):

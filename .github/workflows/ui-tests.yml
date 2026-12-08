@@ -180,8 +180,12 @@ jobs:
           key: ${{ steps.warm-key.outputs.key }}
           # A miss falls back to the newest warm device of this type, runtime, Xcode and CPU, saved under other labels
           # or an earlier week. 34 of the 88 shards cancelled from outside in their first 25 min (2026-11-23 to 11-30)
-          # had missed and booted a new device, which ran the runner into swap (gatefold#404).
-          restore-keys: ${{ steps.warm-key.outputs.restore }}
+          # had missed and booted a new device, which ran the runner into swap (gatefold#404). Last, a seed saved the
+          # old way (`restore_before`, scripts/ci-simulator.py): a pull request's and the merge queue's runs can't read
+          # a new one until main's warm-sim.yml saves it, and its clone still beats a first boot.
+          restore-keys: |
+            ${{ steps.warm-key.outputs.restore }}
+            ${{ steps.warm-key.outputs.restore_before }}
       - name: Keep the runner's agent ahead of the simulator for the whole job (gatefold#404)
         # A first boot freezes this 3-CPU runner for 10 min and more (load 500 to 760); GitHub then loses the agent and
         # cancels the job from outside. scripts/ci-runner-priority.py raises the agent's priority and lowers the
