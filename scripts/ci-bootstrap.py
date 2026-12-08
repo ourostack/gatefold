@@ -176,7 +176,19 @@ def selftest():
                "ui.xcresult\n\nTesting failed:\n\tGatefoldUITests-Runner encountered an error (Failed to establish "
                "communication with the test runner. (Underlying Error: Channel disconnected))\n\n** TEST EXECUTE FAILED "
                "**\n\nTesting started\n")
+    # Main's App run 47944536245 at 4ed87082, Unit tests (iPhone Duo) (job 147073743830): the simulator's service hub
+    # couldn't be blessed, and 341 s later the test host was killed before XCTest connected to it. No test started.
+    killed = ("2026-12-07 23:51:54.395 xcodebuild[6607:30282]  iOSSimulator: <DVTiPhoneSimulator, gatefold-duo> unable "
+              "to connect to \"com.apple.instruments.deviceservice.lockdown\" (DTServiceHubClient failed to bless service "
+              "hub for simulator gatefold-duo)\n2026-12-07 23:57:21.188 xcodebuild[6607:28702] [MT] "
+              "IDETestOperationsObserverDebug: 341.468 elapsed -- Testing started completed.\n\nTesting failed:\n\tGatefold "
+              "encountered an error (Test crashed with signal term before establishing connection.)\n\n** TEST EXECUTE "
+              "FAILED **\n")
     cases = [
+        (killed, "the test host was killed before XCTest connected to it"),
+        # The same words after a test began stay that test's failure.
+        (swift + killed, None),
+        (started + killed, None),
         (channel, "the test runner never connected"),
         # A disconnect after a test began stays the test's failure.
         (started + channel, None),
