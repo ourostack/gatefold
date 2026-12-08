@@ -186,18 +186,18 @@ final class HitchUITests: XCTestCase {
         }
     }
 
-    /// Probe (not to merge): he closes the book and taps it again as soon as the shelf takes a tap. Times the close's
-    /// zoom, the gap to the second tap, and the reopen's page; frames over the whole close-and-reopen.
-    func testQuickReopen() {
+    /// Probe (not to merge): each close's frames, every gap over 50 ms with when it came, to set against the zoom's
+    /// end in the app's log; and a tap on the book again just past the zoom's end, its page's time after that tap.
+    func testCloseZoomFrames() {
         guard launch(openBook: false) else { return }
         let cell = el("book.\(Self.book)")
         XCTAssertTrue(cell.waitForExistence(timeout: 120), "the shelf has the book")
         _ = readsUntil(reads: 600) { ((cell.value as? String) ?? "").contains("ready") }
         let warmReady = el("library.warmReady")
-        for i in 0..<4 {
+        let page = el("reader.pageReady")
+        for i in 0..<6 {
             // Each round starts from a quiet shelf: every book behind it up, or a minute.
             _ = readsUntil(reads: 600) { ((warmReady.value as? String) ?? "").hasPrefix("3 of 3") }
-            print("HITCH QUICK \(i) warm before the open: \((warmReady.value as? String) ?? "?")")
             guard cell.waitForExistence(timeout: 60) else { XCTFail("back on the shelf"); return }
             let place = cell.frame
             tap(point: CGPoint(x: place.midX, y: place.midY))
@@ -208,23 +208,31 @@ final class HitchUITests: XCTestCase {
             let close = el("reader.close")
             guard close.waitForExistence(timeout: 30) else { XCTFail("the controls came up to close"); return }
             let at = close.frame
-            let page = el("reader.pageReady")
-            var closedAt = Date(), tappedAt = Date(), readyAt: Date?
-            measure("close and tap it again at once") {
-                closedAt = Date()
+            // Odd rounds: tap the book again 1.3 s after the close's tap (the zoom back ended 0.99 to 1.40 s after it in
+            // probe run 48078738997); even rounds: leave the shelf alone.
+            let again = i % 2 == 1
+            var tappedAt: Date?, readyAt: Date?
+            let times = clock.frames(tail: 2.5) {
+                let closedAt = Date()
                 tap(point: CGPoint(x: at.midX, y: at.midY))
-                _ = readsUntil(reads: 100) { cell.isHittable && !page.exists }
-                tappedAt = Date()
+                guard again else { RunLoop.current.run(until: Date().addingTimeInterval(3)); return }
+                RunLoop.current.run(until: closedAt.addingTimeInterval(1.3))
                 tap(point: CGPoint(x: place.midX, y: place.midY))
+                tappedAt = Date()
                 if readsUntil(reads: 600, { (page.value as? String) == "1" }) { readyAt = Date() }
+            } ?? []
+            let t0 = times.first ?? 0
+            let gaps = zip(times, times.dropFirst()).map { (at: $0 - t0, ms: ($1 - $0) * 1000) }.filter { $0.ms > 50 }
+            print("HITCH ZOOM \(i) \(again ? "tapped again" : "left alone") | gaps over 50 ms [at s: ms] " + gaps.map { String(format: "%.2f:%.0f", $0.at, $0.ms) }.joined(separator: " "))
+            if again {
+                print(String(format: "HITCH QUICK %d | page ready %@ after the second tap (XCTest reads)", i,
+                             readyAt.flatMap { r in tappedAt.map { String(format: "%.2f s", r.timeIntervalSince($0)) } } ?? "never"))
+                pastTheCover("reopen \(i)")
+                tap(at: Self.onThePage)
+                guard close.waitForExistence(timeout: 30) else { XCTFail("the controls came up to close again"); return }
+                let more = close.frame
+                tap(point: CGPoint(x: more.midX, y: more.midY))
             }
-            print(String(format: "HITCH QUICK %d | second tap %.2f s after the close's | page ready %@ after it", i,
-                         tappedAt.timeIntervalSince(closedAt), readyAt.map { String(format: "%.2f s", $0.timeIntervalSince(tappedAt)) } ?? "never"))
-            pastTheCover("reopen \(i)")
-            tap(at: Self.onThePage)
-            guard close.waitForExistence(timeout: 30) else { XCTFail("the controls came up to close again"); return }
-            let again = close.frame
-            tap(point: CGPoint(x: again.midX, y: again.midY))
         }
     }
 
