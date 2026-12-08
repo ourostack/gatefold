@@ -301,7 +301,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         readerLog.notice("chapter ready: the one \(forward ? "after" : "before", privacy: .public) loads beside the page; the app's footprint \(MemoryFootprint.text(MemoryFootprint.appBytes()), privacy: .public)")
         return true
     }
-    /// The launch the chapter kept ready holds after his tap, and its spread once it has begun, until it has loaded.
+    /// The launch the chapter kept ready holds after his tap, and its spread once it has begun, until its page process asks for its page.
     private var chapterLaunch: (token: Int, spread: Int?)?
 
     /// The chapter kept ready after his tap began loading, or loaded: its launch ends with its page.
@@ -311,7 +311,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             chapterLaunch?.spread = load.id
         } else if launch.spread == load.id, Self.launchIsOver(event) {
             chapterLaunch = nil
-            launchSettled(launch.token)
+            launchSettled(launch.token, on: event)
         }
     }
     /// Each pause of the count for a turn (`pauseCounting`): a resume that awaited past a later pause leaves that
@@ -942,8 +942,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // move of the page behind them (gatefold#896).
         next.spreadLoadChanged = { [weak self] _, event in
             self?.lookSoon([.standby])
-            // Its page process launched and laid its page out: the next launch after his tap may start.
-            if Self.launchIsOver(event) { self?.launchSettled(launch) }
+            // Its page process launched and asked for its page: the next launch after his tap may start.
+            if Self.launchIsOver(event) { self?.launchSettled(launch, on: event) }
         }
         readerLog.notice("standby: loading the Cloud place's page behind this one")
         lookSoon([.standby])
@@ -1079,7 +1079,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// The standby page asked for while it waits for rest after his tap, and that wait.
     private var standbyAtRest: Locator?
     private var standbyWait: Task<Void, Never>?
-    /// The launch the standby page holds after his tap, until its first page loads.
+    /// The launch the standby page holds after his tap, until its page process asks for its first page.
     private var standbyLaunch: Int?
 
     func dropStandby() {
@@ -1634,12 +1634,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var zoomOver = true
     /// The zoom's end if the reader's appearance never says so: past the slowest measured (1.81 s).
     static let zoomBound: Duration = .seconds(3)
-    /// A web view behind the page launched a page process after his tap and hasn't loaded its first page: the next
-    /// waits for this one's load (`launchIsOver`), not for a time. A launch took 1.05 to 1.99 s on CI's iPad (probe run
-    /// 47985940163).
+    /// A web view behind the page launched a page process after his tap, and the process hasn't yet asked for its first
+    /// page: the next waits for that ask (`launchIsOver`), not for a time. A launch took 1.05 to 1.99 s on CI's iPad
+    /// (probe run 47985940163).
     private var launchUnderWay: (token: Int, at: ContinuousClock.Instant, kind: String)?
     private var launchesMade = 0
-    /// A launch's end if its page never says so: twice the slowest measured (1.99 s).
+    /// A launch's end if its page process never asks for its page: twice the slowest measured (1.99 s).
     static let launchBound: Duration = .seconds(4)
     /// The quiet after a turn before anything behind the page starts: the count's own wait for its chapters, from
     /// build 17 (#22), never measured.
@@ -1652,7 +1652,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// The one timer rest and the quiet wait on: the zoom's bound, a launch's bound, or a turn's quiet running out,
     /// whichever comes first. Set again by each change they depend on (`restChanged`); nothing looks again on an interval.
     private var restTimer: Task<Void, Never>?
-    /// For tests: when each launch after his tap ended (its first page loaded, or its bound passed).
+    /// For tests: when each launch after his tap ended (its page process asked for its page, or its bound passed).
     private(set) var launchSettlesForTest: [ContinuousClock.Instant] = []
 
     /// After his tap on a warm book, a web view behind the page that would launch a page process waits for rest: the zoom
@@ -1748,10 +1748,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             GatefoldTelemetry.shared.capture("gatefold_rest_bound", properties: ["bound": .string("zoom")])
         }
         if let launch = launchUnderWay, now - launch.at >= Self.launchBound {
-            readerLog.notice("rest: launch \(launch.token, privacy: .public) (\(launch.kind, privacy: .public)) hadn't loaded its page \(Int(Self.launchBound / .milliseconds(1)), privacy: .public) ms on; the next may launch")
+            readerLog.notice("rest: launch \(launch.token, privacy: .public) (\(launch.kind, privacy: .public)) hadn't asked for its page \(Int(Self.launchBound / .milliseconds(1)), privacy: .public) ms on; the next may launch")
             GatefoldTelemetry.shared.capture("gatefold_rest_bound", properties: ["bound": .string("launch")])
             launchUnderWay = nil
             launchSettlesForTest.append(now)
+            // The count's last launch: the tap is let go here, as its settle would have.
+            if clearTapOnSettle { clearTapOnSettle = false; tappedWarmAt = nil }
         }
         restChanged()
     }
@@ -1767,18 +1769,20 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return launchesMade
     }
 
-    /// A spread's load moved on so far that its page process has launched and laid out its page, or never will.
+    /// A spread's load moved on so far that its page process has launched (it asked for its page), or never will.
+    /// Its page loaded was the end before: a counter's took over 4 s on CI's iPad (5.6 to 6.5 s where seen), so every
+    /// launch after a tap ran to `launchBound` (run 48030578568). The launch is the process; its page's layout is the count's own work.
     static func launchIsOver(_ event: EPUBNavigatorViewController.SpreadLoadEvent) -> Bool {
         switch event {
-        case .loaded, .shown, .failed, .cleared, .terminated, .spinnerStopped: true
-        case .began, .requested, .answered: false
+        case .requested, .answered, .loaded, .shown, .failed, .cleared, .terminated, .spinnerStopped: true
+        case .began: false
         }
     }
 
-    /// The launch `token` ended (its first page loaded, or it was let go): the next may start.
-    private func launchSettled(_ token: Int?) {
+    /// The launch `token` ended (its page process asked for its page, on `event`, or it was let go): the next may start.
+    private func launchSettled(_ token: Int?, on event: EPUBNavigatorViewController.SpreadLoadEvent? = nil) {
         guard let token, let launch = launchUnderWay, launch.token == token else { return }
-        readerLog.notice("rest: launch \(token, privacy: .public) (\(launch.kind, privacy: .public)) over \(ReaderModel.ms(since: launch.at), privacy: .public) ms on")
+        readerLog.notice("rest: launch \(token, privacy: .public) (\(launch.kind, privacy: .public)) over \(ReaderModel.ms(since: launch.at), privacy: .public) ms on, \(event.map { "its page \($0)" } ?? "let go", privacy: .public)")
         launchUnderWay = nil
         launchSettlesForTest.append(.now)
         if clearTapOnSettle { clearTapOnSettle = false; tappedWarmAt = nil }
@@ -1787,17 +1791,17 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// The count's counters are all made, and its last launch is still under way: the tap is let go once it ends.
     private var clearTapOnSettle = false
-    /// The launch a counter holds, until its first page loads.
+    /// The launch a counter holds, until its page process asks for its first page.
     private var counterLaunch: Int?
 
-    /// A counter that launched a page process ends its launch once its first page has loaded.
+    /// A counter that launched a page process ends its launch once the process asks for its first page.
     private func watchLaunch(_ counting: EPUBNavigatorViewController, _ token: Int?) {
         guard let token else { return }
         counterLaunch = token
         counting.spreadLoadChanged = { [weak self, weak counting] _, event in
             guard Self.launchIsOver(event) else { return }
             counting?.spreadLoadChanged = nil
-            self?.launchSettled(token)
+            self?.launchSettled(token, on: event)
         }
     }
 
