@@ -7283,6 +7283,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private(set) var chapterAsksForTest: [ContinuousClock.Instant] = []
     /// Tests: this book counts its pages or waits its turn to.
     var countHeldForTest: Bool { Self.countingTurns.holds(self) }
+    /// Tests: a turn paused the count, which takes up again once turns are quiet.
+    var countPausedForTest: Bool { countPausedForTurns }
     /// Tests: a turn is under way.
     var isTurningForTest: Bool { isTurning }
     /// Tests: the counters this host has made, each a web view with its own web content process.

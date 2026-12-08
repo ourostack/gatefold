@@ -8,7 +8,7 @@ import UIKit
 /// accessibility off (no XCTest), main then went 1931 ms without running, with 20 ms of its own CPU, at a load of 38.6
 /// on 3 CPUs, and the open's longest frame was 2436 ms (probe run 47985940163). A device shows smaller holds from the
 /// same cause, so this counts the launches, not milliseconds: none from his tap until the zoom and his first turn are
-/// over. The count still gets its counters once he is at rest.
+/// over. The count still gets its counters once he is at rest, one launch at a time.
 @MainActor @Suite(.serialized) struct TapLaunchesAtRestTests {
     @Test(.timeLimit(.minutes(5))) func aTappedBookLaunchesNoPageProcessInTheZoomOrItsFirstTurn() async throws {
         let rig = try await LastResortHostTests.rig("tap-launches")
@@ -37,18 +37,32 @@ import UIKit
         print("TAPLAUNCH zoom and first turn: \(launches.count) launches at \(launches.map { String(format: "%.2f", Double(($0 - tap) / .milliseconds(1)) / 1000) }) s after the tap; turn ended \(String(format: "%.2f", Double((turnEnded - tap) / .milliseconds(1)) / 1000)) s after it; counters made \(host.countersMadeForTest - madeBefore)")
         #expect(launches.isEmpty, "\(launches.count) page processes launched behind the page in the zoom or the first turn")
 
-        // At rest the count gets its counters, one launch at a time: it ends, or has made its three, within 20 s.
+        // At rest the count takes up again and gets its counters, one launch at a time: it ends, or has made its
+        // three, within 20 s. The turn paused it: counting nothing just after the turn is the pause, not its end (this
+        // read it as the end in unit run 48012756402, so the count's counters at rest went unchecked).
         let rest = ContinuousClock.now + .seconds(20)
-        while host.countingForTest, host.countersMadeForTest - madeBefore < 3, ContinuousClock.now < rest {
+        while host.countingForTest || host.countPausedForTest, host.countersMadeForTest - madeBefore < 3, ContinuousClock.now < rest {
             try await Task.sleep(for: .milliseconds(100))
         }
         let made = host.countersMadeForTest - madeBefore
         let after = host.launchesForTest.filter { $0 > turnEnded }
-        print("TAPLAUNCH at rest: counters made \(made), still counting \(host.countingForTest); launches at \(after.map { String(format: "%.2f", Double(($0 - tap) / .milliseconds(1)) / 1000) }) s after the tap")
-        #expect(!host.countingForTest || made >= 3, "at rest the count had made only \(made) counters in 20 s")
-        // One at a time: each launch at rest starts once the one before it has loaded its page.
         let settles = host.launchSettlesForTest
+        print("TAPLAUNCH at rest: counters made \(made), still counting \(host.countingForTest), paused \(host.countPausedForTest); launches at \(after.map { String(format: "%.2f", Double(($0 - tap) / .milliseconds(1)) / 1000) }) s after the tap; ended at \(settles.filter { $0 > turnEnded }.map { String(format: "%.2f", Double(($0 - tap) / .milliseconds(1)) / 1000) }) s")
+        #expect(made >= 1, "the count made no counter at rest; the turn left chapters to count")
+        #expect(!host.countingForTest || made >= 3, "at rest the count had made only \(made) counters in 20 s")
+        // One at a time: each launch at rest starts once the one before it has ended.
         let together = zip(after, after.dropFirst()).filter { pair in !settles.contains { $0 >= pair.0 && $0 <= pair.1 } }.count
-        #expect(together == 0, "\(together) launches at rest began before the one before them had loaded its page")
+        #expect(together == 0, "\(together) launches at rest began before the one before them had ended")
+    }
+
+    /// A launch after his tap ended with its page loaded: a counter's took over 4 s on CI's iPad (5.6 to 6.5 s where
+    /// seen), so every one ran to the 4 s bound set from the launches themselves (1.05 to 1.99 s), and the next launched
+    /// on top of its page's layout (run 48030578568). A launch is its page process: it is over once the process asks
+    /// for its page.
+    @Test func aLaunchIsOverOnceItsPageProcessAsksForItsPage() {
+        #expect(ReaderHostController.launchIsOver(.requested), "a page process that asked for its page has launched")
+        #expect(ReaderHostController.launchIsOver(.answered))
+        #expect(ReaderHostController.launchIsOver(.loaded))
+        #expect(!ReaderHostController.launchIsOver(.began), "a spread only laid out has asked for nothing yet")
     }
 }
