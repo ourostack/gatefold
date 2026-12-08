@@ -441,6 +441,7 @@ jobs:
             ${{ runner.temp }}/warm.log
             ${{ runner.temp }}/load.log
             ${{ runner.temp }}/load.log.threads
+            ${{ runner.temp }}/webcpu.log
             ${{ runner.temp }}/settle.log
             ${{ runner.temp }}/crashes
             ${{ runner.temp }}/ui.log

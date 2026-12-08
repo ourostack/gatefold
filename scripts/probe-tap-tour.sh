@@ -5,6 +5,9 @@ set -u
 udid="$1"; app="$2"; log="$3"; rounds="$4"
 id=bot.ouro.gatefold
 xcrun simctl install "$udid" "$app" || { echo "probe-tap-tour: the install failed"; exit 0; }
+# Each page process's CPU, every 200 ms, for the launches after each tap (scripts/probe-webcpu.py).
+cpu="$(dirname "$log")/webcpu.log"; stop="$(dirname "$log")/webcpu.stop"
+nohup python3 -I scripts/probe-webcpu.py sample "$cpu" "$stop" > /dev/null 2>&1 &
 round=1
 while [ "$round" -le "$rounds" ]; do
   before=$(grep -c "taptour: done" "$log" 2>/dev/null || true)
@@ -20,4 +23,6 @@ while [ "$round" -le "$rounds" ]; do
   round=$((round + 1))
 done
 grep "taptour:" "$log" | sed -E 's/^.*taptour: /TAPTOUR /'
+touch "$stop"
+python3 -I scripts/probe-webcpu.py report "$cpu" "$log"
 exit 0
