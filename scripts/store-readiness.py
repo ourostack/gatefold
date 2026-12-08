@@ -144,6 +144,10 @@ TELEMETRY_EVENTS = {
     # How long the page count behind an open book took, in all and per chapter, in wide steps, with the book's chapters
     # in wide steps, its counters, whether it finished and whether it waited for turns (#832). Performance data.
     "gatefold_page_count": {"NSPrivacyCollectedDataTypePerformanceData"},
+    # After he taps a book waiting open behind the shelf, a wait for the page to rest that ran out instead: which one
+    # (the zoom never told its end, or a page loading behind his never told its first page), by a fixed name.
+    # Performance data.
+    "gatefold_rest_bound": {"NSPrivacyCollectedDataTypePerformanceData"},
     # How long the picture of the page kept for a later reopen held the main thread when he looked away from the app,
     # in buckets, and whether a picture was kept (#850). Performance data.
     "gatefold_reopen_picture": {"NSPrivacyCollectedDataTypePerformanceData"},
