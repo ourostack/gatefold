@@ -592,11 +592,14 @@ final class ScriptedPage: ReaderPage {
         let f = try await Self.make(remote: { _, _ in
             ReadingPosition(cfi: nil, totalProgression: 0.42, updated: Date(), source: .pocketBookNative)
         }, book: { $0.remote = ReadingPosition(cfi: nil, totalProgression: 0.42, updated: Date(), source: .pocketBookNative) })
+        // A 3 s fold, not the app's 10: two waits past it took 24 s of the unit run, and a fold that waits for the tap
+        // waits for it however long the wait is.
+        f.model.offerFoldSecondsForTest = 3
         f.model.warm()
         for _ in 0..<200 where f.model.slip == nil || !f.model.pageReady { try await Task.sleep(for: .milliseconds(25)) }
         try #require(f.model.slip != nil && f.model.slipKind == .ahead && f.model.pageReady, "the Cloud's place was not offered behind the shelf, or the warm page never came up")
         // Past the fold's whole wait, behind the shelf: nobody has seen the offer, so it must still be open.
-        let foldReads = Int((LaunchOptions.offerFoldSeconds + 2) / 0.025)
+        let foldReads = Int((3 + 2) / 0.025)
         for _ in 0..<foldReads where !f.model.slipFolded { try await Task.sleep(for: .milliseconds(25)) }
         #expect(!f.model.slipFolded, "the offer folded behind the shelf, before he had seen it")
         f.model.activate()

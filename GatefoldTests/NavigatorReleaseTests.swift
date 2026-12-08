@@ -102,9 +102,17 @@ import WebKit
         }
         guard let paper = counts.max(by: { $0.value < $1.value })?.key else { return 0 }
         let rgb = [Int(paper >> 16 & 0xff), Int(paper >> 8 & 0xff), Int(paper & 0xff)]
-        var inked = 0
-        for i in stride(from: 0, to: p.count, by: 4) where (0..<3).contains(where: { abs(Int(p[i + $0]) - rgb[$0]) > 24 }) {
-            inked += 1
+        // Through the buffer, one comparison per channel: the test bundle is built without optimisation, where a closure
+        // and a checked index per channel made each look take seconds (unit run 47995155956: 16.5 s from the page shown
+        // to the close, then 7.4 s to the next round).
+        let (r, g, b) = (rgb[0], rgb[1], rgb[2])
+        let inked = p.withUnsafeBufferPointer { px in
+            var n = 0
+            for i in stride(from: 0, to: px.count, by: 4)
+                where abs(Int(px[i]) - r) > 24 || abs(Int(px[i + 1]) - g) > 24 || abs(Int(px[i + 2]) - b) > 24 {
+                n += 1
+            }
+            return n
         }
         return Double(inked) / Double(p.count / 4)
     }
@@ -113,9 +121,17 @@ import WebKit
     private static func change(_ a: CGImage, _ b: CGImage) -> Double {
         let p = pixels(a), q = pixels(b)
         guard p.count == q.count else { return 1 }
-        var changed = 0
-        for i in stride(from: 0, to: p.count, by: 4) where (0..<3).contains(where: { abs(Int(p[i + $0]) - Int(q[i + $0])) > 24 }) {
-            changed += 1
+        // As `ink`: through the buffers, one comparison per channel.
+        let changed = p.withUnsafeBufferPointer { a in
+            q.withUnsafeBufferPointer { b in
+                var n = 0
+                for i in stride(from: 0, to: a.count, by: 4)
+                    where abs(Int(a[i]) - Int(b[i])) > 24 || abs(Int(a[i + 1]) - Int(b[i + 1])) > 24
+                    || abs(Int(a[i + 2]) - Int(b[i + 2])) > 24 {
+                    n += 1
+                }
+                return n
+            }
         }
         return Double(changed) / Double(p.count / 4)
     }
