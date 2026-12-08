@@ -186,6 +186,48 @@ final class HitchUITests: XCTestCase {
         }
     }
 
+    /// Probe (not to merge): he closes the book and taps it again as soon as the shelf takes a tap. Times the close's
+    /// zoom, the gap to the second tap, and the reopen's page; frames over the whole close-and-reopen.
+    func testQuickReopen() {
+        guard launch(openBook: false) else { return }
+        let cell = el("book.\(Self.book)")
+        XCTAssertTrue(cell.waitForExistence(timeout: 120), "the shelf has the book")
+        _ = readsUntil(reads: 600) { ((cell.value as? String) ?? "").contains("ready") }
+        let warmReady = el("library.warmReady")
+        for i in 0..<4 {
+            // Each round starts from a quiet shelf: every book behind it up, or a minute.
+            _ = readsUntil(reads: 600) { ((warmReady.value as? String) ?? "").hasPrefix("3 of 3") }
+            print("HITCH QUICK \(i) warm before the open: \((warmReady.value as? String) ?? "?")")
+            guard cell.waitForExistence(timeout: 60) else { XCTFail("back on the shelf"); return }
+            let place = cell.frame
+            tap(point: CGPoint(x: place.midX, y: place.midY))
+            guard ReaderReads.opened(app, "open \(i)", say: { print("HITCH \($0)") }) != nil else { return }
+            pastTheCover("open \(i)")
+            settle("open \(i)")
+            tap(at: Self.onThePage)
+            let close = el("reader.close")
+            guard close.waitForExistence(timeout: 30) else { XCTFail("the controls came up to close"); return }
+            let at = close.frame
+            let page = el("reader.pageReady")
+            var closedAt = Date(), tappedAt = Date(), readyAt: Date?
+            measure("close and tap it again at once") {
+                closedAt = Date()
+                tap(point: CGPoint(x: at.midX, y: at.midY))
+                _ = readsUntil(reads: 100) { cell.isHittable && !page.exists }
+                tappedAt = Date()
+                tap(point: CGPoint(x: place.midX, y: place.midY))
+                if readsUntil(reads: 600, { (page.value as? String) == "1" }) { readyAt = Date() }
+            }
+            print(String(format: "HITCH QUICK %d | second tap %.2f s after the close's | page ready %@ after it", i,
+                         tappedAt.timeIntervalSince(closedAt), readyAt.map { String(format: "%.2f s", $0.timeIntervalSince(tappedAt)) } ?? "never"))
+            pastTheCover("reopen \(i)")
+            tap(at: Self.onThePage)
+            guard close.waitForExistence(timeout: 30) else { XCTFail("the controls came up to close again"); return }
+            let again = close.frame
+            tap(point: CGPoint(x: again.midX, y: again.midY))
+        }
+    }
+
     // MARK: What main does
 
     /// What main spends a plain turn doing: six taps forward in one log, a still page's log first to set against
