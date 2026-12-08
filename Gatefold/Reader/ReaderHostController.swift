@@ -2264,7 +2264,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// UI tests: the open's cover has just lifted (`ReaderModel.showPage`): is the page he now sees bare or black, and
     /// was a restore still placing it? Logged as `lift: checked (tests only)` and marked `reader.openLift` ("onto the
     /// page", "onto a bare page", "onto a hidden page", each "of <file>", ", forced" at the cap); copied from the
-    /// screen as the cover lifts, never before.
+    /// screen as the cover lifts, never before. Not for a book opened behind the shelf, whose cover lifts where no one
+    /// sees it: the screen's copy held the shelf a frame of 102 to 725 ms while he flicked it.
     func checkLiftedPage(forced: Bool, restoring: Bool, hidden: Bool) async {
         if let openedAt = weakModel?.openedAt { markForTest("reader.openLiftAfter", "\(Int(Date().timeIntervalSince(openedAt) * 1000))") }
         let started = CACurrentMediaTime()
@@ -8897,7 +8898,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// whole view, `frame` nil, and `wholeBecause` is logged as why.
     /// `fresh`: WebKit updates the page's rendering and paints it before the picture (`afterScreenUpdates`), for a
     /// picture off the turn's path that must show what has arrived since the last paint.
-    func picture(tallied: Bool = true, wholeBecause: String?, fresh: Bool = false) async -> (image: UIImage, frame: CGRect?) {
+    func picture(tallied: Bool = true, wholeBecause: String?, fresh: Bool = false,
+                 offMain: Bool = false) async -> (image: UIImage, frame: CGRect?) {
         let host = navigator.view!
         let bounds = host.bounds
         var webs: [(WKWebView, CGRect)] = []
@@ -8937,6 +8939,15 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             return (part, frame)
         }
         noteRedrawn(reason ?? "?", parts: parts, bounds: bounds)
+        if offMain, !parts.isEmpty {
+            // `offMain`: drawn on another thread; main waits on nothing of it.
+            let paper = weakModel?.theme.uiBackground ?? .systemBackground
+            let picture = await Task.detached(priority: .userInitiated) { Self.drawn(parts, bounds: bounds, paper: paper) }.value
+            guard tallied else { return (picture, nil) }
+            let mainMs = pictureCost.add(serverMs: serverMs, drawingMs: 0)
+            recentPictures.add(picture, mainMs: mainMs)
+            return (picture, nil)
+        }
         let drawing = CACurrentMediaTime()
         let picture = drawnOnPaper(parts, bounds: bounds)
         guard tallied else { return (picture, nil) }
@@ -8960,6 +8971,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private func drawnOnPaper(_ parts: [(UIImage, CGRect)], bounds: CGRect) -> UIImage {
         let host = navigator.view!
         let paper = weakModel?.theme.uiBackground ?? .systemBackground
+        guard parts.isEmpty else { return Self.drawn(parts, bounds: bounds, paper: paper) }
         let format = UIGraphicsImageRendererFormat.preferred()
         format.opaque = true
         // A book's page is sRGB text and pictures: 4 bytes a pixel. An extended-range screen's preferred format takes 8,
@@ -8968,11 +8980,21 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         return UIGraphicsImageRenderer(bounds: bounds, format: format).image { ctx in
             paper.setFill()
             ctx.fill(bounds)
-            if parts.isEmpty {
-                host.drawHierarchy(in: bounds, afterScreenUpdates: false)
-            } else {
-                for (image, frame) in parts { image.draw(in: frame) }
-            }
+            host.drawHierarchy(in: bounds, afterScreenUpdates: false)
+        }
+    }
+
+    /// Web view snapshots drawn where they sit on the paper, on any thread.
+    nonisolated static func drawn(_ parts: [(UIImage, CGRect)], bounds: CGRect, paper: UIColor) -> UIImage {
+        let format = UIGraphicsImageRendererFormat.preferred()
+        format.opaque = true
+        // A book's page is sRGB text and pictures: 4 bytes a pixel. An extended-range screen's preferred format takes 8,
+        // twice the memory a kept leaf holds and twice each upload of it, for nothing the page can show.
+        format.preferredRange = .standard
+        return UIGraphicsImageRenderer(bounds: bounds, format: format).image { ctx in
+            paper.setFill()
+            ctx.fill(bounds)
+            for (image, frame) in parts { image.draw(in: frame) }
         }
     }
 
@@ -9025,8 +9047,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// A snapshot that shows the page: not black, not bare paper, and (after a change) the same
     /// twice running, so the layout has settled. Gives up after about 0.7 s with the best it has.
     /// Returns once the page on screen has painted and stopped changing.
+    /// Nothing is drawn on main: with one web view its own snapshot is judged where it sits, and more are drawn
+    /// together off main (`picture(offMain:)`). Drawn whole on main, each look waited there on WebKit's snapshot
+    /// surfaces, and a reveal's fallback held main 505 to 2103 ms (probe run 47917929639).
     func waitForSettledPage(why: String) async {
-        _ = await renderedSnapshot(afterChange: true, keeps: false, why: why)
+        _ = await renderedPicture(afterChange: true, keeps: false, why: why, wholeBecause: nil)
     }
 
     /// Returns once every page in view says it is ready to be shown (`PageReady`, `ReaderJS.pageReady`): no pictures
@@ -9034,11 +9059,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// `deadline` (counted once the loads have ended, `readyLoadLimit` at most, and Readium shows the pages,
     /// `readyShowLimit` at most), a page replaced
     /// while asked, or one still resizing, it falls back to `waitForSettledPage`, logged as `ready: fallback`. In UI
-    /// tests only, a page said ready is checked against the old wait (`checkReadyPage`).
+    /// tests only, a page said ready in front of him (not behind the shelf) is checked against the old wait
+    /// (`checkReadyPage`).
     func waitForReadyPage(why: String, deadline: Duration = .seconds(2)) async {
         if await askPageReady(why: why, deadline: deadline) {
             readerLog.notice("pictures: a wait for a settled page (its picture not kept), \(why, privacy: .public) took no pictures in 0 looks")
-            if LaunchOptions.isUITest { await checkReadyPage(why: why) }
+            // Not behind the shelf: no one sees that page until a tap, and its two pictures held the shelf's frames.
+            if LaunchOptions.isUITest, weakModel?.isWarming != true { await checkReadyPage(why: why) }
         } else {
             await waitForSettledPage(why: "\(why) (ready fallback)")
         }
@@ -9050,7 +9077,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     func askPageReady(why: String, deadline: Duration = .seconds(2)) async -> Bool {
         let started = CACurrentMediaTime()
         let webs = visibleWebViews()
-        let ask = await Self.askReadyOnceLoaded(webs, loadLimit: Self.readyLoadLimit, deadline: deadline)
+        // A spread whose own load has yet to commit is still loading (`waitForLoads`).
+        let ask = await Self.askReadyOnceLoaded(webs, loadLimit: Self.readyLoadLimit, deadline: deadline) { [weak self] web in
+            self?.navigator.spreadLoads.first { $0.webView === web }?.committed == false
+        }
         let ms = Int(((CACurrentMediaTime() - started) * 1000).rounded())
         let load = "\(ask.loadMs) ms of it for the page's load\(ask.loaded ? "" : ", still loading when asked"), \(ask.hiddenMs) ms for Readium to show it\(ask.shown ? "" : ", still hidden at the deadline")"
         let judged: PageReady.Outcome = ask.shown ? PageReady.judge(asked: ask.asked, answers: ask.answers, timedOut: ask.timedOut)
@@ -9100,9 +9130,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// a shared 2 s to answer (verify run 47154069849). A page still hidden at `showLimit` isn't asked (`shown` false),
     /// and the reveal falls back. After the load, the wait is at most `showLimit` + `deadline`.
     static func askReadyOnceLoaded(_ webs: [WKWebView], loadLimit: Duration, showLimit: Duration = readyShowLimit,
-                                   deadline: Duration) async -> ReadyAsk {
+                                   deadline: Duration,
+                                   notYetLoaded: @escaping @MainActor (WKWebView) -> Bool = { _ in false }) async -> ReadyAsk {
         let started = CACurrentMediaTime()
-        let loaded = await waitForLoads(webs, limit: loadLimit)
+        let loaded = await waitForLoads(webs, limit: loadLimit, notYetLoaded: notYetLoaded)
         let loadMs = Int(((CACurrentMediaTime() - started) * 1000).rounded())
         let loadEnded = CACurrentMediaTime()
         let shown = await waitForShown(webs, limit: showLimit)
@@ -9147,8 +9178,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     }
 
     /// Waits until none of `webs` is loading, as heard from `isLoading`, at most `limit`; whether they all finished.
-    static func waitForLoads(_ webs: [WKWebView], limit: Duration) async -> Bool {
-        let anyLoading: @MainActor () -> Bool = { webs.contains { $0.isLoading } }
+    /// A web view `notYetLoaded` names is loading too, whatever WebKit says: a spread whose own load has yet to commit
+    /// (`SpreadLoad.committed`) shows nothing of its document, and WebKit says a web view handed on before its page
+    /// loaded isn't loading while its chapter's request is still on its way (probe run 47917929639). That isn't heard,
+    /// so it is looked at every 100 ms while it holds the wait.
+    static func waitForLoads(_ webs: [WKWebView], limit: Duration,
+                             notYetLoaded: @escaping @MainActor (WKWebView) -> Bool = { _ in false }) async -> Bool {
+        let anyLoading: @MainActor () -> Bool = { webs.contains { $0.isLoading || notYetLoaded($0) } }
         guard anyLoading() else { return true }
         let once = AnswerOnce<Bool>()
         let watches = webs.map { web in
@@ -9157,12 +9193,19 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             }
         }
         if !anyLoading() { once.resume(true) }
+        let looks = Task { @MainActor in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                if !anyLoading() { once.resume(true) }
+            }
+        }
         let timer = Task { @MainActor in
             try? await Task.sleep(for: limit)
             once.resume(false)
         }
         let done = await withCheckedContinuation { once.wait($0) } ?? false
         timer.cancel()
+        looks.cancel()
         watches.forEach { $0.invalidate() }
         return done
     }
@@ -9588,7 +9631,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                          stillWanted: () -> Bool = { true }) async -> (image: UIImage, frame: CGRect?) {
         let before = pictureCost
         let picture = await lookForRenderedPage(afterChange: afterChange, waitsForLoad: waitsForLoad, wholeBecause: wholeBecause,
-                                                fresh: fresh, stillWanted: stillWanted)
+                                                // A picture only judged is drawn off main (`picture(offMain:)`).
+                                                fresh: fresh, offMain: !keeps, stillWanted: stillWanted)
         if keeps { pictureKept(picture.image) }
         let cost = pictureCost.since(before)
         readerLog.notice("pictures: a wait for \(afterChange ? "a settled page" : "the page as it is", privacy: .public)\(keeps ? "" : " (its picture not kept)", privacy: .public)\(why.isEmpty ? "" : ", \(why)", privacy: .public) took \(cost.line, privacy: .public) in \(self.lastSnapshotLooks, privacy: .public) looks")
@@ -9596,6 +9640,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     }
 
     private func lookForRenderedPage(afterChange: Bool, waitsForLoad: Bool, wholeBecause: String?, fresh: Bool,
+                                     offMain: Bool = false,
                                      stillWanted: () -> Bool) async -> (image: UIImage, frame: CGRect?) {
         let paper = PageSignature.rgb(weakModel?.theme.uiBackground ?? .white)
         var last: (UIImage, CGRect?, PageSignature)?
@@ -9626,7 +9671,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 if isLoadingPage, loadingLooks < Self.loadingLooks { loadingLooks += 1; last = nil; continue }
             }
             defer { attempt += 1 }
-            let (image, frame) = await picture(wholeBecause: wholeBecause, fresh: fresh)
+            let (image, frame) = await picture(wholeBecause: wholeBecause, fresh: fresh, offMain: offMain)
             if attempt == 0 { firstLook = (image, frame) }
             guard let signature = await PageSignature.of(image) else { return (image, frame) }
             // A test's held load (`holdOldPageLoadLooks`) pictures the old page as a bare one, the
@@ -9642,7 +9687,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         if let last { return (last.0, last.1) }
         // One look was all a page still loading gets: another would only hold the jump back again.
         let final: (image: UIImage, frame: CGRect?)
-        if attempts == 1, let firstLook { final = firstLook } else { final = await picture(wholeBecause: wholeBecause, fresh: fresh) }
+        if attempts == 1, let firstLook { final = firstLook } else { final = await picture(wholeBecause: wholeBecause, fresh: fresh, offMain: offMain) }
         // A page pictured as it is never shows black under a jump's veil: an empty picture lets the
         // veil's paper show instead.
         if !waitsForLoad, let signature = await PageSignature.of(final.image), signature.isBlack(paper: paper) {
