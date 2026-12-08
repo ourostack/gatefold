@@ -37,6 +37,10 @@ import UIKit
         print("TAPLAUNCH zoom and first turn: \(launches.count) launches at \(launches.map { String(format: "%.2f", Double(($0 - tap) / .milliseconds(1)) / 1000) }) s after the tap; turn ended \(String(format: "%.2f", Double((turnEnded - tap) / .milliseconds(1)) / 1000)) s after it; counters made \(host.countersMadeForTest - madeBefore)")
         #expect(launches.isEmpty, "\(launches.count) page processes launched behind the page in the zoom or the first turn")
 
+        // The zoom's bound and the turn's quiet pass on the host's deadline clock, not in real time: the launches after
+        // them are the real ones, each waiting for the one before it.
+        host.deadlines.skip(ReaderHostController.zoomBound)
+
         // At rest the count takes up again and gets its counters, one launch at a time: it ends, or has made its
         // three, within 20 s. The turn paused it: counting nothing just after the turn is the pause, not its end (this
         // read it as the end in unit run 48012756402, so the count's counters at rest went unchecked).
