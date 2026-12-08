@@ -6,9 +6,9 @@ import UIKit
 /// His tap on a book waiting open behind the shelf, with no page count to make (a book counted before), asked for the
 /// chapter beside his page 600 ms after the tap: a web view, and so a page process launched, in the zoom that brings the
 /// page up (1.29 to 1.81 s on CI's iPad, probe run 47985940163). It is asked for once the zoom is over: here the reader's
-/// appearance (`viewDidAppear`), told 1.5 s after the tap.
+/// appearance (`viewDidAppear`), told 1.5 s after the tap. The book is read once first, so its pages are counted.
 @MainActor @Suite(.serialized) struct TapChapterAtRestTests {
-    @Test(.timeLimit(.minutes(5))) func aTappedBookWithNoCountAsksForTheChapterBesideItOnlyOnceTheZoomIsOver() async throws {
+    @Test(.timeLimit(.minutes(8))) func aTappedBookWithNoCountAsksForTheChapterBesideItOnlyOnceTheZoomIsOver() async throws {
         let publication = try await HighlightTests.publication()
         let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let window = UIWindow(windowScene: scene)
@@ -21,13 +21,34 @@ import UIKit
         let app = AppModel(sync: FakeSyncService(), libraryRoot: URL.temporaryDirectory.appending(path: "\(name)-\(UUID().uuidString)"))
         await app.library.merge([CloudBook(fastHash: name, name: "pride-and-prejudice.epub", title: "Pride and Prejudice")])
         let book = try #require(app.library.book(name))
+        func shown(_ model: ReaderModel) throws -> ReaderHostController {
+            let host = try #require(model.hostController)
+            root.addChild(host)
+            host.view.frame = root.view.bounds
+            root.view.addSubview(host.view)
+            host.didMove(toParent: root)
+            return host
+        }
+
+        // Read once, so its pages are counted: the next open has no count to make.
+        let first = ReaderModel(book: book, publication: publication, app: app)
+        let firstHost = try shown(first)
+        Task { await first.load() }
+        var counted = false, began = false
+        let countEnds = ContinuousClock.now + .seconds(180)
+        while !counted, ContinuousClock.now < countEnds {
+            try await Task.sleep(for: .milliseconds(200))
+            if firstHost.countingForTest { began = true } else if began, first.pageReady { counted = true }
+        }
+        try #require(counted, "the first open counted its pages within 3 min (began \(began))")
+        first.close()
+        firstHost.willMove(toParent: nil)
+        firstHost.view.removeFromSuperview()
+        firstHost.removeFromParent()
+
         let model = ReaderModel(book: book, publication: publication, app: app)
         defer { model.close() }
-        let host = try #require(model.hostController)
-        root.addChild(host)
-        host.view.frame = root.view.bounds
-        root.view.addSubview(host.view)
-        host.didMove(toParent: root)
+        let host = try shown(model)
 
         // Behind the shelf: its first page, and nothing past it.
         model.warm()
