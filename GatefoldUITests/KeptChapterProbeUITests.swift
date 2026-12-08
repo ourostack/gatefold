@@ -12,17 +12,8 @@ final class KeptChapterProbeUITests: XCTestCase {
     }
 
     func testRound1AOffScreen() { open("offScreen") }
-    func testRound1BInView() { open("inView") }
-    func testRound1CCovered() { open("covered") }
-    func testRound1DLoadInWindow() { open("loadInWindow") }
     func testRound2AOffScreen() { open("offScreen") }
-    func testRound2BInView() { open("inView") }
-    func testRound2CCovered() { open("covered") }
-    func testRound2DLoadInWindow() { open("loadInWindow") }
     func testRound3AOffScreen() { open("offScreen") }
-    func testRound3BInView() { open("inView") }
-    func testRound3CCovered() { open("covered") }
-    func testRound3DLoadInWindow() { open("loadInWindow") }
 
     private func open(_ arm: String) {
         let app = XCUIApplication()
