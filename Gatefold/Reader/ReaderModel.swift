@@ -810,6 +810,8 @@ final class ReaderModel {
             await withCheckedContinuation { hostWaiters.append($0) }
             guard !isClosed else { return }
         }
+        // An open from the shelf: its web views behind the page launch one at a time (gatefold#94).
+        if !isWarming { host?.stageOpen() }
         // Every open has the same bound on its cover, the placeholder's or a reopen's picture (which
         // has no placeholder behind it): a page that hasn't shown by then is forced, counted in looks.
         // Only looks while he has the book open count: a book warming behind the shelf has no cover he
@@ -1236,8 +1238,9 @@ final class ReaderModel {
         if landingGuardPlace != nil { Task { [weak self] in await self?.guardLanding() } }
         withAnimation(.easeOut(duration: 0.3)) { pageReady = true } completion: { [weak self] in
             self?.coverLifted = true
-            // Once the cover is off: the next chapter loads beside the page when no count is under way.
-            self?.host?.prepareNextChapter()
+            // Once the cover is off: the next chapter loads beside the page when no count is under way, the open's
+            // first launch behind the page (gatefold#94).
+            self?.host?.keepChapterReadyAfterOpen()
         }
         host?.resumeIfUncovered(all: true)
         if LaunchOptions.isUITest { host?.notePageWebView() }

@@ -197,8 +197,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             if isTurning { recoveredPress.giveWay() }
             if !isTurning { keepKeys() }
             restChanged()
-            // Landed: the chapter nearer his place is the one kept ready.
-            if !isTurning { prepareNextChapter() }
+            // Landed: the chapter nearer his place is the one kept ready, at rest while the open is staged.
+            if !isTurning { keepChapterReadyAfterOpen() }
             // Mid-turn the page beneath is on its way: its links are read again once it has landed.
             if isTurning { hitMap = nil; hitMapRead?.cancel() } else { refreshHitMap() }
             // A tap's or swipe's turn is an animation interval MetricKit measures the hitches of (`TurnSignposts`).
@@ -337,7 +337,47 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         } else if launch.spread == load.id, Self.launchIsOver(event) {
             chapterLaunch = nil
             launchSettled(launch.token, on: event)
+            unstageOpenIfNoCount()
         }
+    }
+
+    /// An open from the shelf began (his tap on a warm book is `becameTheOpenBook`): from here its web views behind the
+    /// page launch one at a time at rest, the chapter kept beside the page first (`keepChapterReadyAfterOpen`).
+    func stageOpen() {
+        guard stagedSince == nil, weakModel?.isWarming != true, !closed else { return }
+        openedAt = deadlines.now
+        launchUnderWay = nil
+        clearTapOnSettle = false
+    }
+
+    /// The open's cover is off: the chapter beside his page loads, taking the first launch while the open is staged.
+    func keepChapterReadyAfterOpen() {
+        // Once one was asked for at this open, the next (a turn's landing) goes as it always did.
+        guard openedAt != nil, chapterLaunch == nil, chapterReadyForward == nil else { prepareNextChapter(); return }
+        guard launchMustWait else { keepChapter(launchingNow("kept chapter")); return }
+        // Ahead of the count's counters: the chapter he may turn into next comes before the numbers.
+        Task { @MainActor [weak self] in
+            let launch = await self?.untilRest("kept chapter", first: true)
+            guard let self else { return }
+            guard !self.closed else { self.launchSettled(launch); return }
+            self.keepChapter(launch)
+        }
+    }
+
+    private func keepChapter(_ launch: Int?) {
+        if prepareNextChapter(), let launch {
+            chapterLaunch = (launch, nil)
+        } else {
+            launchSettled(launch)
+            unstageOpenIfNoCount()
+        }
+    }
+
+    /// The open's kept chapter has launched, and no count is asked for or under way: nothing else launches at the open.
+    /// A count's own launches unstage it once its counters are made.
+    private func unstageOpenIfNoCount() {
+        guard openedAt != nil, tappedWarmAt == nil, launchUnderWay == nil, counter == nil, !Self.countingTurns.holds(self) else { return }
+        unstage()
     }
     /// Each pause of the count for a turn (`pauseCounting`): a resume that awaited past a later pause leaves that
     /// pause's counters to its own resume.
@@ -1654,6 +1694,19 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// the count's three and the standby page, all made at his tap, held main 1931 ms on CI's iPad with accessibility
     /// off, the open's longest frame 2436 ms (probe run 47985940163).
     private var tappedWarmAt: ContinuousClock.Instant?
+    /// When an open from the shelf began, with no tap on a warm book, until its count has made its counters: its web
+    /// views behind the page launch one at a time, the chapter kept beside the page first. Launched together, the kept
+    /// chapter's page process and the count's three, it took 2.4 s to launch against 1.2 s for each counter's, and was
+    /// ready to turn into 6.1 to 7.7 s after his page showed (verify run 48042246070, run 48055000888; gatefold#94).
+    private var openedAt: ContinuousClock.Instant?
+    /// Since when launches behind the page wait for rest: his tap on a warm book, or an open from the shelf.
+    private var stagedSince: ContinuousClock.Instant? { tappedWarmAt ?? openedAt }
+    /// Launches behind the page no longer wait for rest: whatever waited goes (`restChanged`).
+    private func unstage() {
+        tappedWarmAt = nil
+        openedAt = nil
+        restChanged()
+    }
     /// The zoom that brought the page up after his tap is over: the reader appeared (`viewDidAppear`), 1.29 to 1.81 s
     /// after the tap in five taps on CI's iPad (probe run 47985940163).
     private var zoomOver = true
@@ -1687,7 +1740,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// After his tap on a warm book, a web view behind the page that would launch a page process waits for rest: the zoom
     /// over, no turn under way or ended within `turnQuiet`, and no other launch under way.
     private var launchMustWait: Bool {
-        guard tappedWarmAt != nil, !closed else { return false }
+        guard stagedSince != nil, !closed else { return false }
         return !zoomOver || isTurning || launchUnderWay != nil
             || lastTurnEnded.map { deadlines.now - $0 < Self.turnQuiet } == true
     }
@@ -1695,13 +1748,14 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Returns at rest, holding the one launch after his tap (its token, for `launchSettled`); nil when let go (cancelled,
     /// or the book closed) or when no tap is being waited on.
     /// `kind`: what launches (a counter, the standby page, the chapter kept ready), for the log.
-    private func untilRest(_ kind: String) async -> Int? {
+    /// `first`: ahead of those already waiting.
+    private func untilRest(_ kind: String, first: Bool = false) async -> Int? {
         guard launchMustWait else { return launchingNow(kind) }
         restWaitersMade += 1
         let id = restWaitersMade
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (go: CheckedContinuation<Int?, Never>) in
-                restWaiters.append((id, go, kind, deadlines.now))
+                restWaiters.insert((id, go, kind, deadlines.now), at: first ? 0 : restWaiters.endIndex)
                 restChanged()
             }
         } onCancel: {
@@ -1749,7 +1803,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             quietWaiters = []
             going.forEach { $0.go.resume() }
         }
-        if !restWaiters.isEmpty, !launchMustWait {
+        while !restWaiters.isEmpty, !launchMustWait {
             let waiter = restWaiters.removeFirst()
             waiter.go.resume(returning: launchingNow(waiter.kind, waitedSince: waiter.asked))
         }
@@ -1783,7 +1837,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             launchUnderWay = nil
             launchSettlesForTest.append(.now)
             // The count's last launch: the tap is let go here, as its settle would have.
-            if clearTapOnSettle { clearTapOnSettle = false; tappedWarmAt = nil }
+            if clearTapOnSettle { clearTapOnSettle = false; tappedWarmAt = nil; openedAt = nil }
         }
         restChanged()
     }
@@ -1792,7 +1846,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// under way until it ends (`launchSettled`). Its token, or nil before a tap.
     /// One log line per launch after his tap: its number, its kind and its wait for rest (`waitedSince`, nil when none).
     private func launchingNow(_ kind: String, waitedSince asked: ContinuousClock.Instant? = nil) -> Int? {
-        guard let tapped = tappedWarmAt else { return nil }
+        guard let tapped = stagedSince else { return nil }
         launchesMade += 1
         launchUnderWay = (launchesMade, deadlines.now, kind)
         readerLog.notice("rest: launch \(self.launchesMade, privacy: .public) (\(kind, privacy: .public)) waited \(asked.map { self.restMs(since: $0) } ?? 0, privacy: .public) ms for rest; goes \(self.restMs(since: tapped), privacy: .public) ms after his tap")
@@ -1821,7 +1875,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         readerLog.notice("rest: launch \(token, privacy: .public) (\(launch.kind, privacy: .public)) over \(self.restMs(since: launch.at), privacy: .public) ms on, \(event.map { "its page \($0)" } ?? "let go", privacy: .public)")
         launchUnderWay = nil
         launchSettlesForTest.append(.now)
-        if clearTapOnSettle { clearTapOnSettle = false; tappedWarmAt = nil }
+        if clearTapOnSettle { clearTapOnSettle = false; tappedWarmAt = nil; openedAt = nil }
         restChanged()
     }
 
@@ -1945,7 +1999,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         var keptLeft = EPUBNavigatorViewController.hasWarmWebView
         // After his tap on a warm book only a counter that takes the kept web view is made now, or one at rest; the
         // rest come one at a time at rest (`launchMustWait`), so no page process launches in the zoom or a turn.
-        let staged = tappedWarmAt != nil
+        let staged = stagedSince != nil
         var launched = false
         for _ in kept.count..<wanted {
             if staged, !keptLeft, launched || launchMustWait { break }
@@ -2046,11 +2100,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     host.place(counting, insets)
                     workers.navigators.append(counting)
                     running.tasks.append(work(counting, link))
-                    readerLog.notice("pages: a counter more at rest, \(workers.navigators.count, privacy: .public) of \(wanted, privacy: .public), \(host.tappedWarmAt.map { host.restMs(since: $0) } ?? -1, privacy: .public) ms after his tap")
+                    readerLog.notice("pages: a counter more at rest, \(workers.navigators.count, privacy: .public) of \(wanted, privacy: .public), \(host.stagedSince.map { host.restMs(since: $0) } ?? -1, privacy: .public) ms after his tap or the open")
                 }
                 // Its counters made, later counts (a reflow's) make theirs at once again, once its last launch is over.
                 guard staged, !Task.isCancelled, let host = self, host.counter?.counters === workers else { return }
-                if host.launchUnderWay == nil { host.tappedWarmAt = nil; host.restChanged() } else { host.clearTapOnSettle = true }
+                if host.launchUnderWay == nil { host.unstage() } else { host.clearTapOnSettle = true }
             }
             await withTaskCancellationHandler {
                 // Every counter's work, those the grower adds too. Once all have ended with no chapter left, the grower
@@ -2279,6 +2333,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     func stopCounting() {
         launchSettled(counterLaunch)
         counterLaunch = nil
+        // The open's count ended: nothing of it waits for rest any longer.
+        if openedAt != nil, tappedWarmAt == nil { unstage() }
         stopCounters()
         dropPausedCounters("the count stopped")
         Self.countingTurns.done(self)
