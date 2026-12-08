@@ -715,6 +715,11 @@ final class LibraryStore {
 
     // MARK: Reading state
 
+    /// A book covers the shelf (`GatefoldApp`).
+    func coverShelf() {}
+    /// The book over the shelf is going.
+    func uncoverShelf() {}
+
     /// `place`: the change is his reading place (`save`).
     func update(_ id: String, place: Bool = false, _ change: (inout LibraryBook) -> Void) {
         guard let i = books.firstIndex(where: { $0.id == id }) else { return }
