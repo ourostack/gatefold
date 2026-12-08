@@ -5418,9 +5418,23 @@ final class ReaderModel {
 
     func toggleBookmark() async {
         guard let page, let (anchor, _) = await page.currentAnchor(), let visible = await page.visibleRange() else { return }
+        // His page from the screen, not from Readium's place when it names another (gatefold#1177): Readium can name the
+        // chapter's start under his page until his next move, and a range from there held every bookmark before his
+        // page, so his tap removed them, unseen, and marked nothing. The same rule as the stand-in's (`placeAsShown`).
+        var onHisPage: ClosedRange<Double>? = visible.start ... max(visible.start, anchor.progression + 0.0001)
+        if let screen = page.screenNow() {
+            onHisPage = ScreenPageGeometry.rangeShown(
+                named: visible.start, end: anchor.progression + 0.0001,
+                inShownFile: ScreenPageGeometry.document(screen.path, isChapter: visible.href),
+                scrollWidth: screen.scrollWidth, scrollLeft: screen.scrollLeft, viewportWidth: screen.viewportWidth)
+        }
+        guard let onHisPage else {
+            readerLog.notice("bookmark: the screen shows another file than Readium names; nothing marked or removed")
+            return
+        }
         let change = bookmarks.toggle(
             at: anchor,
-            visible: VisibleRange(href: visible.href, start: visible.start, end: anchor.progression + 0.0001, text: visible.text),
+            visible: VisibleRange(href: visible.href, start: onHisPage.lowerBound, end: onHisPage.upperBound, text: visible.text),
             title: chapterTitle ?? title,
             totalProgression: totalProgression
         )

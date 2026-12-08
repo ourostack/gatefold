@@ -185,11 +185,19 @@ public struct ScreenPageGeometry: Equatable, Sendable {
         return min(max(0, screen), scrollWidth - viewportWidth)
     }
 
-    /// What is on his page, from Readium's start (`named`) to the page's `end`, for the bookmark ribbon (gatefold#1177).
-    /// Red: Readium's range, whatever the screen shows.
+    /// What is on his page, for the bookmark ribbon (gatefold#1177): from Readium's start (`named`) to the page's `end`
+    /// while Readium names the screen, else from the screen's own place, the same rule as the stand-in's
+    /// (`placeAsShown`). Readium can name the chapter's start under his page until his next move, and a range from there
+    /// held every bookmark earlier in the chapter: the ribbon showed his page marked, and a tap removed them. Nil when
+    /// the screen shows another file. Readium's range when the screen isn't laid out.
     public static func rangeShown(named progression: Double, end: Double, inShownFile: Bool, scrollWidth: Double,
                                   scrollLeft: Double, viewportWidth: Double) -> ClosedRange<Double>? {
-        progression ... max(progression, end)
+        guard let at = placeAsShown(named: progression, inShownFile: inShownFile, scrollWidth: scrollWidth,
+                                    scrollLeft: scrollLeft, viewportWidth: viewportWidth) else {
+            return progression ... max(progression, end)
+        }
+        guard inShownFile else { return nil }
+        return at ... max(at, end)
     }
 
     /// The place to save or remember for the screen the web view shows (gatefold#866, #867): Readium's named place
