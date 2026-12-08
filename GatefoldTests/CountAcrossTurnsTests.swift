@@ -69,7 +69,9 @@ import UIKit
         print("COUNTTURNS before the turns: \(made) counters made, processes \(processes.sorted()) (the page's \(page.map(String.init) ?? "unknown")), footprint \(Self.footprints(processes)) MB, the page's \(Self.footprints(Set(page.map { [$0] } ?? []))) MB")
 
         var turns = 0, launched = 0
-        for _ in 0..<10 {
+        // Four turns: before the fix every turn made three new counters, 1.5 s after it ended (0eb1c046), so one would
+        // do; each turn waits out that 1.5 s, and ten took 33 s of the unit run.
+        for _ in 0..<4 {
             let before = host.countersMadeForTest
             let resumed = try await Self.turnAndResume(host)
             turns += 1
