@@ -65,4 +65,24 @@ import Testing
         #expect(!TurnGate.liftedDragWaits(begunWaiting: false, holdingHisJump: false, readiumBusy: false, turning: false, veiled: false,
                                           jumpStarting: false))
     }
+
+    // gatefold#1159: a held jump arrived and was no longer held, but its veil was still up for 0.7 s. His swipe then
+    // never began, and nothing turned (main run 47887912628). A swipe under any veil is kept and turns once it lifts.
+    @Test func aDragUnderAVeilWithNothingHeldBeginsAndWaitsForTheVeil() {
+        #expect(TurnGate.dragBegins(holdingHisJump: false, veiled: true, jumpStarting: false),
+                "a swipe under the veil of a jump that had arrived never began")
+        #expect(TurnGate.dragWaitsForVeil(waitsForReadium: false, veiled: true),
+                "a swipe under the veil would turn at once, moving the page from wherever the jump has got to")
+    }
+
+    @Test func aDragWhileHisJumpIsHeldWaitsForReadiumNotTheVeil() {
+        #expect(TurnGate.dragBegins(holdingHisJump: true, veiled: true, jumpStarting: false))
+        #expect(!TurnGate.dragWaitsForVeil(waitsForReadium: true, veiled: true), "a held jump's swipe waits for Readium, as before")
+    }
+
+    @Test func aDragAsAJumpBeginsOrOnABarePageIsAsBefore() {
+        #expect(!TurnGate.dragBegins(holdingHisJump: false, veiled: false, jumpStarting: true), "a swipe began as a jump began")
+        #expect(TurnGate.dragBegins(holdingHisJump: false, veiled: false, jumpStarting: false))
+        #expect(!TurnGate.dragWaitsForVeil(waitsForReadium: false, veiled: false), "a swipe with no veil waited for one")
+    }
 }

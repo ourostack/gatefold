@@ -492,6 +492,12 @@ enum LaunchOptions {
     static var slowOldPagePictureSeconds: Double? {
         isUITest && defaults.object(forKey: "GatefoldSlowOldPagePicture") != nil ? defaults.double(forKey: "GatefoldSlowOldPagePicture") : nil
     }
+    /// UI tests only: a jump that has arrived keeps its veil up this many seconds more
+    /// (`ReaderHostController.holdVeilAfterArrivalForTest`).
+    static var veilHoldAfterArrival: Double? {
+        guard isUITest, defaults.object(forKey: "GatefoldVeilHoldAfterArrival") != nil else { return nil }
+        return defaults.double(forKey: "GatefoldVeilHoldAfterArrival")
+    }
     /// Debug only: a veil's limit in seconds in place of `JumpLanding.veilLimit`, so a UI test can tap a
     /// veil still up however slow the runner is.
     static var veilLimitSeconds: Int? {
