@@ -572,4 +572,33 @@ final class PageResponderUITests: XCTestCase {
         _ = ReaderReads.settle(app, "after the search", say: { print("RESPONDER \($0)") })
         XCTAssertEqual(landed(), before, "no page turned under the search")
     }
+
+    /// Probe (gatefold#838, not to merge): a long press right after a turn, three times in each of four launches. Odd
+    /// launches read the page's words through the accessibility tree just before each turn, as the responder test
+    /// does before its press; even launches don't.
+    func testProbePressRightAfterATurn() {
+        for launch in 1...4 {
+            openBook()
+            keyTurns(.rightArrow, "an arrow (launch \(launch))")
+            for round in 1...3 {
+                if launch % 2 == 1 {
+                    keyTurns(.rightArrow, "a turn before VoiceOver looks")
+                    let words = app.webViews.staticTexts.matching(NSPredicate(format: "label != ''"))
+                    _ = readsUntil(reads: 100) { words.count > 0 }
+                }
+                let before = landed()
+                app.typeKey(.rightArrow, modifierFlags: [])
+                turnLands(after: before, "the turn before the press")
+                let offered = select("launch \(launch) round \(round)")
+                if !offered { pastTheLastLook() }
+                print("PRESSROUND launch \(launch) round \(round) ax \(launch % 2 == 1) offered \(offered) late \(highlightOffered()) highlights \(highlights()) landed \(landed())")
+                if highlightOffered() { dismissMenu() }
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+                _ = ReaderReads.settle(app, "after the press", say: { print("RESPONDER \($0)") })
+                if el("reader.close").exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap() }
+                _ = readsUntil(reads: 30) { !el("reader.close").exists }
+            }
+            app.terminate()
+        }
+    }
 }

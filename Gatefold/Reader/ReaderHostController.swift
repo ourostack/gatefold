@@ -739,6 +739,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             self?.pageTaps.glassDown(at: point, time: time)
             self?.pressDown = (point, time, false)
             self?.pressSerial += 1
+            if let self { readerLog.notice("PROBE838 down: press \(self.pressSerial, privacy: .public), keys \(self.keysHolder().rawValue, privacy: .public), turning \(self.isTurning, privacy: .public)") }
             self?.lastLook?.cancel()
         },
         onFirstLift: { [weak self] time in
@@ -5646,6 +5647,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             case .offWords: self.longPressesProbe.offWords += 1
             }
             let webKitBegan: Bool? = heard ? self.webKitPressAt >= down.time : nil
+            readerLog.notice("PROBE838 lift answer: keys \(self.keysHolder().rawValue, privacy: .public), menu on screen \(Self.editMenuShowing(in: self.view.window), privacy: .public)")
             readerLog.notice("long press: held \(heldMs, privacy: .public) ms, its lift heard \(Int(liftLate * 1000), privacy: .public) ms late, \(ending.rawValue, privacy: .public)\(first ? " (the first since launch)" : "", privacy: .public); WebKit's press \(webKitBegan.map { $0 ? "began" : "not heard to begin" } ?? "unheard (no recognizer)", privacy: .public)")
             self.recover(ending, at: at, in: web, press: press, pressedAt: down.time, webKitBegan: webKitBegan, waited: false,
                          liftLate: liftLate)
@@ -5690,6 +5692,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             }
             // Nothing awaited since `came`, so the claim holds; the other paths now stand down for this press.
             guard self.menuOffers.claim(press: press, pressedAt: pressedAt) else { return }
+            let diag = try? await web.evaluateJavaScript(Self.probe838(point)) as? String
+            readerLog.notice("PROBE838 last look: point [\(Int(point.x), privacy: .public),\(Int(point.y), privacy: .public)], web frame \(String(describing: web.frame), privacy: .public), offset \(String(describing: web.scrollView.contentOffset), privacy: .public), keys \(self.keysHolder().rawValue, privacy: .public), page \(diag ?? "nil", privacy: .public)")
             let found = await self.recoveredPress.recover(at: point, in: web, clearsOnDismiss: false, clickToCome: false)
             self.menuOffers.finish(press: press, offeredAt: found == nil ? nil : ProcessInfo.processInfo.systemUptime)
             guard let word = found else {
@@ -5701,6 +5705,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             if LaunchOptions.isUITest { self.recoveredWordProbe = word; self.postcheckMenusProbe += 1 }
             readerLog.notice("long press: last look: a selection with no menu \(Int(PressRecovery.postcheckWait * 1000), privacy: .public) ms on; the reader's menu offered")
         }
+    }
+
+    /// Probe (gatefold#838, not to merge): the page's selection and what lies at the press, numbers and node names only.
+    static func probe838(_ p: CGPoint) -> String {
+        "(function(x,y){const s=getSelection();const r=s&&s.rangeCount?s.getRangeAt(0).getBoundingClientRect():null;const c=document.caretRangeFromPoint(x,y);const e=document.elementFromPoint(x,y);return JSON.stringify({sel:String(s).length,ranges:s?s.rangeCount:0,rect:r?[r.left,r.top,r.width,r.height].map(Math.round):null,caret:c?[c.startContainer.nodeName,c.startOffset,(c.startContainer.textContent||'').length]:null,el:e?e.nodeName:null,vw:innerWidth,vh:innerHeight,sx:scrollX,sy:scrollY,focus:document.hasFocus(),recovered:!!window.gatefoldRecovered})})(\(Double(p.x)),\(Double(p.y)))"
     }
 
     /// The last look due for the newest press (`postcheck`), cancelled by the next touch.
@@ -5951,6 +5960,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
 
     /// WebKit's own selection press changed state.
     @objc private func webKitSelectionPress(_ recognizer: UIGestureRecognizer) {
+        readerLog.notice("PROBE838 WebKit's press state \(recognizer.state.rawValue, privacy: .public) (\(String(describing: type(of: recognizer)), privacy: .public)), keys \(self.keysHolder().rawValue, privacy: .public)")
         guard recognizer.state == .began else { return }
         let drop = LaunchOptions.dropLongPress
         // UI tests only (`-GatefoldDropLongPress lateUnstamped`): the press's start isn't noted, so the reader's decision
