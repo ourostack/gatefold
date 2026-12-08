@@ -60,6 +60,13 @@ if n == 0:
     sys.exit("the job has no `run:` steps")
 PY
 
+# A step that checks what a change adds (scripts/ci-awaited-expect.py) diffs from HEAD's first parent, which on CI's
+# pull-request merge is main. Here HEAD is the branch's last commit, so it diffs from the branch's merge base with
+# origin/main instead: every commit the push carries, a red commit under its fix too (the rotation lane's #1174).
+CI_OFFLINE_BASE=$(git merge-base origin/main HEAD 2>/dev/null) || CI_OFFLINE_BASE=""
+export CI_OFFLINE_BASE
+[ -n "$CI_OFFLINE_BASE" ] || $list || echo "ci-offline: no origin/main here, so what a change adds is read from HEAD's first parent only"
+
 fail=0
 for f in "$steps"/*.sh; do
   name=$(head -1 "$f" | cut -c3-)
