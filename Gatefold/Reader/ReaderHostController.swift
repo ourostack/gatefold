@@ -288,6 +288,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         guard !LaunchOptions.noChapterKeptReady, let model = weakModel, model.pageReady, !model.isClosed, !model.isWarming, !isTurning, counter == nil, !countPausedForTurns,
               chapterReadyForward != forward else { return }
         chapterReadyForward = forward
+        chapterAsksForTest.append(.now)
         keptChapterLoadForTest = .asked
         markForTest("reader.keptChapter", "loading")
         if LaunchOptions.isUITest, LaunchOptions.loseKeptChapterLoad, !chapterLoadLost,
@@ -7204,6 +7205,10 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private(set) var lastAnchorMissChecked = false
     /// Tests: the page count's counters are made and counting.
     var countingForTest: Bool { counter != nil }
+    /// Tests: when the chapter beside the page was asked for (`prepareNextChapter`), each a web view and a page process.
+    private(set) var chapterAsksForTest: [ContinuousClock.Instant] = []
+    /// Tests: this book counts its pages or waits its turn to.
+    var countHeldForTest: Bool { Self.countingTurns.holds(self) }
     /// Tests: a turn is under way.
     var isTurningForTest: Bool { isTurning }
     /// Tests: the counters this host has made, each a web view with its own web content process.
