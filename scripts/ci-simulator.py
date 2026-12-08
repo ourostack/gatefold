@@ -866,15 +866,17 @@ def selftest():
     builds = [dict(r, buildversion=f"24B{r['version']}") for r in runtimes]
     k = lambda rts, sdk="27.2", xcode="27B52", labels="abc", week="2026-W47": \
         warm_key(rts, "iPhone Duo", sdk, xcode, "arm64", labels, week)
-    assert k(builds) == ("warm-sim-1-arm64-iPhone-Duo-24B27.2-xcode-27B52-quiet-abc-2026-W47", "iPhone-Duo", "iOS-27-2"), \
-        "the warm device is keyed by the device and runtime start would boot"
+    # warm-sim-2: the seed is saved once its first-boot work has quieted, not as soon as it booted (warm-sim.yml), so a
+    # clone no longer repeats that work; a seed saved the old way must never be restored as one.
+    assert k(builds) == ("warm-sim-2-arm64-iPhone-Duo-24B27.2-xcode-27B52-quiet-abc-2026-W47", "iPhone-Duo", "iOS-27-2"), \
+        "the warm device is keyed by the seed's recipe, and the device and runtime start would boot"
     for other in (dict(sdk="27.1"), dict(xcode="27C10"), dict(labels="def"), dict(week="2026-W48")):
         assert k(builds, **other)[0] != k(builds)[0], f"{other} must change the key"
     # A miss on the exact key (a new labels file, a new week) falls back to the newest warm device of the same device
     # type, runtime, Xcode and CPU: 34 of the 88 shards GitHub cancelled from outside in their first 25 min,
     # 2026-11-23 to 11-30, booted a new device after such a miss, and only 2 of the 88 booted a warm one (gatefold#792).
     out = dict(line.split("=", 1) for line in key_output(*k(builds)).splitlines())
-    assert out.get("restore") == "warm-sim-1-arm64-iPhone-Duo-24B27.2-xcode-27B52-quiet-", \
+    assert out.get("restore") == "warm-sim-2-arm64-iPhone-Duo-24B27.2-xcode-27B52-quiet-", \
         f"the key's restore prefix lets only the labels and the week differ: {out}"
     for other in (dict(labels="def"), dict(week="2026-W48")):
         assert k(builds, **other)[0].startswith(out.get("restore", "-")), f"{other} still restores by the prefix"
