@@ -72,4 +72,30 @@ struct LoseMoveReportTests {
         report(page, 0.777778, 0.814815)
         #expect(heard(page).map { $0[0] } == [0.5], "let go, Readium hears the stale place")
     }
+
+    /// Readium's script reports a scroll only from its next frame (`requestAnimationFrame` in swift-toolkit's utils.js
+    /// `onScroll`). On main run 47925560180 (ipad-place-rest) the page drew no frame through the hook's 3 s wait, so the
+    /// stale place never reached Readium, the cover lifted on the file's start, and the test lost its premise. The ask
+    /// must reach Readium on a page that draws no frame at all.
+    @Test func theAskForTheStaleReportReachesReadiumWithoutAFrame() {
+        let page = page(stale: 0.5)
+        page.evaluateScript("""
+        var listeners = {};
+        window.addEventListener = function (type, f) { (listeners[type] = listeners[type] || []).push(f); };
+        window.dispatchEvent = function (e) { (listeners[e.type] || []).forEach(function (f) { f(e); }); return true; };
+        function Event(type) { this.type = type; }
+        // A page that draws no frame: a frame's callbacks never run.
+        window.requestAnimationFrame = function (f) { return 1; };
+        window.innerWidth = 1376; window.scrollX = 28896;
+        var document = { scrollingElement: { scrollWidth: 37152, scrollHeight: 1032 } };
+        // Readium's own report of a scroll, from its next frame.
+        window.addEventListener("scroll", function () {
+          window.requestAnimationFrame(function () {
+            window.webkit.messageHandlers.progressionChanged.postMessage({ first: window.scrollX / 37152, last: (window.scrollX + 1376) / 37152 });
+          });
+        });
+        """)
+        page.evaluateScript(ReaderJS.askForTheStaleReport(stale: 0.5))
+        #expect(heard(page).map { $0[0] } == [0.5], "Readium heard the stale place with no frame drawn")
+    }
 }

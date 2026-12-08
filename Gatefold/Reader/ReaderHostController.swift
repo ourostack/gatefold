@@ -3376,7 +3376,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                 if letGoAfter > 0 { try? await Task.sleep(for: .seconds(letGoAfter)) }
                 _ = try? await self.navigator.answer(ReaderJS.staleReportLetGo)
             }
-            _ = try? await self.navigator.answer(ReaderJS.reportScroll)
+            if let stale { _ = try? await self.navigator.answer(ReaderJS.askForTheStaleReport(stale: stale)) }
             let came = await withCheckedContinuation { once.wait($0) } ?? false
             self.staleReportArrived = nil
             deadline.cancel()
