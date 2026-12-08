@@ -33,20 +33,34 @@ while :; do
     ps -AM -o pid=,ppid=,state= > "$tmp/threads"
     : > "$tmp/who"
     awk -v ncpu="$(sysctl -n hw.ncpu)" -v top="$tmp/top" -v who="$tmp/who" -v me="$$" '
+      # In the simulator: a path inside a simulator runtime or device, or any process under a launchd_sim. Most of
+      # the simulator'"'"'s daemons run from the runtime'"'"'s cryptex as plain /usr/libexec/... paths (probe run
+      # 48001934090: announced, assetsd, triald, siriknowledged under launchd_sim), which the path alone counted as
+      # the host'"'"'s.
+      function insim(p,   q, i) {
+        if (path[p] ~ /RuntimeRoot\/|CoreSimulator\/Devices\//) return 1
+        for (q = parent[p]; i < 12 && q != "" && q > 1; i++) { if (names[q] == "launchd_sim") return 1; q = parent[q] }
+        return 0
+      }
       FNR == NR {
-        pid = $1; parent[pid] = $2; cpu = $3; nice = $4
+        pid = $1; parent[pid] = $2; cpus[pid] = $3; nices[pid] = $4
         sub(/^ *[0-9]+ +[0-9]+ +[0-9.]+ +-?[0-9]+ +/, "")
         path[pid] = $0
         name = $0; sub(/.*\//, "", name); names[pid] = name
-        sim[pid] = $0 ~ /RuntimeRoot\/|CoreSimulator\/Devices\//
-        procs++; sprocs += sim[pid]
-        if (sim[pid]) scpu += cpu; else hcpu += cpu
-        if ($0 ~ /\/data\/Containers\/Bundle\//) apps = apps sprintf(", %s %d", name, nice)
-        else if (name == "Runner.Worker" || name == "Runner.Listener") apps = apps sprintf(", %s %d", name, nice)
-        else if (sim[pid]) { own++; if (nice > 0) lowered++ }
         next
       }
-      FNR > 1 {
+      FNR == 1 {
+        for (pid in path) {
+          sim[pid] = insim(pid); name = names[pid]; cpu = cpus[pid]; nice = nices[pid]
+          procs++; sprocs += sim[pid]
+          if (sim[pid]) scpu += cpu; else hcpu += cpu
+          if (path[pid] ~ /\/data\/Containers\/Bundle\//) apps = apps sprintf(", %s %d", name, nice)
+          else if (name == "Runner.Worker" || name == "Runner.Listener") apps = apps sprintf(", %s %d", name, nice)
+          else if (sim[pid]) { own++; if (nice > 0) lowered++ }
+        }
+        next
+      }
+      {
         pid = $(NF - 2)
         if ($(NF - 1) == me || pid == me) { mine++; next }
         all++
@@ -59,10 +73,9 @@ while :; do
         printf "processes: %d (simulator %d), with a runnable thread %d (simulator %d); the sampler'"'"'s own %d threads left out\n", procs, sprocs, rprocs, srprocs, mine
         printf "nice: %s; simulator processes lowered %d of %d\n", (apps == "" ? "no app or agent" : substr(apps, 3)), lowered, own
         for (p in byproc) printf "%d %s%s\n", byproc[p], (p in names ? names[p] : p), (sim[p] ? "*" : "") > top
-        # Who holds the count: each process outside the simulator'"'"'s paths with 2 or more runnable threads, by its
-        # path and its parents up to launchd_sim or launchd, for `who:` below. Simulator daemons are host processes
-        # under launchd_sim, so a path the simulator test misses still shows there.
-        for (p in byproc) if (byproc[p] >= 2 && !sim[p] && p in path) {
+        # Who holds the count: each process with 2 or more runnable threads, by its path and its parents up to
+        # launchd_sim or launchd, for `who:` below.
+        for (p in byproc) if (byproc[p] >= 2 && p in path) {
           chain = ""; q = parent[p]
           for (i = 0; i < 8 && q != "" && q > 0; i++) {
             chain = chain sprintf(" < %s (%s)", (q in path ? path[q] : "?"), q)
@@ -73,7 +86,7 @@ while :; do
         }
       }' "$tmp/procs" "$tmp/threads"
     { printf "%s" "$(date -u +%T)"; sort -rn "$tmp/top" 2>/dev/null | awk '{ $1 = $1; printf " %s,", $0 }' | sed 's/,$//'; echo; } >> "$out.threads"
-    # Once a process: the first sample it held 2 or more runnable threads outside the simulator'"'"'s paths.
+    # Once a process: the first sample it held 2 or more runnable threads.
     while read -r pid line; do
       grep -qx "$pid" "$tmp/seen" 2>/dev/null && continue
       echo "$pid" >> "$tmp/seen"
