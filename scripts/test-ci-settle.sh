@@ -15,25 +15,32 @@ expect() { # expect <name> <output> <pattern>
   if printf '%s\n' "$2" | grep -qE "$3"; then echo "ok: $1"; else echo "FAIL: $1: wanted /$3/, got: $2"; fails=$((fails + 1)); fi
 }
 
-# 1. Samples taken before it began never count: two old quiet samples, then a busy one and two quiet ones.
+# 1. Samples taken before it began never count: two old quiet samples (CI_SETTLE_SEEN), then a busy one and two quiet
+# ones, all written before it starts, so it reads them in one look. Each sample counts, not only the newest: written
+# 0.3 s apart while it looked every 0.1 s, the two quiet ones once landed in one look on a slow runner and it counted
+# one, so it waited out its 20 s cap (#1169's run 47976743270, job 147178114736).
 log="$work/settles.log"
 sample "$log" 01:40:00 10.00 2; sample "$log" 01:40:20 10.00 2
-( sleep 0.3; sample "$log" 01:41:00 742.00 829; sleep 0.3; sample "$log" 01:41:20 300.00 5; sleep 0.3; sample "$log" 01:41:40 85.44 4 ) &
-out="$(sh "$here/ci-settle.sh" "$log" 20)"; wait
-expect "settles on two new samples under 2 x CPUs" "$out" "^settled after [0-9]+ s: 4 runnable threads, under 6 \(2 x 3 CPUs\) twice in a row; last sample 01:41:40 4 85.44"
+sample "$log" 01:41:00 742.00 829; sample "$log" 01:41:20 300.00 5; sample "$log" 01:41:40 85.44 4
+out="$(CI_SETTLE_SEEN=2 sh "$here/ci-settle.sh" "$log" 20)"
+expect "settles on two new samples under 2 x CPUs" "$out" "^settled after 0 s: 4 runnable threads, under 6 \(2 x 3 CPUs\) twice in a row; last sample 01:41:40 4 85.44"
 
-# 2. A busy sample between quiet ones starts the count again.
+# 2. A busy sample between quiet ones starts the count again, read in one look too.
 log="$work/again.log"; : > "$log"
-( sleep 0.3; sample "$log" 01:41:00 50.00 5; sleep 0.3; sample "$log" 01:41:20 60.00 40; sleep 0.3; sample "$log" 01:41:40 50.00 3
-  sleep 0.3; sample "$log" 01:42:00 40.00 2 ) &
-out="$(sh "$here/ci-settle.sh" "$log" 20)"; wait
-expect "a busy sample restarts the count" "$out" "last sample 01:42:00 2 40.00"
+sample "$log" 01:41:00 50.00 5; sample "$log" 01:41:20 60.00 40; sample "$log" 01:41:40 50.00 3; sample "$log" 01:42:00 40.00 2
+out="$(CI_SETTLE_SEEN=0 sh "$here/ci-settle.sh" "$log" 20)"
+expect "a busy sample restarts the count" "$out" "^settled after 0 s: 2 runnable.*last sample 01:42:00 2 40.00"
+log="$work/busy-last.log"; : > "$log"
+sample "$log" 01:41:00 50.00 5; sample "$log" 01:41:20 50.00 4; sample "$log" 01:41:40 60.00 40
+out="$(CI_SETTLE_SEEN=0 sh "$here/ci-settle.sh" "$log" 20)"
+expect "two quiet samples settle it before a busy one after them" "$out" "^settled after 0 s: 4 runnable.*last sample 01:41:20 4 50.00"
 
-# 3. A sample whose cpu line isn't written yet is read again, not taken as 0 runnable or an error.
+# 3. A sample whose cpu line isn't written yet is read again, not taken as 0 runnable or an error. Both samples are
+# there before it starts, and the cpu line comes 0.5 s later: a look before it waits, one after it settles.
 log="$work/partial.log"; : > "$log"
-( sleep 0.3; sample "$log" 01:41:00 50.00 4; sleep 0.3; printf '== 01:41:20 { 50.00 40.00 30.00 }\nmemory: free 40%%\n' >> "$log"
-  sleep 0.5; printf 'cpu: host 1%%, simulator 1%% of 300%%; threads 9, runnable 3 (simulator 1), blocked 0\n' >> "$log" ) &
-out="$(sh "$here/ci-settle.sh" "$log" 20 2>&1)"; wait
+sample "$log" 01:41:00 50.00 4; printf '== 01:41:20 { 50.00 40.00 30.00 }\nmemory: free 40%%\n' >> "$log"
+( sleep 0.5; printf 'cpu: host 1%%, simulator 1%% of 300%%; threads 9, runnable 3 (simulator 1), blocked 0\n' >> "$log" ) &
+out="$(CI_SETTLE_SEEN=0 sh "$here/ci-settle.sh" "$log" 20 2>&1)"; wait
 expect "a half-written sample waits for its cpu line" "$out" "^settled after [0-9]+ s: 3 runnable threads.*last sample 01:41:20 3 50.00"
 if printf '%s\n' "$out" | grep -q "expression"; then echo "FAIL: a half-written sample made a shell error: $out"; fails=$((fails + 1)); else echo "ok: a half-written sample makes no shell error"; fi
 

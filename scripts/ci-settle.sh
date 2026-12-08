@@ -11,7 +11,8 @@
 # beside it), and ends by <cap> whatever the count, so it never fails the job. In probe run 47462841499 it settled
 # after 92 s. It says how long it waited and the sample it ended on, so each wait is measured; at the cap it writes a
 # warning annotation. It reads each sample as ci-load-sample.sh writes it (every 20 s), looking every 5 s.
-# CI_SETTLE_CPUS and CI_SETTLE_POLL stand in for the CPU count and the 5 s in its test.
+# CI_SETTLE_CPUS and CI_SETTLE_POLL stand in for the CPU count and the 5 s in its test, and CI_SETTLE_SEEN for how many
+# samples were in the log before it began, so its test can write every sample before it starts and sleep for none.
 # Its time is perl's monotonic clock, in ms: counted in whole seconds (`date +%s`), a 1 s cap could end 0.1 s in, and any
 # cap up to a second early (#1107's run 47695048038). The runners' `sh` (dash on Ubuntu, bash 3.2 on the Macs) has no
 # $EPOCHREALTIME, and perl is on both.
@@ -23,7 +24,7 @@ poll="${CI_SETTLE_POLL:-5}"
 bar=$((cpus * 2))
 now_ms() { perl -MTime::HiRes=clock_gettime,CLOCK_MONOTONIC -e 'printf "%d\n", clock_gettime(CLOCK_MONOTONIC) * 1000'; }
 start="$(now_ms)"
-seen="$(grep -c '^== [0-9]' "$log" 2>/dev/null)" || seen=0
+seen="${CI_SETTLE_SEEN:-$(grep -c '^== [0-9]' "$log" 2>/dev/null)}" || seen=0
 under=0
 last="none"
 while :; do
