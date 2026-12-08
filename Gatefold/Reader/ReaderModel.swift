@@ -2518,6 +2518,10 @@ final class ReaderModel {
         return String(words.prefix(24))
     }
 
+    /// How long a settle waits for Readium to show the spread it reads (`ReaderPage.untilSpreadShown`). The move and the
+    /// show come 0.2 to 0.5 s after the load on a quick device; past this the settle reads the page as it is.
+    var settleShownBound: Duration = .seconds(3)
+
     private func settle(on locator: Locator, move: Int, his: Int? = nil, loaded: Bool = false, offerOnceInView: Bool = false) async {
         guard let words = locator.text.highlight.map(ReaderJS.normalize), let probe = Self.settleProbe(locator) else { return }
         func current() -> Bool { moves == move && his.map { hisSteps == $0 } != false && !isClosed }
@@ -2525,6 +2529,14 @@ final class ReaderModel {
         for round in 0..<4 {
             // A page already loaded (the standby) can be read at once.
             if round > 0 || !loaded { try? await Task.sleep(for: .milliseconds(250)) }
+            // A page still loading is read only once Readium has made its own move to the place, which it makes at
+            // least 0.2 s after the load and then shows the spread: a read before it found the chapter's start, and its
+            // go and Readium's move together left the page a page short (main run 47944536245). Bounded, so a spread
+            // never shown still settles; how often that happens is counted.
+            if round == 0, !loaded, await page?.untilSpreadShown(within: settleShownBound) == false {
+                readerLog.notice("settle 0: the spread wasn't shown within \(Int(self.settleShownBound / .milliseconds(1)), privacy: .public) ms; reading it anyway")
+                GatefoldTelemetry.shared.capture("gatefold_settle_unshown", properties: [:])
+            }
             guard current() else { return }
             let onScreen = await page?.visibleRange()?.text.map(ReaderJS.normalize) ?? ""
             let read = Self.ms(since: t0)

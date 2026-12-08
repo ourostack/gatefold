@@ -47,6 +47,9 @@ protocol ReaderPage: AnyObject {
     func checkReadiumAtOpenLift() async
     /// What's on screen now: the resource, its progression range and the visible text.
     func visibleRange() async -> VisibleRange?
+    /// Waits until Readium has shown the spread in view (`SpreadLoadEvent.shown`), which it does only after its own
+    /// move to the place the spread opens at, at most `limit`; whether it did.
+    func untilSpreadShown(within limit: Duration) async -> Bool
     /// The page on screen, start and end from one live read, in the document it names (a jump's landing).
     func pageRange() async -> VisibleRange?
     /// Where `quote` is in the resource on screen, as a progression; nil when it isn't there.
@@ -143,6 +146,7 @@ extension ReaderPage {
     func checkReadiumAtOpenLift() async {}
     func pageRange() async -> VisibleRange? { await visibleRange() }
     func progression(ofFragment id: String) async -> Double? { nil }
+    func untilSpreadShown(within limit: Duration) async -> Bool { true }
     func countPages(_ hrefs: [String], record: @escaping @MainActor (String, Int) -> Void, finished: @escaping @MainActor () -> Void) {}
     func stopCounting() {}
     func endReflowForSwap() {}
