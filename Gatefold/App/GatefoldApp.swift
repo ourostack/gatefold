@@ -586,7 +586,7 @@ struct RootView: View {
             if let tour = LaunchOptions.openTour { await openTour(tour) }
         }
         .onChange(of: reader == nil, initial: true) { _, none in app.readerShowing = !none }
-        .fullScreenCover(item: $reader) { model in
+        .fullScreenCover(item: $reader, onDismiss: { readerLog.notice("close: the zoom back onto the shelf ended (probe)") }) { model in
             ReaderScreen(model: model) { closeReader(model) }
             // Zooms from its cover when the shelf shows it, except when reopening onto his page's picture: a zoom
             // there drew a shrunken second copy of the page over the picture for a few frames. Decided once per
