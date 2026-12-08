@@ -78,6 +78,9 @@ final class SwappedUnderJumpsPage: ReaderPage {
         let page = SwappedUnderJumpsPage(at: start)
         let model = ReaderModel(book: book, publication: publication, app: app, page: page)
         defer { model.close() }
+        // The veils' limits on a clock the test moves past them, not 7 s of real waiting (run 47995155956: 7.9 s a test).
+        let veils = DeadlineClock()
+        model.veilClock = { veils.now }
         await model.load()
         await model.locationDidChange(start)
 
@@ -87,8 +90,11 @@ final class SwappedUnderJumpsPage: ReaderPage {
         let jump = Task { await model.go(to: newer, rememberBack: true) }
         for _ in 0..<100 where page.hanging < 2 { try await Task.sleep(for: .milliseconds(20)) }
         try #require(page.hanging == 2, "the newer jump reached the page")
-        // Past both veils' limits, as on CI, where the reload came 15 s after the first jump.
-        try await Task.sleep(for: .seconds(7))
+        // Past both veils' limits, as on CI, where the reload came 15 s after the first jump. Each veil lets go at its
+        // next beat (200 ms).
+        veils.skip(JumpLanding.veilLimit)
+        for _ in 0..<100 where model.jumpsPastTheVeil < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(model.jumpsPastTheVeil == 2, "both jumps' veils let go once their limit passed on the clock")
 
         if order == .newerBeforeSwap { page.comeBack(1); await jump.value }
         let fileStart = Locator(href: chapter, mediaType: .xhtml, locations: .init(progression: 0, totalProgression: 0.27))
