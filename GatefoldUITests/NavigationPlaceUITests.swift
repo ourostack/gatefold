@@ -524,6 +524,53 @@ final class NavigationPlaceUITests: XCTestCase {
                                                    "-GatefoldStaleReportLetGoAfter", "2"])
     }
 
+    /// gatefold#1177: after a reopen Readium can name the chapter's start under his page until his next move (App run
+    /// 46643836298). A tap on the ribbon then took every bookmark between the two as on his page and removed them,
+    /// unseen, marking nothing. With a bookmark two pages before his place in the same file, the tap marks his page and
+    /// keeps the earlier one.
+    func testTheRibbonUnderAStaleReadiumMarksHisPageAndKeepsAnEarlierBookmark() {
+        _ = openFresh()
+        showChrome()
+        contentsTap("Chapter XL")
+        let veil = app.descendants(matching: .any)["reader.veil"]
+        _ = readsUntil(4) { veil.exists }
+        XCTAssertTrue(readsUntil(240) { !veil.exists }, "the jump landed")
+        let count = app.descendants(matching: .any)["reader.bookmarkCount"]
+        let marked = app.descendants(matching: .any)["reader.bookmarked"]
+        // Two pages back, still in the chapter's file (it starts 0.78 into it), a bookmark.
+        var words = waitForWords(changingFrom: "")
+        for _ in 0..<2 {
+            turn(forward: false)
+            words = waitForWords(changingFrom: words)
+        }
+        showChrome()
+        app.buttons["reader.bookmark"].tap()
+        XCTAssertTrue(readsUntil(40) { (count.value as? String) == "1" }, "the earlier page is bookmarked")
+        if app.buttons["reader.contents"].exists {
+            app.descendants(matching: .any)["reader.page"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(readsUntil(40) { !self.app.buttons["reader.contents"].exists }, "the controls went down")
+        for _ in 0..<2 {
+            turn(forward: true)
+            words = waitForWords(changingFrom: words)
+        }
+        XCTAssertTrue(readsUntil(40) { (marked.value as? String) == "0" }, "his page is not marked")
+        XCTAssertTrue(keptWhatIsShown(), "his page is kept")
+        relaunchExtra = ["-GatefoldLoseMoveReport", "YES", "-GatefoldMoveReportLostForGood", "YES"]
+        leaveAndRelaunch()
+        XCTAssertTrue(pageReady(), "the reopened page showed")
+        // The premise: Readium names the file's start under his page.
+        let probe = app.descendants(matching: .any)["reader.namedAtLift"]
+        _ = readsUntil(60) { !((probe.value as? String) ?? "").isEmpty }
+        XCTAssertEqual(probe.value as? String, "0.000000", "Readium named the file's start as the cover lifted")
+        XCTAssertTrue(readsUntil(40) { (count.value as? String) == "1" }, "the reopen has the earlier bookmark")
+        XCTAssertEqual(marked.value as? String, "0", "the ribbon shows his page unmarked")
+        showChrome()
+        app.buttons["reader.bookmark"].tap()
+        XCTAssertTrue(readsUntil(40) { (marked.value as? String) == "1" }, "the tap marks his page")
+        XCTAssertEqual(count.value as? String, "2", "the earlier bookmark is kept beside his page's")
+    }
+
     /// Jumps to chapter XL (0.78 into its file), leaves, and reopens with the page's first report of a place past its
     /// start lost (`lose`: "YES") or reported as another place (a progression), with `extra` launch arguments: the
     /// reopen names the place it shows.

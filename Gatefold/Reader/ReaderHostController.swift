@@ -119,7 +119,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             if sameFile { await model.reportPageAsShown(named, at: at) }
             guard let self else { return }
             // UI tests (`-GatefoldLoseMoveReport`): the page's reports were held from Readium until now.
-            if LaunchOptions.loseMoveReport != nil { _ = try? await self.navigator.answer(ReaderJS.moveReportHeard) }
+            if LaunchOptions.loseMoveReport != nil, !LaunchOptions.moveReportLostForGood {
+                _ = try? await self.navigator.answer(ReaderJS.moveReportHeard)
+            }
             _ = try? await self.navigator.answer(ReaderJS.reportScroll)
             try? await Task.sleep(for: .seconds(3))
             if let asked = self.askedAgainAt, ReaderModel.ms(since: asked) >= 3000 {
