@@ -80,4 +80,19 @@ done
 if [ "$shortest" -ge 1000 ]; then echo "ok: a 1 s cap waits at least 1 s (shortest of 5: $shortest ms)"
 else echo "FAIL: a 1 s cap ended after $shortest ms"; fails=$((fails + 1)); fi
 
+# 7. A warm seed (warm-sim.yml) waits on the simulator's own runnable threads only (CI_SETTLE_ON=simulator), under a
+# bar of 2 (CI_SETTLE_CPUS=1): the runner's own agent held 3 runnable threads alone (probe run 48001934090), so a bar
+# of 2 on the whole count might never be met by a quiet simulator.
+sample_sim() { # sample_sim <log> <HH:MM:SS> <runnable> <the simulator's runnable>
+  printf '== %s { 9.00 9.00 9.00 }\ncpu: host 90%%, simulator 10%% of 300%%; threads 2000, runnable %s (simulator %s), blocked 0\n' \
+    "$2" "$3" "$4" >> "$1"
+}
+log="$work/seed.log"; : > "$log"
+sample_sim "$log" 02:00:00 9 7; sample_sim "$log" 02:00:20 5 1; sample_sim "$log" 02:00:40 4 0
+out="$(CI_SETTLE_ON=simulator CI_SETTLE_CPUS=1 CI_SETTLE_SEEN=0 sh "$here/ci-settle.sh" "$log" 20)"
+expect "a seed settles on the simulator's own threads" "$out" \
+  "^settled after 0 s: 0 of the simulator's runnable threads, under 2 \(2 x 1 CPUs\) twice in a row; last sample 02:00:40 0 9.00"
+out="$(CI_SETTLE_CPUS=1 CI_SETTLE_SEEN=0 sh "$here/ci-settle.sh" "$log" 1)"
+expect "without it, a shard still waits on the whole count" "$out" "^not settled by the cap, 1 s: last sample 02:00:40 4 9.00"
+
 [ "$fails" = 0 ] && echo "ci-settle: all passed" || { echo "ci-settle: $fails failed"; exit 1; }
