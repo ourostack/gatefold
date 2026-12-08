@@ -30,6 +30,10 @@ XCODEBUILD = [
 # 142749966827): "Channel disconnected" 31 s in, no test started, and nothing retried it.
 UNSTARTED = [
     ("the test runner never connected", re.compile(r"Failed to establish communication with the test runner")),
+    # Main's App run 47944536245, Unit tests (iPhone Duo) (job 147073743830): the simulator's service hub couldn't be
+    # blessed, and 341 s later the test host was killed (SIGTERM) before XCTest connected to it, no test started.
+    ("the test host was killed before XCTest connected to it",
+     re.compile(r"Test crashed with signal term before establishing connection")),
 ]
 # Every reason a UI test run can fail before any test started (ci-bootstrap.py's why). ci-retry.py also excuses the
 # result bundle's own record of one of these, beside the mark ui-tests.yml writes for it.
