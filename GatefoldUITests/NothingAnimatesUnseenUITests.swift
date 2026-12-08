@@ -78,7 +78,8 @@ final class NothingAnimatesUnseenUITests: XCTestCase {
     /// count), so the census is read from the open. Chapters are served 5 s late once the page shows
     /// (`-GatefoldSlowChapterSeconds`), so the kept chapter's load lasts long enough to read however fast the runner.
     /// Read on every census from the ask until the kept chapter is shown (`reader.keptChapter`), then a dozen more once
-    /// the pages are counted.
+    /// the pages are counted. While it loads only what moves unseen counts: a counter's web view fades in once, in
+    /// sight, as a count begins (dispatch 47954095292).
     func testTheChapterKeptBesideThePageTurnsNoSpinnerWhileItLoads() {
         app.launchArguments = common + ["-GatefoldOpenBook", "gutenberg-pride-and-prejudice", "-GatefoldGoTo", "0.31",
                                         "-GatefoldSlowChapterSeconds", "5"]
@@ -92,7 +93,7 @@ final class NothingAnimatesUnseenUITests: XCTestCase {
             if AppGone.ended(app, "the kept chapter's load", read: reads) { break }
             let now = census
             let running = now.components(separatedBy: " running: ").dropFirst().first?.components(separatedBy: "; ") ?? []
-            let readiums = running.filter { $0.contains("(Readium's)") && $0.hasSuffix(" moving") }
+            let readiums = running.filter { $0.contains("(Readium's)") && $0.hasSuffix(" unseen moving") }
             print("ANIMATIONS while the kept chapter loads, read \(reads + 1): \(now)")
             spinning += readiums.filter { !spinning.contains($0) }
             whileLoading += 1
