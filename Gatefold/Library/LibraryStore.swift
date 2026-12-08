@@ -715,19 +715,44 @@ final class LibraryStore {
 
     // MARK: Reading state
 
-    /// A book covers the shelf (`GatefoldApp`).
-    func coverShelf() {}
-    /// The book over the shelf is going.
-    func uncoverShelf() {}
+    /// A book covers the shelf: the reader's own writes about it (`update(beneath:)`) are kept and saved, but the
+    /// shelf isn't told until it is uncovered. Each write of the books built the shelf's whole content beneath the
+    /// open book, unseen: at every page load (a session begun, 0.3 to 0.4 s after each open settled, run 47951272886)
+    /// and every place saved.
+    @ObservationIgnored private var shelfCovered = false
+    /// Writes kept from the shelf while it was covered.
+    @ObservationIgnored private var shelfOwed = false
 
-    /// `place`: the change is his reading place (`save`).
-    func update(_ id: String, place: Bool = false, _ change: (inout LibraryBook) -> Void) {
+    /// A book covers the shelf (`GatefoldApp`).
+    func coverShelf() { shelfCovered = true }
+
+    /// The book over the shelf is going: the shelf is told of what was written while it was covered, before the
+    /// reader goes, so it is laid out where the book's close lands on it.
+    func uncoverShelf() {
+        shelfCovered = false
+        guard shelfOwed else { return }
+        shelfOwed = false
+        let written = loaded
+        loaded = written
+    }
+
+    /// `place`: the change is his reading place (`save`). `beneath`: the open book's own write, which the shelf
+    /// beneath it isn't told of while it is covered (`coverShelf`).
+    func update(_ id: String, place: Bool = false, beneath: Bool = false, _ change: (inout LibraryBook) -> Void) {
         guard let i = books.firstIndex(where: { $0.id == id }) else { return }
         var book = books[i]
         change(&book)
         // A change that changes nothing leaves `books` alone: every write of it builds the shelf's content again, beneath
         // an open book too (the Cloud's place, fetched again as a book opens and the same, did: probe run 47636459388).
-        if book != books[i] { books[i] = book }
+        if book != books[i] {
+            if beneath, shelfCovered {
+                // Straight into storage: kept and saved, the shelf told on `uncoverShelf`.
+                _loaded[i] = book
+                shelfOwed = true
+            } else {
+                books[i] = book
+            }
+        }
         save(place: place)
     }
 
@@ -739,7 +764,7 @@ final class LibraryStore {
         // a Cloud place, what we send is on the Cloud's scale (and the shelf shows it, `displayProgression`),
         // so a difference in how two readers count never shows as lost progress.
         let totalProgression = book(bookID)?.cloudScale?.onCloudScale(readium) ?? readium
-        update(bookID, place: true) {
+        update(bookID, place: true, beneath: true) {
             $0.locatorJSON = locatorJSON
             $0.totalProgression = readium
             $0.lastOpened = now
@@ -777,7 +802,7 @@ final class LibraryStore {
 
     /// A reading session began: remembers when the book was first opened and counts the sessions.
     func noteSession(_ id: String, at now: Date = Date()) {
-        update(id) {
+        update(id, beneath: true) {
             if $0.started == nil { $0.started = now }
             $0.sessions = ($0.sessions ?? 0) + 1
         }
