@@ -306,6 +306,8 @@ jobs:
           # Every thread of the app and its busiest neighbours while main is held past 30 s (gatefold#357): the app's
           # own watch names main's work only, and nothing when main waits on another thread or the process starves.
           nohup sh scripts/ci-hang-sample.sh "$RUNNER_TEMP/reader.log" "$RUNNER_TEMP/hangs" >> "$RUNNER_TEMP/hangs.log" 2>&1 &
+          # Probe only (gatefold#94): each new web content process's stacks through its first navigation.
+          nohup sh scripts/probe-webproc-sample.sh "$RUNNER_TEMP/webkit.log" "$RUNNER_TEMP/proof/wc" > /dev/null 2>&1 &
       - id: left
         uses: ./.github/actions/time-left
         with:
