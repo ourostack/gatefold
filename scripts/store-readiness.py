@@ -113,6 +113,9 @@ TELEMETRY_EVENTS = {
     # A Cloud catch-up's landing whose web view hadn't yet scrolled to the place written: whether the screen came there
     # (#793). The app's own behaviour, not his: other diagnostic data.
     "gatefold_landing_screen_lag": {"NSPrivacyCollectedDataTypeOtherDiagnosticData"},
+    # An open's settle that read the page before Readium had shown its spread, because the show never came within the
+    # settle's bound: that it happened, nothing more. The app's own behaviour, not his: other diagnostic data.
+    "gatefold_settle_unshown": {"NSPrivacyCollectedDataTypeOtherDiagnosticData"},
     # Page turns' longest frames, counted: for the first turn after the open, a tap's and a swipe's, how many turns had
     # their longest frame in each bucket, how many began with their leaf picture ready, being made or neither, and the
     # leaves pictured by main's time for each, and how many curls the Metal layer drew, SwiftUI drew or faded; sent

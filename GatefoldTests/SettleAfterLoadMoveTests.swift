@@ -88,3 +88,14 @@ final class LoadMovePage: ReaderPage {
         #expect(sent == 0, "the settle sent \(sent) gos before Readium's own move to his place")
     }
 }
+
+/// The wait has a bound: a spread Readium never shows is still read, and its settle still goes to his words.
+@MainActor @Suite(.serialized) struct SettleNeverShownTests {
+    @Test func aSpreadNeverShownIsStillSettledOnceTheBoundHasPassed() async throws {
+        let (model, page) = try await SettleAfterLoadMoveTests().open(showsAfter: nil)
+        model.settleShownBound = .milliseconds(300)
+        await model.load()
+        let sent = page.sent.count
+        #expect(sent > 0, "a spread never shown was never settled")
+    }
+}

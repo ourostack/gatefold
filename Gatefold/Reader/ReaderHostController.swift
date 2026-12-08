@@ -7524,6 +7524,50 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// The picture of the page laid over a fresh page's swap, until the new page has drawn.
     private var swapPicture: UIView?
 
+    /// Told of each move of the page's spreads' loads (`untilSpreadInView`).
+    private var spreadWaiters: [Int: @MainActor () -> Void] = [:]
+    private var spreadWaitersMade = 0
+
+    /// The page's spreads Readium has shown (`SpreadLoadEvent.shown`): each one's load and its own move to the place
+    /// are done. Kept by spread, as a spread is shown once.
+    private var shownSpreads: Set<Int> = []
+
+    /// The spread in view: the one whose web view most of the page shows, or, before one shows, the first laid out
+    /// (Readium lays out the spread it goes to before its neighbours).
+    private var spreadInView: EPUBNavigatorViewController.SpreadLoad? {
+        let loads = navigator.spreadLoads
+        let first = loads.min { $0.id < $1.id }
+        guard let view = navigator.viewIfLoaded, let web = Self.webViewOnScreen(in: view) else { return first }
+        return loads.first { $0.webView === web } ?? first
+    }
+
+    /// Waits until `reached` holds for the spread in view, heard from its load's moves, at most `limit`; whether it did.
+    /// True with no spread laid out, or once the reader has closed: there is nothing to wait for.
+    private func untilSpreadInView(within limit: Duration,
+                                   _ reached: @escaping @MainActor (EPUBNavigatorViewController.SpreadLoad) -> Bool) async -> Bool {
+        let holds: @MainActor () -> Bool = { [weak self] in
+            guard let self, !self.closed, let load = self.spreadInView else { return true }
+            return reached(load)
+        }
+        guard !holds() else { return true }
+        let once = AnswerOnce<Bool>()
+        spreadWaitersMade += 1
+        let id = spreadWaitersMade
+        spreadWaiters[id] = { if holds() { once.resume(true) } }
+        let timer = Task { @MainActor in
+            try? await Task.sleep(for: limit)
+            once.resume(false)
+        }
+        let done = await withCheckedContinuation { once.wait($0) } ?? false
+        timer.cancel()
+        spreadWaiters[id] = nil
+        return done
+    }
+
+    func untilSpreadShown(within limit: Duration) async -> Bool {
+        await untilSpreadInView(within: limit) { [weak self] in self?.shownSpreads.contains($0.id) ?? true }
+    }
+
     /// A spread's load moved on (Readium's `spreadLoadChanged`). Only the page in front's loads are waited on.
     private func spreadLoadMoved(_ load: EPUBNavigatorViewController.SpreadLoad, _ event: EPUBNavigatorViewController.SpreadLoadEvent,
                                  in page: EPUBNavigatorViewController) {
@@ -7532,6 +7576,12 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         signMayChange()
         let ms = ReaderModel.ms(since: loadsClock)
         noteShownWait(load, event, ms: ms)
+        switch event {
+        case .shown: shownSpreads.insert(load.id)
+        case .began, .cleared, .terminated: shownSpreads.remove(load.id)
+        default: break
+        }
+        spreadWaiters.values.forEach { $0() }
         switch event {
         case .began, .shown, .spinnerStopped: break
         // WebKit ended the page's web content process: it answers nothing more, so it is built again at once.
