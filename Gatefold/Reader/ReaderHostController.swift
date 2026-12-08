@@ -1681,6 +1681,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private var restTimer: Task<Void, Never>?
     /// For tests: when each launch after his tap ended (its page process asked for its page, or its bound passed).
     private(set) var launchSettlesForTest: [ContinuousClock.Instant] = []
+    /// For tests: a launch behind the page is under way.
+    var launchUnderWayForTest: Bool { launchUnderWay != nil }
 
     /// After his tap on a warm book, a web view behind the page that would launch a page process waits for rest: the zoom
     /// over, no turn under way or ended within `turnQuiet`, and no other launch under way.
