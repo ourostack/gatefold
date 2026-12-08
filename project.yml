@@ -59,11 +59,12 @@ packages:
     # after the open, and a slide the app covers itself taking no snapshot and no 0.1 s wait (ourostack/swift-toolkit#46),
     # and a jump's chapter and the one kept beside it loading in web views whose page processes are running
     # (ourostack/swift-toolkit#47, gatefold#94), and a spread loaded beside the one in view keeping its spinner still
-    # while it loads (ourostack/swift-toolkit#48).
+    # while it loads (ourostack/swift-toolkit#48), and a new page's first place reported twice at once reaching the
+    # navigator (ourostack/swift-toolkit#49, gatefold#1167).
     # Keep Packages/GatefoldCloud/Package.swift on the same revision: both are the package
     # `swift-toolkit`.
     url: https://github.com/ourostack/swift-toolkit
-    revision: 6beca6307cf60a60ca9f9a3f7d3ad3098653e380
+    revision: a7f85b6eb86bcb887c3cda7001c4a58e0797cce7
   # Ouro UI for Apple: the shelf's empty states, the sync banner, Fine-Tune's rows and their buttons are its OuroHX;
   # the UI tests' Ouro Feel checks are its OuroFeel (Feel's reader checks shipped in 0.11.0,
   # ourostack/ouro-ui-apple#200).

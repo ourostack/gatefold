@@ -10371,6 +10371,13 @@ enum OpenScriptStall {
     }
 }
 
+extension ReaderHostController {
+    /// UI tests' logs: whether `navigator` is the page a reader shows, not one that only has a reader as its delegate.
+    static func isReadersOwn(_ navigator: EPUBNavigatorViewController) -> Bool {
+        (navigator.delegate as? ReaderHostController)?.navigator === navigator
+    }
+}
+
 /// UI tests: each reader spread's own move after its load (`EPUBNavigatorViewController.reportsMoveAfterLoad`) is logged
 /// with the place it goes to, so a page that ends somewhere else shows which move put it there (gatefold#780).
 @MainActor
@@ -10378,8 +10385,9 @@ enum MoveAfterLoad {
     static func watch() {
         guard LaunchOptions.isUITest, EPUBNavigatorViewController.reportsMoveAfterLoad == nil else { return }
         EPUBNavigatorViewController.reportsMoveAfterLoad = { navigator, href, place in
-            // A counter's or a standby's spread isn't the reader's page.
-            guard navigator.delegate is ReaderHostController else { return }
+            // A counter's or a standby's spread isn't the reader's page, nor is any other navigator with a reader as
+            // its delegate: its lines would read as the page's.
+            guard ReaderHostController.isReadersOwn(navigator) else { return }
             let file = href.split(separator: "/").last.map(String.init) ?? href
             readerLog.notice("spread: \(file, privacy: .public) goes after its load to \(place, privacy: .public)")
         }
@@ -10395,8 +10403,9 @@ enum NativeScroll {
     static func watch() {
         guard LaunchOptions.isUITest, EPUBNavigatorViewController.reportsNativeScroll == nil else { return }
         EPUBNavigatorViewController.reportsNativeScroll = { navigator, href, line in
-            // A counter's or a standby's spread isn't the reader's page.
-            guard navigator.delegate is ReaderHostController else { return }
+            // A counter's or a standby's spread isn't the reader's page, nor is any other navigator with a reader as
+            // its delegate: its lines would read as the page's.
+            guard ReaderHostController.isReadersOwn(navigator) else { return }
             let file = href.split(separator: "/").last.map(String.init) ?? href
             readerLog.notice("scroll view: \(file, privacy: .public) \(line, privacy: .public)")
         }
