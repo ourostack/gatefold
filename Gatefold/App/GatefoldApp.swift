@@ -729,13 +729,21 @@ struct RootView: View {
     private static var countHeardInsideOpen = false
 
     private var warmKeys: [String] {
+        Self.warmKeys(onboarded: app.hasOnboarded, readerUp: reader != nil, opening: opening, askedFor: app.openBookID,
+                      off: LaunchOptions.noWarm || LaunchOptions.noWarmReaders,
+                      readingNow: app.library.readingNow.filter(\.isOnDevice).map(\.id))
+    }
+
+    /// The books that wait open behind the shelf (`warmKeys`), from what the shelf shows now.
+    static func warmKeys(onboarded: Bool, readerUp: Bool, opening: Bool, askedFor: String?, leaving: Bool = false, off: Bool,
+                         readingNow: [String]) -> [String] {
         // A book asked for by name (a link, a test's launch) opens first: warming others on the way
         // took the CPU from it (on CI's Duo three warm pages held the asked-for book off for minutes,
         // and the app stopped answering).
-        guard app.hasOnboarded, reader == nil, !opening, app.openBookID == nil, !LaunchOptions.noWarm, !LaunchOptions.noWarmReaders else { return [] }
+        guard onboarded, !readerUp, !opening, askedFor == nil, !off else { return [] }
         // The book only: a warm reader keeps its own place (a landing moves it), and closing the
         // reader clears the keys, so the next warm ones open where reading stopped.
-        return Array(app.library.readingNow.filter(\.isOnDevice).prefix(Self.warmCount).map(\.id))
+        return Array(readingNow.prefix(warmCount))
     }
 
     private func warmUp() async {
