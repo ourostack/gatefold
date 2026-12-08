@@ -58,6 +58,7 @@ import json
 import os
 import platform
 import plistlib
+import re
 import signal
 import subprocess
 import sys
@@ -180,13 +181,15 @@ def start(name, prefix):
 def warm_key(runtimes, prefix, sdk, xcode, machine, labels, week):
     """The Actions cache key of the warm device (gatefold#533), and the device type and runtime it is: the device
     `start` would boot, by its runtime build, the Xcode build and the CPU, so a new runner image misses and boots fresh;
-    by the first-boot jobs boot-sim.sh disables (`labels`, `labels_key`), which shape the seed; and by
-    the ISO week, so a bad seed is replaced within a week."""
+    by the first-boot jobs boot-sim.sh disables (`labels`, `labels_key`), which shape the seed; by
+    the ISO week, so a bad seed is replaced within a week; and by the seed's recipe (`warm-sim-2`: saved once its
+    first-boot work quieted, warm-sim.yml), so a seed made the old way is restored only after every new one misses
+    (`key_output`)."""
     runtime, kind = pick(runtimes, prefix, sdk)
     build = next(r.get("buildversion") or "" for r in runtimes if r.get("identifier") == runtime)
     if not build or not xcode:
         raise SystemExit(f"ci-simulator: no build to key the warm {prefix!r} by (runtime {build!r}, Xcode {xcode!r})")
-    return f"warm-sim-1-{machine}-{kind}-{build}-xcode-{xcode}-quiet-{labels}-{week}", kind, runtime
+    return f"warm-sim-2-{machine}-{kind}-{build}-xcode-{xcode}-quiet-{labels}-{week}", kind, runtime
 
 
 def key(prefix):
@@ -204,8 +207,13 @@ def key_output(k, kind, runtime):
     """`key`'s lines for $GITHUB_OUTPUT, with `restore`: the key up to its labels and week. A shard whose exact key
     misses (a new quiet-sim.labels, a new ISO week, before warm-sim.yml has saved that seed) restores the newest warm
     device of the same type, runtime, Xcode and CPU instead of booting a new one, whose first boot runs the runner into
-    swap (gatefold#404). boot-sim.sh still boots it with this checkout's labels disabled, and `quiet` removes them."""
-    return f"key={k}\nkind={kind}\nruntime={runtime}\nrestore={k.rsplit('-quiet-', 1)[0]}-quiet-"
+    swap (gatefold#404). boot-sim.sh still boots it with this checkout's labels disabled, and `quiet` removes them.
+    `restore_before`, tried last, is the same prefix for a seed saved the old way, as soon as it booted (`warm-sim-1`):
+    until warm-sim.yml has saved one the new way, which a pull request's and the merge queue's runs can't read (only
+    main's), a clone that repeats some of its first boot still beats a first boot."""
+    restore = f"{k.rsplit('-quiet-', 1)[0]}-quiet-"
+    before = "warm-sim-1-" + restore.removeprefix("warm-sim-2-")
+    return f"key={k}\nkind={kind}\nruntime={runtime}\nrestore={restore}\nrestore_before={before}"
 
 
 UI_TESTS = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ui-tests.yml"
@@ -214,8 +222,10 @@ UI_TESTS = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "u
 def warm_restore_problems(text):
     """What in ui-tests.yml keeps a shard from booting the nearest warm device when its own key misses."""
     bad = []
-    if "restore-keys: ${{ steps.warm-key.outputs.restore }}" not in text:
-        bad.append("the warm restore has no `restore-keys: ${{ steps.warm-key.outputs.restore }}`")
+    if not re.search(r"restore-keys: \|\n\s+\$\{\{ steps\.warm-key\.outputs\.restore \}\}\n"
+                     r"\s+\$\{\{ steps\.warm-key\.outputs\.restore_before \}\}\n", text):
+        bad.append("the warm restore's `restore-keys` are not `${{ steps.warm-key.outputs.restore }}` and then "
+                   "`${{ steps.warm-key.outputs.restore_before }}`, one per line")
     if "steps.warm.outputs.cache-hit" in text:
         bad.append("a step reads steps.warm.outputs.cache-hit, which is false on a restore-keys match: read "
                    "steps.warm.outputs.cache-matched-key")
@@ -866,21 +876,33 @@ def selftest():
     builds = [dict(r, buildversion=f"24B{r['version']}") for r in runtimes]
     k = lambda rts, sdk="27.2", xcode="27B52", labels="abc", week="2026-W47": \
         warm_key(rts, "iPhone Duo", sdk, xcode, "arm64", labels, week)
-    assert k(builds) == ("warm-sim-1-arm64-iPhone-Duo-24B27.2-xcode-27B52-quiet-abc-2026-W47", "iPhone-Duo", "iOS-27-2"), \
-        "the warm device is keyed by the device and runtime start would boot"
+    # warm-sim-2: the seed is saved once its first-boot work has quieted, not as soon as it booted (warm-sim.yml), so a
+    # clone no longer repeats that work; a seed saved the old way is never restored under its key.
+    assert k(builds) == ("warm-sim-2-arm64-iPhone-Duo-24B27.2-xcode-27B52-quiet-abc-2026-W47", "iPhone-Duo", "iOS-27-2"), \
+        "the warm device is keyed by the seed's recipe, and the device and runtime start would boot"
     for other in (dict(sdk="27.1"), dict(xcode="27C10"), dict(labels="def"), dict(week="2026-W48")):
         assert k(builds, **other)[0] != k(builds)[0], f"{other} must change the key"
     # A miss on the exact key (a new labels file, a new week) falls back to the newest warm device of the same device
     # type, runtime, Xcode and CPU: 34 of the 88 shards GitHub cancelled from outside in their first 25 min,
     # 2026-11-23 to 11-30, booted a new device after such a miss, and only 2 of the 88 booted a warm one (gatefold#792).
     out = dict(line.split("=", 1) for line in key_output(*k(builds)).splitlines())
-    assert out.get("restore") == "warm-sim-1-arm64-iPhone-Duo-24B27.2-xcode-27B52-quiet-", \
+    assert out.get("restore") == "warm-sim-2-arm64-iPhone-Duo-24B27.2-xcode-27B52-quiet-", \
         f"the key's restore prefix lets only the labels and the week differ: {out}"
     for other in (dict(labels="def"), dict(week="2026-W48")):
         assert k(builds, **other)[0].startswith(out.get("restore", "-")), f"{other} still restores by the prefix"
     for other in (dict(sdk="27.1"), dict(xcode="27C10")):
         assert not k(builds, **other)[0].startswith(out.get("restore", "-")), f"{other} must not restore by the prefix"
-    assert warm_restore_problems("restore-keys: ${{ steps.warm-key.outputs.restore }}\n") == [], "a fallback passes"
+    # Until warm-sim.yml has saved a seed the new way, which a pull request's and the merge queue's runs can't read
+    # (only main's), a seed saved the old way is restored after every new one misses: a clone that repeats some of its
+    # first boot still beats a first boot, which freezes the runner for 10 min and more (gatefold#404).
+    assert out.get("restore_before") == "warm-sim-1-arm64-iPhone-Duo-24B27.2-xcode-27B52-quiet-", \
+        f"a seed saved the old way, of the same device, runtime, Xcode and CPU, is the last resort: {out}"
+    both = "restore-keys: |\n  ${{ steps.warm-key.outputs.restore }}\n  ${{ steps.warm-key.outputs.restore_before }}\n"
+    assert warm_restore_problems(both) == [], "a fallback to the new recipe, then the old, passes"
+    assert len(warm_restore_problems("restore-keys: ${{ steps.warm-key.outputs.restore }}\n")) == 1, \
+        "a fallback with no old seed after it is found"
+    assert len(warm_restore_problems("restore-keys: |\n  ${{ steps.warm-key.outputs.restore_before }}\n  ${{ steps.warm-key.outputs.restore }}\n")) == 1, \
+        "an old seed tried before a new one is found"
     assert len(warm_restore_problems("key: x\nif: steps.warm.outputs.cache-hit == 'true'\n")) == 2, "both are found"
     assert not warm_restore_problems(UI_TESTS.read_text()), "ui-tests.yml: " + "; ".join(warm_restore_problems(UI_TESTS.read_text()))
     with tempfile.TemporaryDirectory() as d:

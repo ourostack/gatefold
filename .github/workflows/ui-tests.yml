@@ -180,8 +180,12 @@ jobs:
           key: ${{ steps.warm-key.outputs.key }}
           # A miss falls back to the newest warm device of this type, runtime, Xcode and CPU, saved under other labels
           # or an earlier week. 34 of the 88 shards cancelled from outside in their first 25 min (2026-11-23 to 11-30)
-          # had missed and booted a new device, which ran the runner into swap (gatefold#404).
-          restore-keys: ${{ steps.warm-key.outputs.restore }}
+          # had missed and booted a new device, which ran the runner into swap (gatefold#404). Last, a seed saved the
+          # old way (`restore_before`, scripts/ci-simulator.py): a pull request's and the merge queue's runs can't read
+          # a new one until main's warm-sim.yml saves it, and its clone still beats a first boot.
+          restore-keys: |
+            ${{ steps.warm-key.outputs.restore }}
+            ${{ steps.warm-key.outputs.restore_before }}
       - name: Keep the runner's agent ahead of the simulator for the whole job (gatefold#404)
         # A first boot freezes this 3-CPU runner for 10 min and more (load 500 to 760); GitHub then loses the agent and
         # cancels the job from outside. scripts/ci-runner-priority.py raises the agent's priority and lowers the
@@ -329,6 +333,10 @@ jobs:
           # A probe's dispatch (app.yml's input only_tests): only these tests, in place of the lists. The caller's event
           # is this run's, so only a dispatch has it; app.yml's verify step fails one that names no shard.
           ONLY: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.only_tests || '' }}
+          # Its repeats (app.yml's inputs iterations and until_failure): each of those tests runs N times here, on this
+          # Mac (scripts/ci-iterations.py args). app.yml's verify step refused any out of range before this job started.
+          ITERATIONS: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.iterations || '' }}
+          UNTIL_FAILURE: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.until_failure || '' }}
           # Five rounds of the controls-then-numbers reopen (about 2 min each); 30 locally.
           TEST_RUNNER_GATEFOLD_REOPEN_ROUNDS: "5"
           # The rotation shards only: the runner draws the spread two to four times slower than a Mac (up to 50 s
@@ -353,6 +361,9 @@ jobs:
           only=()
           for t in $list; do only+=("-only-testing:GatefoldUITests/$t"); done
           for t in $skip; do only+=("-skip-testing:GatefoldUITests/$t"); done
+          # A probe's repeats: none unless the dispatch asked (ONLY, ITERATIONS, UNTIL_FAILURE; scripts/ci-iterations.py).
+          flags=$(python3 -I scripts/ci-iterations.py args) || { echo "$flags"; exit 1; }
+          for f in $flags; do only+=("$f"); done
           echo "$(date -u +%T) running: ${only[*]}"
           # Each test's result prints as it finishes: a job cut off at its limit still names the slow test
           # (run 42393941976's reviewer leg printed nothing, since this read the log only at the end).
