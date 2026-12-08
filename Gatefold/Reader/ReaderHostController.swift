@@ -1894,15 +1894,20 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
             let launch = await self?.untilRest("kept chapter")
             guard let self else { return }
             guard !self.closed else { self.launchSettled(launch); return }
-            // Once its launch is over nothing else waits on his tap: later web views behind the page start as they
-            // always did.
-            if self.prepareNextChapter(), let launch {
-                self.chapterLaunch = (launch, nil)
-                self.clearTapOnSettle = true
-            } else {
-                self.launchSettled(launch)
-                if self.counter == nil, !Self.countingTurns.holds(self) { self.tappedWarmAt = nil; self.restChanged() }
-            }
+            self.keptChapterAtRest(launch)
+        }
+    }
+
+    /// The chapter beside his page had its turn at rest after his tap (`launch`, its token): it loads, or there is none
+    /// to load. Once its launch is over nothing else waits on his tap, unless his count does: later web views behind the
+    /// page start as they always did.
+    func keptChapterAtRest(_ launch: Int?) {
+        if prepareNextChapter(), let launch {
+            chapterLaunch = (launch, nil)
+            clearTapOnSettle = true
+        } else {
+            launchSettled(launch)
+            if counter == nil, !Self.countingTurns.holds(self) { tappedWarmAt = nil; restChanged() }
         }
     }
 
@@ -7318,6 +7323,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     var countHeldForTest: Bool { Self.countingTurns.holds(self) }
     /// Tests: a turn paused the count, which takes up again once turns are quiet.
     var countPausedForTest: Bool { countPausedForTurns }
+    /// Tests: what launches behind the page still waits for rest after his tap, one at a time (`tappedWarmAt`).
+    var tapHeldForTest: Bool { tappedWarmAt != nil }
     /// Tests: a turn is under way.
     var isTurningForTest: Bool { isTurning }
     /// Tests: the counters this host has made, each a web view with its own web content process.

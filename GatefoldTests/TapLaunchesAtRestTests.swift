@@ -59,6 +59,38 @@ import UIKit
         #expect(together == 0, "\(together) launches at rest began before the one before them had ended")
     }
 
+    /// His first turn paused the count (`pauseCounting`: no counter, and its turn among the books given up), and the
+    /// chapter beside his page had its turn at rest before the count took up again. That read as no count, so his tap was
+    /// let go, and the count took up again with its three counters made at once, beside the standby page's launch: 4
+    /// launches 1.41 to 1.42 s after the tap, 1 of them ended (unit run 48078738997, `aTappedBook...` above).
+    @Test(.timeLimit(.minutes(5))) func aCountHisTurnPausedStillHoldsHisTap() async throws {
+        let rig = try await LastResortHostTests.rig("tap-paused-count")
+        defer { rig.model.close(); rig.window.isHidden = true }
+        let host = rig.host
+        rig.model.setPreferences { $0.pageTurn = .slide }
+
+        // His tap, and the count asked for in the zoom: it waits for rest to make its counters.
+        host.becameTheOpenBook()
+        await rig.model.refreshScreenNumbers(recount: true)
+        let counting = ContinuousClock.now + .seconds(20)
+        while !host.countingForTest, ContinuousClock.now < counting { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(host.countingForTest, "the count never started after his tap")
+
+        // His first turn pauses it.
+        _ = host.turn(forward: true)
+        let began = ContinuousClock.now + .seconds(5)
+        while !host.isTurningForTest, ContinuousClock.now < began { try await Task.sleep(for: .milliseconds(20)) }
+        let ended = ContinuousClock.now + .seconds(20)
+        while host.isTurningForTest, ContinuousClock.now < ended { try await Task.sleep(for: .milliseconds(50)) }
+        let paused = host.countPausedForTest
+        try #require(paused, "his turn didn't pause the count")
+
+        // The chapter beside his page has its turn at rest now, before the count takes up again.
+        host.keptChapterAtRest(nil)
+        let held = host.tapHeldForTest
+        #expect(held, "his tap was let go while his count was paused: it takes up again with its counters all at once")
+    }
+
     /// A launch after his tap ended with its page loaded: a counter's took over 4 s on CI's iPad (5.6 to 6.5 s where
     /// seen), so every one ran to the 4 s bound set from the launches themselves (1.05 to 1.99 s), and the next launched
     /// on top of its page's layout (run 48030578568). A launch is its page process: it is over once the process asks
