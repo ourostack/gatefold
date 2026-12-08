@@ -443,6 +443,9 @@ struct RootView: View {
     @State private var opening = false
     /// The books most likely to be opened next (Reading Now's first few), already open behind the shelf.
     @State private var warm: [ReaderModel] = []
+    /// When a closed book's zoom back onto its cover began, until the cover is dismissed (`onDismiss`), or
+    /// `ReaderHostController.zoomBound` after: no book opens behind the shelf meanwhile (`warmKeys`).
+    @State private var leaving: Date?
     /// Reopening at launch: the page as he left it, up from the first frame until the reader is.
     @State private var reopenPicture: ReopenSnapshot.Picture?
     /// The reopen picture as found at launch, set into the window again each time the window changes size under it.
@@ -586,7 +589,7 @@ struct RootView: View {
             if let tour = LaunchOptions.openTour { await openTour(tour) }
         }
         .onChange(of: reader == nil, initial: true) { _, none in app.readerShowing = !none }
-        .fullScreenCover(item: $reader) { model in
+        .fullScreenCover(item: $reader, onDismiss: zoomedBack) { model in
             ReaderScreen(model: model) { closeReader(model) }
             // Zooms from its cover when the shelf shows it, except when reopening onto his page's picture: a zoom
             // there drew a shrunken second copy of the page over the picture for a few frames. Decided once per
@@ -688,6 +691,16 @@ struct RootView: View {
     private func closeReader(_ model: ReaderModel) {
         // Stop any landing or settle first, so the place sent below is the last one.
         model.close()
+        let began = Date()
+        leaving = began
+        // Only if the cover never says it has gone: past the slowest zoom measured (see `zoomBound`).
+        Task {
+            try? await Task.sleep(for: ReaderHostController.zoomBound)
+            guard leaving == began else { return }
+            readerLog.notice("close: the zoom back onto the shelf hadn't ended \(Int(ReaderHostController.zoomBound / .milliseconds(1)), privacy: .public) ms after the close; it counts as over")
+            GatefoldTelemetry.shared.capture("gatefold_rest_bound", properties: ["bound": .string("close")])
+            leaving = nil
+        }
         reopenPicture = nil
         // Told of his place and session now, before the reader goes, so the close lands on the shelf as it is.
         app.library.uncoverShelf()
@@ -695,6 +708,13 @@ struct RootView: View {
         app.openBookID = nil
         app.activeReader = nil
         Task { await app.sendPlaceNow(trigger: .close) }
+    }
+
+    /// The closed book's cover is gone and the shelf is his: the books behind it may open now.
+    private func zoomedBack() {
+        guard let began = leaving else { return }
+        readerLog.notice("close: the zoom back onto the shelf ended \(Int(Date().timeIntervalSince(began) * 1000), privacy: .public) ms after the close")
+        leaving = nil
     }
 
     /// Measuring opens without UI automation (which turns on accessibility, and so loads WebKit's
@@ -722,25 +742,28 @@ struct RootView: View {
     /// How many of Reading Now's books wait open behind the shelf. Each new page needs its own WebKit
     /// process, whose start-up is most of an open; a few books ready covers what is likely tapped.
     private static let warmCount = 3
-    /// How long a warm open waits, in tenths of a second, for the one before it to show its page.
-    private static let warmWait = 600
+    /// The longest a warm open waits for the one before it to show its page.
+    private static let warmWait: Duration = .seconds(60)
     private static var tappedSinceLaunch = false
     /// `LaunchOptions.countInsideOpen` has opened the book once more, inside its open.
     private static var countHeardInsideOpen = false
 
     private var warmKeys: [String] {
         Self.warmKeys(onboarded: app.hasOnboarded, readerUp: reader != nil, opening: opening, askedFor: app.openBookID,
-                      off: LaunchOptions.noWarm || LaunchOptions.noWarmReaders,
+                      leaving: leaving != nil, off: LaunchOptions.noWarm || LaunchOptions.noWarmReaders,
                       readingNow: app.library.readingNow.filter(\.isOnDevice).map(\.id))
     }
 
     /// The books that wait open behind the shelf (`warmKeys`), from what the shelf shows now.
-    static func warmKeys(onboarded: Bool, readerUp: Bool, opening: Bool, askedFor: String?, leaving: Bool = false, off: Bool,
+    static func warmKeys(onboarded: Bool, readerUp: Bool, opening: Bool, askedFor: String?, leaving: Bool, off: Bool,
                          readingNow: [String]) -> [String] {
         // A book asked for by name (a link, a test's launch) opens first: warming others on the way
         // took the CPU from it (on CI's Duo three warm pages held the asked-for book off for minutes,
         // and the app stopped answering).
-        guard onboarded, !readerUp, !opening, askedFor == nil, !off else { return [] }
+        // Nor while a closed book zooms back onto its cover: each warm open is a reader's setup on main and a page
+        // load, and the next books' and the chapter beside each a new page process. Started at once, they fell inside
+        // the close's longest frames (414 ms at 2.18 s, 199 ms at 1.42 s after its tap; probe run 47961571131).
+        guard onboarded, !readerUp, !opening, askedFor == nil, !leaving, !off else { return [] }
         // The book only: a warm reader keeps its own place (a landing moves it), and closing the
         // reader clears the keys, so the next warm ones open where reading stopped.
         return Array(readingNow.prefix(warmCount))
@@ -759,10 +782,11 @@ struct RootView: View {
         var previous: ReaderModel?
         for id in keys where !warm.contains(where: { $0.bookID == id }) {
             if let previous {
-                var waited = 0
-                while !previous.pageReady, !previous.isClosed, !Task.isCancelled, waited < Self.warmWait {
-                    try? await Task.sleep(for: .milliseconds(100))
-                    waited += 1
+                // Told when its page is up or it closes: nothing checks again on an interval.
+                let began = Date()
+                if await !previous.untilPageReady(bound: Self.warmWait), !previous.isClosed, !Task.isCancelled {
+                    readerLog.notice("warm: \(previous.bookID, privacy: .public)'s page wasn't up \(Int(Date().timeIntervalSince(began)), privacy: .public) s on; the next opens anyway")
+                    GatefoldTelemetry.shared.capture("gatefold_rest_bound", properties: ["bound": .string("warm page")])
                 }
                 try? await Task.sleep(for: .milliseconds(300))
             }

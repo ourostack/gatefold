@@ -93,7 +93,42 @@ final class ReaderModel {
     /// The InkPad's highlights and notes, and the reader's own (Highlights.swift).
     let highlights: HighlightStore
     /// The first page is on screen and legible.
-    private(set) var pageReady = false
+    private(set) var pageReady = false {
+        didSet { if pageReady { pageReadyHeard() } }
+    }
+    /// Waits for the first page (`untilPageReady`), each with its bound's timer.
+    @ObservationIgnored private var pageReadyWaiters: [UUID: (go: CheckedContinuation<Void, Never>, bound: Task<Void, Never>)] = [:]
+
+    /// Returns once the first page is up (true), the reader closes or `bound` passes (false), or the caller is
+    /// cancelled: told by each, never checked again on an interval.
+    func untilPageReady(bound: Duration) async -> Bool {
+        guard !pageReady, !isClosed else { return pageReady }
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (go: CheckedContinuation<Void, Never>) in
+                guard !Task.isCancelled else { return go.resume() }
+                let timer = Task { [weak self] in
+                    try? await Task.sleep(for: bound)
+                    guard !Task.isCancelled else { return }
+                    self?.releasePageReadyWaiter(id)
+                }
+                pageReadyWaiters[id] = (go, timer)
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.releasePageReadyWaiter(id) }
+        }
+        return pageReady
+    }
+
+    private func releasePageReadyWaiter(_ id: UUID) {
+        guard let waiter = pageReadyWaiters.removeValue(forKey: id) else { return }
+        waiter.bound.cancel()
+        waiter.go.resume()
+    }
+
+    private func pageReadyHeard() {
+        for id in Array(pageReadyWaiters.keys) { releasePageReadyWaiter(id) }
+    }
     /// The opening cover has finished fading off the first page: until then the controls sit above it (#104).
     private(set) var coverLifted = false
     /// Reopened at launch: the page as he left it, shown until the live page has laid out beneath it.
@@ -2604,6 +2639,7 @@ final class ReaderModel {
         // A move a reflow still owes is his place: kept now, since that reflow will never end (gatefold#96).
         let owed = owedPlaceOnLeaving()
         isClosed = true
+        pageReadyHeard()
         lateLandings = []
         launchJumpDone()
         stallTimer?.cancel()
