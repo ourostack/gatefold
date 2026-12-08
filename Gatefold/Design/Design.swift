@@ -574,6 +574,9 @@ enum LaunchOptions {
     /// Seconds after launch before an open tour's first tap (default 8: the warm books are ready).
     static var tourDelay: Double { defaults.object(forKey: "GatefoldTourDelay") == nil ? 8 : defaults.double(forKey: "GatefoldTourDelay") }
     static var tourRest: Double { defaults.object(forKey: "GatefoldTourRest") == nil ? 3 : defaults.double(forKey: "GatefoldTourRest") }
+    /// Probe, UI tests only: the warm-tap probe's steps scripted in the app, for a launch with no XCTest attached
+    /// (`RootView.tapTour`).
+    static var tapTour: String? { isUITest ? defaults.string(forKey: "GatefoldTapTour") : nil }
     static var openTour: [String]? { defaults.string(forKey: "GatefoldOpenTour").map { $0.split(separator: ",").map(String.init) } }
     /// Use the in-memory `FakeSyncService` (bundled public-domain books) instead of PocketBook Cloud.
     /// For previews, UI tests and screenshots; a real launch always talks to the Cloud.
