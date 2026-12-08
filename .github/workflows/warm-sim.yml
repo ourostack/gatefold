@@ -25,7 +25,7 @@ jobs:
     # Its failure only means shards boot new devices until it next succeeds: it must never read as a red main (the
     # central red-main check reads every push run on main, and auto-revert acts on it).
     continue-on-error: true
-    timeout-minutes: 40
+    timeout-minutes: 55 # the boot step's 45, and the cache steps
     concurrency:
       group: warm-sim-${{ matrix.sim }}
       cancel-in-progress: false
@@ -51,16 +51,21 @@ jobs:
           path: ~/warm-sim
           key: ${{ steps.key.outputs.key }}
           lookup-only: true
-      # Booted by boot-sim.sh (the runtime settled first) and shut down as soon as bootstatus finishes: no idle and no
-      # `wait` (its `quiet` removes first-boot jobs from the running device). Probe run 44670666912 measured that seed:
-      # its clones booted by a shard's path in 93 s (iPad) and 146 s (Duo); a seed left to idle and quieted, run
-      # 44667405350, gave 205 s and 269 s.
+      # Booted by boot-sim.sh (the runtime settled first), then left until its first-boot work has quieted, and only
+      # then shut down and saved. Saved as soon as bootstatus finished (probe run 44670666912: its clones booted by a
+      # shard's path in 93 s on the iPad and 146 s on the Duo), every clone did that work again after its boot: 4 to 7
+      # min of 200 to 600 runnable threads (passd, akd, amsaccountsd, SpringBoard), then the simulator's announced at 2
+      # to 4 threads for 20 to 30 min, which held 42 of main run 47970606050's 47 warm shards at the settle's bar for a
+      # median 184 s (2.8 Mac-hours a run; the 5 cold rotation shards settled in 36 to 76 s). The wait here is the
+      # settle's (scripts/ci-settle.sh) on the simulator's own runnable threads under a bar of 2, not a shard's 6 on the
+      # whole runner, so the seed is quiet, not merely usable; it ends by 15 min whatever the count. Its load and settle
+      # logs are kept (`warm-sim-load-*`).
       - name: Keep the runner's agent ahead of the simulator for the whole job (gatefold#404)
         if: steps.have.outputs.cache-hit != 'true'
         run: nohup python3 -I scripts/ci-runner-priority.py > /dev/null 2>&1 &
       - name: Boot the ${{ matrix.device }} once and keep it as the warm device
         if: steps.have.outputs.cache-hit != 'true'
-        timeout-minutes: 30
+        timeout-minutes: 45 # up to 30 for the boot, as before, and the settle's 15
         env:
           KIND: ${{ steps.key.outputs.kind }}
           RUNTIME: ${{ steps.key.outputs.runtime }}
@@ -68,11 +73,24 @@ jobs:
           set -eu
           python3 -I scripts/ci-simulator.py settle "$RUNTIME"
           udid=$(bash .github/scripts/boot-sim.sh "${{ matrix.sim }}" "$KIND" "$RUNTIME")
+          nohup sh scripts/ci-load-sample.sh "$RUNNER_TEMP/load.log" 20 > /dev/null 2>&1 &
+          CI_SETTLE_ON=simulator CI_SETTLE_CPUS=1 sh scripts/ci-settle.sh "$RUNNER_TEMP/load.log" 900 | tee "$RUNNER_TEMP/settle.log"
+          pkill -f "ci-load-sample.sh" || true
           xcrun simctl shutdown "$udid"
           mkdir -p ~/warm-sim
           cp -Rp "$HOME/Library/Developer/CoreSimulator/Devices/$udid" ~/warm-sim/
           echo "$udid $KIND $RUNTIME" > ~/warm-sim/warm.txt
           du -sh ~/warm-sim
+      - if: always() && steps.have.outputs.cache-hit != 'true'
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: warm-sim-load-${{ matrix.sim }}-${{ github.run_attempt }}
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/load.log
+            ${{ runner.temp }}/load.log.threads
+            ${{ runner.temp }}/settle.log
       - if: steps.have.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:

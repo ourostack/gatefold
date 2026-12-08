@@ -180,13 +180,14 @@ def start(name, prefix):
 def warm_key(runtimes, prefix, sdk, xcode, machine, labels, week):
     """The Actions cache key of the warm device (gatefold#533), and the device type and runtime it is: the device
     `start` would boot, by its runtime build, the Xcode build and the CPU, so a new runner image misses and boots fresh;
-    by the first-boot jobs boot-sim.sh disables (`labels`, `labels_key`), which shape the seed; and by
-    the ISO week, so a bad seed is replaced within a week."""
+    by the first-boot jobs boot-sim.sh disables (`labels`, `labels_key`), which shape the seed; by
+    the ISO week, so a bad seed is replaced within a week; and by the seed's recipe (`warm-sim-2`: saved once its
+    first-boot work quieted, warm-sim.yml), so a seed made the old way is never restored as one."""
     runtime, kind = pick(runtimes, prefix, sdk)
     build = next(r.get("buildversion") or "" for r in runtimes if r.get("identifier") == runtime)
     if not build or not xcode:
         raise SystemExit(f"ci-simulator: no build to key the warm {prefix!r} by (runtime {build!r}, Xcode {xcode!r})")
-    return f"warm-sim-1-{machine}-{kind}-{build}-xcode-{xcode}-quiet-{labels}-{week}", kind, runtime
+    return f"warm-sim-2-{machine}-{kind}-{build}-xcode-{xcode}-quiet-{labels}-{week}", kind, runtime
 
 
 def key(prefix):
