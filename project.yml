@@ -60,11 +60,13 @@ packages:
     # and a jump's chapter and the one kept beside it loading in web views whose page processes are running
     # (ourostack/swift-toolkit#47, gatefold#94), and a spread loaded beside the one in view keeping its spinner still
     # while it loads (ourostack/swift-toolkit#48), and a new page's first place reported twice at once reaching the
-    # navigator (ourostack/swift-toolkit#49, gatefold#1167).
+    # navigator (ourostack/swift-toolkit#49, gatefold#1167), and a navigator taking from and handing on to a warm web view
+    # keep it is given, the app's unless set, so unit tests running side by side each have their own
+    # (ourostack/swift-toolkit#50).
     # Keep Packages/GatefoldCloud/Package.swift on the same revision: both are the package
     # `swift-toolkit`.
     url: https://github.com/ourostack/swift-toolkit
-    revision: a7f85b6eb86bcb887c3cda7001c4a58e0797cce7
+    revision: e35bc4c3d9164013379ac08a0d734f707f2a5779
   # Ouro UI for Apple: the shelf's empty states, the sync banner, Fine-Tune's rows and their buttons are its OuroHX;
   # the UI tests' Ouro Feel checks are its OuroFeel (Feel's reader checks shipped in 0.11.0,
   # ourostack/ouro-ui-apple#200).

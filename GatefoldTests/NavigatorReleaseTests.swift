@@ -10,7 +10,7 @@ import WebKit
 /// #109: a navigator taken out of the reader lets go of its web views, and with them their web content
 /// processes. Every typography reflow retires the page counters (6 then, 3 now); when their web views stayed alive, one
 /// Fine-Tune test left 187 web content processes (4.8 GB) on a 7 GB runner, and its UI queries timed out (#28).
-@MainActor @Suite(.serialized) struct NavigatorReleaseTests {
+@MainActor @Suite(.serialized, .ownWarmWebView) struct NavigatorReleaseTests {
     /// When this test began (Swift Testing makes the suite anew for each test): a failure that gave up on WebKit
     /// says whether the log since then shows the machine starving it.
     private let began = Date()
@@ -183,7 +183,7 @@ import WebKit
         let releases = Releases()
         // Three rounds, as three reflows each retire the counters they started.
         for _ in 0..<3 {
-            let navigator = try ReaderHostController.makeNavigator(publication: publication, at: nil, preferences: EPUBPreferences())
+            let navigator = try ReaderHostController.makeNavigator(publication: publication, at: nil, preferences: EPUBPreferences(), keep: OwnWarmWebView.keep)
             host.addChild(navigator)
             navigator.view.frame = host.view.bounds
             host.view.addSubview(navigator.view)
@@ -218,7 +218,7 @@ import WebKit
         let releases = Releases()
         var waited = 0
         for _ in 0..<3 {
-            let navigator = try ReaderHostController.makeNavigator(publication: publication, at: nil, preferences: EPUBPreferences())
+            let navigator = try ReaderHostController.makeNavigator(publication: publication, at: nil, preferences: EPUBPreferences(), keep: OwnWarmWebView.keep)
             host.addChild(navigator)
             navigator.view.frame = host.view.bounds
             host.view.addSubview(navigator.view)
@@ -281,6 +281,7 @@ import WebKit
     /// Open a book, close it, and the close itself retires its page, so the page's web views go: three times
     /// over, as he opens and closes books in a session.
     @Test func aClosedReaderLetsGoOfItsWebViews() async throws {
+        let keep = try OwnWarmWebView.keep
         let publication = try await HighlightTests.publication()
         // In the app's scene, as the reader's window is.
         let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
@@ -378,11 +379,11 @@ import WebKit
         // Readium keeps it until a book takes it (gatefold#1084). Each round's reader took the one before's.
         let alive = await releases.alive(leaving: 1)
         #expect(alive == 1, "\(alive) of \(releases.held.count) closed readers' web views are still alive\(starved)")
-        #expect(EPUBNavigatorViewController.hasWarmWebView, "the last closed reader kept no web view for the next book")
+        #expect(keep.isKept, "the last closed reader kept no web view for the next book")
         do {
             // Held only in here: the memory warning below must find nothing of the test's holding it.
             let kept = releases.held.first { $0.web != nil }?.web
-            #expect(kept != nil && kept === EPUBNavigatorViewController.prewarmWebView(), "the one alive isn't the one kept for the next book")
+            #expect(kept != nil && kept === keep.prewarm(), "the one alive isn't the one kept for the next book")
         }
         withExtendedLifetime(models) {}
         // Then the readers go, and with them the pictures that stood in for their pages: the web view kept for the next
@@ -391,9 +392,11 @@ import WebKit
         models.removeAll()
         let pictured = await pictures.alive()
         #expect(pictured == 0, "\(pictured) of \(pictures.held.count) close pictures outlived their readers; alive: \(outliving())")
-        // And the kept one goes on a memory warning.
-        NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        // And the kept one goes as a memory warning lets it go (Readium's `aMemoryWarningLetsAKeepOfItsOwnGo`), leaving
+        // nothing of the readers' alive. Not the warning itself: every keep hears it, and it emptied the keeps of the
+        // tests running beside this one.
+        keep.release()
         let left = await releases.alive()
-        #expect(left == 0, "a memory warning left \(left) closed readers' web views alive (a web view kept: \(EPUBNavigatorViewController.hasWarmWebView)); alive: \(outliving())\(starved)")
+        #expect(left == 0, "a memory warning left \(left) closed readers' web views alive (a web view kept: \(keep.isKept)); alive: \(outliving())\(starved)")
     }
 }

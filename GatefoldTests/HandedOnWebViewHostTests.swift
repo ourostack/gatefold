@@ -8,24 +8,25 @@ import WebKit
 /// `EPUBNavigatorViewController.handsOnWebViewWhenRemoved`), its page process already through its first page: on CI
 /// every open after the first waited 3 to 6 s for a new page process, and with the hand-off a later open's page showed
 /// in a median 88 ms rather than 5259 ms (gatefold#1084).
-@MainActor @Suite(.serialized) struct HandedOnWebViewHostTests {
+@MainActor @Suite(.serialized, .ownWarmWebView) struct HandedOnWebViewHostTests {
     private static func webViews(in view: UIView) -> [WKWebView] {
         (view as? WKWebView).map { [$0] } ?? view.subviews.flatMap { webViews(in: $0) }
     }
 
     @Test(.timeLimit(.minutes(5)), .noPageCount) func theNextBookOpensInTheClosedBooksWebView() async throws {
+        let keep = try OwnWarmWebView.keep
         let first = try await LastResortHostTests.rig("handed-on-first")
         // Its first spread took any web view kept before it.
-        try #require(!EPUBNavigatorViewController.hasWarmWebView, "a web view was kept while a book was open")
+        try #require(!keep.isKept, "a web view was kept while a book was open")
         let its = Self.webViews(in: first.host.navigator.view)
         try #require(!its.isEmpty, "the first book's page has a web view")
 
         first.model.close()
         first.window.isHidden = true
-        #expect(EPUBNavigatorViewController.hasWarmWebView, "the closed book kept no web view for the next")
+        #expect(keep.isKept, "the closed book kept no web view for the next")
         // Parked in the window until its warm page is up, so its page process isn't suspended: under everything there,
         // untouchable and out of VoiceOver's reach.
-        let kept = EPUBNavigatorViewController.prewarmWebView()
+        let kept = keep.prewarm()
         if let window = kept.superview as? UIWindow {
             #expect(window.subviews.first === kept, "it isn't under everything in the window")
             #expect(!kept.isUserInteractionEnabled, "it can take a touch")

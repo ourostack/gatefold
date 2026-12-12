@@ -647,7 +647,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         self.publication = publication
         self.preferences = preferences
         counterLimit = Self.countersInTests ?? LaunchOptions.counters ?? Self.counters
-        navigator = try Self.makeNavigator(publication: publication, at: initialLocation, preferences: preferences)
+        let keep = Self.warmWebViewInTests ?? .shared
+        warmWebView = keep
+        navigator = try Self.makeNavigator(publication: publication, at: initialLocation, preferences: preferences, keep: keep)
         super.init(nibName: nil, bundle: nil)
         OpenScriptStall.arm()
         MoveAfterLoad.watch()
@@ -661,7 +663,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// Readium's bands above and below a phone's words, by vertical size class.
     static let contentInsets: [UIUserInterfaceSizeClass: EPUBContentInsets] = [.compact: (top: 28, bottom: 28), .regular: (top: 44, bottom: 44)]
 
-    static func makeNavigator(publication: Publication, at location: Locator?, preferences: EPUBPreferences) throws -> EPUBNavigatorViewController {
+    static func makeNavigator(publication: Publication, at location: Locator?, preferences: EPUBPreferences, keep: WarmWebView) throws -> EPUBNavigatorViewController {
         let navigator = try EPUBNavigatorViewController(
             publication: publication,
             initialLocation: location,
@@ -691,6 +693,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         // chapter needs neither Readium's snapshot nor the 0.1 s it held it for: 100 ms of the 125 to 294 ms such a
         // turn took on the iPad (probe 47782598339), against 2 to 40 ms within a chapter.
         navigator.appCoversSlides = true
+        navigator.warmWebView = keep
         return navigator
     }
 
@@ -835,7 +838,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     private func prepareStandby(at locator: Locator, rested: Bool, launch held: Int?) {
         if let standby, standby.locator == locator { launchSettled(held); return }
         dropStandby()
-        let takesKept = EPUBNavigatorViewController.hasWarmWebView
+        let takesKept = warmWebView.isKept
         // After his tap on a warm book, a standby that launches a page process waits for rest, as the count's counters do.
         if !rested, !takesKept, launchMustWait {
             standbyAtRest = locator
@@ -853,7 +856,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         standbyAtRest = nil
         var launch = held
         if takesKept { launchSettled(launch); launch = nil } else if !rested { launch = launchingNow("standby page") }
-        guard !closed, isViewLoaded, let next = try? Self.makeNavigator(publication: publication, at: locator, preferences: preferences) else {
+        guard !closed, isViewLoaded, let next = try? Self.makeNavigator(publication: publication, at: locator, preferences: preferences, keep: warmWebView) else {
             launchSettled(launch)
             return
         }
@@ -1054,9 +1057,9 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         heardSelectionPresses.removeAllObjects()
         navigator.handsOnWebViewWhenRemoved = true
         Self.retire(navigator)
-        let kept = EPUBNavigatorViewController.hasWarmWebView
+        let kept = warmWebView.isKept
         readerLog.notice("close: a web view kept for the next book \(kept, privacy: .public)")
-        if kept { Self.parkHandedOn(in: view.window?.windowScene?.keyWindow ?? view.window) }
+        if kept { Self.parkHandedOn(from: warmWebView, in: view.window?.windowScene?.keyWindow ?? view.window) }
         resumeIfUncovered(all: true)
     }
 
@@ -1065,11 +1068,11 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// answers to scripts this reader sent the page before it closed: a task waiting on one kept the closed reader, and
     /// the web view it waited on, for good, past the memory warning that lets the kept web view go (gatefold#1084).
     /// Once its page is up those answers have come, and it leaves the window; a book that takes it first keeps it.
-    private static func parkHandedOn(in window: UIWindow?) {
+    private static func parkHandedOn(from keep: WarmWebView, in window: UIWindow?) {
         guard let window else { return }
         final class Parked { weak var web: UIView?; var up = false }
         let parked = Parked()
-        let web = EPUBNavigatorViewController.prewarmWebView { [weak window] in
+        let web = keep.prewarm { [weak window] in
             parked.up = true
             guard let web = parked.web, let window, web.superview === window else { return }
             web.removeFromSuperview()
@@ -1948,7 +1951,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         var opening: [ObjectIdentifier: ReadiumShared.Link] = [:]
         var fresh: [EPUBNavigatorViewController] = []
         // One web view is kept at most, for the first spread made next.
-        var keptLeft = EPUBNavigatorViewController.hasWarmWebView
+        var keptLeft = warmWebView.isKept
         // After his tap on a warm book only a counter that takes the kept web view is made now, or one at rest; the
         // rest come one at a time at rest (`launchMustWait`), so no page process launches in the zoom or a turn.
         let staged = tappedWarmAt != nil
@@ -1956,7 +1959,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
         for _ in kept.count..<wanted {
             if staged, !keptLeft, launched || launchMustWait { break }
             guard let link = queue.next() else { break }
-            guard let counting = try? Self.makeNavigator(publication: publication, at: Self.start(of: link), preferences: preferences) else {
+            guard let counting = try? Self.makeNavigator(publication: publication, at: Self.start(of: link), preferences: preferences, keep: warmWebView) else {
                 queue.putBack(link)
                 continue
             }
@@ -2014,8 +2017,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                             // book never had numbers): the chapter is counted again, and this counter is replaced.
                             guard !Task.isCancelled, let self else { return }
                             queue.retry(link, unanswered: true)
-                            let takesKept = EPUBNavigatorViewController.hasWarmWebView
-                            guard let fresh = try? Self.makeNavigator(publication: self.publication, at: nil, preferences: self.preferences) else { return }
+                            let takesKept = self.warmWebView.isKept
+                            guard let fresh = try? Self.makeNavigator(publication: self.publication, at: nil, preferences: self.preferences, keep: self.warmWebView) else { return }
                             self.noteBehindThePage(takesKept: takesKept)
                             readerLog.notice("pages: a counter stopped answering in \(link.url().removingFragment().string, privacy: .public) while the others answered \(pulse.answers, privacy: .public) times; a fresh one takes its place")
                             self.countersMadeForTest += 1
@@ -2039,8 +2042,8 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
                     guard let host = self else { return }
                     let launch = await host.untilRest("counter")
                     guard !Task.isCancelled, !host.closed, let link = queue.next() else { host.launchSettled(launch); break }
-                    let takesKept = EPUBNavigatorViewController.hasWarmWebView
-                    guard let counting = try? Self.makeNavigator(publication: host.publication, at: Self.start(of: link), preferences: host.preferences) else {
+                    let takesKept = host.warmWebView.isKept
+                    guard let counting = try? Self.makeNavigator(publication: host.publication, at: Self.start(of: link), preferences: host.preferences, keep: host.warmWebView) else {
                         queue.putBack(link)
                         host.launchSettled(launch)
                         break
@@ -2160,6 +2163,13 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// How many counters this host counts with: its test's (`countersInTests`, read as it was made), a UI test's launch
     /// setting, or `counters`.
     private let counterLimit: Int
+    /// Tests only: the warm web view keep a host made in this task takes from and hands on to, for the task's test
+    /// alone, so a test that runs beside another never takes the web view the other's closed book handed on. The app's
+    /// hosts use Readium's (`WarmWebView.shared`), which the launch's warm-up fills (`WebWarmup`).
+    @TaskLocal static var warmWebViewInTests: WarmWebView?
+    /// The keep this host's navigators take a web view from and hand theirs on to: its test's (`warmWebViewInTests`,
+    /// read as it was made) or the app's.
+    let warmWebView: WarmWebView
 
     /// How a chapter's count ended.
     private enum Counted { case counted, unsettled, unanswered }
@@ -7344,7 +7354,7 @@ final class ReaderHostController: UIViewController, EPUBNavigatorDelegate, UIGes
     /// they did from these and `firstChapterProcessesForTest`, which outlive them, not from the counters it holds now.
     private(set) var countersMadeIDsForTest: [ObjectIdentifier] = []
     /// Tests: when each web view behind the page that started a page process of its own was made: a counter or the
-    /// standby page made with no kept web view for its first spread to take (`EPUBNavigatorViewController.hasWarmWebView`).
+    /// standby page made with no kept web view for its first spread to take (`warmWebView.isKept`).
     private(set) var launchesForTest: [ContinuousClock.Instant] = []
     /// Notes a navigator behind the page made now, `takesKept` when its first spread takes the kept web view.
     private func noteBehindThePage(takesKept: Bool) {

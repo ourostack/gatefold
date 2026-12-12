@@ -124,12 +124,18 @@ import Testing
 
     @Test func aJumpStillRefusedAtItsLimitGivesUp() async {
         let jumps = RefusedJumps(), nav = Navigator()
+        // Sent with it, refused as long: still held when the first gives up, so the first gave up at its own limit, not
+        // at a later one. An order, not a time: a busy runner held a fixed 3 s bar's tasks back past it.
+        let longer = RefusedJumps(), longerNav = Navigator()
         nav.busy = true
-        let began = ContinuousClock.now
+        longerNav.busy = true
+        let held = jump(longer, longerNav, limit: .seconds(600))
         let ended = await jump(jumps, nav, limit: .milliseconds(300)).value
         #expect(ended == .gaveUp)
-        #expect(ContinuousClock.now - began < .seconds(3))
+        #expect(longer.isHolding, "the jump with the longer limit gave up as soon")
         #expect(!jumps.isHolding, "a jump that gave up is still held")
+        longer.drop(.closed)
+        _ = await held.value
     }
 
     @Test func aResendWhoseGoNeverReturnsHoldsNothing() async {

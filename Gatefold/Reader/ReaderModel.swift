@@ -677,6 +677,14 @@ final class ReaderModel {
     }()
     /// Where this reader keeps the book's screen-page counts; tests give each reader its own.
     @ObservationIgnored var pageStore: ScreenPageStore = ReaderModel.sharedPageStore
+    /// Tests: every chapter's count forgotten, kept and in hand, so the next count (`refreshScreenNumbers`) counts the
+    /// whole book again.
+    func forgetCountsForTest() {
+        pageStore = ScreenPageStore(directory: URL.temporaryDirectory.appending(path: "screen-pages-\(UUID().uuidString)"))
+        screenPages = nil
+        screenNumbers = nil
+        lastGeometry = nil
+    }
 
     /// What the book's pages are cut by now; nil in scroll, which has no pages.
     var screenLayout: ScreenPageLayout? {
