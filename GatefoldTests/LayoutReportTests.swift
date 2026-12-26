@@ -154,6 +154,59 @@ final class DriftingPage: ReaderPage {
         f.model.close()
     }
 
+    /// What his finger does round a turn of the iPad, and whether the page after it is his move.
+    enum Finger: String, CaseIterable {
+        case tapsBefore, tapsDuring, curlsAndSpringsBack, holdsThenSwipes
+        var moves: Bool { self == .holdsThenSwipes }
+        var turning: PageTurnStyle { self == .holdsThenSwipes ? .slide : .curl }
+    }
+
+    /// He taps the page, which moves nothing, as the iPad turns: Readium's report of the page it laid out is no move of
+    /// his, and the saved place stays on his words (anyhoo#1376, main run 51743479747). Nor is a curl that springs back.
+    /// In slide, a finger down as the iPad turns that then swipes is a move, and its page is kept.
+    @Test(arguments: Finger.allCases) func aTapAsTheIPadTurnsIsNotAMove(_ finger: Finger) async throws {
+        let f = try await Self.open()
+        f.model.setPreferences { $0.pageTurn = finger.turning }
+        func saved() -> Locator? {
+            f.app.library.book(ReaderSyncTests.frankenstein.fastHash)?.locatorJSON.flatMap { try? Locator(jsonString: $0) }
+        }
+        // His move: a swipe brings his page, and its place is saved.
+        f.model.noteInteraction()
+        let his = try Self.nextChapter(f)
+        f.page.words = Self.nextWords
+        f.page.currentLocation = his
+        await f.model.locationDidChange(his)
+        for _ in 0..<200 where saved()?.href != his.href { try await Task.sleep(for: .milliseconds(25)) }
+        try #require(saved()?.href == his.href, "his turn kept no place")
+
+        // A tap that brings neither the controls nor a report: one that lets a jump's veil go, say.
+        if finger != .tapsDuring { f.model.noteInteraction() }
+        f.model.reflowReportWindow = 60
+        f.model.keeper.reflowWillBegin(.rotation)
+        f.model.reflowDidBegin()
+        switch finger {
+        case .tapsBefore: break
+        case .tapsDuring: f.model.noteInteraction()
+        case .curlsAndSpringsBack:
+            f.model.noteDrag()
+            f.model.dragDidNotTurn()
+        case .holdsThenSwipes: f.model.noteDrag()
+        }
+        f.model.keeper.restoreDidComplete()
+        f.model.reflowDidFinish(visible: await f.page.visibleRange())
+        let after = Locator(href: his.href, mediaType: .xhtml, locations: .init(progression: 0.1, totalProgression: 0.335))
+        f.page.currentLocation = after
+        await f.model.locationDidChange(after)
+        for _ in 0..<40 where saved()?.locations.progression != after.locations.progression { try await Task.sleep(for: .milliseconds(25)) }
+        let kept = saved()?.locations.progression
+        if finger.moves {
+            #expect(kept == after.locations.progression, "his swipe kept no place: \(kept ?? -1)")
+        } else {
+            #expect(kept == his.locations.progression, "\(finger): the page the layout brought was saved as his place: \(kept ?? -1)")
+        }
+        f.model.close()
+    }
+
     /// #759's :297 (job 142033627884): the restore put his words on screen before the new columns had landed. While
     /// they were on their way, Readium reported the page the layout brought, with no move of his, and that report
     /// started a look of the landing guard's. When the columns landed, the restore's own look was turned away by the
