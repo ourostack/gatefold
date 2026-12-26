@@ -57,7 +57,7 @@ final class FeelEveryScreenUITests: XCTestCase {
     func testReading() {
         for (mode, name) in [("curl", "Reading, paged"), ("scroll", "Reading, scrolling")] {
             guard openBook(["-GatefoldPageTurn", mode]) else { continue }
-            check(name)
+            check(name, clock: false)
         }
     }
 
@@ -66,7 +66,7 @@ final class FeelEveryScreenUITests: XCTestCase {
               shown("reader.close", "the reader's controls") else { return }
         // Accessibility gives the chapter's other pages a place at this page's edge, under the buttons (iPhone 17e, run
         // 51339209438), so the two top buttons are judged against the lines on screen instead.
-        check("Reader controls", ignoring: Self.topButtons) { self.topButtonsClearTheLines($0) }
+        check("Reader controls", ignoring: Self.topButtons, clock: false) { self.topButtonsClearTheLines($0) }
     }
 
     /// As a person meets the controls: a bare page, then a tap in the middle. No line moves and neither top button covers
@@ -97,13 +97,13 @@ final class FeelEveryScreenUITests: XCTestCase {
                 guard shown(sign, name) else { continue }
             }
             // The text settings lie over the page on purpose, so only what is on them is judged.
-            check(name, on: ["appearance", "customize"].contains(sheet) ? "appearance.panel" : nil)
+            check(name, on: ["appearance", "customize"].contains(sheet) ? "appearance.panel" : nil, clock: false)
         }
     }
 
     func testTheEndOfABook() {
         guard openBook(["-GatefoldPageTurn", "curl", "-GatefoldShowEnd", "YES"]), shown("endLeaf", "the end of the book") else { return }
-        check("The end of a book")
+        check("The end of a book", clock: false)
     }
 
     private static let topButtons = ["reader.close", "reader.bookmark"]
@@ -188,8 +188,9 @@ final class FeelEveryScreenUITests: XCTestCase {
         return false
     }
 
-    /// Every look-only check, upright and on its side, with a picture of each. `panel`: only what is on it, for one meant to cover the page.
-    private func check(_ screen: String, on panel: String? = nil, ignoring: [String] = [], file: StaticString = #filePath, line: UInt = #line, also: ((String) -> Void)? = nil) {
+    /// Every look-only check, upright and on its side, with a picture of each, then whether the clock can be read as the screen
+    /// scrolls (Poopalz's clock went black on brown, 2026-12-24). `clock`: false in a book, whose pages hide the clock on a shut Duo. `panel`: only what is on it, for one meant to cover the page.
+    private func check(_ screen: String, on panel: String? = nil, ignoring: [String] = [], clock: Bool = true, file: StaticString = #filePath, line: UInt = #line, also: ((String) -> Void)? = nil) {
         for (turned, at) in [(UIDeviceOrientation.portrait, "upright"), (.landscapeLeft, "on its side")] {
             XCUIDevice.shared.orientation = turned
             RunLoop.current.run(until: Date().addingTimeInterval(2.5))
@@ -206,5 +207,12 @@ final class FeelEveryScreenUITests: XCTestCase {
             also?(at)
         }
         XCUIDevice.shared.orientation = .portrait
+        guard clock else { return }
+        // Last, since it scrolls the screen.
+        RunLoop.current.run(until: Date().addingTimeInterval(2.5))
+        let feel = OuroFeel(app), result = feel.clockStaysReadable()
+        feel.record(result, name: "\(screen), upright: \(result.check)")
+        if !result.passed { XCTFail("\(screen), upright, \(result.check):\n\(result.text)", file: file, line: line) }
+        print("FEEL: \(screen), upright, \(result.check) \(result.passed ? "passed" : "FAILED")")
     }
 }
